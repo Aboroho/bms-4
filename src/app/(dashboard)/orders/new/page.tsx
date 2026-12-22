@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeftRight } from 'lucide-react';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -11,6 +11,8 @@ import { OrderForm } from '@/features/orders/ui/components//order-form';
 import { purchasePickerFilters } from '@/features/purchases/server';
 import { getExchangeDraft } from '@/features/returns/server';
 import { listStoreDeliveryConfigs } from '@/features/store-delivery/server';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Create order' };
 
@@ -115,9 +117,9 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
         }
         categories={filters.categories}
         brands={filters.brands}
-        canPrintInvoice={user.isAdministrator || user.permissions.has('invoices.print')}
+        canPrintInvoice={user.isSuperAdmin || can(user, 'invoices.print')}
         deliveryRateCards={deliveryRateCards}
-        canOverrideDeliveryCharge={user.isAdministrator || user.permissions.has('orders.edit_price')}
+        canOverrideDeliveryCharge={user.isSuperAdmin || can(user, 'orders.edit_price')}
         exchange={
           draft
             ? {

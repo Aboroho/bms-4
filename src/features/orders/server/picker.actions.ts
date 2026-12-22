@@ -1,8 +1,9 @@
 'use server';
 
-import { requirePermission } from '@/lib/auth/session';
+
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
 import { listOrderPickerProducts, orderPickerProduct, pickerAvailability, pickerStockScopes, type PickerProduct, type PickerStockScope } from '@/features/orders/application/queries/picker';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 /** Paginated base-product search for the order picker (spec 7.4 C). */
 export async function searchOrderProductsAction(

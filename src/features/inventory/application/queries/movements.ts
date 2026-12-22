@@ -3,6 +3,7 @@ import 'server-only';
 import type { InventoryBucket } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { BUCKET_LABELS, MOVEMENT_TYPE_LABELS } from '@/features/inventory/domain/types';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Inventory movement history and reconciliation (policy §5.3, §17).

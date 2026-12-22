@@ -6,10 +6,12 @@ import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationEr
 import { recordActivity } from '@/lib/activity';
 import { resolveNotificationTx } from '@/lib/notifications';
 import { IN_FLIGHT_LINE_STATUSES } from '@/features/orders/domain/status';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { canResolveDeliveryAttention } from '@/features/orders/domain/permissions';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Records a courier delivery report. The courier dimension never changes an
@@ -150,7 +152,7 @@ export async function setCourierStatusFromProvider(
 
 export async function resolveDeliveryAttention(user: SessionUser, orderId: string, reason: string): Promise<void> {
   if (reason.trim().length < 5) throw new ValidationError('A resolution reason of at least 5 characters is required.', { reason: ['Required'] });
-  if (!user.isAdministrator && !canResolveDeliveryAttention(user.permissions)) {
+  if (!user.isSuperAdmin && !canResolveDeliveryAttention((key) => can(user, key))) {
     throw new ForbiddenError('You need delivery or return permissions to resolve this attention flag.');
   }
   await withTransaction(async (tx) => {
@@ -159,7 +161,7 @@ export async function resolveDeliveryAttention(user: SessionUser, orderId: strin
       select: { id: true, code: true, storeId: true, status: true, isExchange: true, attentionNeeded: true, courierStatus: true, version: true },
     });
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
     assertOrderNotCancelledExchange(order);
     if (!order.attentionNeeded) return;
 

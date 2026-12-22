@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { deleteSupplierAction, toggleSupplierAction } from '@/features/suppliers/server/actions';
+import { can } from '@/lib/auth/authorize';
 
 export function SupplierRowActions({
   supplier,

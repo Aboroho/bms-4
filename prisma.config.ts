@@ -1,4 +1,5 @@
 import { defineConfig } from 'prisma/config';
+import { PrismaPg } from '@prisma/adapter-pg';
 import { loadEnv } from './scripts/env.mjs';
 
 loadEnv();
@@ -13,14 +14,16 @@ if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
 }
 
 /**
- * Keep Prisma CLI migrations on the classic native schema engine. The Prisma 6
- * JavaScript schema-engine adapter path is still experimental and can panic on
- * migrate commands. The application uses @prisma/adapter-pg independently via
- * its Prisma Client setup; application startup never applies schema changes.
+ * The JavaScript schema engine (`schema_engine_bg.wasm`) runs migrate commands
+ * through the `@prisma/adapter-pg` driver adapter instead of the native
+ * `schema-engine` binary, which has to be downloaded from binaries.prisma.sh at
+ * install time. Deployments that already mirror that binary may switch back to
+ * `engine: 'classic'` with a `datasource` block; the generated SQL is the same.
  */
 export default defineConfig({
   schema: 'prisma/schema.prisma',
   migrations: { path: 'prisma/migrations' },
-  engine: 'classic',
-  datasource: { url: connectionString },
+  experimental: { adapter: true },
+  engine: 'js',
+  adapter: async () => new PrismaPg({ connectionString }),
 });

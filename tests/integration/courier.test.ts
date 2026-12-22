@@ -72,7 +72,7 @@ beforeEach(async () => {
   // The demo simulator is development-only by design; tests stand in for a dev build.
   setNodeEnv('development');
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   const category = await createCategory(prisma);
   const { id } = await createProduct(admin, {
@@ -104,6 +104,7 @@ afterEach(() => {
 describe('courier credentials', () => {
   it('masks stored secrets and keeps them when a masked value is submitted back', async () => {
     await saveCourierAccount(admin, {
+      storeId,
       provider: 'steadfast',
       isActive: true,
       isDefault: true,
@@ -113,7 +114,7 @@ describe('courier credentials', () => {
       webhookUrl: null,
       webhookSecret: 'hook-secret',
     });
-    const settings = await getCourierSettings(admin);
+    const settings = await getCourierSettings(admin, storeId);
     const steadfast = settings.providers.find((entry) => entry.provider.id === 'steadfast')!;
     expect(steadfast.account?.apiKey).toBe('••••••••');
     expect(steadfast.account?.secretKey).toBe('••••••••');
@@ -122,6 +123,7 @@ describe('courier credentials', () => {
     expect(settings.effective).toMatchObject({ provider: 'steadfast', source: 'default' });
 
     await saveCourierAccount(admin, {
+      storeId,
       provider: 'steadfast',
       isActive: true,
       isDefault: true,
@@ -132,6 +134,7 @@ describe('courier credentials', () => {
       webhookSecret: '••••cret',
     });
     await saveCourierAccount(admin, {
+      storeId,
       provider: 'steadfast',
       isActive: true,
       isDefault: true,
@@ -141,7 +144,7 @@ describe('courier credentials', () => {
       webhookUrl: null,
       webhookSecret: null,
     });
-    const stored = await prisma.courierAccount.findUniqueOrThrow({ where: { provider: 'steadfast' } });
+    const stored = await prisma.courierAccount.findUniqueOrThrow({ where: { storeId_provider: { storeId, provider: 'steadfast' } } });
     expect(isEncryptedCourierSecret(stored.apiKey)).toBe(true);
     expect(isEncryptedCourierSecret(stored.secretKey)).toBe(true);
     expect(isEncryptedCourierSecret(stored.webhookSecret)).toBe(true);
@@ -153,6 +156,7 @@ describe('courier credentials', () => {
   it('refuses an active Steadfast account without both keys, and keeps a single default', async () => {
     await expect(
       saveCourierAccount(admin, {
+        storeId,
         provider: 'steadfast',
         isActive: true,
         isDefault: true,
@@ -165,6 +169,7 @@ describe('courier credentials', () => {
     ).rejects.toMatchObject({ code: 'VALIDATION' });
 
     await saveCourierAccount(admin, {
+      storeId,
       provider: 'demo',
       isActive: true,
       isDefault: true,
@@ -175,6 +180,7 @@ describe('courier credentials', () => {
       webhookSecret: null,
     });
     await saveCourierAccount(admin, {
+      storeId,
       provider: 'steadfast',
       isActive: true,
       isDefault: true,
@@ -184,20 +190,20 @@ describe('courier credentials', () => {
       webhookUrl: null,
       webhookSecret: null,
     });
-    const defaults = await prisma.courierAccount.count({ where: { isDefault: true } });
+    const defaults = await prisma.courierAccount.count({ where: { storeId, isDefault: true } });
     expect(defaults).toBe(1);
-    expect((await prisma.courierAccount.findUniqueOrThrow({ where: { provider: 'demo' } })).isDefault).toBe(false);
+    expect((await prisma.courierAccount.findUniqueOrThrow({ where: { storeId_provider: { storeId, provider: 'demo' } } })).isDefault).toBe(false);
   });
 });
 
 describe('courier resolution and demo gating', () => {
   it('falls back to the demo courier when nothing real is configured, but never in production', async () => {
-    const settings = await getCourierSettings(admin);
+    const settings = await getCourierSettings(admin, storeId);
     expect(settings.demoAllowed).toBe(true);
     expect(settings.effective).toMatchObject({ provider: 'demo', source: 'demo' });
 
     setNodeEnv('production');
-    const production = await getCourierSettings(admin);
+    const production = await getCourierSettings(admin, storeId);
     expect(production.demoAllowed).toBe(false);
     expect(production.effective).toBeNull();
 
@@ -211,6 +217,7 @@ describe('courier resolution and demo gating', () => {
     setNodeEnv('production');
     await expect(
       saveCourierAccount(admin, {
+        storeId,
         provider: 'demo',
         isActive: true,
         isDefault: false,

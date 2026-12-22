@@ -1,6 +1,4 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { InventoryBucket, type PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
@@ -15,8 +13,9 @@ import {
   removeStoreTransferRequestedLabel,
   upsertSystemOrderLabel,
 } from '@/features/orders/server';
-import { updateUser } from '@/features/admin/application/commands';
-import type { SessionUser } from '@/lib/auth/session';
+import { createRole, updateUser } from '@/features/admin/application/commands';
+import { loadUser, type SessionUser } from '@/lib/auth/session';
+import { ALL_PERMISSION_KEYS, permissionScope, type PermissionKey } from '@/lib/permissions';
 
 let prisma: PrismaClient;
 let admin: SessionUser & { __roleId: string };
@@ -74,57 +73,69 @@ async function setBalance(storeId: string, itemId: string, bucket: string, quant
   });
 }
 
-/** Builds the session shape the loader would hand to a command for this user. */
-async function sessionFor(userId: string): Promise<SessionUser> {
-  const user = await prisma.user.findUniqueOrThrow({
-    where: { id: userId },
-    select: {
-      id: true, name: true, email: true, username: true, phone: true, image: true,
-      mustChangePassword: true, themePreference: true,
-      role: {
-        select: {
-          id: true,
-          name: true,
-          isAdministrator: true,
-          rolePermissions: { select: { permission: { select: { key: true } } } },
-        },
-      },
-      stores: { select: { storeId: true } },
-      orderStores: { select: { storeId: true } },
-      stockViewStores: { select: { storeId: true } },
-    },
-  });
-  return {
-    id: user.id,
-    name: user.name,
-    email: user.email,
-    username: user.username,
-    phone: user.phone,
-    image: user.image,
-    roleId: user.role.id,
-    roleName: user.role.name,
-    isAdministrator: user.role.isAdministrator,
-    permissions: new Set(user.role.rolePermissions.map((entry) => entry.permission.key)) as never,
-    storeIds: user.stores.map((row) => row.storeId),
-    orderStoreIds: user.orderStores.map((row) => row.storeId),
-    stockViewStoreIds: user.stockViewStores.map((row) => row.storeId),
-    primaryStoreId: user.stores[0]?.storeId ?? null,
-    mustChangePassword: user.mustChangePassword,
-    themePreference: user.themePreference,
-  };
+function isGlobalKey(key: string): boolean {
+  return ALL_PERMISSION_KEYS.includes(key as PermissionKey) && permissionScope(key as PermissionKey) === 'GLOBAL';
 }
 
-/** Creates a non-administrator with explicit, deliberately different assignments. */
-async function scopedUser(orderStores: string[], stockViewStores: string[], permissions: string[] = []) {
-  // A real session always carries the legacy assignment too — the label commands
-  // and every legacy store check still use it.
-  const legacy = [...new Set([...orderStores, ...stockViewStores])];
-  const user = await createUserContext(prisma, { permissions, storeIds: legacy });
-  await prisma.userOrderStore.deleteMany({ where: { userId: user.id } });
-  await prisma.userStockViewStore.deleteMany({ where: { userId: user.id } });
-  for (const storeId of orderStores) await prisma.userOrderStore.create({ data: { userId: user.id, storeId } });
-  for (const storeId of stockViewStores) await prisma.userStockViewStore.create({ data: { userId: user.id, storeId } });
+/**
+ * Builds a user whose per-store Store Roles derive the two scopes: the stores
+ * in `orderStores` hold order creation, the ones in `stockViewStores` hold
+ * stock visibility. The order-creation set is always a subset of the stock-view
+ * set, because a role with `orders.create` must also hold `inventory.stock.view`
+ * in the same store — that invariant is enforced at every boundary.
+ */
+async function scopedUser(orderStores: string[], stockViewStores: string[], permissions: string[] = []): Promise<SessionUser> {
+  const storeKeys = [...new Set(permissions.filter((key) => !isGlobalKey(key)))];
+  const globalKeys = [...new Set(['products.lookup', 'customers.lookup', ...permissions.filter(isGlobalKey)])];
+  // A role that creates orders also views stock there (dependency invariant).
+  const orderKeys = [...new Set([...storeKeys, 'orders.create', 'orders.view', 'inventory.stock.view'])];
+  const stockKeys = [...new Set([...storeKeys.filter((key) => key !== 'orders.create'), 'inventory.stock.view'])];
+
+  const permissionRows = async (keys: string[]) => {
+    const rows = await Promise.all(
+      keys.map((key) =>
+        prisma.permission.upsert({
+          where: { key },
+          update: {},
+          create: { key, label: key, group: 'Test', scope: isGlobalKey(key) ? 'GLOBAL' : 'STORE', riskLevel: 'STANDARD' },
+        }),
+      ),
+    );
+    return rows.map((row) => ({ permissionId: row.id }));
+  };
+
+  const globalRole = await prisma.role.create({
+    data: { name: unique('GlobalRole'), scope: 'GLOBAL', rolePermissions: { create: await permissionRows(globalKeys) } },
+  });
+  const orderRole = await prisma.role.create({
+    data: { name: unique('OrderRole'), scope: 'STORE', rolePermissions: { create: await permissionRows(orderKeys) } },
+  });
+  const stockRole = await prisma.role.create({
+    data: { name: unique('StockRole'), scope: 'STORE', rolePermissions: { create: await permissionRows(stockKeys) } },
+  });
+
+  const rows = [
+    ...orderStores.map((storeId) => ({ storeId, roleId: orderRole.id })),
+    ...stockViewStores.filter((storeId) => !orderStores.includes(storeId)).map((storeId) => ({ storeId, roleId: stockRole.id })),
+  ];
+  const user = await prisma.user.create({
+    data: {
+      name: 'Scoped User',
+      email: `${unique('scoped')}@example.test`,
+      username: unique('scoped'),
+      globalRoleId: globalRole.id,
+      storeRoleAssignments: { create: rows },
+    },
+    select: { id: true },
+  });
   return sessionFor(user.id);
+}
+
+/** Builds the session shape the loader hands to a command for this user. */
+async function sessionFor(userId: string): Promise<SessionUser> {
+  const user = await loadUser(userId);
+  if (!user) throw new Error('test user missing');
+  return { ...user, activeStoreId: user.storeRoles[0]?.storeId ?? null };
 }
 
 const baseOrder = (storeId: string, itemId: string, quantity: number) => ({
@@ -163,7 +174,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true }) as SessionUser & { __roleId: string };
   storeA = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   storeB = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   storeC = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
@@ -174,89 +185,71 @@ beforeEach(async () => {
   await setBalance(storeC, stockItemId, 'AVAILABLE', 3);
 });
 
-describe('store assignment scopes', () => {
-  it('keeps the three assignments independent and never rewrites the legacy rows', async () => {
-    const user = await createUserContext(prisma, { storeIds: [storeA] });
-    await prisma.userStockViewStore.create({ data: { userId: user.id, storeId: storeB } });
-
-    const before = await sessionFor(user.id);
-    const scopes = await resolveStoreScopes(before);
+describe('permission-derived store scopes', () => {
+  it('derives order scope from orders.create stores and stock scope from inventory.stock.view stores', async () => {
+    const user = await scopedUser([storeA], [storeB]);
+    const scopes = await resolveStoreScopes(user);
     expect(scopes.orderStoreIds).toEqual([storeA]);
-    expect(scopes.stockViewStoreIds).toEqual([storeA, storeB]);
-    expect(scopes.visibleStoreIds).toEqual([storeA, storeB]);
-
-    // Rewriting the order-creation assignment must leave both other tables alone.
-    await prisma.userOrderStore.deleteMany({ where: { userId: user.id } });
-    await prisma.userOrderStore.create({ data: { userId: user.id, storeId: storeC } });
-
-    expect((await prisma.userStore.findMany({ where: { userId: user.id } })).map((row) => row.storeId)).toEqual([storeA]);
-    expect((await prisma.userStockViewStore.findMany({ where: { userId: user.id } })).map((row) => row.storeId)).toEqual([storeA, storeB]);
-    expect((await prisma.userOrderStore.findMany({ where: { userId: user.id } })).map((row) => row.storeId)).toEqual([storeC]);
+    // storeA appears in both scopes (its role creates orders AND views stock)
+    // and is still counted exactly once in the union.
+    expect(scopes.stockViewStoreIds.sort()).toEqual([storeA, storeB].sort());
+    expect(scopes.visibleStoreIds.sort()).toEqual([storeA, storeB].sort());
+    expect(scopes.orderStoreIds.every((id) => scopes.stockViewStoreIds.includes(id))).toBe(true);
   });
 
-  it('rewrites only the assignment whose key the update actually carries', async () => {
-    const created = await createUserContext(prisma, { storeIds: [storeA] });
-    const role = await prisma.role.findUniqueOrThrow({ where: { id: created.__roleId } });
+  it('keeps order-create stores a subset of stock-view stores when rows are replaced', async () => {
+    const creatorRole = await createRole(admin, {
+      name: unique('Creator'),
+      description: null,
+      scope: 'STORE',
+      permissions: ['orders.view', 'orders.create', 'inventory.stock.view'],
+    });
+    const lookups = await createRole(admin, {
+      name: unique('Lookups'),
+      description: null,
+      scope: 'GLOBAL',
+      permissions: ['products.lookup', 'customers.lookup'],
+    });
+    const user = await scopedUser([], []);
+    await updateUser(admin, {
+      userId: user.id,
+      name: user.name,
+      phone: null,
+      globalRoleId: lookups.id,
+      storeRoles: [{ storeId: storeA, roleId: creatorRole.id }],
+      isActive: true,
+      isSuperAdmin: false,
+    });
+    let scopes = await resolveStoreScopes(await sessionFor(user.id));
+    expect(scopes.orderStoreIds).toEqual([storeA]);
+    expect(scopes.stockViewStoreIds).toEqual([storeA]);
 
     await updateUser(admin, {
-      userId: created.id,
-      name: created.name,
+      userId: user.id,
+      name: user.name,
       phone: null,
-      roleId: role.id,
-      storeIds: [storeA],
-      orderStoreIds: [storeB],
+      globalRoleId: lookups.id,
+      storeRoles: [
+        { storeId: storeA, roleId: creatorRole.id },
+        { storeId: storeB, roleId: creatorRole.id },
+        { storeId: storeC, roleId: creatorRole.id },
+      ],
       isActive: true,
+      isSuperAdmin: false,
     });
-    expect((await prisma.userOrderStore.findMany({ where: { userId: created.id } })).map((row) => row.storeId)).toEqual([storeB]);
-    expect((await prisma.userStockViewStore.findMany({ where: { userId: created.id } })).map((row) => row.storeId)).toEqual([storeA]);
-    expect((await prisma.userStore.findMany({ where: { userId: created.id } })).map((row) => row.storeId)).toEqual([storeA]);
-
-    await updateUser(admin, {
-      userId: created.id,
-      name: created.name,
-      phone: null,
-      roleId: role.id,
-      storeIds: [storeA],
-      stockViewStoreIds: [storeC],
-      isActive: true,
-    });
-    expect((await prisma.userOrderStore.findMany({ where: { userId: created.id } })).map((row) => row.storeId)).toEqual([storeB]);
-    expect((await prisma.userStockViewStore.findMany({ where: { userId: created.id } })).map((row) => row.storeId)).toEqual([storeC]);
-    expect((await prisma.userStore.findMany({ where: { userId: created.id } })).map((row) => row.storeId)).toEqual([storeA]);
+    scopes = await resolveStoreScopes(await sessionFor(user.id));
+    expect(scopes.orderStoreIds.sort()).toEqual([storeA, storeB, storeC].sort());
+    expect(scopes.orderStoreIds.every((id) => scopes.stockViewStoreIds.includes(id))).toBe(true);
   });
 
-  it('backfills both assignments from UserStore when the migration is re-applied', async () => {
-    const role = await prisma.role.create({ data: { name: unique('Role'), isAdministrator: false } });
-    const legacy = await prisma.user.create({
-      data: { name: 'Legacy User', email: `${unique('legacy')}@example.test`, username: unique('legacy'), roleId: role.id },
-    });
-    await prisma.userStore.create({ data: { userId: legacy.id, storeId: storeA } });
-
-    const sql = readFileSync(join(process.cwd(), 'prisma/migrations/20261221130000_user_order_and_stock_view_store_assignments/migration.sql'), 'utf8')
-      .split('\n')
-      .map((line) => (line.trimStart().startsWith('--') ? '' : line))
-      .join('\n');
-    for (const statement of sql.split(';')) {
-      const trimmed = statement.trim();
-      // Only the backfill statements are re-run: the CREATE TABLE statements
-      // have already been applied to this database by the migration runner.
-      if (/^INSERT\b/i.test(trimmed)) await prisma.$executeRawUnsafe(trimmed);
-    }
-
-    expect((await prisma.userOrderStore.findMany({ where: { userId: legacy.id } })).map((row) => row.storeId)).toEqual([storeA]);
-    expect((await prisma.userStockViewStore.findMany({ where: { userId: legacy.id } })).map((row) => row.storeId)).toEqual([storeA]);
-    // The legacy table itself is untouched by the backfill.
-    expect((await prisma.userStore.findMany({ where: { userId: legacy.id } })).map((row) => row.storeId)).toEqual([storeA]);
-  });
-
-  it('gives an administrator every active store in both scopes without any rows', async () => {
-    expect(await prisma.userOrderStore.count({ where: { userId: admin.id } })).toBe(0);
+  it('gives a Super Administrator every active store in both scopes without any rows', async () => {
+    expect(await prisma.userStoreRole.count({ where: { userId: admin.id } })).toBe(0);
     const scopes = await resolveStoreScopes(admin);
     expect(scopes.orderStoreIds.sort()).toEqual([storeA, storeB, storeC].sort());
     expect(scopes.visibleStoreIds.sort()).toEqual([storeA, storeB, storeC].sort());
   });
 
-  it('refuses order creation from a store outside the order-creation assignment', async () => {
+  it('refuses order creation from a store outside the order-creation set', async () => {
     const user = await scopedUser([storeA], [storeA], ['orders.create', 'orders.view']);
     await expect(createOrder(user, baseOrder(storeB, stockItemId, 1))).rejects.toMatchObject({
       name: 'ForbiddenError',
@@ -266,7 +259,7 @@ describe('store assignment scopes', () => {
     expect(id).toBeTruthy();
   });
 
-  it('refuses picker figures for a store outside the order-creation assignment', async () => {
+  it('refuses picker figures for a store outside the order-creation set', async () => {
     const user = await scopedUser([storeA], [storeA, storeB], ['orders.create', 'products.view']);
     await expect(pickerStockScopes(user, [stockItemId], storeC)).rejects.toMatchObject({ name: 'ForbiddenError' });
     await expect(pickerStockScopes(user, [stockItemId], storeB)).rejects.toMatchObject({ name: 'ForbiddenError' });
@@ -274,16 +267,16 @@ describe('store assignment scopes', () => {
 });
 
 describe('Stock page read model', () => {
-  it('reads order scope from order stores only and visible scope from the union', async () => {
+  it('reads order scope from order stores and the aggregate scope from every stock-view store', async () => {
     const user = await scopedUser([storeA], [storeB]);
     const page = await getStockVisibilityPage(user, { page: 1 });
     const row = page.rows.find((entry) => entry.productId)!;
     expect(row.figures.available).toEqual({ order: 10, visible: 15 });
     expect(page.scopes.orderStoreIds).toEqual([storeA]);
-    expect(page.scopes.stockViewStoreIds).toEqual([storeB]);
+    expect(page.scopes.stockViewStoreIds.sort()).toEqual([storeA, storeB].sort());
   });
 
-  it('counts a store that is in both assignments exactly once', async () => {
+  it('counts a store that is in both scopes exactly once', async () => {
     const user = await scopedUser([storeA, storeB], [storeB, storeC]);
     const page = await getStockVisibilityPage(user, { page: 1 });
     const row = page.rows.find((entry) => entry.productId)!;
@@ -336,7 +329,7 @@ describe('Stock page read model', () => {
     expect(JSON.stringify(breakdown)).not.toMatch(/"cost/i);
   });
 
-  it('limits the store breakdown to the authorized union and labels each store once', async () => {
+  it('limits the store breakdown to the authorized stores and labels each store once', async () => {
     await setBalance(storeA, stockItemId, 'IN_AIR', 4);
     await setBalance(storeA, stockItemId, 'INCOMING_TRANSIT', 2);
     const user = await scopedUser([storeA], [storeB]);
@@ -344,14 +337,14 @@ describe('Stock page read model', () => {
 
     expect(breakdown).not.toBeNull();
     expect(breakdown!.rows.map((row) => row.storeId).sort()).toEqual([storeA, storeB].sort());
-    expect(breakdown!.rows.find((row) => row.storeId === storeA)!.scope).toBe('ORDER');
+    expect(breakdown!.rows.find((row) => row.storeId === storeA)!.scope).toBe('BOTH');
     expect(breakdown!.rows.find((row) => row.storeId === storeB)!.scope).toBe('STOCK_VIEW');
     // In Air is reported once for the whole business, outside the per-store rows.
     expect(breakdown!.inAirBusinessWide).toBe(4);
     expect(breakdown!.rows.every((row) => row.storeId !== storeC)).toBe(true);
   });
 
-  it('returns no breakdown for a store outside the union', async () => {
+  it('returns no breakdown for a store outside the authorized set', async () => {
     const user = await scopedUser([storeB], []);
     const breakdown = await getStockStoreBreakdown(user, { stockItemIds: [stockItemId] });
     expect(breakdown!.rows.map((row) => row.storeId)).toEqual([storeB]);

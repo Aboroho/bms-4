@@ -16,6 +16,7 @@ import type { ReadyParcelEntryView, ReadyParcelPageData } from '@/features/inven
 import { confirmReadyParcelBatchAction, discardReadyParcelBatchAction, navigateReadyParcelBatchAction, pauseReadyParcelBatchAction, refreshReadyParcelSuggestionAction, resetReadyParcelAllocationAction, resumeReadyParcelBatchAction, setReadyParcelDecisionAction, skipReadyParcelOrderAction, startReadyParcelBatchAction } from '@/features/inventory/server/ready-parcel.actions';
 import { BatchHistory, BatchStatus, batchHref } from '@/features/inventory/ui/components/ready-parcel-shared';
 import { BatchWorkspace } from '@/features/inventory/ui/components/batch-workspace';
+import { can } from '@/lib/auth/authorize';
 
 /** Ready-parcel rack workflow: pick, pack, confirm batches. */
 export function ReadyParcelWorkspace({

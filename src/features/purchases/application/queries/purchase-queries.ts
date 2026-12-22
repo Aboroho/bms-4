@@ -4,12 +4,14 @@ import type { PurchaseStatus } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/shared';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+
 
 export async function getPurchaseDetail(id: string, user?: SessionUser) {
   const scope = await prisma.purchase.findUnique({ where: { id }, select: { id: true, storeId: true } });
   if (!scope) throw new NotFoundError('Purchase');
-  if (user && !canAccessStore(user, scope.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+  if (user && !hasStoreAccess(user, scope.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
   const purchase = await prisma.purchase.findUnique({
     where: { id },
     select: {

@@ -13,6 +13,7 @@ import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { Row } from './order-detail-tab-row';
 import { OrderCourierTracking } from '@/features/courier/ui/components/order-courier-tracking';
+import { can } from '@/lib/auth/authorize';
 
 export function OrderDetailCustomerCourierTab({
   user,
@@ -149,7 +150,7 @@ export function OrderDetailCustomerCourierTab({
               providerOptions={courierOptions}
               demoAllowed={isCourierDemoAllowed()}
               canBook={canManageCourier}
-              canDispatch={user.isAdministrator || user.permissions.has('orders.mark_dispatched')}
+              canDispatch={user.isSuperAdmin || can(user, 'orders.mark_dispatched')}
               canSync={canManageCourier}
             />
           ) : null}

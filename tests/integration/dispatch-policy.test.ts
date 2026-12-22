@@ -44,14 +44,14 @@ afterAll(async () => {
 beforeEach(async () => {
   env.NODE_ENV = 'development';
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   stockItemId = await makeProduct(unique('Policy item'));
   secondStockItemId = await makeProduct(unique('Policy item B'), '1500.00', '900.00');
   clerk = await createUserContext(prisma, {
     permissions: [
       'orders.view', 'orders.create', 'orders.edit', 'orders.confirm', 'orders.hold',
-      'orders.cancel', 'orders.courier', 'orders.book_courier', 'orders.mark_dispatched',
+      'orders.cancel', 'orders.mark_dispatched', 'courier.booking.create', 'courier.booking.manual', 'courier.booking.cancel', 'courier.booking.resume', 'courier.status.sync',
       'returns.delivery_result', 'returns.process', 'returns.outcome', 'exchanges.manage',
     ],
     storeIds: [storeId],

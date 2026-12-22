@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { ProductForm } from '@/features/catalogue/ui/components//product-form';
 import { getCatalogueOptions, getProductAttributeAssignments } from '@/features/catalogue/server';
@@ -7,11 +7,13 @@ import { getProductDetail } from '@/features/catalogue/server';
 import { canEditCosts } from '@/features/catalogue/shared';
 import { loadOr404 } from '@/lib/not-found';
 import { activeSupplierOptions } from '@/features/suppliers/server';
+import { can } from '@/lib/auth/authorize';
+import { requireAnyPermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Edit product' };
 
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
-  const user = await requirePermission('products.edit');
+  const user = await requireAnyPermission('products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
   const { id } = await params;
   const [options, product, suppliers] = await Promise.all([
     getCatalogueOptions(),
@@ -95,7 +97,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           tags: product.tags.map((tag) => tag.label),
           // Cost fields appear only with `costs.edit`; the UI never decides alone.
           canEditCost: canEditCosts(user),
-          canCreate: user.isAdministrator || user.permissions.has('products.create'),
+          canCreate: user.isSuperAdmin || can(user, 'products.create'),
         }}
         categories={options.categories}
         brands={options.brands}

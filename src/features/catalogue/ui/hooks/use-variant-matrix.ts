@@ -2,6 +2,7 @@ import * as React from 'react';
 import { resolveVariantImage } from '@/features/catalogue/domain/image-inheritance';
 import { toast } from 'sonner';
 import { MAX_VARIANT_COMBINATIONS } from '@/features/catalogue/domain/constants';
+import { can } from '@/lib/auth/authorize';
 
 export type AttributeOption = {
   id: string;

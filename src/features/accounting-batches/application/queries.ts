@@ -1,10 +1,12 @@
 import 'server-only';
-import type { SessionUser } from '@/lib/auth/session';
-import { canAccessStore } from '@/lib/auth/session';
+
+
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { accountingBatchIdSchema } from '@/features/accounting-batches/schemas/accounting-batches.schema';
 import { accessibleStoreIds } from '@/features/payment-batches/server';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 export async function listAccountingBatches(user: SessionUser) {
   requireBatchPermission(user, 'accounting_batches.view');
@@ -165,12 +167,12 @@ export async function getAccountingBatch(user: SessionUser, rawBatchId: unknown)
     },
   });
   if (!batch) throw new NotFoundError('Accounting batch');
-  if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
   return batch;
 }
 
 export function requireBatchPermission(user: SessionUser, permission: 'accounting_batches.view' | 'accounting_batches.create' | 'accounting_batches.finalize' | 'accounting_batches.revert' | 'accounting_batches.delete') {
-  if (!user.isAdministrator && !user.permissions.has(permission)) {
+  if (!user.isSuperAdmin && !can(user, permission)) {
     throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
   }
 }

@@ -2,7 +2,7 @@ import 'server-only';
 
 import type { OrderLineStatus } from '@prisma/client';
 import { notFound } from 'next/navigation';
-import { canAccessStore, requirePermission } from '@/lib/auth/session';
+
 import { prisma } from '@/lib/db';
 import { canResolveDeliveryAttention } from '@/features/orders/shared';
 import { courierConfigurationSummary } from '@/integrations/courier';
@@ -15,9 +15,11 @@ import { computeOrderFinancials, outstandingAfterCollections } from '@/features/
 import { fromPrismaOrderLabelType } from '@/features/orders/server';
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
 import { getCatalogueOptions } from '@/features/catalogue/server';
-import { hasOrderStatusOverride } from '@/lib/permissions';
 import { POST_DISPATCH_ORDER_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
+import { can, canAny, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
+import type { PermissionKey } from '@/lib/permissions';
+import { assignedStoreIds } from '@/lib/auth/session';
 
 /**
  * A replacement item on the linked exchange order, with the price it was sold
@@ -65,7 +67,7 @@ export async function loadOrderDetailPage(id: string) {
   // Store access is checked from PostgreSQL before the cache-backed projection,
   // so a cached order can never become an authorization source.
   const access = await prisma.order.findUnique({ where: { id }, select: { storeId: true } });
-  if (!access || !canAccessStore(user, access.storeId)) notFound();
+  if (!access || !hasStoreAccess(user, access.storeId)) notFound();
   // Fetch first, then translate "missing" into a 404 outside the catch: calling
   // notFound() from inside .catch() renders the 404 UI but leaves the response a 200.
   let order: Awaited<ReturnType<typeof getOrderDetail>>;
@@ -76,15 +78,15 @@ export async function loadOrderDetailPage(id: string) {
     throw error;
   }
   const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const showCosts = user.isSuperAdmin || can(user, 'costs.view');
   const canChangeStatus =
     !isCancelledExchange && (
-      user.isAdministrator ||
-      ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'orders.book_courier'].some((permission) => user.permissions.has(permission as never))
+      user.isSuperAdmin ||
+      ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'courier.booking.create'].some((permission) => can(user, permission as never))
     );
-  const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
-  const canManageCourier = !isCancelledExchange && (user.isAdministrator || user.permissions.has('orders.courier'));
-  const canPrintInvoice = user.isAdministrator || user.permissions.has('invoices.print');
+  const canOverride = user.isSuperAdmin || can(user, 'orders.status.override');
+  const canManageCourier = !isCancelledExchange && (user.isSuperAdmin || canAny(user, 'courier.booking.create', 'courier.booking.manual', 'courier.booking.cancel', 'courier.booking.resume'));
+  const canPrintInvoice = user.isSuperAdmin || can(user, 'invoices.print');
   const courierLabelUnavailableReason = order.cancelledAt || order.status === 'CANCELLED'
     ? 'Cancelled orders cannot be printed as courier labels.'
     : !['READY_TO_DISPATCH', 'PACKAGED', 'DISPATCHED'].includes(order.status)
@@ -96,8 +98,8 @@ export async function loadOrderDetailPage(id: string) {
           : !order.consignment.consignmentId?.trim()
             ? 'This order has no saved consignment ID. Save one before printing a label.'
             : null;
-  const can = (permission: string) => user.isAdministrator || user.permissions.has(permission as never);
-  const canManageOrderLabels = can('orders.labels.manage');
+  const userCan = (permission: PermissionKey) => can(user, permission);
+  const canManageOrderLabels = userCan('orders.labels.manage');
   const orderLabels: OrderLabelDisplay[] = order.labels.map((label) => ({
     id: label.id,
     text: label.text,
@@ -113,18 +115,18 @@ export async function loadOrderDetailPage(id: string) {
   const requiresEditReason =
     hasDispatchedHistory || order.settlementStatus === 'SETTLED' || !EDITABLE_STATUSES.includes(order.status);
   const requiresAfterDispatchPermission = requiresEditReason;
-  const canEditOrder = !isCancelledExchange && (user.isAdministrator || (
-    can('orders.edit') &&
-    (!requiresAfterDispatchPermission || can('orders.edit_after_dispatch'))
+  const canEditOrder = !isCancelledExchange && (user.isSuperAdmin || (
+    userCan('orders.edit') &&
+    (!requiresAfterDispatchPermission || userCan('orders.edit_after_dispatch'))
   ));
   // Courier-booked lines are administrator-only; manually dispatched orders can
   // also be corrected by staff who hold the explicit after-dispatch permission.
-  const canEditLineItems = !isCancelledExchange && (hasCourierStatus ? user.isAdministrator : canEditOrder);
-  const canResolveAttention = !isCancelledExchange && (user.isAdministrator || canResolveDeliveryAttention(user.permissions));
-  const canRecordDelivery = !isCancelledExchange && (user.isAdministrator || user.permissions.has('returns.delivery_result'));
+  const canEditLineItems = !isCancelledExchange && (hasCourierStatus ? user.isSuperAdmin : canEditOrder);
+  const canResolveAttention = !isCancelledExchange && (user.isSuperAdmin || canResolveDeliveryAttention((key) => can(user, key)));
+  const canRecordDelivery = !isCancelledExchange && (user.isSuperAdmin || can(user, 'returns.delivery_result'));
   // Sending an exchange-processing line back to Delivered cancels the linked
   // replacement order, which needs both exchange management and order cancelling.
-  const canCancelExchange = !isCancelledExchange && can('exchanges.manage') && can('orders.cancel');
+  const canCancelExchange = !isCancelledExchange && userCan('exchanges.manage') && userCan('orders.cancel');
   // Use the focused editor for booked orders; the full form is intentionally
   // hidden because it cannot preserve a live courier booking.
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
@@ -171,8 +173,8 @@ export async function loadOrderDetailPage(id: string) {
     const canReceive = Boolean(
       !isCancelledExchange &&
       link.exchangeOrder &&
-      can('exchanges.manage') &&
-      (user.isAdministrator || (user.storeIds.includes(storeId) && user.storeIds.includes(link.exchangeOrder.storeId)))
+      userCan('exchanges.manage') &&
+      (user.isSuperAdmin || (assignedStoreIds(user).includes(storeId) && assignedStoreIds(user).includes(link.exchangeOrder.storeId)))
     );
     return {
       id: link.id,
@@ -524,7 +526,7 @@ export async function loadOrderDetailPage(id: string) {
     })),
   });
   const codDue = outstandingAfterCollections(order.collectable?.amount ?? null, financials.totalCollected);
-  const canViewFinancialSummary = user.isAdministrator || user.permissions.has('audit.accounting');
+  const canViewFinancialSummary = user.isSuperAdmin || can(user, 'audit.accounting');
   const dispatchedCost = order.lines
     .filter((line) => ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].includes(line.status))
     .reduce((sum, line) => sum.plus(dec(line.productCostSnapshot ?? 0).mul(line.quantity)), dec(0));
@@ -689,7 +691,7 @@ export async function loadOrderDetailPage(id: string) {
     canManageCourier,
     canPrintInvoice,
     courierLabelUnavailableReason,
-    can,
+    can: userCan,
     canManageOrderLabels,
     orderLabels,
     requiresEditReason,

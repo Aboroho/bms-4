@@ -3,6 +3,7 @@
 import { Button } from '@/components/ui/button';
 import type { ThermalInvoiceSettings } from '@/features/pos/schemas/printing-settings.schema';
 import { THERMAL_PAPER_WIDTH_PRESETS, clampThermalContentWidth } from '@/features/pos/domain/print-documents';
+import { can } from '@/lib/auth/authorize';
 import {
   ALIGN_OPTIONS,
   ColorControl,

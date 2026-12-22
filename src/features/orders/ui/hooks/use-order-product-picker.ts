@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { useIsMobile } from '@/components/shared/responsive-dialog';
 import { orderPickerStockScopesAction, searchOrderProductsAction } from '@/features/orders/server/picker.actions';
 import type { PickerProduct, PickerStockScope, PickerVariant } from '@/features/orders/application/queries/picker';
+import { can } from '@/lib/auth/authorize';
 
 export type PickedOrderLine = {
   /** Variant id is the identity: adding the same variant merges quantities. */

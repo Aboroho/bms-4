@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { requireUser, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { OrderForm, type OrderFormInitial } from '@/features/orders/ui/components//order-form';
 import { assertOrderEditable, getOrderDetail } from '@/features/orders/server';
@@ -11,6 +11,9 @@ import { dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { lineStatusHoldsReservation } from '@/features/orders/shared';
 import { isDomainError } from '@/lib/errors';
+import { can } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { requireUser, getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Edit order' };
 
@@ -39,7 +42,7 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
   }
   const requiresEditReason = !STAFF_EDITABLE.includes(order.status) || order.settlementStatus === 'SETTLED';
 
-  const stores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
+  const stores = context.stores.filter((store) => user.isSuperAdmin || assignedStoreIds(user).includes(store.id));
   const balances = await getAvailability(
     order.storeId,
     order.lines.map((line) => line.stockItemId),
@@ -103,7 +106,7 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
         categories={filters.categories}
         brands={filters.brands}
         deliveryRateCards={deliveryRateCards}
-        canOverrideDeliveryCharge={user.isAdministrator || user.permissions.has('orders.edit_price')}
+        canOverrideDeliveryCharge={user.isSuperAdmin || can(user, 'orders.edit_price')}
       />
     </div>
   );

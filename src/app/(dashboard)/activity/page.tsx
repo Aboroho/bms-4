@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { ChevronDown, History } from 'lucide-react';
-import { getPermittedUser } from '@/lib/auth/session';
+
 import { listActivityLogPage } from '@/features/admin/server';
 import { PageHeader } from '@/components/shared/page-header';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -10,6 +10,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/dates';
+import { can } from '@/lib/auth/authorize';
+import { requireUser } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Activity' };
 
@@ -18,7 +20,8 @@ const PAGE_SIZE = 50;
 const MODULES = ['orders', 'inventory', 'transfers', 'purchases', 'customers', 'payments', 'products', 'settings', 'users', 'roles', 'employees'];
 
 export default async function ActivityPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const { allowed } = await getPermittedUser('activity.view');
+  const user = await requireUser();
+  const allowed = can(user, 'activity.view');
   if (!allowed) {
     return (
       <div className="space-y-4">

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Search } from 'lucide-react';
-import { requireUser, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
@@ -10,15 +10,17 @@ import { Pagination } from '@/components/shared/pagination';
 import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
 import { RackPendingWorkspace } from '@/features/inventory/ui/components//rack-pending-workspace';
 import { getRackStoreSelection, listPendingRackPage, listRackOptions, parseRackPageNumber } from '@/features/inventory/server';
+import { can } from '@/lib/auth/authorize';
+import { requireUser, getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Pending rack assign' };
 const PAGE_SIZE = 20;
 
 export default async function PendingRackPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser();
-  const canView = user.isAdministrator || user.permissions.has('inventory.racks.view');
-  const canRackIn = user.isAdministrator || user.permissions.has('inventory.racks.in');
-  const canRackOut = user.isAdministrator || user.permissions.has('inventory.racks.out');
+  const canView = user.isSuperAdmin || can(user, 'inventory.racks.view');
+  const canRackIn = user.isSuperAdmin || can(user, 'inventory.racks.in');
+  const canRackOut = user.isSuperAdmin || can(user, 'inventory.racks.out');
   if (!canView && !canRackIn && !canRackOut) {
     return <div className="space-y-4"><PageHeader title="Pending rack assign" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks', href: '/inventory/racks' }, { label: 'Pending rack assign' }]} /><EmptyState title="No rack work access" description="Ask an administrator for rack viewing, rack-in, or rack-out permission." /></div>;
   }
@@ -41,10 +43,10 @@ export default async function PendingRackPage({ searchParams }: { searchParams: 
     task === 'IN' ? listRackOptions(user, storeId, ['inventory.racks.view', 'inventory.racks.in']) : Promise.resolve([]),
   ]);
   const availableSections: RackSectionKey[] = [];
-  if (canView || user.isAdministrator || user.permissions.has('inventory.racks.manage')) availableSections.push('list');
-  if (user.isAdministrator || user.permissions.has('inventory.racks.transfer')) availableSections.push('transfer');
+  if (canView || user.isSuperAdmin || can(user, 'inventory.racks.manage')) availableSections.push('list');
+  if (user.isSuperAdmin || can(user, 'inventory.racks.transfer')) availableSections.push('transfer');
   availableSections.push('pending');
-  if (user.isAdministrator || user.permissions.has('inventory.ready_parcel.view')) availableSections.push('ready-parcel');
+  if (user.isSuperAdmin || can(user, 'inventory.ready_parcel.view')) availableSections.push('ready-parcel');
   const makeHref = (nextPage: number) => {
     const query = new URLSearchParams({ store: storeId, task, page: String(nextPage) });
     if (q) query.set('q', q);

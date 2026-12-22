@@ -313,6 +313,22 @@ enum CourierSyncStatus {
 // Access control
 // ---------------------------------------------------------------------------
 
+/// Whether a permission or role operates business-wide or inside one store.
+/// Stored on the row so an administrator can read it; never inferred from the key.
+enum PermissionScope {
+  GLOBAL
+  STORE
+}
+
+/// How sensitive a permission is. ELEVATED permissions can only be granted by
+/// someone holding `roles.elevated.manage`; SYSTEM permissions are Super
+/// Administrator only.
+enum PermissionRisk {
+  STANDARD
+  ELEVATED
+  SYSTEM
+}
+
 model User {
   id                    String          @id @default(cuid())
   name                  String          @db.VarChar(150)
@@ -325,15 +341,14 @@ model User {
   mustChangePassword    Boolean         @default(false)
   themePreference       String?         @db.VarChar(20)
   lastLoginAt           DateTime?       @db.Timestamptz(3)
-  roleId                String
-  role                  Role            @relation(fields: [roleId], references: [id])
-  primaryStoreId        String?
-  primaryStore          Store?          @relation("UserPrimaryStore", fields: [primaryStoreId], references: [id])
-  stores                UserStore[]
-  /// Stores this user may create customer orders from (independent of `stores`).
-  orderStores           UserOrderStore[]
-  /// Stores whose stock this user may see (independent of `stores` and `orderStores`).
-  stockViewStores       UserStockViewStore[]
+  /// Protected platform flag. Only a Super Administrator may grant it, and the
+  /// platform rejects disabling the last active Super Administrator.
+  isSuperAdmin          Boolean         @default(false)
+  /// Optional Global Role. Null means the account holds no global permissions.
+  globalRoleId          String?
+  globalRole            Role?           @relation("UserGlobalRole", fields: [globalRoleId], references: [id])
+  /// One Store Role per store. No row means no access to that store at all.
+  storeRoleAssignments  UserStoreRole[]
   sessions              Session[]
   accounts              Account[]
   employee              Employee?
@@ -343,7 +358,7 @@ model User {
   createdAt             DateTime        @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime        @updatedAt @db.Timestamptz(3)
 
-  @@index([roleId])
+  @@index([globalRoleId])
   @@index([isActive])
 }
 
@@ -395,14 +410,21 @@ model Role {
   id              String           @id @default(cuid())
   name            String           @unique @db.VarChar(100)
   description     String?          @db.VarChar(500)
+  /// Global roles hold GLOBAL-scope permissions only; Store roles hold STORE-scope only.
+  scope           PermissionScope  @default(STORE)
+  /// Templates are offered in the user form. Administrators can still clone them.
   isSystem        Boolean          @default(false)
-  isAdministrator Boolean          @default(false)
-  users           User[]
+  /// Roles attached to at least one Super Administrator are frozen for ordinary
+  /// role editors; only Super Administrators may change them.
+  globalUsers     User[]           @relation("UserGlobalRole")
+  storeAssignments UserStoreRole[]
   rolePermissions RolePermission[]
   version         Int              @default(0)
   metadata        Json?
   createdAt       DateTime         @default(now()) @db.Timestamptz(3)
   updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
+
+  @@index([scope])
 }
 
 model Permission {
@@ -410,7 +432,9 @@ model Permission {
   key             String           @unique @db.VarChar(100)
   label           String           @db.VarChar(150)
   group           String           @db.VarChar(60)
-  adminOnly       Boolean          @default(false)
+  description     String           @default("") @db.VarChar(500)
+  scope           PermissionScope  @default(STORE)
+  riskLevel       PermissionRisk   @default(STANDARD)
   rolePermissions RolePermission[]
 }
 
@@ -425,46 +449,21 @@ model RolePermission {
   @@index([permissionId])
 }
 
-model UserStore {
+/// One Store Role assignment: a user holds exactly one Store Role in a store.
+/// The absence of a row means no access to that store.
+model UserStoreRole {
   id        String   @id @default(cuid())
   userId    String
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   storeId   String
   store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  isPrimary Boolean  @default(false)
+  roleId    String
+  role      Role     @relation(fields: [roleId], references: [id], onDelete: Restrict)
   createdAt DateTime @default(now()) @db.Timestamptz(3)
 
   @@unique([userId, storeId])
   @@index([storeId])
-}
-
-/// Stores a user may select when creating customer orders. Independent of the
-/// general `UserStore` scope, which keeps driving inventory, purchases,
-/// transfers and every other store-scoped module.
-model UserOrderStore {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  storeId   String
-  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-
-  @@unique([userId, storeId])
-  @@index([storeId])
-}
-
-/// Stores whose stock balances a user may read (Stock page, order picker
-/// visible-scope figures). Independent of `UserStore` and `UserOrderStore`.
-model UserStockViewStore {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  storeId   String
-  store     Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-
-  @@unique([userId, storeId])
-  @@index([storeId])
+  @@index([roleId])
 }
 
 // ---------------------------------------------------------------------------
@@ -496,10 +495,6 @@ model Store {
   purchases               Purchase[]
   transfersOut            Transfer[]                    @relation("TransferFromStore")
   transfersIn             Transfer[]                    @relation("TransferToStore")
-  userStores              UserStore[]
-  primaryForUsers         User[]                        @relation("UserPrimaryStore")
-  userOrderStores         UserOrderStore[]
-  userStockViewStores     UserStockViewStore[]
   adjustments             InventoryAdjustment[]
   receipts                PurchaseReceipt[]
   notifications           Notification[]
@@ -510,6 +505,12 @@ model Store {
   ecommerceOrderForSites  EcommerceSiteConfig[]         @relation("EcommerceOrderStore")
   deliveryChargeGroups    StoreDeliveryChargeGroup[]
   deliveryChargeDistricts StoreDeliveryChargeDistrict[]
+  courierAccounts         CourierAccount[]
+  courierPayments         CourierPayment[]
+  courierWebhookRequests  CourierWebhookRequest[]
+  courierEvents           CourierEvent[]
+  printDocumentSettings   StorePrintDocumentSetting[]
+  storeRoleAssignments    UserStoreRole[]
 }
 
 /// A named, priority-ordered delivery-charge rule owned by a store.
@@ -547,6 +548,24 @@ model StoreDeliveryChargeDistrict {
 
   @@unique([storeId, districtKey])
   @@index([groupId])
+}
+
+/// Per-store printing configuration for one document type.
+///
+/// Printing settings moved out of the business-wide `AppSetting` document.
+/// Employees who print read this row and never need `printing.settings.manage`.
+model StorePrintDocumentSetting {
+  id            String   @id @default(cuid())
+  storeId       String
+  store         Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  /// invoice | order_label | report | price_tag | barcode
+  documentType  String   @db.VarChar(40)
+  configuration Json
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([storeId, documentType])
+  @@index([documentType])
 }
 
 model Employee {
@@ -2105,7 +2124,11 @@ model Refund {
 
 model CourierAccount {
   id             String   @id @default(cuid())
-  provider       String   @unique @db.VarChar(40)
+  /// Owning store. A provider is configured once per store; there is no
+  /// business-wide courier account any more.
+  storeId        String
+  store          Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  provider       String   @db.VarChar(40)
   isActive       Boolean  @default(false)
   isDefault      Boolean  @default(false)
   /// AES-256-GCM envelopes are longer than their plaintext source values.
@@ -2122,6 +2145,12 @@ model CourierAccount {
   metadata       Json?
   createdAt      DateTime @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @db.Timestamptz(3)
+
+  payments       CourierPayment[]
+  webhookRequests CourierWebhookRequest[]
+
+  @@unique([storeId, provider])
+  @@index([storeId])
 }
 
 model CourierConsignment {
@@ -2156,6 +2185,10 @@ model CourierEvent {
   id                 String    @id @default(cuid())
   provider           String    @db.VarChar(40)
   providerEventId    String    @db.VarChar(120)
+  /// Store owning the event's order, or the store that received an unmatched
+  /// event. Null only when the payload could not be tied to any store.
+  storeId            String?
+  store              Store?    @relation(fields: [storeId], references: [id], onDelete: SetNull)
   orderId            String?
   order              Order?    @relation(fields: [orderId], references: [id])
   eventType          String    @db.VarChar(60)
@@ -2195,6 +2228,13 @@ model CourierEvent {
 /// event row and order lists stay cheap to read.
 model CourierWebhookRequest {
   id                    String                @id @default(cuid())
+  /// Store resolved while processing (from the order, consignment or account).
+  /// Null only when nothing in the payload identified a store.
+  storeId               String?
+  store                 Store?                @relation(fields: [storeId], references: [id], onDelete: SetNull)
+  /// Account the delivery was verified against, when one was found.
+  courierAccountId      String?
+  account               CourierAccount?       @relation(fields: [courierAccountId], references: [id], onDelete: SetNull)
   provider              String                @db.VarChar(40)
   /// Route the request arrived on, e.g. /api/courier/webhook/steadfast.
   endpoint              String                @db.VarChar(160)
@@ -2283,6 +2323,13 @@ model CourierStatusOverride {
 
 model CourierPayment {
   id                     String                    @id @default(cuid())
+  /// Store the payment record belongs to. Provider references are unique per
+  /// store, so two stores may each hold the same provider payment ID.
+  storeId                String
+  store                  Store                     @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  /// Account that produced or owns the record, when one is known.
+  courierAccountId       String?
+  account                CourierAccount?           @relation(fields: [courierAccountId], references: [id], onDelete: SetNull)
   provider               String                    @db.VarChar(40)
   paymentId              String                    @db.VarChar(80)
   /// Normalized record status for filters; the raw provider status is stored separately below.
@@ -2334,7 +2381,9 @@ model CourierPayment {
   updatedAt              DateTime                  @updatedAt @db.Timestamptz(3)
   associations           OrderPaymentAssociation[]
 
-  @@unique([provider, paymentId])
+  @@unique([storeId, provider, paymentId])
+  @@index([storeId])
+  @@index([courierAccountId])
   @@index([paidAt])
   @@index([status])
 }

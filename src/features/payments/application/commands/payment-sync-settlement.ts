@@ -4,7 +4,7 @@ import { type Tx } from '@/lib/db';
 import { isUniqueConstraintError, withTransaction } from '@/lib/db-utils';
 import { ConflictError, NotFoundError } from '@/lib/errors';
 import { dec, money } from '@/lib/money';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { CourierPaymentConsignment, CourierPaymentSnapshot } from '@/integrations/courier/types';
 import { lockCourierPaymentRow, lockOrderRow } from '@/features/financials/server';
 import { courierCodCharge, courierNetReceived } from '@/features/financials/domain/courier-money';
@@ -13,6 +13,8 @@ import { findPaymentBySnapshotId, recomputePaymentTotals, refreshCourierPaymentM
 import type { UnmatchedPaymentReference } from '../queries/payment-reconciliation';
 import { preferredPaymentId, toPaymentStatus } from './payment-sync-normalize';
 import { matchConsignments, apiPaymentLevelCollectedTotal, apiPaymentLevelChargeTotal, validatePaymentSnapshot, type PaymentLevelFigure, type PaymentLevelSource } from './payment-sync-snapshot';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 function toUnmatchedPaymentReference(consignment: CourierPaymentConsignment, reason: string): UnmatchedPaymentReference {
   // Unmatched consignments have no local order, so their COD charge is derived
   // from the courier's own collected amount and delivery charge — never read from
@@ -49,6 +51,7 @@ export async function lockOrdersForPaymentSnapshots(
   tx: Tx,
   providerId: string,
   snapshots: CourierPaymentSnapshot[],
+  storeId?: string | null,
 ): Promise<string[]> {
   const consignmentIds = [...new Set(snapshots.flatMap((snapshot) => snapshot.consignments)
     .map((consignment) => isValidCourierConsignmentId(consignment.consignmentId) ? consignment.consignmentId!.trim() : null)
@@ -60,7 +63,7 @@ export async function lockOrdersForPaymentSnapshots(
         where: { consignment: { is: { provider: providerId, consignmentId: { in: consignmentIds } } } },
         select: { id: true },
       }),
-    Promise.all(snapshots.map((snapshot) => findPaymentBySnapshotId(tx, providerId, snapshot.paymentId))),
+    Promise.all(snapshots.map((snapshot) => findPaymentBySnapshotId(tx, providerId, snapshot.paymentId, storeId))),
   ]);
   const paymentIds = [...new Set(existingPayments.filter((payment) => payment !== null).map((payment) => payment.id))].sort();
   const existingAssociations = paymentIds.length === 0
@@ -92,10 +95,12 @@ export async function applyProviderSnapshot(
   user: SessionUser,
   providerId: string,
   snapshot: CourierPaymentSnapshot,
+  /** Store/account the payment belongs to; written on new rows. */
+  scope: { storeId: string; accountId?: string | null },
   ordersAlreadyLocked = false,
 ): Promise<SnapshotApplyResult> {
-  if (!ordersAlreadyLocked) await lockOrdersForPaymentSnapshots(tx, providerId, [snapshot]);
-  const existing = await findPaymentBySnapshotId(tx, providerId, snapshot.paymentId);
+  if (!ordersAlreadyLocked) await lockOrdersForPaymentSnapshots(tx, providerId, [snapshot], scope.storeId);
+  const existing = await findPaymentBySnapshotId(tx, providerId, snapshot.paymentId, scope.storeId);
   // Courier payments are provider reconciliation records. They are not
   // accounting sources, so a resync can never rewrite an accounted period; the
   // orders' money facts live in OrderCollection/OrderCharge.
@@ -175,7 +180,9 @@ export async function applyProviderSnapshot(
     ? await tx.courierPayment.update({ where: { id: existing.id }, data, select: paymentSelect })
     : await tx.courierPayment.create({
         data: {
-          ...(data as Prisma.CourierPaymentCreateInput),
+          ...(data as unknown as Prisma.CourierPaymentUncheckedCreateInput),
+          storeId: scope.storeId,
+          courierAccountId: scope.accountId ?? null,
           provider: providerId,
           paymentId,
           unallocatedAmount: effectiveTotalReceived,
@@ -189,6 +196,7 @@ export async function applyProviderSnapshot(
     paymentId: payment.paymentId,
     paidAt: payment.paidAt,
     createdAt: payment.createdAt,
+    storeId: scope.storeId,
   }, snapshot.consignments);
   await refreshCourierPaymentMatchCounts(tx, payment.id, match.unmatched.length);
   await recomputePaymentTotals(tx, payment.id);
@@ -213,10 +221,11 @@ export async function upsertPaymentFromProvider(
   providerId: string,
   snapshot: CourierPaymentSnapshot,
   expectedPaymentId: string,
+  scope: { storeId: string; accountId?: string | null },
 ): Promise<SnapshotApplyResult> {
   const validated = validatePaymentSnapshot(providerId, snapshot, expectedPaymentId);
   try {
-    return await withTransaction((tx) => applyProviderSnapshot(tx, user, providerId, validated));
+    return await withTransaction((tx) => applyProviderSnapshot(tx, user, providerId, validated, scope));
   } catch (error) {
     if (isUniqueConstraintError(error)) {
       throw new ConflictError('The payment could not be resynced because this order is already linked to another courier payment. Nothing was changed.');

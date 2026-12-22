@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
-import { createUserContext, resetDatabase } from '../helpers/factories';
+import { createStore, createUserContext, resetDatabase } from '../helpers/factories';
 import { getCourierPayment, importCourierPayment, resyncCourierPayment } from '@/features/payments/server';
 import { validatePaymentSnapshot } from '@/features/payments/application/commands/payment-sync-snapshot';
 import { steadfastProvider } from '@/integrations/courier/steadfast';
@@ -14,6 +14,7 @@ import steadfastPaymentResponse from '../fixtures/steadfast-payment-response.jso
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
+let storeId: string;
 
 const PAYMENT_ID = 'SFC-33988829';
 
@@ -41,8 +42,8 @@ async function ensureSteadfastCourierAccount(): Promise<void> {
   const apiKey = encryptCourierSecret('steadfast-api-key')!;
   const secretKey = encryptCourierSecret('steadfast-secret-key')!;
   await prisma.courierAccount.upsert({
-    where: { provider: 'steadfast' },
-    create: { provider: 'steadfast', apiKey, secretKey, isActive: true, isDefault: true },
+    where: { storeId_provider: { storeId, provider: 'steadfast' } },
+    create: { storeId, provider: 'steadfast', apiKey, secretKey, isActive: true, isDefault: true },
     update: { apiKey, secretKey, isActive: true, isDefault: true },
   });
 }
@@ -53,7 +54,8 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true, storeIds: [] });
+  storeId = (await createStore(prisma)).id;
   await ensureSteadfastCourierAccount();
   stubSteadfastDetail();
 });
@@ -94,7 +96,7 @@ describe('Steadfast payment-level charge mapping', () => {
   });
 
   it('persists the payment-level charges and reports them with their source', async () => {
-    const result = await importCourierPayment(admin, { provider: 'steadfast', paymentId: PAYMENT_ID });
+    const result = await importCourierPayment(admin, { provider: 'steadfast', paymentId: PAYMENT_ID, storeId });
     expect(result.verified).toBe(true);
 
     const payment = await savedPayment();
@@ -135,7 +137,7 @@ describe('Steadfast payment-level charge mapping', () => {
   });
 
   it('resyncs updated charges, keeps an omitted charge and preserves an explicit zero', async () => {
-    await importCourierPayment(admin, { provider: 'steadfast', paymentId: PAYMENT_ID });
+    await importCourierPayment(admin, { provider: 'steadfast', paymentId: PAYMENT_ID, storeId });
     const payment = await savedPayment();
 
     // (5) A later response reports different payment-level charges.

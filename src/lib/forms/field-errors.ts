@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { can } from '@/lib/auth/authorize';
 
 export type FieldErrorMap = Record<string, string | undefined>;
 

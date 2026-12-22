@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => {
       this.fieldErrors = fieldErrors;
     }
   }
-  const user = { id: 'admin-1', name: 'Admin', isAdministrator: true, permissions: new Set(['ecommerce.playground']) };
+  const user = { id: 'admin-1', name: 'Admin', isSuperAdmin: true, permissions: new Set(['ecommerce.playground']) };
   return {
     ApiRequestError: TestApiRequestError,
     user,

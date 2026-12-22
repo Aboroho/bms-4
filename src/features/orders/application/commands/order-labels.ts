@@ -4,7 +4,9 @@ import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { fromPrismaOrderLabelType, normalizeOrderLabelText, toPrismaOrderLabelType, type OrderLabelType } from '@/features/orders/application/queries/order-labels';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+
 
 /** Manual labels are independent of lifecycle status and are scoped by store access. */
 export async function addManualOrderLabel(
@@ -16,7 +18,7 @@ export async function addManualOrderLabel(
   return withTransaction(async (tx) => {
     const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, code: true, storeId: true } });
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     const type = toPrismaOrderLabelType(input.type);
     const existing = await tx.orderLabel.findUnique({ where: { orderId_normalizedText: { orderId: order.id, normalizedText: labelText.normalizedText } } });
     if (existing) {
@@ -56,7 +58,7 @@ export async function removeManualOrderLabel(
   await withTransaction(async (tx) => {
     const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, code: true, storeId: true } });
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     const label = await tx.orderLabel.findUnique({ where: { id: input.labelId } });
     if (!label || label.orderId !== order.id) throw new NotFoundError('Order label');
     if (label.source !== 'MANUAL') throw new ForbiddenError('System-generated labels cannot be removed manually.');
@@ -147,7 +149,7 @@ export async function removeStoreTransferRequestedLabel(
   return withTransaction(async (tx) => {
     const order = await tx.order.findUnique({ where: { id: input.orderId }, select: { id: true, code: true, storeId: true } });
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     const existing = await tx.orderLabel.findUnique({
       where: {
         orderId_normalizedText: { orderId: order.id, normalizedText: normalizeOrderLabelText(STORE_TRANSFER_REQUESTED_LABEL) },
@@ -162,7 +164,7 @@ export async function removeStoreTransferRequestedLabel(
 }
 
 function requireManualOrderLabelPermission(user: SessionUser): void {
-  if (!user.isAdministrator && !user.permissions.has('orders.labels.manage')) {
+  if (!user.isSuperAdmin && !can(user, 'orders.labels.manage')) {
     throw new ForbiddenError('You need the "orders.labels.manage" permission to manage manual order labels.');
   }
 }

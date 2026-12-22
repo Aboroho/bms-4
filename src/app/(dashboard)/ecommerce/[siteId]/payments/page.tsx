@@ -4,7 +4,8 @@ import { EcommercePaymentSettingsForm } from '@/features/ecommerce/ui/components
 import { EcommerceSiteNav } from '@/features/ecommerce/ui/components//site-nav';
 import { getEcommercePaymentSettings } from '@/features/ecommerce/server';
 import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
-import { requirePermission } from '@/lib/auth/session';
+import { can, requirePermission } from '@/lib/auth/authorize';
+
 
 export const metadata: Metadata = { title: 'Ecommerce payment settings' };
 
@@ -19,7 +20,7 @@ export default async function EcommerceSitePaymentsPage({ params }: PageContext)
   ]);
   return <div className="space-y-5">
     <PageHeader title={`${site.name} · Payments`} description="Configure site-specific COD and bKash redirect checkout. Provider secrets are encrypted and never displayed." breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce', href: '/ecommerce' }, { label: site.name, href: `/ecommerce/${site.id}` }, { label: 'Payments' }]} />
-    <EcommerceSiteNav site={site} canManage={true} canKeys={user.isAdministrator || user.permissions.has('ecommerce.keys.manage')} canPlayground={user.isAdministrator || user.permissions.has('ecommerce.playground')} canTracking={user.isAdministrator || user.permissions.has('ecommerce.tracking.view')} canAnalytics={user.isAdministrator || user.permissions.has('ecommerce.analytics.view')} />
+    <EcommerceSiteNav site={site} canManage={true} canKeys={user.isSuperAdmin || can(user, 'ecommerce.keys.manage')} canPlayground={user.isSuperAdmin || can(user, 'ecommerce.playground')} canTracking={user.isSuperAdmin || can(user, 'ecommerce.tracking.view')} canAnalytics={user.isSuperAdmin || can(user, 'ecommerce.analytics.view')} />
     <EcommercePaymentSettingsForm settings={settings} />
   </div>;
 }

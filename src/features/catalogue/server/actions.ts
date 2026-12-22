@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { guardedAction } from '@/lib/action-guard';
+
 import { archiveProduct, restoreProduct } from '@/features/catalogue/application/commands/product-lifecycle';
 import { createProduct } from '@/features/catalogue/application/commands/create-product';
 import { setStockItemCost } from '@/features/catalogue/application/commands/set-stock-item-cost';
@@ -15,6 +15,8 @@ import { updateProductStockPolicy } from '@/features/catalogue/application/comma
 import { updateVariantBulk } from '@/features/catalogue/application/commands/update-variant-bulk';
 import { updateVariantMedia } from '@/features/catalogue/application/commands/update-variant-media';
 import { updateVariantPricing } from '@/features/catalogue/application/commands/update-variant-pricing';
+import { globalAction } from '@/lib/action-guard';
+import { can } from '@/lib/auth/authorize';
 import {
   archiveProductSchema,
   bulkVariantUpdateSchema,
@@ -49,8 +51,7 @@ function revalidateProduct(productId: string) {
   revalidatePath('/inventory');
 }
 
-export const createProductAction = guardedAction(
-  { permissions: ['products.create'], schema: createProductSchema, module: 'products', action: 'CREATE', entityType: 'Product' },
+export const createProductAction = globalAction({ permissions: ['products.create'], schema: createProductSchema, module: 'products', action: 'CREATE', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await createProduct(user, input);
     revalidatePath('/products');
@@ -59,8 +60,7 @@ export const createProductAction = guardedAction(
   },
 );
 
-export const updateProductAction = guardedAction(
-  { permissions: ['products.edit'], schema: updateProductSchema, module: 'products', action: 'UPDATE', entityType: 'Product' },
+export const updateProductAction = globalAction({ permissions: ['products.content.edit'], schema: updateProductSchema, module: 'products', action: 'UPDATE', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await updateProduct(user, input);
     revalidateProduct(input.productId);
@@ -68,8 +68,7 @@ export const updateProductAction = guardedAction(
   },
 );
 
-export const archiveProductAction = guardedAction(
-  { permissions: ['products.archive'], schema: archiveProductSchema, module: 'products', action: 'ARCHIVE', entityType: 'Product' },
+export const archiveProductAction = globalAction({ permissions: ['products.archive'], schema: archiveProductSchema, module: 'products', action: 'ARCHIVE', entityType: 'Product' },
   async ({ input, user }) => {
     await archiveProduct(user, input.productId, input.reason);
     revalidateProduct(input.productId);
@@ -77,8 +76,7 @@ export const archiveProductAction = guardedAction(
   },
 );
 
-export const restoreProductAction = guardedAction(
-  { permissions: ['products.restore'], schema: archiveProductSchema.pick({ productId: true }), module: 'products', action: 'RESTORE', entityType: 'Product' },
+export const restoreProductAction = globalAction({ permissions: ['products.restore'], schema: archiveProductSchema.pick({ productId: true }), module: 'products', action: 'RESTORE', entityType: 'Product' },
   async ({ input, user }) => {
     await restoreProduct(user, input.productId);
     revalidateProduct(input.productId);
@@ -91,8 +89,7 @@ export const restoreProductAction = guardedAction(
  * `costs.edit` is required — and enforced here as well as in the command, not
  * only by hiding the field.
  */
-export const setStockItemCostAction = guardedAction(
-  { permissions: ['costs.edit'], schema: setStockItemCostSchema, module: 'products', action: 'SET_COST', entityType: 'StockItem' },
+export const setStockItemCostAction = globalAction({ permissions: ['costs.edit'], schema: setStockItemCostSchema, module: 'products', action: 'SET_COST', entityType: 'StockItem' },
   async ({ input, user }) => {
     const result = await setStockItemCost(user, input);
     revalidateProduct(input.productId);
@@ -101,8 +98,7 @@ export const setStockItemCostAction = guardedAction(
 );
 
 /** Legacy entry point that addressed the cost through a variant id. */
-export const setProductCostAction = guardedAction(
-  { permissions: ['costs.edit'], schema: setProductCostSchema, module: 'products', action: 'SET_COST', entityType: 'StockItem' },
+export const setProductCostAction = globalAction({ permissions: ['costs.edit'], schema: setProductCostSchema, module: 'products', action: 'SET_COST', entityType: 'StockItem' },
   async ({ input, user }) => {
     const result = await setStockItemCost(user, input);
     revalidateProduct(input.productId);
@@ -110,8 +106,7 @@ export const setProductCostAction = guardedAction(
   },
 );
 
-export const updateProductPricingAction = guardedAction(
-  { permissions: ['products.edit'], schema: updateProductPricingSchema, module: 'products', action: 'PRICING_UPDATED', entityType: 'Product' },
+export const updateProductPricingAction = globalAction({ permissions: ['products.pricing.edit'], schema: updateProductPricingSchema, module: 'products', action: 'PRICING_UPDATED', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await updateProductPricing(user, input);
     revalidateProduct(input.productId);
@@ -119,8 +114,7 @@ export const updateProductPricingAction = guardedAction(
   },
 );
 
-export const updateVariantPricingAction = guardedAction(
-  { permissions: ['products.edit'], schema: updateVariantPricingSchema, module: 'products', action: 'VARIANT_PRICING_UPDATED', entityType: 'ProductVariant' },
+export const updateVariantPricingAction = globalAction({ permissions: ['products.pricing.edit'], schema: updateVariantPricingSchema, module: 'products', action: 'VARIANT_PRICING_UPDATED', entityType: 'ProductVariant' },
   async ({ input, user }) => {
     const result = await updateVariantPricing(user, input);
     revalidateProduct(input.productId);
@@ -128,8 +122,7 @@ export const updateVariantPricingAction = guardedAction(
   },
 );
 
-export const updateVariantBulkAction = guardedAction(
-  { permissions: ['products.edit'], schema: bulkVariantUpdateSchema, module: 'products', action: 'VARIANT_BULK_UPDATED', entityType: 'Product' },
+export const updateVariantBulkAction = globalAction({ permissions: ['products.content.edit'], schema: bulkVariantUpdateSchema, module: 'products', action: 'VARIANT_BULK_UPDATED', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await updateVariantBulk(user, input);
     revalidateProduct(input.productId);
@@ -137,8 +130,7 @@ export const updateVariantBulkAction = guardedAction(
   },
 );
 
-export const updateProductClassificationAction = guardedAction(
-  { permissions: ['products.edit'], schema: updateProductClassificationSchema, module: 'products', action: 'CLASSIFICATION_UPDATED', entityType: 'Product' },
+export const updateProductClassificationAction = globalAction({ permissions: ['products.content.edit'], schema: updateProductClassificationSchema, module: 'products', action: 'CLASSIFICATION_UPDATED', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await updateProductClassification(user, input);
     revalidateProduct(input.productId);
@@ -146,8 +138,7 @@ export const updateProductClassificationAction = guardedAction(
   },
 );
 
-export const updateProductStockPolicyAction = guardedAction(
-  { permissions: ['products.edit'], schema: updateProductStockPolicySchema, module: 'products', action: 'STOCK_POLICY_UPDATED', entityType: 'Product' },
+export const updateProductStockPolicyAction = globalAction({ permissions: ['products.stock_policy.manage'], schema: updateProductStockPolicySchema, module: 'products', action: 'STOCK_POLICY_UPDATED', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await updateProductStockPolicy(user, input);
     revalidateProduct(input.productId);
@@ -155,8 +146,7 @@ export const updateProductStockPolicyAction = guardedAction(
   },
 );
 
-export const updateProductContentAction = guardedAction(
-  { permissions: ['products.edit'], schema: updateProductContentSchema, module: 'products', action: 'CONTENT_UPDATED', entityType: 'Product' },
+export const updateProductContentAction = globalAction({ permissions: ['products.content.edit'], schema: updateProductContentSchema, module: 'products', action: 'CONTENT_UPDATED', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await updateProductContent(user, input);
     revalidateProduct(input.productId);
@@ -164,8 +154,7 @@ export const updateProductContentAction = guardedAction(
   },
 );
 
-export const updateProductMediaAction = guardedAction(
-  { permissions: ['products.edit'], schema: updateProductMediaSchema, module: 'products', action: 'MEDIA_UPDATED', entityType: 'Product' },
+export const updateProductMediaAction = globalAction({ permissions: ['products.media.manage'], schema: updateProductMediaSchema, module: 'products', action: 'MEDIA_UPDATED', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await updateProductMedia(user, input);
     revalidateProduct(input.productId);
@@ -173,8 +162,7 @@ export const updateProductMediaAction = guardedAction(
   },
 );
 
-export const updateVariantMediaAction = guardedAction(
-  { permissions: ['products.edit'], schema: updateVariantMediaSchema, module: 'products', action: 'VARIANT_MEDIA_UPDATED', entityType: 'ProductVariant' },
+export const updateVariantMediaAction = globalAction({ permissions: ['products.media.manage'], schema: updateVariantMediaSchema, module: 'products', action: 'VARIANT_MEDIA_UPDATED', entityType: 'ProductVariant' },
   async ({ input, user }) => {
     const result = await updateVariantMedia(user, input);
     revalidateProduct(input.productId);
@@ -182,8 +170,7 @@ export const updateVariantMediaAction = guardedAction(
   },
 );
 
-export const setAttributeImagePriorityAction = guardedAction(
-  { permissions: ['products.edit'], schema: setAttributeImagePrioritySchema, module: 'products', action: 'ATTRIBUTE_IMAGE_PRIORITY_UPDATED', entityType: 'Product' },
+export const setAttributeImagePriorityAction = globalAction({ permissions: ['products.media.manage'], schema: setAttributeImagePrioritySchema, module: 'products', action: 'ATTRIBUTE_IMAGE_PRIORITY_UPDATED', entityType: 'Product' },
   async ({ input, user }) => {
     const result = await setAttributeImagePriority(user, input);
     revalidateProduct(input.productId);

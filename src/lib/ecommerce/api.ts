@@ -14,6 +14,7 @@ import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEco
 import { assertEcommerceStorefrontOrigin, connectedStoreRateCard, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/server';
 import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/server';
 import { recordRuntimeOperation } from '@/lib/db-query-profiler';
+import { can } from '@/lib/auth/authorize';
 
 const MAX_JSON_BYTES = 1_048_576;
 const PROFILED_API_SECTIONS = new Set([

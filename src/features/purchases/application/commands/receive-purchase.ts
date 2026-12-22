@@ -11,11 +11,13 @@ import { lineAmount, dec } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyMovements, validateMovements } from '@/features/inventory/server';
 import type { MovementInput } from '@/features/inventory/shared';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import type { ReceivePurchaseInput } from '@/features/purchases/schemas/purchases.schema';
 import { pendingOf } from '../../domain/purchase-rules';
 import { canViewCosts } from './create-purchase';
 import { lockPurchaseRow, refreshPurchaseStatus } from './update-purchase';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export type ReceiptResult = { receiptId: string; code: string };
 
@@ -26,7 +28,7 @@ export type ReceiptResult = { receiptId: string; code: string };
  * received*, which is its own action with its own rules (§3.3.2).
  */
 export async function receivePurchase(user: SessionUser, input: ReceivePurchaseInput): Promise<ReceiptResult> {
-  if (!user.isAdministrator && !user.permissions.has('purchases.receive')) {
+  if (!user.isSuperAdmin && !can(user, 'purchases.receive')) {
     throw new ForbiddenError('You need the "purchases.receive" permission.');
   }
   return withTransaction(async (tx) => {
@@ -44,7 +46,7 @@ export async function receivePurchase(user: SessionUser, input: ReceivePurchaseI
     });
     if (!purchase) throw new NotFoundError('Purchase');
     // The store comes from the purchase; access is checked against that store.
-    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
     if (purchase.status === 'COMPLETE') throw new DomainError('This purchase is already complete.', 'INVALID_STATUS');
     if (purchase.status === 'CANCELLED') throw new DomainError('This purchase was cancelled.', 'INVALID_STATUS');
 

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { requireUser } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Badge } from '@/components/ui/badge';
@@ -9,6 +9,7 @@ import { formatRelative } from '@/lib/dates';
 import { BellRing, CheckCircle2 } from 'lucide-react';
 import { NotificationActions } from '@/features/notifications/ui/components//notification-actions';
 import { listNotificationsPage } from '@/features/notifications/server';
+import { requireUser } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Notifications' };
 

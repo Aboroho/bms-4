@@ -3,10 +3,11 @@
 import { redirect } from 'next/navigation';
 import { headers } from 'next/headers';
 import { z } from 'zod';
-import { getSessionUser, requireUser } from '@/lib/auth/session';
+
 import { toActionResult, ok, type ActionResult, ValidationError } from '@/lib/errors';
 import { signInUser, signOutUser } from '@/features/auth/application/authentication';
 import { changeUserPassword, updateThemePreference } from '@/features/auth/application/commands';
+import { getSessionUser, requireUser } from '@/lib/auth/session';
 
 const signInSchema = z.object({
   identifier: z.string().trim().min(1, 'Enter your email or username'),

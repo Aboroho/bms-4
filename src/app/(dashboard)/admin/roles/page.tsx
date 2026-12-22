@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
-import { RoleEditor } from '@/features/admin/ui/components//role-editor';
+import { RoleEditor } from '@/features/admin/ui/components/role-editor';
 import { listRoles } from '@/features/admin/server';
 import { PERMISSIONS } from '@/lib/permissions';
+import { requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Roles & permissions' };
 
@@ -16,7 +17,7 @@ export default async function RolesPage() {
     <div className="space-y-5">
       <PageHeader
         title="Roles & permissions"
-        description="Permissions are explicit and additive. The internal order status override is assignable to a role and always requires an audited reason."
+        description="Global roles carry business-wide permissions; store roles carry store operations and are assigned per store. Elevated permissions always require an audited reason."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Roles' }]}
       />
       <SectionTabs
@@ -33,14 +34,25 @@ export default async function RolesPage() {
           id: role.id,
           name: role.name,
           description: role.description,
-          isAdministrator: role.isAdministrator,
+          scope: role.scope === 'GLOBAL' ? ('GLOBAL' as const) : ('STORE' as const),
           isSystem: role.isSystem,
           version: role.version,
-          users: role._count.users,
+          users: role.userCount,
           permissions: role.rolePermissions.map((entry) => entry.permission.key),
         }))}
-        permissions={PERMISSIONS.map((permission) => ({ key: permission.key, label: permission.label, group: permission.group, adminOnly: permission.adminOnly }))}
-        canManage={user.isAdministrator || user.permissions.has('roles.manage')}
+        permissions={PERMISSIONS.map((permission) => ({
+          key: permission.key,
+          label: permission.label,
+          group: permission.group,
+          description: permission.description,
+          scope: permission.scope === 'GLOBAL' ? ('GLOBAL' as const) : ('STORE' as const),
+          riskLevel: (permission.riskLevel === 'ELEVATED' || permission.riskLevel === 'SYSTEM' ? permission.riskLevel : 'STANDARD') as
+            | 'STANDARD'
+            | 'ELEVATED'
+            | 'SYSTEM',
+        }))}
+        canManage
+        canManageSystem={user.isSuperAdmin}
       />
     </div>
   );

@@ -11,6 +11,7 @@ import type { EcommerceCustomerIdentity } from './cart';
 import { apiActor, getSafeOrder } from '../workflows/place-order';
 import { associatedStoreIds } from '../queries/public-catalogue';
 import { defaultAddressFirst } from './customer-auth';
+import { can } from '@/lib/auth/authorize';
 
 export async function updateEcommerceCustomerProfile(context: EcommerceApiContext, identity: EcommerceCustomerIdentity, patch: {
   name?: string; phone?: string; altPhone?: string | null; email?: string | null;

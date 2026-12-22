@@ -67,7 +67,7 @@ function shell() {
   return (
     <AppShell
       groups={groups}
-      user={{ name: 'Amina Rahman', email: 'amina@example.test', roleName: 'Manager', image: null, isAdministrator: false }}
+      user={{ name: 'Amina Rahman', email: 'amina@example.test', roleName: 'Manager', image: null, isSuperAdmin: false }}
       stores={[{ id: 'store-1', name: 'Dukuria Main', code: 'DKM' }]}
       activeStoreId="store-1"
       businessName="Dukuria Traders"

@@ -1,17 +1,18 @@
 import type { Metadata } from 'next';
 import { Receipt } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
-import { requirePermission } from '@/lib/auth/session';
+
 import { ExpensesWorkspace } from '@/features/expenses/ui/components//expenses-workspace';
 import { listExpenseSalaryUsers, listExpenseStores, listExpenses } from '@/features/expenses/server';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Expenses' };
 
 export default async function ExpensesPage() {
   const user = await requirePermission('expenses.view');
-  const canCreate = user.isAdministrator || user.permissions.has('expenses.create');
-  const canEdit = user.isAdministrator || user.permissions.has('expenses.edit');
-  const canDelete = user.isAdministrator || user.permissions.has('expenses.delete');
+  const canCreate = user.isSuperAdmin || can(user, 'expenses.create');
+  const canEdit = user.isSuperAdmin || can(user, 'expenses.edit');
+  const canDelete = user.isSuperAdmin || can(user, 'expenses.delete');
   const [records, stores, salaryUsers] = await Promise.all([
     listExpenses(user),
     canCreate || canEdit ? listExpenseStores(user) : Promise.resolve([]),

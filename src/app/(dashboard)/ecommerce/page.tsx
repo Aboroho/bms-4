@@ -4,7 +4,8 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Button } from '@/components/ui/button';
 import { EcommerceSiteList } from '@/features/ecommerce/ui/components//site-list';
 import { listEcommerceSitesPage } from '@/features/ecommerce/server';
-import { requirePermission } from '@/lib/auth/session';
+import { can, requirePermission } from '@/lib/auth/authorize';
+
 
 export const metadata: Metadata = { title: 'Ecommerce sites' };
 
@@ -23,11 +24,11 @@ export default async function EcommerceSitesPage({ searchParams }: { searchParam
       title="Ecommerce"
       description="Manage isolated storefront sites, site-bound API credentials, catalogue visibility, fulfilment stores and tracking. Select a site before changing its settings."
       breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce' }]}
-      actions={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link href="/ecommerce/docs">API documentation</Link></Button>{user.isAdministrator || user.permissions.has('ecommerce.attribution.correct') ? <Button asChild variant="outline"><Link href="/ecommerce/attribution">Attribution corrections</Link></Button> : null}</div>}
+      actions={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link href="/ecommerce/docs">API documentation</Link></Button>{user.isSuperAdmin || can(user, 'ecommerce.attribution.correct') ? <Button asChild variant="outline"><Link href="/ecommerce/attribution">Attribution corrections</Link></Button> : null}</div>}
     />
     <EcommerceSiteList
       sites={listing.sites}
-      canManage={user.isAdministrator || user.permissions.has('ecommerce.manage')}
+      canManage={user.isSuperAdmin || can(user, 'ecommerce.manage')}
       query={listing.query}
       status={listing.status}
       page={listing.page}

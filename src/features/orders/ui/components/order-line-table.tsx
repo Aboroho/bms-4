@@ -9,6 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { formatMoney, lineAmount, dec, discountAmount, money } from '@/lib/money';
 import type { PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
+import { can } from '@/lib/auth/authorize';
 
 export type OrderDraftLine = {
   key: string;

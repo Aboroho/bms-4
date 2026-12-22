@@ -1,8 +1,11 @@
 import 'server-only';
 
 import { DomainError, ForbiddenError, type ActionResult } from '@/lib/errors';
-import { getApiSessionUser, type SessionUser } from '@/lib/auth/session';
+
 import type { PermissionKey } from '@/lib/permissions';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getApiSessionUser } from '@/lib/auth/session';
+import { type SessionUser } from '@/lib/auth/session';
 
 export type ApiErrorPayload = {
   code: string;
@@ -169,9 +172,9 @@ export async function requireApiUser(request: Request): Promise<SessionUser> {
 
 /** Matches requirePermission(...keys): every listed permission is required. */
 export function requireApiPermission(user: SessionUser, ...keys: PermissionKey[]): void {
-  if (user.isAdministrator) return;
+  if (user.isSuperAdmin) return;
   for (const key of keys) {
-    if (!user.permissions.has(key)) {
+    if (!can(user, key)) {
       throw new ForbiddenError(`You need the "${key}" permission to perform this action.`);
     }
   }
@@ -179,7 +182,7 @@ export function requireApiPermission(user: SessionUser, ...keys: PermissionKey[]
 
 /** Explicitly named helper for read endpoints that grant either of two roles. */
 export function requireAnyApiPermission(user: SessionUser, keys: PermissionKey[]): void {
-  if (user.isAdministrator || keys.some((key) => user.permissions.has(key))) return;
+  if (user.isSuperAdmin || keys.some((key) => can(user, key))) return;
   throw new ForbiddenError(`You need one of these permissions: ${keys.join(', ')}.`);
 }
 

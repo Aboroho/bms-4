@@ -1,33 +1,42 @@
 import type { Metadata } from 'next';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Badge } from '@/components/ui/badge';
 import { Users } from 'lucide-react';
-import { ResetPasswordDialog, UserDialog } from '@/features/admin/ui/components//user-dialog';
+import { UserDialog } from '@/features/admin/ui/components/user-dialog';
 import { listRoles, listStores, listUsers } from '@/features/admin/server';
 import { formatDate, formatRelative } from '@/lib/dates';
+import { requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Staff accounts' };
 
 type UserRow = Awaited<ReturnType<typeof listUsers>>[number];
 
-/** Resolves assignment ids to store names using the loaded store list. */
-function storeNames(ids: string[], row: UserRow): string {
-  const known = new Map(storesOf(row).map((entry) => [entry.id, entry.name]));
-  return ids.map((id) => known.get(id) ?? id).join(', ');
-}
-
-function storesOf(row: UserRow): Array<{ id: string; name: string }> {
-  return (row as unknown as { stores: Array<{ store: { id: string; name: string } }> }).stores.map((entry) => entry.store);
+/** Per-store roles as a compact "Store: Role" list. */
+function storeRoleSummary(row: UserRow): string {
+  return row.storeRoleAssignments.map((entry) => `${entry.store?.name ?? entry.storeId}: ${entry.role.name}`).join(', ');
 }
 
 export default async function UsersPage() {
   const viewer = await requirePermission('users.manage');
   const [users, roles, stores] = await Promise.all([listUsers(), listRoles(), listStores()]);
-  const roleOptions = roles.map((role) => ({ id: role.id, name: role.name, isAdministrator: role.isAdministrator }));
+  const globalRoleOptions = roles.filter((role) => role.scope === 'GLOBAL').map((role) => ({ id: role.id, name: role.name }));
+  const storeRoleOptions = roles.filter((role) => role.scope === 'STORE').map((role) => ({ id: role.id, name: role.name }));
   const storeOptions = stores.map((store) => ({ id: store.id, name: store.name }));
+
+  const editableUser = (row: UserRow) => ({
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    username: row.username,
+    phone: row.phone,
+    isSuperAdmin: row.isSuperAdmin,
+    isActive: row.isActive,
+    globalRoleId: row.globalRole?.id ?? null,
+    storeRoles: row.storeRoleAssignments.map((entry) => ({ storeId: entry.storeId, roleId: entry.role.id })),
+  });
 
   const columns: Column<UserRow>[] = [
     {
@@ -47,27 +56,25 @@ export default async function UsersPage() {
     },
     {
       key: 'role',
-      header: 'Role',
+      header: 'Roles',
       cell: (row) => (
         <div className="flex flex-wrap items-center gap-1">
-          <span className="text-sm">{row.role.name}</span>
-          {row.role.isAdministrator ? <Badge variant="warning">Admin</Badge> : null}
+          {row.isSuperAdmin ? <Badge variant="warning">Super Administrator</Badge> : null}
+          {row.globalRole ? <span className="text-sm">{row.globalRole.name} (global)</span> : <span className="text-xs text-muted-foreground">No global role</span>}
         </div>
       ),
     },
     {
       key: 'stores',
-      header: 'Stores',
+      header: 'Store roles',
       hideOnMobile: true,
       hideInCompact: true,
       cell: (row) =>
-        row.role.isAdministrator || row.stores.length === 0 ? (
-          <span className="text-xs text-muted-foreground">All stores (admin)</span>
+        row.isSuperAdmin ? (
+          <span className="text-xs text-muted-foreground">All stores (Super Administrator)</span>
         ) : (
           <div className="space-y-0.5 text-xs text-muted-foreground">
-            <span>{row.stores.map((entry) => entry.store.name).join(', ') || '—'}</span>
-            <span className="block">Order creation: {storeNames(row.orderStores.map((entry) => entry.storeId), row) || 'None'}</span>
-            <span className="block">Stock visibility: {storeNames(row.stockViewStores.map((entry) => entry.storeId), row) || 'None'}</span>
+            <span>{storeRoleSummary(row) || 'No stores assigned'}</span>
           </div>
         ),
     },
@@ -96,22 +103,12 @@ export default async function UsersPage() {
         <div className="flex justify-end gap-1">
           <UserDialog
             mode="edit"
-            roles={roleOptions}
+            globalRoles={globalRoleOptions}
+            storeRoles={storeRoleOptions}
             stores={storeOptions}
-            user={{
-              id: row.id,
-              name: row.name,
-              email: row.email,
-              username: row.username,
-              phone: row.phone,
-              roleId: row.role.id,
-              isActive: row.isActive,
-              storeIds: row.stores.map((entry) => entry.store.id),
-              orderStoreIds: row.orderStores.map((entry) => entry.storeId),
-              stockViewStoreIds: row.stockViewStores.map((entry) => entry.storeId),
-            }}
+            user={editableUser(row)}
+            canGrantSuperAdmin={viewer.isSuperAdmin}
           />
-          <ResetPasswordDialog userId={row.id} name={row.name} />
         </div>
       ),
     },
@@ -121,9 +118,11 @@ export default async function UsersPage() {
     <div className="space-y-4">
       <PageHeader
         title="Staff accounts"
-        description="Who can sign in and what they can do. Roles carry the permissions; store access decides which branch they see."
+        description="Who can sign in and what they can do. Global roles cover business-wide permissions; store roles are granted one store at a time."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Users' }]}
-        actions={<UserDialog mode="create" roles={roleOptions} stores={storeOptions} />}
+        actions={
+          <UserDialog mode="create" globalRoles={globalRoleOptions} storeRoles={storeRoleOptions} stores={storeOptions} canGrantSuperAdmin={viewer.isSuperAdmin} />
+        }
       />
       <SectionTabs
         label="Administration sections"
@@ -157,29 +156,19 @@ export default async function UsersPage() {
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <span className="font-medium text-foreground">{row.role.name}</span>
-              {row.role.isAdministrator ? <Badge variant="warning">Admin</Badge> : null}
-              <span className="truncate">{row.stores.length === 0 ? 'All stores' : row.stores.map((entry) => entry.store.name).join(', ')}</span>
+              {row.isSuperAdmin ? <Badge variant="warning">Super Administrator</Badge> : null}
+              <span className="font-medium text-foreground">{row.globalRole ? `${row.globalRole.name} (global)` : 'No global role'}</span>
+              <span className="truncate">{storeRoleSummary(row) || 'No stores assigned'}</span>
             </div>
             <div className="flex flex-wrap gap-1 pt-1">
               <UserDialog
                 mode="edit"
-                roles={roleOptions}
+                globalRoles={globalRoleOptions}
+                storeRoles={storeRoleOptions}
                 stores={storeOptions}
-                user={{
-                  id: row.id,
-                  name: row.name,
-                  email: row.email,
-                  username: row.username,
-                  phone: row.phone,
-                  roleId: row.role.id,
-                  isActive: row.isActive,
-                  storeIds: row.stores.map((entry) => entry.store.id),
-                  orderStoreIds: row.orderStores.map((entry) => entry.storeId),
-                  stockViewStoreIds: row.stockViewStores.map((entry) => entry.storeId),
-                }}
+                user={editableUser(row)}
+                canGrantSuperAdmin={viewer.isSuperAdmin}
               />
-              <ResetPasswordDialog userId={row.id} name={row.name} />
             </div>
           </div>
         )}

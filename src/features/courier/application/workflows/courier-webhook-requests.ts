@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { Prisma, WebhookAuthentication, WebhookRequestOutcome } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import type { CourierWebhookChangeSummary } from './courier-webhook-result';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Persistence for courier webhook request attempts.

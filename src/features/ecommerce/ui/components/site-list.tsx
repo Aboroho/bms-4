@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { createEcommerceSiteAction, updateEcommerceSiteAction } from '@/features/ecommerce/server/actions';
 import type { SiteSummary } from '@/features/ecommerce/ui/components/admin-shared';
 import { actionError, SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
+import { can } from '@/lib/auth/authorize';
 
 /** Public site directory table for the Ecommerce dashboard home. */
 export function EcommerceSiteList({ sites, canManage, query, status, page, pageCount, total }: {

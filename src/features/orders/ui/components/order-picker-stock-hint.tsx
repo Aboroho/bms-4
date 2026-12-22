@@ -3,6 +3,7 @@
 import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { LOW_STOCK } from '@/features/orders/ui/hooks/use-order-product-picker';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Availability for one variant in the order picker: `selected store (visible

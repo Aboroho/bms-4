@@ -1,0 +1,372 @@
+import 'server-only';
+
+import { ForbiddenError } from '@/lib/errors';
+import { recordPermissionDenied } from '@/lib/activity';
+import {
+  evaluateDependencies,
+  isKnownPermission,
+  permissionDefinition,
+  permissionLabel,
+  permissionScope,
+  type DependencyContext,
+  type PermissionKey,
+} from '@/lib/permissions';
+import { getActiveStoreContext, getPermittedUser, type SessionUser } from './session';
+
+/**
+ * The authorization engine (spec 9).
+ *
+ * Every helper validates the declared scope of the permission it is asked to
+ * check: a GLOBAL permission can only be answered by `requireGlobalPermission`
+ * / `canGlobal`, a STORE permission only by the store helpers. Callers that
+ * pass the wrong helper get a loud failure instead of a silently wide check.
+ *
+ * Guards are always ordered auth -> parse -> resolve target store -> check
+ * prerequisites -> command. Denials are logged before they are thrown.
+ */
+
+export type AuthorizationDetail = {
+  module: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  storeId?: string;
+};
+
+/**
+ * The minimum shape a read-only permission check needs. A full `SessionUser`
+ * satisfies it; domain helpers may pass a lighter subject (for example the
+ * Ecommerce API actor) without dragging the session type into the domain.
+ */
+export type PermissionSubject = {
+  id?: string;
+  name?: string;
+  isSuperAdmin: boolean;
+  globalPermissions: ReadonlySet<PermissionKey>;
+  storeRoles: ReadonlyArray<{ storeId: string; roleId?: string; roleName?: string; permissions: ReadonlySet<PermissionKey> }>;
+  activeStoreId: string | null;
+};
+
+function findStoreRole(user: PermissionSubject, storeId: string) {
+  return user.storeRoles.find((role) => role.storeId === storeId) ?? null;
+}
+
+function storeContextFor(user: PermissionSubject, storeId: string | null): DependencyContext {
+  return {
+    activeStoreId: storeId,
+    resourceStoreId: storeId,
+    authorizedStoreIds: user.storeRoles.map((role) => role.storeId),
+  };
+}
+
+function globalHolds(user: PermissionSubject, key: PermissionKey, seen: Set<string> = new Set()): boolean {
+  if (user.isSuperAdmin) return true;
+  if (seen.has(key)) return false;
+  if (!user.globalPermissions.has(key)) return false;
+  seen.add(key);
+  const satisfied = evaluateDependencies(key, {
+    globalHas: (candidate) => globalHolds(user, candidate, seen),
+    storeHas: () => false,
+    dependencyContext: { authorizedStoreIds: user.storeRoles.map((role) => role.storeId) },
+  }).satisfied;
+  seen.delete(key);
+  return satisfied;
+}
+
+function storeHolds(user: PermissionSubject, storeId: string, key: PermissionKey, seen: Set<string> = new Set()): boolean {
+  if (user.isSuperAdmin) return true;
+  if (seen.has(key)) return false;
+  const assignment = findStoreRole(user, storeId);
+  if (!assignment) return false;
+  if (!assignment.permissions.has(key)) return false;
+  seen.add(key);
+  const satisfied = evaluateDependencies(key, {
+    globalHas: (candidate) => globalHolds(user, candidate, seen),
+    storeHas: (candidateStore, candidate) => {
+      const other = findStoreRole(user, candidateStore);
+      if (!other?.permissions.has(candidate)) return false;
+      if (seen.has(candidate)) return false;
+      seen.add(candidate);
+      const nested = evaluateDependencies(candidate, {
+        globalHas: (inner) => globalHolds(user, inner, seen),
+        storeHas: (innerStore, innerKey) => {
+          const innerAssignment = findStoreRole(user, innerStore);
+          return Boolean(innerAssignment?.permissions.has(innerKey));
+        },
+        dependencyContext: storeContextFor(user, candidateStore),
+      }).satisfied;
+      seen.delete(candidate);
+      return nested;
+    },
+    dependencyContext: storeContextFor(user, storeId),
+  }).satisfied;
+  seen.delete(key);
+  return satisfied;
+}
+
+function assertScope(key: PermissionKey, expected: 'GLOBAL' | 'STORE'): void {
+  if (!isKnownPermission(key)) {
+    throw new ForbiddenError(`Unknown permission "${String(key)}".`);
+  }
+  const actual = permissionScope(key);
+  if (actual !== expected) {
+    throw new ForbiddenError(
+      `Permission "${key}" is a ${actual} permission and cannot be checked as ${expected}. This is a programming error.`,
+    );
+  }
+}
+
+function describe(keys: PermissionKey[]): string {
+  return keys.map((key) => permissionLabel(key)).join(', ');
+}
+
+// ---------------------------------------------------------------------------
+// Read-only checks (UI gating and page guards)
+// ---------------------------------------------------------------------------
+
+/** True when the user holds a GLOBAL permission in their Global Role. */
+export function canGlobal(user: PermissionSubject, key: PermissionKey): boolean {
+  if (!isKnownPermission(key)) return false;
+  if (permissionScope(key) !== 'GLOBAL') return false;
+  return globalHolds(user, key);
+}
+
+/** True when the user holds a STORE permission in that specific store. */
+export function canInStore(user: PermissionSubject, storeId: string | null | undefined, key: PermissionKey): boolean {
+  if (!isKnownPermission(key)) return false;
+  if (permissionScope(key) !== 'STORE') return false;
+  if (user.isSuperAdmin) return true;
+  if (!storeId) return false;
+  return storeHolds(user, storeId, key);
+}
+
+/**
+ * Scope-aware check against the user's current context: GLOBAL permissions are
+ * read from the Global Role, STORE permissions from the active Store Role.
+ * This is the only "do they have it" helper that does not take a store.
+ */
+export function can(user: PermissionSubject, key: PermissionKey): boolean {
+  if (!isKnownPermission(key)) return false;
+  return permissionScope(key) === 'GLOBAL' ? globalHolds(user, key) : canInStore(user, user.activeStoreId, key);
+}
+
+/** True when the user may open a store at all (any Store Role, or Super Admin). */
+export function hasStoreAccess(user: PermissionSubject, storeId: string): boolean {
+  if (user.isSuperAdmin) return true;
+  return findStoreRole(user, storeId) !== null;
+}
+
+/** True when the user holds every listed permission in their current context. */
+export function canAll(user: PermissionSubject, ...keys: PermissionKey[]): boolean {
+  return keys.every((key) => can(user, key));
+}
+
+/** True when the user holds at least one of the listed permissions. */
+export function canAny(user: PermissionSubject, ...keys: PermissionKey[]): boolean {
+  return keys.some((key) => can(user, key));
+}
+
+// ---------------------------------------------------------------------------
+// Guards (throw on denial, after writing the denial audit entry)
+// ---------------------------------------------------------------------------
+
+export function requireGlobalPermission(
+  user: SessionUser,
+  ...keys: PermissionKey[]
+): SessionUser {
+  for (const key of keys) assertScope(key, 'GLOBAL');
+  const missing = keys.filter((key) => !globalHolds(user, key));
+  if (missing.length > 0) {
+    void recordPermissionDenied(user, {
+      module: 'authorization',
+      action: 'REQUIRE_GLOBAL_PERMISSION',
+      entityType: 'Session',
+      entityId: user.id,
+      required: missing,
+    }).catch(() => undefined);
+    throw new ForbiddenError(`You do not have permission to ${describe(missing)}.`);
+  }
+  return user;
+}
+
+export function requireActiveStorePermission(
+  user: SessionUser,
+  ...keys: PermissionKey[]
+): { user: SessionUser; storeId: string } {
+  const context = getActiveStoreContext(user);
+  if (!context) {
+    throw new ForbiddenError(
+      'No store is selected. Choose a store before continuing, or ask an administrator to assign you one under People → Users.',
+    );
+  }
+  for (const key of keys) assertScope(key, 'STORE');
+  const missing = keys.filter((key) => !storeHolds(user, context.activeStoreId, key));
+  if (missing.length > 0) {
+    void recordPermissionDenied(user, {
+      module: 'authorization',
+      action: 'REQUIRE_ACTIVE_STORE_PERMISSION',
+      entityType: 'Store',
+      entityId: context.activeStoreId,
+      required: missing,
+    }).catch(() => undefined);
+    throw new ForbiddenError(`You do not have permission to ${describe(missing)} in this store.`);
+  }
+  return { user, storeId: context.activeStoreId };
+}
+
+export function requireStorePermission(
+  user: SessionUser,
+  storeId: string,
+  ...keys: PermissionKey[]
+): SessionUser {
+  if (!storeId) throw new ForbiddenError('A store is required for this operation.');
+  for (const key of keys) assertScope(key, 'STORE');
+  const missing = keys.filter((key) => !storeHolds(user, storeId, key));
+  if (missing.length > 0) {
+    void recordPermissionDenied(user, {
+      module: 'authorization',
+      action: 'REQUIRE_STORE_PERMISSION',
+      entityType: 'Store',
+      entityId: storeId,
+      required: missing,
+    }).catch(() => undefined);
+    throw new ForbiddenError(`You do not have permission to ${describe(missing)} in that store.`);
+  }
+  return user;
+}
+
+/**
+ * The record's owning store decides the scope. Use this after the record has
+ * been loaded, for every operation that touches store-owned data.
+ */
+export function requireResourceStorePermission(
+  user: SessionUser,
+  resourceStoreId: string,
+  ...keys: PermissionKey[]
+): SessionUser {
+  if (!resourceStoreId) throw new ForbiddenError('A store is required for this operation.');
+  for (const key of keys) assertScope(key, 'STORE');
+  const missing = keys.filter((key) => !storeHolds(user, resourceStoreId, key));
+  if (missing.length > 0) {
+    void recordPermissionDenied(user, {
+      module: 'authorization',
+      action: 'REQUIRE_RESOURCE_STORE_PERMISSION',
+      entityType: 'Store',
+      entityId: resourceStoreId,
+      required: missing,
+    }).catch(() => undefined);
+    throw new ForbiddenError(`You do not have permission to ${describe(missing)} in that store.`);
+  }
+  return user;
+}
+
+/**
+ * Every store in the set must grant every key. Transfers use this for both
+ * endpoints; reversal uses it for both original stores.
+ */
+export function requireStoresPermission(
+  user: SessionUser,
+  storeIds: readonly string[],
+  ...keys: PermissionKey[]
+): SessionUser {
+  for (const key of keys) assertScope(key, 'STORE');
+  const unique = Array.from(new Set(storeIds.filter(Boolean)));
+  if (unique.length === 0) throw new ForbiddenError('At least one store is required for this operation.');
+  const missingAt: Array<{ storeId: string; key: PermissionKey }> = [];
+  for (const storeId of unique) {
+    for (const key of keys) if (!storeHolds(user, storeId, key)) missingAt.push({ storeId, key });
+  }
+  if (missingAt.length > 0) {
+    void recordPermissionDenied(user, {
+      module: 'authorization',
+      action: 'REQUIRE_STORES_PERMISSION',
+      entityType: 'Store',
+      entityId: unique.join(','),
+      required: Array.from(new Set(missingAt.map((entry) => entry.key))),
+    }).catch(() => undefined);
+    const where = Array.from(new Set(missingAt.map((entry) => permissionLabel(entry.key)))).join(', ');
+    throw new ForbiddenError(`You do not have permission to ${where} in every store involved in this operation.`);
+  }
+  return user;
+}
+
+// ---------------------------------------------------------------------------
+// Store sets (data isolation)
+// ---------------------------------------------------------------------------
+
+/**
+ * Store IDs in which the user holds `key`. Pages must aggregate exactly these
+ * stores: an empty array means the module is not reachable for this user.
+ * Super Administrators hold every STORE permission in every active store.
+ */
+export function getStoresWithPermission(user: PermissionSubject, key: PermissionKey): string[] {
+  if (!isKnownPermission(key) || permissionScope(key) !== 'STORE') return [];
+  return user.storeRoles.filter((role) => storeHolds(user, role.storeId, key)).map((role) => role.storeId);
+}
+
+/** Stores where the user holds `inventory.stock.view` (Stock page + picker). */
+export function stockViewStoreIds(user: PermissionSubject): string[] {
+  return getStoresWithPermission(user, 'inventory.stock.view');
+}
+
+/** Stores where the user holds `inventory.view` (Inventory page). */
+export function inventoryViewStoreIds(user: PermissionSubject): string[] {
+  return getStoresWithPermission(user, 'inventory.view');
+}
+
+/**
+ * Guards ordered exactly as spec 13 requires: the callback receives the user
+ * after authentication and (when given) after the target store was resolved.
+ */
+export async function guard<T>(
+  user: SessionUser | null,
+  detail: AuthorizationDetail,
+  check: (user: SessionUser) => void | Promise<void>,
+  run: (user: SessionUser) => Promise<T>,
+): Promise<T> {
+  if (!user) throw new ForbiddenError('Your session has expired. Sign in again.');
+  await check(user);
+  return run(user);
+}
+
+// ---------------------------------------------------------------------------
+// Page-level dispatcher
+// ---------------------------------------------------------------------------
+
+/**
+ * Page guard: every key is checked in the place its catalogue scope declares —
+ * GLOBAL keys against the Global Role, STORE keys against the active Store
+ * Role. Unknown keys fail loudly; the scope of a permission is never inferred.
+ */
+export async function requirePermission(...keys: PermissionKey[]): Promise<SessionUser> {
+  const user = await getPermittedUser();
+  const globalKeys: PermissionKey[] = [];
+  const storeKeys: PermissionKey[] = [];
+  for (const key of keys) {
+    if (!isKnownPermission(key)) throw new ForbiddenError(`Unknown permission "${String(key)}".`);
+    if (permissionScope(key) === 'GLOBAL') globalKeys.push(key);
+    else storeKeys.push(key);
+  }
+  if (globalKeys.length > 0) requireGlobalPermission(user, ...globalKeys);
+  if (storeKeys.length > 0) requireActiveStorePermission(user, ...storeKeys);
+  return user;
+}
+
+/** Page guard with `anyOf` semantics: at least one key must hold. */
+export async function requireAnyPermission(...keys: PermissionKey[]): Promise<SessionUser> {
+  const user = await getPermittedUser();
+  if (!keys.some((key) => isKnownPermission(key) && can(user, key))) {
+    void recordPermissionDenied(user, {
+      module: 'authorization',
+      action: 'REQUIRE_ANY_PERMISSION',
+      entityType: 'Session',
+      entityId: user.id,
+      required: keys,
+    }).catch(() => undefined);
+    throw new ForbiddenError(`You do not have permission to ${describe(keys)}.`);
+  }
+  return user;
+}
+
+export type { DependencyContext, PermissionKey };
+export { permissionDefinition };

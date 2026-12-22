@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowLeftRight, ArrowRight, Plus } from 'lucide-react';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -13,6 +13,8 @@ import { Button } from '@/components/ui/button';
 import { listTransfers, type TransferListRow } from '@/features/inventory/server';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Transfers' };
 
@@ -52,7 +54,7 @@ export default async function TransfersPage({ searchParams }: { searchParams: Pr
     if (key !== 'ALL') search.set('status', key);
     return `/transfers?${search.toString()}`;
   };
-  const canCreate = user.isAdministrator || user.permissions.has('transfers.create');
+  const canCreate = user.isSuperAdmin || can(user, 'transfers.create');
 
   const columns: Column<TransferListRow>[] = [
     {

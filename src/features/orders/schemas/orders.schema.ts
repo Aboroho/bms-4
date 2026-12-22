@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { canonicalDistrict, isKnownDistrict, upazilasOf } from '@/lib/geo/bd-locations';
 import { isCalendarDate } from '@/features/orders/domain/hold-until';
 import { dateInput, idempotencyKey, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt, reasonField, requiredMoney } from '@/lib/validation/primitives';
+import { can } from '@/lib/auth/authorize';
 
 export const holdUntilDateInput = z.union([
   z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Enter a valid Hold until date').refine(isCalendarDate, 'Enter a valid Hold until date'),

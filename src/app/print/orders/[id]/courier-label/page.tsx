@@ -1,9 +1,11 @@
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
-import { getSessionUser } from '@/lib/auth/session';
+
 import { getPrintDocumentSettings } from '@/features/pos/server';
 import { loadSingleCourierInvoicePrintRow } from '@/features/pos/server';
 import { CourierLabelPrintView } from '@/features/pos/ui/components/courier-label-print-view';
+import { can } from '@/lib/auth/authorize';
+import { getSessionUser } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Print courier label' };
 
@@ -16,7 +18,7 @@ export default async function PrintCourierInvoiceLabelPage({
 }) {
   const user = await getSessionUser();
   if (!user) redirect('/login');
-  if (!user.isAdministrator && (!user.permissions.has('orders.view') || !user.permissions.has('invoices.print'))) {
+  if (!user.isSuperAdmin && (!can(user, 'orders.view') || !can(user, 'invoices.print'))) {
     redirect('/orders');
   }
 

@@ -8,15 +8,19 @@ import { testCourierConnection as testCourierConnectionAdapter } from '@/integra
 import { CourierIntegrationError, type CourierCredentials } from '@/integrations/courier/types';
 import { decryptCourierSecret, encryptCourierSecret } from '@/lib/courier-credentials';
 import { isCourierDemoAllowed } from '@/integrations/courier/demo';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { resolveSpecific } from './book-consignment';
 import { integrationDomainError } from './courier-errors';
 import { LEGACY_SECRET_FIELDS, storedCourierField } from '../queries/courier-settings';
+import { requireResourceStorePermission } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /** Save one registered provider account; declared secret values are encrypted before persistence. */
 export async function saveCourierAccount(
   actor: SessionUser,
   input: {
+    /** Store the account belongs to; courier accounts are store-owned. */
+    storeId: string;
     provider: string;
     isActive: boolean;
     isDefault: boolean;
@@ -34,7 +38,9 @@ export async function saveCourierAccount(
     throw new ValidationError('The demo courier can only be configured in development builds.');
   }
   const provider = getProvider(providerId);
-  const existing = await prisma.courierAccount.findUnique({ where: { provider: providerId } });
+  if (!input.storeId) throw new ValidationError('A store is required for courier settings.');
+  requireResourceStorePermission(actor, input.storeId, 'courier.settings.manage');
+  const existing = await prisma.courierAccount.findUnique({ where: { storeId_provider: { storeId: input.storeId, provider: providerId } } });
   if (input.isDefault && !input.isActive) {
     throw new ValidationError('Choose an active provider as the default for new bookings.', { isDefault: ['Activate the provider first.'] });
   }
@@ -127,8 +133,9 @@ export async function saveCourierAccount(
 
   const saved = await prisma.$transaction(async (tx) => {
     const account = await tx.courierAccount.upsert({
-      where: { provider: providerId },
+      where: { storeId_provider: { storeId: input.storeId, provider: providerId } },
       create: {
+        storeId: input.storeId,
         provider: providerId,
         isActive: input.isActive,
         isDefault: input.isDefault,
@@ -154,7 +161,8 @@ export async function saveCourierAccount(
       select: { id: true, provider: true },
     });
     if (input.isDefault) {
-      await tx.courierAccount.updateMany({ where: { id: { not: account.id } }, data: { isDefault: false } });
+      // The default selection is scoped to the store, never business-wide.
+      await tx.courierAccount.updateMany({ where: { id: { not: account.id }, storeId: input.storeId }, data: { isDefault: false } });
     }
     await recordActivity(tx, actor, {
       module: 'settings',
@@ -178,11 +186,9 @@ export async function saveCourierAccount(
   return { id: saved.id };
 }
 
-export async function testCourierConnection(user: SessionUser, providerId: string): Promise<{ message: string }> {
-  if (!user.isAdministrator && !user.permissions.has('settings.manage')) {
-    throw new ForbiddenError('You need the settings.manage permission to test courier connections.');
-  }
-  const resolved = await resolveSpecific(providerId.trim().toLowerCase());
+export async function testCourierConnection(user: SessionUser, providerId: string, storeId: string): Promise<{ message: string }> {
+  requireResourceStorePermission(user, storeId, 'courier.settings.manage');
+  const resolved = await resolveSpecific(providerId.trim().toLowerCase(), storeId);
   if (!resolved.provider.isConfigured(resolved.credentials)) {
     throw new DomainError(`${resolved.provider.info.name} is not fully configured. Save its required settings first.`, 'COURIER_NOT_CONFIGURED');
   }
@@ -223,9 +229,10 @@ export async function testCourierConnection(user: SessionUser, providerId: strin
   return { message: result.message };
 }
 
-export async function clearCourierAccount(actor: SessionUser, providerId: string): Promise<void> {
+export async function clearCourierAccount(actor: SessionUser, providerId: string, storeId: string): Promise<void> {
   const normalizedProviderId = providerId.trim().toLowerCase();
-  const existing = await prisma.courierAccount.findUnique({ where: { provider: normalizedProviderId }, select: { id: true } });
+  requireResourceStorePermission(actor, storeId, 'courier.settings.manage');
+  const existing = await prisma.courierAccount.findUnique({ where: { storeId_provider: { storeId, provider: normalizedProviderId } }, select: { id: true } });
   if (!existing) return;
   await prisma.$transaction(async (tx) => {
     await tx.courierAccount.delete({ where: { id: existing.id } });

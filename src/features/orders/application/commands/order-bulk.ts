@@ -2,12 +2,15 @@ import 'server-only';
 
 import type { CourierStatus, OrderStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
 import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
 import { allowedOrderTransitions, lineStatusHoldsReservation, MANUAL_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
-import { canAccessStore } from '@/lib/auth/session';
+
 import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Bulk order operations (spec 7.2).
@@ -250,7 +253,7 @@ export async function previewBulkStatus(
       lines: { select: { quantity: true, status: true } },
     },
   });
-  const allowStockOverride = user.isAdministrator || user.permissions.has('orders.stock_override');
+  const allowStockOverride = user.isSuperAdmin || can(user, 'orders.stock_override');
   const byId = new Map(orders.map((order) => [order.id, order]));
 
   const eligible: BulkPreview['eligible'] = [];
@@ -265,7 +268,7 @@ export async function previewBulkStatus(
       blocked.push({ orderId, code: orderId, reason: 'Order not found.', from: 'PENDING' });
       continue;
     }
-    if (!canAccessStore(user, order.storeId)) {
+    if (!hasStoreAccess(user, order.storeId)) {
       blocked.push({ orderId, code: order.code, reason: `You do not have access to ${order.code}'s store.`, from: order.status });
       continue;
     }
@@ -441,7 +444,7 @@ type ConfirmedCourierCandidatesInput = {
 function confirmedCourierConditions(user: SessionUser, input: ConfirmedCourierCandidatesInput): Prisma.OrderWhereInput[] {
   const conditions: Prisma.OrderWhereInput[] = [{ status: 'CONFIRMED' }, { consignment: { is: null } }];
   if (input.storeId) conditions.push({ storeId: input.storeId });
-  if (!user.isAdministrator) conditions.push({ storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } });
+  if (!user.isSuperAdmin) conditions.push({ storeId: { in: assignedStoreIds(user).length ? assignedStoreIds(user) : ['__none__'] } });
   if (input.filters?.q) {
     const q = input.filters.q;
     conditions.push({

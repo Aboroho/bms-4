@@ -5,18 +5,24 @@ import { dec, money } from '@/lib/money';
 import { getProvider, providerCredentials, providerSupportsPayments } from '@/integrations/courier';
 import type { CourierCredentials, CourierPaymentConsignment, CourierProvider } from '@/integrations/courier/types';
 import { canonicalPaymentId } from './payment-allocation';
-export async function paymentProviderFor(providerId: string): Promise<{
+export async function paymentProviderFor(providerId: string, storeId?: string | null): Promise<{
   provider: CourierProvider;
   credentials: CourierCredentials;
   supportsPayments: boolean;
+  /** Account the credentials came from, for store attribution on written rows. */
+  accountId: string | null;
 }> {
   const normalizedProviderId = providerId.trim().toLowerCase();
-  const account = await prisma.courierAccount.findUnique({ where: { provider: normalizedProviderId } });
+  const account = await prisma.courierAccount.findFirst({
+    where: { provider: normalizedProviderId, ...(storeId ? { storeId } : {}) },
+    orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+  });
   const provider = getProvider(normalizedProviderId);
   return {
     provider,
     credentials: providerCredentials(account, normalizedProviderId),
     supportsPayments: providerSupportsPayments(provider),
+    accountId: account?.id ?? null,
   };
 }
 

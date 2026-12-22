@@ -18,6 +18,7 @@ import { EXPENSE_TYPES } from '@/features/expenses/shared';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { formatMoney, sum } from '@/lib/money';
 import { generateIdempotencyKey } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 type PaymentBatchCandidate = {
   id: string;

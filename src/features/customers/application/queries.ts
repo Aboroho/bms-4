@@ -4,6 +4,7 @@ import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
 import { normalizePhone } from '@/lib/validation/phone';
 import { dec, money } from '@/lib/money';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Customers are matched by phone, but phones are deliberately NOT unique and

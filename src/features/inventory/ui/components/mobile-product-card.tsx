@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import type { ProductStockRow } from '@/features/inventory/application/queries/stock-list';
 import { StockByStore, StockFigure, StockIndicator, StockValueChip, availableClass } from '@/features/inventory/ui/components/inventory-indicators';
+import { can } from '@/lib/auth/authorize';
 
 /** Compact mobile product card used by search and inventory surfaces. */
 export function MobileProductCard({

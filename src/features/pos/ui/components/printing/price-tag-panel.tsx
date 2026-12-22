@@ -1,6 +1,7 @@
 'use client';
 
 import type { PriceTagDocumentSettings } from '@/features/pos/schemas/printing-settings.schema';
+import { can } from '@/lib/auth/authorize';
 import {
   ALIGN_OPTIONS,
   ColorControl,

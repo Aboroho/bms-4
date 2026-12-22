@@ -1,4 +1,5 @@
-import type {
+
+import { can } from '@/lib/auth/authorize';import type {
   CourierLabelSettings,
   NormalInvoiceSettings,
   PriceTagDocumentSettings,

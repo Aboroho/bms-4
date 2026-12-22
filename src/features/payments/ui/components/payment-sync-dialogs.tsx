@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { importCourierPaymentAction, resyncCourierPaymentAction, verifyCourierPaymentAction } from '@/features/payments/server/actions';
 import type { CourierPaymentUnmatchedRow } from '@/integrations/courier/types';
+import { can } from '@/lib/auth/authorize';
 
 type Provider = { id: string; name: string; supportsPayments: boolean };
 

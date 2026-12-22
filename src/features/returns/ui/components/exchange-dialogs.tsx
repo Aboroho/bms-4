@@ -7,6 +7,7 @@ import { ArrowLeftRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Input } from '@/components/ui/input';
+import { can } from '@/lib/auth/authorize';
 
 export type ExchangeEligibleLine = {
   id: string;

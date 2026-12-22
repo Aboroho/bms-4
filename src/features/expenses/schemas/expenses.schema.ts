@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { idempotencyKey, optionalText, requiredMoney } from '@/lib/validation/primitives';
 import { EXPENSE_TYPE_VALUES } from '@/features/expenses/domain/types';
+import { can } from '@/lib/auth/authorize';
 
 export const expenseTypeSchema = z.enum(EXPENSE_TYPE_VALUES);
 

@@ -9,6 +9,7 @@ import type { StockAxis, StockProductRow, StockVariantRow } from '@/features/sto
 import { StockBucketGrid } from './stock-figure';
 import { StoreBreakdownDialog, type BreakdownTarget } from './store-breakdown-dialog';
 import { QuickViewDialog } from './quick-view-dialog';
+import { can } from '@/lib/auth/authorize';
 
 type Selections = Record<string, string[]>;
 

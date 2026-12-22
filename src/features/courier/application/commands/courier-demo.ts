@@ -4,9 +4,11 @@ import { DomainError, ForbiddenError } from '@/lib/errors';
 import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
 import { type CourierProviderStatus } from '@/integrations/courier/types';
 import { demoTrackingAt, demoWebhookPayload, demoWebhookSignature, isCourierDemoAllowed } from '@/integrations/courier/demo';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { processCourierWebhook } from '../workflows/courier-webhooks';
 import { requireCourierPermission } from './book-consignment';
+import { hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Development-only helper for the simulator screen: advances the scripted journey
@@ -21,7 +23,7 @@ export async function simulateDemoCourierTick(user: SessionUser, orderId: string
     select: { consignmentId: true, trackingCode: true, submittedAt: true, orderId: true, order: { select: { storeId: true, status: true, isExchange: true } } },
   });
   if (!consignment?.trackingCode) throw new DomainError('This order has no demo consignment.', 'NO_CONSIGNMENT');
-  if (!canAccessStore(user, consignment.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, consignment.order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   assertOrderNotCancelledExchange(consignment.order);
   const snapshot = demoTrackingAt(consignment.trackingCode, consignment.submittedAt.toISOString());
 

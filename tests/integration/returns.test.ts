@@ -156,7 +156,7 @@ beforeEach(async () => {
   // The demo courier only runs in development builds; dispatch needs it.
   setNodeEnv('development');
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   const makeItem = async (title: string) => {
     const category = await createCategory(prisma);
@@ -427,7 +427,7 @@ describe('return and exchange store permissions', () => {
     await deliver(order.id);
     const otherStoreId = (await createStore(prisma)).id;
     const limitedUser = await createUserContext(prisma, {
-      permissions: ['returns.manage', 'refunds.record', 'exchanges.manage'],
+      permissions: ['returns.view', 'returns.inspect', 'returns.process', 'returns.delivery_result', 'returns.outcome', 'refunds.record', 'exchanges.manage'],
       storeIds: [otherStoreId],
     });
 

@@ -14,13 +14,14 @@ import { StoreSelect, Topbar } from "@/components/layout/topbar";
 import type { NavGroup } from "@/features/auth/ui/navigation";
 import { setActiveStoreAction } from "@/features/auth/server/store.actions";
 import { toast } from "sonner";
+import { can } from '@/lib/auth/authorize';
 
 export type ShellUser = {
   name: string;
   email: string;
   roleName: string;
   image: string | null;
-  isAdministrator: boolean;
+  isSuperAdmin: boolean;
 };
 
 export type ShellStore = { id: string; name: string; code: string };
@@ -125,7 +126,7 @@ export function AppShell({
               <StoreSelect
                 stores={stores}
                 activeStoreId={activeStoreId}
-                isAdministrator={user.isAdministrator}
+                isSuperAdmin={user.isSuperAdmin}
                 pending={storePending}
                 onValueChange={onStoreChange}
                 className="w-full"

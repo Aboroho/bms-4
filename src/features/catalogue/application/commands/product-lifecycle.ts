@@ -5,6 +5,7 @@ import { NotFoundError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import type { SessionUser } from '@/lib/auth/session';
 
+
 /** Archives a product so it disappears from pickers while history stays intact. */
 export async function archiveProduct(user: SessionUser, productId: string, reason: string): Promise<void> {
   await withTransaction(async (tx) => {

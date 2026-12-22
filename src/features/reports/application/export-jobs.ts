@@ -2,12 +2,16 @@ import 'server-only';
 
 import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/db';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { ForbiddenError, NotFoundError, DomainError } from '@/lib/errors';
 import { raiseNotification } from '@/lib/notifications';
 import { canRunReport, runReport, scopeReportFilters, type ReportFilters, type ReportRange } from '@/features/reports/application/report-engine';
 import { exportBytes, reportFileName, type ExportFormat } from '@/features/reports/server/report-export';
 import { reportBySlug } from '@/features/reports/domain/report-catalogue';
+import { can, canAny } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { loadUser, type SessionUser } from '@/lib/auth/session';
+import { REPORT_FAMILY_KEYS } from '@/lib/permissions';
 
 /**
  * Background exports (spec 3: "very large exports run in the background and
@@ -57,7 +61,7 @@ export async function enqueueExport(
 ): Promise<{ token: string; queued: boolean }> {
   const definition = reportBySlug(input.slug);
   if (!definition) throw new NotFoundError('Report');
-  if (!user.isAdministrator && !user.permissions.has('reports.export')) {
+  if (!user.isSuperAdmin && !can(user, 'reports.export')) {
     throw new ForbiddenError('You do not have permission to export reports.');
   }
   if (!canRunReport(user, definition)) throw new ForbiddenError('That report is not available to you.');
@@ -159,62 +163,33 @@ async function drainQueue(): Promise<{ processed: number }> {
   return { processed };
 }
 
+/**
+ * Rebuilds the requesting user for background processing. Authorization is
+ * re-checked with the same rules as the live request: the export key plus at
+ * least one report family.
+ */
 async function loadSessionUser(userId: string) {
-  const record = await prisma.user.findUnique({
-    where: { id: userId },
-    select: {
-      id: true,
-      name: true,
-      email: true,
-      username: true,
-      phone: true,
-      image: true,
-      isActive: true,
-      mustChangePassword: true,
-      themePreference: true,
-      primaryStoreId: true,
-      roleId: true,
-      role: { select: { name: true, isAdministrator: true, rolePermissions: { select: { permission: { select: { key: true } } } } } },
-      stores: { select: { storeId: true } },
-    },
-  });
-  if (!record || !record.isActive) return null;
-  const permissions = new Set(record.role.rolePermissions.map((entry) => entry.permission.key));
-  if (!record.role.isAdministrator && (!permissions.has('reports.view') || !permissions.has('reports.export'))) return null;
-  const session: SessionUser = {
-    id: record.id,
-    name: record.name,
-    email: record.email,
-    username: record.username ?? record.email,
-    phone: record.phone,
-    image: record.image,
-    roleId: record.roleId,
-    roleName: record.role.name,
-    isAdministrator: record.role.isAdministrator,
-    permissions: permissions as SessionUser['permissions'],
-    storeIds: record.role.isAdministrator ? [] : record.stores.map((entry) => entry.storeId),
-    primaryStoreId: record.primaryStoreId,
-    mustChangePassword: record.mustChangePassword,
-    themePreference: record.themePreference,
-  };
-  return session;
+  const user = await loadUser(userId);
+  if (!user) return null;
+  if (!user.isSuperAdmin && (!can(user, 'reports.export') || !canAny(user, ...REPORT_FAMILY_KEYS))) return null;
+  return user;
 }
 
 export async function getExportForDownload(user: SessionUser, token: string) {
   const job = await prisma.reportExport.findUnique({ where: { token } });
   if (!job) throw new NotFoundError('Export');
   // An export belongs to the person who asked for it, and to administrators.
-  if (job.userId !== user.id && !user.isAdministrator) throw new DomainError('That export belongs to someone else.', 'FORBIDDEN');
-  if (!user.isAdministrator && !user.permissions.has('reports.export')) {
+  if (job.userId !== user.id && !user.isSuperAdmin) throw new DomainError('That export belongs to someone else.', 'FORBIDDEN');
+  if (!user.isSuperAdmin && !can(user, 'reports.export')) {
     throw new DomainError('You no longer have permission to export reports.', 'FORBIDDEN');
   }
   const definition = reportBySlug(job.reportSlug);
   if (!definition || !canRunReport(user, definition)) {
     throw new DomainError('You no longer have permission to access this report export.', 'FORBIDDEN');
   }
-  if (!user.isAdministrator) {
+  if (!user.isSuperAdmin) {
     const scopedStores = parseFilters(job.query).storeIds;
-    if (!scopedStores || scopedStores.some((storeId) => !user.storeIds.includes(storeId))) {
+    if (!scopedStores || scopedStores.some((storeId) => !assignedStoreIds(user).includes(storeId))) {
       throw new DomainError('You no longer have access to all stores included in this export.', 'FORBIDDEN');
     }
   }
@@ -225,7 +200,7 @@ export async function getExportForDownload(user: SessionUser, token: string) {
 
 export async function listExports(user: SessionUser) {
   const jobs = await prisma.reportExport.findMany({
-    where: user.isAdministrator ? {} : { userId: user.id },
+    where: user.isSuperAdmin ? {} : { userId: user.id },
     orderBy: { createdAt: 'desc' },
     take: 25,
     select: { token: true, title: true, format: true, status: true, rangeFrom: true, rangeTo: true, rowCount: true, byteSize: true, error: true, createdAt: true, completedAt: true, userId: true },

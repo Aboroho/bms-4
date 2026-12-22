@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prisma } from '@/lib/db';
 import { listEcommerceSitesPage } from '@/features/ecommerce/server';
 
-const administrator = { isAdministrator: true, permissions: new Set() } as never;
+const administrator = { isSuperAdmin: true, permissions: new Set() } as never;
 
 const row = {
   id: 'site-1',

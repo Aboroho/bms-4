@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { OrderDraftLine } from '@/features/orders/ui/components/order-line-table';
 import type { StoreDeliveryConfig } from '@/features/store-delivery/shared';
+import { can } from '@/lib/auth/authorize';
 
 export const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),

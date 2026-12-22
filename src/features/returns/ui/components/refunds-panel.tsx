@@ -15,6 +15,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { recordRefundAction } from '@/features/returns/server/actions';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
+import { can } from '@/lib/auth/authorize';
 
 type Refund = {
   id: string;

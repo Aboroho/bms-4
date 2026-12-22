@@ -1,6 +1,6 @@
 import 'server-only';
 import { recordActivity } from '@/lib/activity';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { ForbiddenError } from '@/lib/errors';
 import { prisma } from '@/lib/db';
 import { isUniqueConstraintError } from '@/lib/db-utils';
@@ -9,11 +9,13 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { refreshAccountingBatchSummary } from '@/features/financials/server';
 import { deleteExpenseSchema, validatedCreateExpenseSchema, validatedUpdateExpenseSchema } from '@/features/expenses/schemas/expenses.schema';
 import { EXPENSE_SELECT, ExpenseRecord, requireExpensePermission } from './queries';
+import { hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export async function createExpense(user: SessionUser, raw: unknown): Promise<ExpenseRecord> {
   requireExpensePermission(user, 'expenses.create');
   const input = validatedCreateExpenseSchema.parse(raw);
-  if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
   await validateStore(input.storeId);
   await validateSalaryUser(input.salaryUserId ?? null);
 
@@ -56,7 +58,7 @@ export async function createExpense(user: SessionUser, raw: unknown): Promise<Ex
 export async function updateExpense(user: SessionUser, raw: unknown): Promise<ExpenseRecord> {
   requireExpensePermission(user, 'expenses.edit');
   const input = validatedUpdateExpenseSchema.parse(raw);
-  if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
   await validateStore(input.storeId);
   await validateSalaryUser(input.salaryUserId ?? null);
 

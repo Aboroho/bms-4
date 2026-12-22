@@ -3,7 +3,9 @@ import 'server-only';
 import type { Prisma, WebhookAuthentication, WebhookRequestOutcome } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
+import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
+
 
 /**
  * Webhook request history for the settings screen.
@@ -20,7 +22,7 @@ export const COURIER_WEBHOOK_PAGE_SIZE = 15;
  * operator who reviews courier activity cannot read retained customer data.
  */
 export function canRevealCourierWebhookRaw(user: SessionUser): boolean {
-  return user.isAdministrator || user.permissions.has('courier.webhooks.raw');
+  return can(user, 'courier.webhooks.raw.view');
 }
 
 export type CourierWebhookHistoryFilters = {

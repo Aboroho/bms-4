@@ -16,6 +16,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { addDeliveryChargeAction } from '@/features/payments/server/actions';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Records the delivery charge the courier did not report.

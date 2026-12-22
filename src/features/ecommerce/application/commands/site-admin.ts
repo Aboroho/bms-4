@@ -4,12 +4,13 @@ import { prisma } from '@/lib/db';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { recordActivity } from '@/lib/activity';
 import { encryptEcommerceSecret } from '@/features/ecommerce/infrastructure/credentials';
 import { assertHttpsPublicWebhookUrl } from '@/features/ecommerce/infrastructure/webhook-security';
 import type { CreateEcommerceSiteInput, UpdateEcommerceSiteInput } from '@/features/ecommerce/schemas/ecommerce.schema';
 import { assertPermission } from '../queries/site-admin-queries';
+import type { SessionUser } from '@/lib/auth/session';
 
 export async function createEcommerceSite(user: SessionUser, input: CreateEcommerceSiteInput) {
   assertPermission(user, 'ecommerce.manage');

@@ -10,6 +10,7 @@ import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { cancelOrderAction, changeOrderStatusAction, deleteOrderAction } from '@/features/orders/server/actions';
 import { PRE_DISPATCH_STATUSES } from '@/features/orders/domain/policies/order-status.policy';
 import type { OrderStatus } from '@prisma/client';
+import { can } from '@/lib/auth/authorize';
 
 type Mode = 'cancel' | 'restore' | 'delete';
 

@@ -8,6 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
 import { DISTRICTS, DIVISIONS, canonicalDistrict, findDistrict, upazilasOf } from '@/lib/geo/bd-locations';
 import { cn } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 const BY_DIVISION = DISTRICTS.reduce<Record<string, typeof DISTRICTS>>((groups, district) => {
   (groups[district.division] ??= []).push(district);

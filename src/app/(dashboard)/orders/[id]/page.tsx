@@ -149,14 +149,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
            * now spans the row and the secondary actions sit in a 2-up grid.
            */
           <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
-            {!order.isExchange || (isCancelledExchange && user.isAdministrator) ? (
+            {!order.isExchange || (isCancelledExchange && user.isSuperAdmin) ? (
               <OrderLifecycleActions
                 orderId={order.id}
                 code={order.code}
                 status={order.status}
                 canCancel={!order.isExchange && can('orders.cancel')}
                 canRestore={!order.isExchange && can('orders.cancel')}
-                canDelete={order.isExchange ? user.isAdministrator : can('orders.delete')}
+                canDelete={order.isExchange ? user.isSuperAdmin : can('orders.delete')}
                 booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
               />
             ) : null}

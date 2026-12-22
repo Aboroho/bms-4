@@ -3,7 +3,7 @@ import type { Prisma } from '@prisma/client';
 import { type Tx } from '@/lib/db';
 import { DomainError } from '@/lib/errors';
 import { dec, money, sum } from '@/lib/money';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { CourierPaymentConsignment, CourierPaymentSnapshot } from '@/integrations/courier/types';
 import {
   clearCourierPaymentFinancials,
@@ -14,6 +14,7 @@ import { outstandingAfterCollections } from '@/features/financials/domain/order-
 import { courierCollectedAmount, isCancelledProviderStatus } from '@/features/financials/domain/courier-money';
 import { isValidCourierConsignmentId } from '../queries/payment-summary';
 import { paymentIdIdentityKey, preferredPaymentId, normalizedIdentifier, normalizedOptionalDate, normalizedMoney, normalizedOptionalMoney, type UnmatchedConsignment, type MatchOutcome } from './payment-sync-normalize';
+import type { SessionUser } from '@/lib/auth/session';
 export function validatePaymentSnapshot(
   providerId: string,
   snapshot: CourierPaymentSnapshot,
@@ -203,7 +204,7 @@ export function apiPaymentLevelChargeTotal(
 export async function matchConsignments(
   tx: Tx,
   user: SessionUser,
-  payment: { id: string; provider: string; paymentId: string; paidAt: Date | null; createdAt: Date },
+  payment: { id: string; provider: string; paymentId: string; paidAt: Date | null; createdAt: Date; storeId?: string | null },
   consignments: CourierPaymentConsignment[],
 ): Promise<MatchOutcome> {
   const matched: string[] = [];
@@ -214,7 +215,12 @@ export async function matchConsignments(
     .map((consignment) => isValidCourierConsignmentId(consignment.consignmentId) ? consignment.consignmentId!.trim() : null)
     .filter((consignmentId): consignmentId is string => consignmentId !== null))];
   const matchingOrders = consignmentIds.length === 0 ? [] : await tx.order.findMany({
-    where: { consignment: { is: { provider: payment.provider, consignmentId: { in: consignmentIds } } } },
+    // Same-store association validation: a payment never links an order from
+    // another store, even when a consignment ID collides across providers.
+    where: {
+      ...(payment.storeId ? { storeId: payment.storeId } : {}),
+      consignment: { is: { provider: payment.provider, consignmentId: { in: consignmentIds } } },
+    },
     select: {
       id: true,
       code: true,

@@ -1,17 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
-  ADMIN_ONLY_PERMISSIONS,
   ALL_PERMISSION_KEYS,
   PERMISSIONS,
-  hasAnyPermission,
-  hasPermission,
+  evaluateDependencies,
+  hasAnyPermissionIn,
+  hasPermissionIn,
+  isElevated,
   permissionLabel,
+  permissionScope,
   type PermissionKey,
 } from '@/lib/permissions';
 import { canResolveDeliveryAttention } from '@/features/orders/shared';
 import { visibleGroups } from '@/features/auth/ui/navigation';
 
-const REQUIRED_ADMIN_ONLY = [
+const REQUIRED_ELEVATED = [
   'inventory.override',
   'orders.edit_after_dispatch',
   'orders.stock_override',
@@ -20,10 +22,41 @@ const REQUIRED_ADMIN_ONLY = [
 ];
 
 describe('permission catalogue', () => {
-  it('marks exactly the business-critical overrides as administrator-only', () => {
-    for (const key of REQUIRED_ADMIN_ONLY) {
-      expect(ADMIN_ONLY_PERMISSIONS.has(key as never)).toBe(true);
+  it('marks the business-critical overrides as elevated risk', () => {
+    for (const key of REQUIRED_ELEVATED) {
+      expect(isElevated(key as never)).toBe(true);
     }
+  });
+
+  it('declares an explicit scope for every permission', () => {
+    for (const permission of PERMISSIONS) {
+      expect(['GLOBAL', 'STORE']).toContain(permission.scope);
+      expect(permissionScope(permission.key)).toBe(permission.scope);
+    }
+  });
+
+  it('declares the order-creation prerequisite chain', () => {
+    const definition = PERMISSIONS.find((permission) => permission.key === 'orders.create');
+    expect(definition?.dependencies?.mode).toBe('allOf');
+    const requirements = definition?.dependencies?.requires ?? [];
+    expect(requirements).toContainEqual(expect.objectContaining({ key: 'inventory.stock.view', scope: 'SAME_STORE' }));
+    expect(requirements).toContainEqual(expect.objectContaining({ key: 'products.lookup', scope: 'GLOBAL' }));
+    expect(requirements).toContainEqual(expect.objectContaining({ key: 'customers.lookup', scope: 'GLOBAL' }));
+  });
+
+  it('evaluates dependency groups with their scope semantics', () => {
+    const result = evaluateDependencies('orders.create', {
+      globalHas: (key) => key === 'products.lookup' || key === 'customers.lookup',
+      storeHas: (storeId, key) => storeId === 'store-a' && key === 'inventory.stock.view',
+      dependencyContext: { activeStoreId: 'store-a', authorizedStoreIds: ['store-a'], resourceStoreId: 'store-a' },
+    });
+    expect(result.satisfied).toBe(true);
+    const missing = evaluateDependencies('orders.create', {
+      globalHas: () => true,
+      storeHas: () => false,
+      dependencyContext: { activeStoreId: 'store-a', authorizedStoreIds: ['store-a'], resourceStoreId: 'store-a' },
+    });
+    expect(missing.satisfied).toBe(false);
   });
 
   it('has unique keys and every entry is declared in the union type', () => {
@@ -41,7 +74,7 @@ describe('permission catalogue', () => {
       'inventory.racks.out',
       'inventory.racks.transfer',
     ]) {
-      expect(PERMISSIONS.find((permission) => permission.key === key)).toMatchObject({ group: 'Inventory', adminOnly: false });
+      expect(PERMISSIONS.find((permission) => permission.key === key)).toMatchObject({ group: 'Inventory', riskLevel: 'STANDARD', scope: 'STORE' });
     }
   });
 
@@ -53,7 +86,7 @@ describe('permission catalogue', () => {
       'inventory.ready_parcel.confirm',
       'inventory.ready_parcel.discard',
     ]) {
-      expect(PERMISSIONS.find((permission) => permission.key === key)).toMatchObject({ group: 'Inventory', adminOnly: false });
+      expect(PERMISSIONS.find((permission) => permission.key === key)).toMatchObject({ group: 'Inventory', riskLevel: 'STANDARD', scope: 'STORE' });
     }
   });
 
@@ -72,9 +105,10 @@ describe('permission catalogue', () => {
 
   it('defines the Stock page as its own non-admin Inventory permission', () => {
     expect(PERMISSIONS.find((permission) => permission.key === 'inventory.stock.view')).toMatchObject({
-      label: 'View Stock',
+      label: 'View Stock page',
       group: 'Inventory',
-      adminOnly: false,
+      riskLevel: 'STANDARD',
+      scope: 'STORE',
     });
     expect(ALL_PERMISSION_KEYS).toContain('inventory.stock.view');
   });
@@ -103,18 +137,18 @@ describe('permission catalogue', () => {
 
   it('evaluates permission sets and arrays', () => {
     const set = new Set(['orders.view', 'orders.create'] as const) as Set<'orders.view' | 'orders.create'>;
-    expect(hasPermission(set, 'orders.view')).toBe(true);
-    expect(hasPermission(set, 'orders.cancel')).toBe(false);
-    expect(hasAnyPermission(['orders.cancel', 'orders.view'] as never, ['orders.view'])).toBe(true);
-    expect(hasAnyPermission(['orders.view'] as never, ['orders.cancel'])).toBe(false);
+    expect(hasPermissionIn(set, 'orders.view')).toBe(true);
+    expect(hasPermissionIn(set, 'orders.cancel')).toBe(false);
+    expect(hasAnyPermissionIn(['orders.cancel', 'orders.view'] as never, ['orders.view'])).toBe(true);
+    expect(hasAnyPermissionIn(['orders.view'] as never, ['orders.cancel'])).toBe(false);
   });
 });
 
 describe('delivery attention permissions', () => {
   it('uses current dispatch and delivery/return permissions consistently', () => {
-    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['orders.mark_dispatched']))).toBe(true);
-    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['returns.outcome']))).toBe(true);
-    expect(canResolveDeliveryAttention(new Set<PermissionKey>(['orders.view']))).toBe(false);
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['orders.mark_dispatched']).has(key))).toBe(true);
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['returns.outcome']).has(key))).toBe(true);
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['orders.view']).has(key))).toBe(false);
   });
 });
 
@@ -123,7 +157,7 @@ describe('permission labels', () => {
     // The profile and role summaries used to print `customer.create`; staff read
     // these screens, not developers.
     expect(permissionLabel('customers.create')).toBe('Create customers');
-    expect(permissionLabel('orders.status_override')).toMatch(/override/i);
+    expect(permissionLabel('orders.status.override')).toMatch(/override/i);
     expect(permissionLabel('customers.create')).not.toContain('.');
   });
 

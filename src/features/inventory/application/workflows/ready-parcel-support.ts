@@ -1,11 +1,12 @@
 import 'server-only';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { type Tx } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { ConflictError, NotFoundError } from '@/lib/errors';
 import { suggestReadyParcelAllocation, type ReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
 import type { ReadyParcelOrderSnapshot } from '@/features/inventory/domain/ready-parcel.types';
 import { READY_ORDER_INCLUDE, RackState, ReadyParcelEntryRecord, ReadyParcelOrderRecord, loadRackState, orderSnapshot, packagedAllocations, readOrderSnapshot, snapshotLines } from '../queries/ready-parcel-page';
+import { type SessionUser } from '@/lib/auth/session';
 
 export const READY_PARCEL_SCOPE = 'inventory.ready-parcel';
 export function stableValue(value: unknown): unknown {

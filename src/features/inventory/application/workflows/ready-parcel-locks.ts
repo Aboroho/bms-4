@@ -1,9 +1,10 @@
 import 'server-only';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { type Tx } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { DomainError, NotFoundError, VersionConflictError } from '@/lib/errors';
 import { assertStoreAccess } from '../queries/ready-parcel-page';
+import { type SessionUser } from '@/lib/auth/session';
 
 export async function lockStore(tx: Tx, user: SessionUser, storeId: string): Promise<{ id: string; name: string }> {
   const rows = await tx.$queryRaw<Array<{ id: string; name: string; isActive: boolean }>>`

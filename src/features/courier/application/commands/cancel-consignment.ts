@@ -7,8 +7,11 @@ import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
 import { moveLinesToReady, setCourierStatusFromProvider, stockShortagesFor } from '@/features/orders/server';
 import { hasCourierCapability, resolveCourierForOrder } from '@/integrations/courier';
 import { cancelWithCourier } from '@/integrations/courier/service';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { loadBookingOrder, requireCourierPermission } from './book-consignment';
+import { hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+import { can } from '@/lib/auth/authorize';
 
 // A normal Ready-to-Dispatch cancellation closes the internal work item even
 // if the courier cannot cancel its parcel. Courier cancellation is attempted
@@ -31,7 +34,7 @@ export async function attemptCourierCancellationForOrderCancellation(
     },
   });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   assertOrderNotCancelledExchange(order);
   if (!['READY_TO_DISPATCH', 'CANCELLED'].includes(order.status) || !order.consignment || order.consignment.cancelledAt) return;
 
@@ -125,7 +128,8 @@ export async function resumeBookedOrder(
   return withTransaction(async (tx) => {
     const order = await loadBookingOrder(input.orderId);
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    requireResourceStorePermission(user, order.storeId, 'courier.booking.resume');
     assertOrderNotCancelledExchange(order);
     if (!['ON_HOLD', 'PRE_ORDER'].includes(order.status)) {
       throw new DomainError('Only an On hold or Pre-order order can be resumed to Ready to dispatch.', 'NOT_RESUMABLE');
@@ -188,7 +192,8 @@ export async function cancelConsignment(user: SessionUser, input: { orderId: str
     },
   });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  requireResourceStorePermission(user, order.storeId, 'courier.booking.cancel');
   assertOrderNotCancelledExchange(order);
   if (!order.consignment) throw new DomainError('This order has no consignment to cancel.', 'NO_CONSIGNMENT');
   if (order.status === 'PACKAGED') {

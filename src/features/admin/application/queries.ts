@@ -12,13 +12,15 @@ export async function listUsers() {
       username: true,
       phone: true,
       isActive: true,
+      isSuperAdmin: true,
       mustChangePassword: true,
       lastLoginAt: true,
       createdAt: true,
-      role: { select: { id: true, name: true, isAdministrator: true } },
-      stores: { select: { store: { select: { id: true, name: true } } } },
-      orderStores: { select: { storeId: true }, orderBy: { storeId: 'asc' } },
-      stockViewStores: { select: { storeId: true }, orderBy: { storeId: 'asc' } },
+      globalRole: { select: { id: true, name: true } },
+      storeRoleAssignments: {
+        orderBy: { storeId: 'asc' },
+        select: { storeId: true, role: { select: { id: true, name: true } }, store: { select: { id: true, name: true } } },
+      },
       employee: { select: { id: true } },
     },
   });
@@ -27,22 +29,23 @@ export async function listUsers() {
 
 export async function listRoles() {
   const roles = await prisma.role.findMany({
-    orderBy: [{ isAdministrator: 'desc' }, { name: 'asc' }],
+    orderBy: [{ scope: 'asc' }, { name: 'asc' }],
     select: {
       id: true,
       name: true,
       description: true,
-      isAdministrator: true,
+      scope: true,
       isSystem: true,
       version: true,
-      _count: { select: { users: true } },
-      rolePermissions: { select: { permission: { select: { key: true } } } },
+      _count: { select: { globalUsers: true, storeAssignments: true } },
+      rolePermissions: { select: { permission: { select: { key: true, riskLevel: true, scope: true } } } },
     },
   });
   return roles.map((role) => ({
     ...role,
+    userCount: role._count.globalUsers + role._count.storeAssignments,
     rolePermissions: role.rolePermissions.map(({ permission }) => ({
-      permission: { key: permission.key === 'orders.status_override' ? 'orders.status.override' : permission.key },
+      permission: { key: permission.key, riskLevel: permission.riskLevel, scope: permission.scope },
     })),
   }));
 }

@@ -119,15 +119,15 @@ beforeEach(async () => {
   // The demo courier only runs in development builds; booking tests rely on it.
   setNodeEnv('development');
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   stockItemId = await makeProduct(unique('Order item'));
   secondStockItemId = await makeProduct(unique('Order item B'), '1500.00', '900.00');
   clerk = await createUserContext(prisma, {
     permissions: [
       'orders.view', 'orders.create', 'orders.edit', 'orders.edit_after_dispatch',
-      'orders.confirm', 'orders.hold', 'orders.cancel', 'orders.courier',
-      'orders.book_courier', 'orders.mark_dispatched',
+      'orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched',
+      'courier.booking.create', 'courier.booking.manual', 'courier.booking.cancel', 'courier.booking.resume', 'courier.status.sync',
       'returns.delivery_result', 'returns.process', 'returns.outcome',
     ],
     storeIds: [storeId],
@@ -1223,7 +1223,7 @@ describe('bulk order actions (spec 7.2)', () => {
 
   it('refuses courier booking for orders that are not confirmed', async () => {
     const order = await createOrder(clerk, baseOrder());
-    const courierClerk = await createUserContext(prisma, { permissions: ['orders.courier'], storeIds: [storeId] });
+    const courierClerk = await createUserContext(prisma, { permissions: ['courier.booking.create', 'courier.booking.manual'], storeIds: [storeId] });
     await expect(bulkBookCourier(courierClerk, { orderIds: [order.id] })).rejects.toMatchObject({
       code: 'BULK_COURIER_INELIGIBLE',
       message: expect.stringContaining('Must be Confirmed before courier booking'),
@@ -1237,7 +1237,7 @@ describe('status transition permissions (spec 7.2/7.6)', () => {
     expect(permissionForTransition('ON_HOLD')).toBe('orders.hold');
     expect(permissionForTransition('CANCELLED')).toBe('orders.cancel');
     expect(permissionForTransition('DISPATCHED')).toBe('orders.mark_dispatched');
-    expect(permissionForTransition('READY_TO_DISPATCH')).toBe('orders.book_courier');
+    expect(permissionForTransition('READY_TO_DISPATCH')).toBe('courier.booking.create');
     expect(permissionForTransition('CANCELLED', true)).toBe('orders.status.override');
   });
 });

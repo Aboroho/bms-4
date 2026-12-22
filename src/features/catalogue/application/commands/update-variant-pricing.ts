@@ -5,10 +5,11 @@ import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { NotFoundError, ValidationError } from '@/lib/errors';
 import { decOrNull } from '@/lib/money';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { UpdateVariantPricingInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { syncStockItemProjections } from '../pricing-sync';
 import { bumpProductVersion } from './quick-edit';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Sets one variant's price overrides — or clears them to inherit again.

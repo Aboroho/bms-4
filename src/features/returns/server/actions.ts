@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { guardedAction } from '@/lib/action-guard';
+
 import {
   cancelExchangeOrderSchema,
   cancelExchangeSchema,
@@ -13,6 +13,8 @@ import {
 import { cancelExchange, cancelExchangeOrder, receiveExchangeGoods } from '@/features/returns/application/commands/exchange-lifecycle';
 import { createExchangeOrder } from '@/features/returns/application/workflows/create-exchange';
 import { markReturned, recordRefund } from '@/features/returns/application/commands/process-return';
+import { storeAction } from '@/lib/action-guard';
+import { can } from '@/lib/auth/authorize';
 
 const orderRefresh = (orderId: string) => {
   revalidatePath(`/orders/${orderId}`);
@@ -22,17 +24,15 @@ const orderRefresh = (orderId: string) => {
   revalidatePath('/inventory');
 };
 
-export const recordRefundAction = guardedAction(
-  { permissions: ['refunds.record'], schema: recordRefundSchema, module: 'refunds', action: 'CREATE', entityType: 'Refund' },
+export const recordRefundAction = storeAction({ permissions: ['refunds.record'], schema: recordRefundSchema, module: 'refunds', action: 'CREATE', entityType: 'Refund' },
   async ({ input, user }) => {
-    const result = await recordRefund(user, input, { canOverride: user.isAdministrator || user.permissions.has('refunds.override') });
+    const result = await recordRefund(user, input, { canOverride: user.isSuperAdmin || can(user, 'refunds.override') });
     orderRefresh(input.orderId);
     return result;
   },
 );
 
-export const createExchangeOrderAction = guardedAction(
-  { permissions: ['orders.create', 'exchanges.manage'], schema: createExchangeOrderSchema, module: 'exchanges', action: 'CREATE_ORDER', entityType: 'Order' },
+export const createExchangeOrderAction = storeAction({ permissions: ['orders.create', 'exchanges.manage'], schema: createExchangeOrderSchema, module: 'exchanges', action: 'CREATE_ORDER', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await createExchangeOrder(user, input);
     orderRefresh(result.originalOrderId);
@@ -41,8 +41,7 @@ export const createExchangeOrderAction = guardedAction(
   },
 );
 
-export const cancelExchangeAction = guardedAction(
-  {
+export const cancelExchangeAction = storeAction({
     permissions: ['exchanges.manage', 'orders.cancel'],
     schema: cancelExchangeSchema,
     module: 'exchanges',
@@ -58,8 +57,7 @@ export const cancelExchangeAction = guardedAction(
 );
 
 /** Return receipt and disposition are saved together before this action succeeds. */
-export const markReturnedAction = guardedAction(
-  { permissions: ['returns.outcome'], schema: markReturnedSchema, module: 'returns', action: 'RETURN_OUTCOME', entityType: 'Order' },
+export const markReturnedAction = storeAction({ permissions: ['returns.outcome'], schema: markReturnedSchema, module: 'returns', action: 'RETURN_OUTCOME', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await markReturned(user, input);
     orderRefresh(result.orderId);
@@ -68,8 +66,7 @@ export const markReturnedAction = guardedAction(
 );
 
 /** Exchange cancellation releases the replacement reservation and restores every pending original link. */
-export const cancelExchangeOrderAction = guardedAction(
-  {
+export const cancelExchangeOrderAction = storeAction({
     permissions: ['exchanges.manage', 'orders.cancel'],
     schema: cancelExchangeOrderSchema,
     module: 'exchanges',
@@ -85,8 +82,7 @@ export const cancelExchangeOrderAction = guardedAction(
 );
 
 /** Replacement delivery and original-item receipt are tracked independently. */
-export const receiveExchangeGoodsAction = guardedAction(
-  {
+export const receiveExchangeGoodsAction = storeAction({
     permissions: ['exchanges.manage'],
     schema: receiveExchangeGoodsSchema,
     module: 'exchanges',

@@ -1,13 +1,16 @@
 import 'server-only';
 
 import { Prisma } from '@prisma/client';
-import { requirePermission, getStoreContext, type SessionUser, type StoreContext } from '@/lib/auth/session';
+
 import { getProductDetail, type ProductDetail, type Actor } from './product-detail';
 import { costVisible } from '../../domain/policies/cost-visibility.policy';
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { getProductLedgerMovements } from '@/features/inventory/server';
 import { DomainError } from '@/lib/errors';
 import { notFound } from 'next/navigation';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
+import { type SessionUser, type StoreContext } from '@/lib/auth/session';
 
 /** One store's figures for one stock item, plus the business-wide total rows. */
 export type StockBalanceRow = {
@@ -63,7 +66,7 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
   const user = await requirePermission('products.view');
   const context = await getStoreContext();
   const showCosts = costVisible(user);
-  const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
+  const canViewMovements = user.isSuperAdmin || can(user, 'inventory.movements.view');
 
   let product: ProductDetail;
   try {
@@ -115,7 +118,7 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
       {
         stockItemId: item.id,
         storeId: `total:${item.id}`,
-        storeName: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
+        storeName: user.isSuperAdmin ? 'Business-wide total' : 'Visible-store total',
         ...total,
         isBusinessWideTotal: true,
       },

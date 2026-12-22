@@ -64,59 +64,103 @@ async function synchronizeRolePermissions(roleId: string, keys: string[]) {
 
 async function main() {
   for (const permission of PERMISSIONS) {
+    const metadata = {
+      label: permission.label,
+      group: permission.group,
+      description: permission.description,
+      scope: permission.scope,
+      riskLevel: permission.riskLevel,
+    };
     await prisma.permission.upsert({
       where: { key: permission.key },
-      create: { key: permission.key, label: permission.label, group: permission.group, adminOnly: permission.adminOnly },
-      update: { label: permission.label, group: permission.group, adminOnly: permission.adminOnly },
+      create: { key: permission.key, ...metadata },
+      update: metadata,
     });
   }
 
-  const adminRole = await prisma.role.upsert({
-    where: { name: 'Administrator' },
-    create: { name: 'Administrator', description: 'Full access to every module and store.', isSystem: true, isAdministrator: true },
-    update: { description: 'Full access to every module and store.', isSystem: true, isAdministrator: true },
-  });
-  await synchronizeRolePermissions(adminRole.id, PERMISSIONS.map((permission) => permission.key));
-
-  const managerRole = await prisma.role.upsert({
-    where: { name: 'Store Manager' },
-    create: { name: 'Store Manager', description: 'Runs day-to-day store operations without administrator overrides.', isSystem: true },
-    update: { description: 'Runs day-to-day store operations without administrator overrides.', isSystem: true, isAdministrator: false },
-  });
-  const managerKeys = PERMISSIONS
-    .filter((permission) => !permission.adminOnly && permission.key !== 'orders.status.override')
+  /*
+   * Reusable role templates (spec 10). Scope-pure: Global roles hold only
+   * GLOBAL-scope permissions, Store roles only STORE-scope ones. Prerequisite
+   * dependencies come from the source-controlled catalogue and are validated
+   * before any grant is written.
+   */
+  const globalKeys = PERMISSIONS.filter((permission) => permission.scope === 'GLOBAL').map((permission) => permission.key);
+  const storeStandardKeys = PERMISSIONS
+    .filter((permission) => permission.scope === 'STORE' && permission.riskLevel === 'STANDARD')
     .map((permission) => permission.key);
-  const requiredRackKeys = [
-    'inventory.racks.view', 'inventory.racks.manage', 'inventory.racks.in', 'inventory.racks.out', 'inventory.racks.transfer',
+  const templates: Array<{ name: string; description: string; scope: 'GLOBAL' | 'STORE'; keys: string[] }> = [
+    {
+      name: 'Business Administrator',
+      description: 'Full global administration. Store operations come from a Store Role assigned per store.',
+      scope: 'GLOBAL',
+      keys: globalKeys.filter((key) => key !== 'roles.elevated.manage'),
+    },
+    {
+      name: 'Catalog & Party Manager',
+      description: 'Runs the catalogue, costs, customers and suppliers without administration or elevated deletes.',
+      scope: 'GLOBAL',
+      keys: globalKeys.filter(
+        (key) =>
+          /^(products\.|catalog\.|costs\.|customers\.|suppliers\.)/.test(key) &&
+          !['products.delete', 'customers.delete', 'suppliers.delete'].includes(key),
+      ),
+    },
+    {
+      name: 'Counter Assistant',
+      description: 'Looks up products and customers to serve counter sales.',
+      scope: 'GLOBAL',
+      keys: ['products.lookup', 'products.view', 'customers.lookup', 'customers.view'],
+    },
+    {
+      name: 'Store Manager',
+      description: 'Runs day-to-day store operations without elevated overrides.',
+      scope: 'STORE',
+      keys: storeStandardKeys,
+    },
+    {
+      name: 'Order Staff',
+      description: 'Processes orders, courier results, and dispatch handovers.',
+      scope: 'STORE',
+      keys: [
+        'inventory.view', 'inventory.stock.view', 'orders.view', 'orders.edit', 'orders.confirm',
+        'orders.mark_dispatched', 'courier.booking.create', 'courier.booking.manual', 'courier.status.sync',
+        'returns.view', 'returns.process', 'returns.delivery_result', 'transfers.view',
+      ],
+    },
   ];
-  if (!requiredRackKeys.every((key) => managerKeys.includes(key as (typeof managerKeys)[number]))) {
-    throw new Error('Store Manager seed permissions must include all five current rack capabilities.');
+  for (const template of templates) {
+    const held = new Set(template.keys);
+    for (const key of template.keys) {
+      const definition = PERMISSIONS.find((permission) => permission.key === key);
+      for (const requirement of definition?.dependencies?.requires ?? []) {
+        if (requirement.scope === 'GLOBAL' && template.scope === 'STORE') continue;
+        if (!held.has(requirement.key)) {
+          throw new Error(`Role template "${key}" (${template.scope}) is missing prerequisite "${requirement.key}".`);
+        }
+      }
+    }
+    const role = await prisma.role.upsert({
+      where: { name: template.name },
+      create: { name: template.name, description: template.description, scope: template.scope, isSystem: true },
+      update: { description: template.description, scope: template.scope, isSystem: true },
+    });
+    await synchronizeRolePermissions(role.id, template.keys);
   }
-  await synchronizeRolePermissions(managerRole.id, managerKeys);
-
-  const staffRole = await prisma.role.upsert({
-    where: { name: 'Order Staff' },
-    create: { name: 'Order Staff', description: 'Processes orders, courier results, and dispatch handovers.', isSystem: true },
-    update: { description: 'Processes orders, courier results, and dispatch handovers.', isSystem: true, isAdministrator: false },
-  });
-  await synchronizeRolePermissions(staffRole.id, [
-    'products.view', 'inventory.view', 'orders.view', 'orders.edit', 'orders.confirm',
-    'orders.courier', 'orders.mark_dispatched', 'returns.delivery_result', 'returns.process',
-    'customers.view', 'transfers.view',
-  ]);
 
   const existingAdmin = await prisma.user.findUnique({ where: { email } });
   if (existingAdmin) {
-    if (existingAdmin.roleId !== adminRole.id) {
-      throw new Error(`SEED_ADMIN_EMAIL already belongs to a non-administrator account: ${email}`);
+    if (!existingAdmin.isSuperAdmin) {
+      throw new Error(`SEED_ADMIN_EMAIL already belongs to a non-super-administrator account: ${email}`);
     }
     console.log(`Production roles and permissions are synchronized; administrator ${email} already exists.`);
     return;
   }
 
-  const existingAdministrators = await prisma.user.count({ where: { roleId: adminRole.id } });
-  if (existingAdministrators > 0) {
-    throw new Error('An administrator already exists. Use the application to add another user; the bootstrap seed creates only the first administrator.');
+  // The bootstrap seed creates only the first Super Administrator; further
+  // accounts are created in the application with explicit roles.
+  const existingSuperAdmins = await prisma.user.count({ where: { isSuperAdmin: true } });
+  if (existingSuperAdmins > 0) {
+    throw new Error('A Super Administrator already exists. Use the application to add another user; the bootstrap seed creates only the first one.');
   }
 
   const name = required('SEED_ADMIN_NAME');
@@ -137,8 +181,7 @@ async function main() {
       name,
       email,
       username,
-      roleId: adminRole.id,
-      primaryStoreId: store.id,
+      isSuperAdmin: true,
       mustChangePassword: true,
       accounts: {
         create: {
@@ -147,7 +190,6 @@ async function main() {
           password: await hashPassword(password),
         },
       },
-      stores: { create: [{ storeId: store.id, isPrimary: true }] },
     },
   });
   console.log(`Production roles and permissions are synchronized; created the first administrator ${email} and store ${store.code}.`);

@@ -1,9 +1,11 @@
 'use server';
 
 import { z } from 'zod';
-import { guardedAction } from '@/lib/action-guard';
+
 import { enqueueExport, processQueue, parseFilters } from '@/features/reports/application/export-jobs';
 import { defaultReportRange } from '@/lib/dates';
+import { storeAction } from '@/lib/action-guard';
+import { can } from '@/lib/auth/authorize';
 
 const queueExportSchema = z.object({
   slug: z.string().min(1),
@@ -14,8 +16,7 @@ const queueExportSchema = z.object({
 });
 
 /** Queues a large export for the background worker (spec 3). */
-export const queueExportAction = guardedAction(
-  { permissions: ['reports.export'], schema: queueExportSchema, module: 'reports', action: 'EXPORT_QUEUE' },
+export const queueExportAction = storeAction({ permissions: ['reports.export'], schema: queueExportSchema, module: 'reports', action: 'EXPORT_QUEUE' },
   async ({ input, user }) => {
     const defaults = defaultReportRange();
     const result = await enqueueExport(user, {
@@ -29,7 +30,6 @@ export const queueExportAction = guardedAction(
 );
 
 /** Drains the queue; wired to the export page so a stuck job can be retried. */
-export const processExportQueueAction = guardedAction(
-  { permissions: ['reports.export'], schema: z.object({}), module: 'reports', action: 'EXPORT_DRAIN' },
+export const processExportQueueAction = storeAction({ permissions: ['reports.export'], schema: z.object({}), module: 'reports', action: 'EXPORT_DRAIN' },
   async () => processQueue(),
 );

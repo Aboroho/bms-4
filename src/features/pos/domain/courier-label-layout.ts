@@ -1,4 +1,5 @@
-export type CourierLabelItem = { sku: string; quantity: number };
+
+import { can } from '@/lib/auth/authorize';export type CourierLabelItem = { sku: string; quantity: number };
 
 export type CourierLabelLayout = {
   pages: CourierLabelItem[][];

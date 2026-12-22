@@ -6,6 +6,7 @@ import { cacheAside, cacheKeys } from '@/lib/cache';
 import { NotFoundError, ValidationError } from '@/lib/errors';
 import { buildAssociatedAvailabilityMap, findConfiguredOrderStore } from '@/features/ecommerce/domain/policies/store.policy';
 import { type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
+import { can } from '@/lib/auth/authorize';
 
 export async function getPublicEcommerceConfig(context: EcommerceApiContext) {
   return cacheAside(

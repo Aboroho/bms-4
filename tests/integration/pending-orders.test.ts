@@ -15,7 +15,7 @@ beforeAll(() => { prisma = createTestClient(); });
 afterAll(async () => { await prisma.$disconnect(); });
 beforeEach(async () => {
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   const store = await createStore(prisma);
   storeId = store.id;
   const category = await createCategory(prisma);

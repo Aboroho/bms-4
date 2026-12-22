@@ -2,15 +2,22 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { assignedStoreIds } from '@/lib/auth/session';
 import type { SessionUser } from '@/lib/auth/session';
 
-/** Visibility scope for a user: store-bound or permission-targeted alerts. */
-export function notificationVisibilityWhere(user: Pick<SessionUser, 'isAdministrator' | 'storeIds' | 'permissions'>): Prisma.NotificationWhereInput {
-  if (user.isAdministrator) return {};
+
+/**
+ * Visibility scope for a user: store-bound or permission-targeted alerts.
+ * A permission-targeted alert is visible when the user holds that permission
+ * anywhere — the Global Role or any Store Role.
+ */
+export function notificationVisibilityWhere(user: SessionUser): Prisma.NotificationWhereInput {
+  if (user.isSuperAdmin) return {};
+  const keys = [...new Set([...user.globalPermissions, ...user.storeRoles.flatMap((role) => [...role.permissions])])];
   return {
     AND: [
-      { OR: [{ storeId: null }, { storeId: { in: user.storeIds } }] },
-      { OR: [{ requiredPermission: null }, { requiredPermission: { in: [...user.permissions] } }] },
+      { OR: [{ storeId: null }, { storeId: { in: assignedStoreIds(user) } }] },
+      { OR: [{ requiredPermission: null }, { requiredPermission: { in: keys } }] },
     ],
   };
 }

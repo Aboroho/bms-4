@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { receivePurchaseAction } from "@/features/purchases/server/actions";
 import { lineAmount, formatMoney, sum } from "@/lib/money";
+import { can } from '@/lib/auth/authorize';
 
 type ReceivableLine = {
   id: string;

@@ -7,6 +7,7 @@ import { verifyPassword } from 'better-auth/crypto';
 import { DomainError } from '@/lib/errors';
 import type { SessionUser } from '@/lib/auth/session';
 
+
 type RequestHeaders = Headers;
 
 /**

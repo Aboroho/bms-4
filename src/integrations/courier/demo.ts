@@ -1,4 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { can } from '@/lib/auth/authorize';
 import type {
   CourierBookingRequest,
   CourierBookingResult,

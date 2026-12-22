@@ -2,15 +2,16 @@
 
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { guardedAction } from '@/lib/action-guard';
+
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
-import { requirePermission } from '@/lib/auth/session';
+
 import { customerLookupSchema, customerSchema, customerSearchSchema } from '@/features/customers/schemas/customers.schema';
 import { archiveCustomer, bulkSetCustomerStatus, createCustomer, deleteCustomer, restoreCustomer, updateCustomer } from '@/features/customers/application/commands';
 import { findCustomersByPhone, pendingOrdersForPhone, searchCustomers, getCustomer } from '@/features/customers/application/queries';
+import { globalAction } from '@/lib/action-guard';
+import { requirePermission } from '@/lib/auth/authorize';
 
-export const createCustomerAction = guardedAction(
-  { permissions: ['customers.create'], schema: customerSchema, module: 'customers', action: 'CREATE', entityType: 'Customer' },
+export const createCustomerAction = globalAction({ permissions: ['customers.create'], schema: customerSchema, module: 'customers', action: 'CREATE', entityType: 'Customer' },
   async ({ input, user }) => {
     const result = await createCustomer(user, input);
     revalidatePath('/customers');
@@ -19,8 +20,7 @@ export const createCustomerAction = guardedAction(
   },
 );
 
-export const updateCustomerAction = guardedAction(
-  {
+export const updateCustomerAction = globalAction({
     permissions: ['customers.edit'],
     schema: customerSchema.extend({ id: z.string().min(1) }),
     module: 'customers',
@@ -35,8 +35,7 @@ export const updateCustomerAction = guardedAction(
   },
 );
 
-export const archiveCustomerAction = guardedAction(
-  { permissions: ['customers.archive'], schema: z.object({ id: z.string().min(1), reason: z.string().trim().min(5).max(500) }), module: 'customers', action: 'ARCHIVE', entityType: 'Customer' },
+export const archiveCustomerAction = globalAction({ permissions: ['customers.archive'], schema: z.object({ id: z.string().min(1), reason: z.string().trim().min(5).max(500) }), module: 'customers', action: 'ARCHIVE', entityType: 'Customer' },
   async ({ input, user }) => {
     await archiveCustomer(user, input.id, input.reason);
     revalidatePath('/customers');
@@ -45,8 +44,7 @@ export const archiveCustomerAction = guardedAction(
   },
 );
 
-export const restoreCustomerAction = guardedAction(
-  { permissions: ['customers.restore'], schema: z.object({ id: z.string().min(1) }), module: 'customers', action: 'RESTORE', entityType: 'Customer' },
+export const restoreCustomerAction = globalAction({ permissions: ['customers.restore'], schema: z.object({ id: z.string().min(1) }), module: 'customers', action: 'RESTORE', entityType: 'Customer' },
   async ({ input, user }) => {
     await restoreCustomer(user, input.id);
     revalidatePath('/customers');
@@ -55,8 +53,7 @@ export const restoreCustomerAction = guardedAction(
   },
 );
 
-export const deleteCustomerAction = guardedAction(
-  { permissions: ['customers.delete'], schema: z.object({ id: z.string().min(1), reason: z.string().trim().min(5).max(500) }), module: 'customers', action: 'DELETE', entityType: 'Customer' },
+export const deleteCustomerAction = globalAction({ permissions: ['customers.delete'], schema: z.object({ id: z.string().min(1), reason: z.string().trim().min(5).max(500) }), module: 'customers', action: 'DELETE', entityType: 'Customer' },
   async ({ input, user }) => {
     await deleteCustomer(user, input.id, input.reason);
     revalidatePath('/customers');
@@ -116,8 +113,7 @@ export async function getCustomerAction(id: string): Promise<ActionResult<Awaite
   }
 }
 
-export const bulkCustomerStatusAction = guardedAction(
-  {
+export const bulkCustomerStatusAction = globalAction({
     permissions: ['customers.edit'],
     schema: z.object({
       ids: z.array(z.string().min(1)).min(1).max(200),

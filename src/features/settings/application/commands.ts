@@ -4,8 +4,10 @@ import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { saveSettings, type SettingsMap } from '@/lib/settings';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { slugify } from '@/features/settings/schemas/settings.schema';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 export async function createCategory(user: SessionUser, input: { name: string; parentId: string | null; isActive: boolean }) {
   const slug = slugify(input.name);

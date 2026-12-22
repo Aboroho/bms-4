@@ -1,5 +1,6 @@
 import JsBarcode from 'jsbarcode';
 import { renderEan13Svg } from '@/lib/ean13-svg';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Barcode artwork for printed documents.

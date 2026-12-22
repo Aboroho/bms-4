@@ -112,8 +112,8 @@ async function ensureDemoCourierAccount(): Promise<void> {
   const apiKey = encryptCourierSecret('demo-key')!;
   const secretKey = encryptCourierSecret('demo-secret')!;
   await prisma.courierAccount.upsert({
-    where: { provider: 'demo' },
-    create: { provider: 'demo', apiKey, secretKey, isActive: true, isDefault: true },
+    where: { storeId_provider: { storeId, provider: 'demo' } },
+    create: { storeId, provider: 'demo', apiKey, secretKey, isActive: true, isDefault: true },
     update: { apiKey, secretKey, isActive: true, isDefault: true },
   });
 }
@@ -152,10 +152,10 @@ async function syncPayment(input: {
   registered.set(snapshot.paymentId, snapshot);
   wireDemoProvider();
   await ensureDemoCourierAccount();
-  const result = await importCourierPayment(admin, { provider: 'demo', paymentId });
+  const result = await importCourierPayment(admin, { provider: 'demo', paymentId, storeId });
   if (!result.verified) throw new Error(`demo payment import failed: ${result.message}`);
   const payment = await prisma.courierPayment.findUniqueOrThrow({
-    where: { provider_paymentId: { provider: 'demo', paymentId } },
+    where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId } },
   });
   const association = await prisma.orderPaymentAssociation.findFirstOrThrow({
     where: { courierPaymentId: payment.id, isActive: true },
@@ -176,7 +176,7 @@ describe('courier payment reconciliation money', () => {
   beforeAll(async () => {
     prisma = createTestClient();
     nodeEnv.NODE_ENV = 'development';
-    admin = await createUserContext(prisma, { isAdministrator: true });
+    admin = await createUserContext(prisma, { isSuperAdmin: true });
     const store = await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' });
     storeId = store.id;
     stockItemId = await makeProduct();

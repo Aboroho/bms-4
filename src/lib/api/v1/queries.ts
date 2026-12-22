@@ -2,7 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
-import { requireStoreAccess, type SessionUser } from '@/lib/auth/session';
+
 import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS } from '@/features/reports/shared';
 import { listExports } from '@/features/reports/server';
 import { transferStoreOptions } from '@/features/inventory/server';
@@ -18,7 +18,8 @@ import { getCourierSettings, recentCourierEvents, demoParcelsAwaitingEvent } fro
 import { getSettings } from '@/lib/settings';
 import { listNotifications } from '@/features/notifications/server';
 import { requireApiPermission, requireAnyApiPermission } from '@/lib/api/http';
-import { NotFoundError } from '@/lib/errors';
+import { ForbiddenError, NotFoundError } from '@/lib/errors';
+import { REPORT_FAMILY_KEYS } from '@/lib/permissions';
 import { enumText, requiredText, scopedStoreContext, text } from './api-query-shared';
 import { overviewQuery, activityQuery } from './api-queries-dashboard';
 import { productsQuery } from './api-queries-catalogue';
@@ -28,6 +29,10 @@ import { customersQuery, suppliersQuery } from './api-queries-parties';
 import { ordersQuery } from './api-queries-orders';
 import { paymentsQuery } from './api-queries-payments';
 import { reportQuery, reportOptionsQuery } from './api-queries-reports';
+import { can, requireStorePermission } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { requireStoreAccess } from '@/lib/auth/session';
+import { type SessionUser } from '@/lib/auth/session';
 export async function runApiQuery(operation: string, request: Request, user: SessionUser): Promise<unknown> {
   const url = new URL(request.url);
   switch (operation) {
@@ -39,10 +44,11 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
         username: user.username,
         phone: user.phone,
         image: user.image,
-        role: { id: user.roleId, name: user.roleName, isAdministrator: user.isAdministrator },
-        permissions: [...user.permissions],
-        storeIds: user.storeIds,
-        primaryStoreId: user.primaryStoreId,
+        role: { id: user.globalRoleId, name: user.globalRoleName, isAdministrator: user.isSuperAdmin },
+        permissions: [...new Set([...user.globalPermissions, ...user.storeRoles.flatMap((entry) => [...entry.permissions])])],
+        storeIds: assignedStoreIds(user),
+        activeStoreId: user.activeStoreId,
+        storeRoles: user.storeRoles.map((entry) => ({ storeId: entry.storeId, roleId: entry.roleId, roleName: entry.roleName })),
         mustChangePassword: user.mustChangePassword,
         themePreference: user.themePreference,
       };
@@ -57,7 +63,7 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
     case 'products':
       return productsQuery(url, user);
     case 'catalogue/options':
-      requireAnyApiPermission(user, ['products.view', 'products.create', 'products.edit', 'orders.edit', 'catalog_settings.manage']);
+      requireAnyApiPermission(user, ['products.view', 'products.create', 'products.content.edit', 'orders.edit', 'catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage']);
       return getCatalogueOptions();
     case 'inventory':
       return inventoryQuery(url, user);
@@ -86,7 +92,7 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
       requireApiPermission(user, 'purchases.create');
       const [filters, suppliers] = await Promise.all([
         purchasePickerFilters(),
-        user.isAdministrator || user.permissions.has('suppliers.view') ? activeSupplierOptions() : Promise.resolve([]),
+        user.isSuperAdmin || can(user, 'suppliers.view') ? activeSupplierOptions() : Promise.resolve([]),
       ]);
       const context = await scopedStoreContext(user, url);
       return { ...filters, suppliers, stores: context.stores, activeStoreId: context.activeStoreId };
@@ -120,7 +126,7 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
       return getExchangeDraft(user, originalOrderId, selections);
     }
     case 'returns': {
-      requireApiPermission(user, 'returns.manage');
+      requireApiPermission(user, 'returns.view');
       const status = enumText(url, 'status', [
         'ALL', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST', 'CANCELLED',
       ] as const);
@@ -132,7 +138,7 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
       requireApiPermission(user, 'payments.view');
       return unsettledSummary();
     case 'reports/catalogue':
-      requireApiPermission(user, 'reports.view');
+      requireAnyApiPermission(user, [...REPORT_FAMILY_KEYS, 'reports.export']);
       return { reports: REPORTS, categories: REPORT_CATEGORIES, rangePresets: REPORT_RANGE_PRESETS };
     case 'reports/run':
       return reportQuery(url, user);
@@ -147,7 +153,7 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
     case 'reports/options':
       return reportOptionsQuery(url, user);
     case 'reports/exports':
-      requireApiPermission(user, 'reports.view');
+      requireAnyApiPermission(user, [...REPORT_FAMILY_KEYS, 'reports.export']);
       return listExports(user);
     case 'admin/users':
       requireApiPermission(user, 'users.manage');
@@ -159,14 +165,18 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
       requireApiPermission(user, 'employees.manage');
       return Promise.all([listEmployees(), listUsers()]).then(([employees, users]) => ({ employees, users }));
     case 'settings/general':
-      requireApiPermission(user, 'settings.manage');
+      requireApiPermission(user, 'business.settings.view');
       return getSettings();
     case 'settings/catalogue':
-      requireApiPermission(user, 'catalog_settings.manage');
+      requireAnyApiPermission(user, ['catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage']);
       return listCatalogueSettings();
-    case 'settings/courier':
-      requireApiPermission(user, 'settings.manage');
-      return Promise.all([getCourierSettings(user), recentCourierEvents(), demoParcelsAwaitingEvent()]).then(([settings, events, demoParcels]) => ({ settings, events, demoParcels }));
+    case 'settings/courier': {
+      requireApiPermission(user, 'courier.settings.view');
+      const storeId = user.activeStoreId ?? assignedStoreIds(user)[0] ?? null;
+      if (!storeId) throw new ForbiddenError('No store is selected.');
+      requireStorePermission(user, storeId, 'courier.settings.view');
+      return Promise.all([getCourierSettings(user, storeId), recentCourierEvents(), demoParcelsAwaitingEvent()]).then(([settings, events, demoParcels]) => ({ settings, events, demoParcels }));
+    }
     case 'payments/providers':
       requireApiPermission(user, 'payments.view');
       return paymentProviders();

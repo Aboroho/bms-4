@@ -1,7 +1,9 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { guardedAction } from '@/lib/action-guard';
+import { globalAction } from '@/lib/action-guard';
+import { can, requireAnyPermission } from '@/lib/auth/authorize';
+
 import {
   attributeImageSupportSchema,
   attributeSchema,
@@ -35,7 +37,7 @@ import {
   updateBrand,
   updateCategory,
 } from '@/features/settings/application/commands';
-import { requirePermission } from '@/lib/auth/session';
+
 
 const refreshCatalogue = () => {
   revalidatePath('/settings/catalog');
@@ -44,8 +46,7 @@ const refreshCatalogue = () => {
   revalidatePath('/products');
 };
 
-export const saveGeneralSettingsAction = guardedAction(
-  { permissions: ['settings.manage'], schema: generalSettingsSchema, module: 'settings', action: 'UPDATE', entityType: 'AppSetting' },
+export const saveGeneralSettingsAction = globalAction({ permissions: ['business.settings.manage'], schema: generalSettingsSchema, module: 'settings', action: 'UPDATE', entityType: 'AppSetting' },
   async ({ input, user }) => {
     await saveGeneralSettings(user, {
       general: {
@@ -76,8 +77,7 @@ export const saveGeneralSettingsAction = guardedAction(
   },
 );
 
-export const createCategoryAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: categorySchema, module: 'settings', action: 'CREATE', entityType: 'Category' },
+export const createCategoryAction = globalAction({ permissions: ['catalog.categories.manage'], schema: categorySchema, module: 'settings', action: 'CREATE', entityType: 'Category' },
   async ({ input, user }) => {
     const result = await createCategory(user, input);
     refreshCatalogue();
@@ -85,8 +85,7 @@ export const createCategoryAction = guardedAction(
   },
 );
 
-export const toggleCategoryAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: toggleActiveSchema, module: 'settings', action: 'TOGGLE', entityType: 'Category' },
+export const toggleCategoryAction = globalAction({ permissions: ['catalog.categories.manage'], schema: toggleActiveSchema, module: 'settings', action: 'TOGGLE', entityType: 'Category' },
   async ({ input, user }) => {
     await updateCategory(user, input);
     refreshCatalogue();
@@ -94,8 +93,7 @@ export const toggleCategoryAction = guardedAction(
   },
 );
 
-export const createBrandAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: brandSchema, module: 'settings', action: 'CREATE', entityType: 'Brand' },
+export const createBrandAction = globalAction({ permissions: ['catalog.brands.manage'], schema: brandSchema, module: 'settings', action: 'CREATE', entityType: 'Brand' },
   async ({ input, user }) => {
     const result = await createBrand(user, input);
     refreshCatalogue();
@@ -103,8 +101,7 @@ export const createBrandAction = guardedAction(
   },
 );
 
-export const toggleBrandAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: toggleActiveSchema, module: 'settings', action: 'TOGGLE', entityType: 'Brand' },
+export const toggleBrandAction = globalAction({ permissions: ['catalog.brands.manage'], schema: toggleActiveSchema, module: 'settings', action: 'TOGGLE', entityType: 'Brand' },
   async ({ input, user }) => {
     await updateBrand(user, input);
     refreshCatalogue();
@@ -112,8 +109,7 @@ export const toggleBrandAction = guardedAction(
   },
 );
 
-export const createAttributeAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: attributeSchema, module: 'settings', action: 'CREATE', entityType: 'Attribute' },
+export const createAttributeAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: attributeSchema, module: 'settings', action: 'CREATE', entityType: 'Attribute' },
   async ({ input, user }) => {
     const result = await createAttribute(user, input);
     refreshCatalogue();
@@ -121,8 +117,7 @@ export const createAttributeAction = guardedAction(
   },
 );
 
-export const addAttributeValueAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: attributeValueSchema, module: 'settings', action: 'VALUE', entityType: 'AttributeValue' },
+export const addAttributeValueAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: attributeValueSchema, module: 'settings', action: 'VALUE', entityType: 'AttributeValue' },
   async ({ input, user }) => {
     // Adding a value also gives it to every product that already uses the
     // attribute, inside the same transaction — that propagation is the fix for
@@ -133,8 +128,7 @@ export const addAttributeValueAction = guardedAction(
   },
 );
 
-export const toggleAttributeAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: toggleActiveSchema, module: 'settings', action: 'TOGGLE', entityType: 'Attribute' },
+export const toggleAttributeAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: toggleActiveSchema, module: 'settings', action: 'TOGGLE', entityType: 'Attribute' },
   async ({ input, user }) => {
     await setAttributeActive(user, input);
     refreshCatalogue();
@@ -142,8 +136,7 @@ export const toggleAttributeAction = guardedAction(
   },
 );
 
-export const toggleAttributeValueAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: toggleActiveSchema, module: 'settings', action: 'TOGGLE', entityType: 'AttributeValue' },
+export const toggleAttributeValueAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: toggleActiveSchema, module: 'settings', action: 'TOGGLE', entityType: 'AttributeValue' },
   async ({ input, user }) => {
     await setAttributeValueActive(user, input);
     refreshCatalogue();
@@ -151,8 +144,7 @@ export const toggleAttributeValueAction = guardedAction(
   },
 );
 
-export const renameCategoryAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Category' },
+export const renameCategoryAction = globalAction({ permissions: ['catalog.categories.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Category' },
   async ({ input, user }) => {
     const result = await renameCategory(user, input);
     refreshCatalogue();
@@ -160,8 +152,7 @@ export const renameCategoryAction = guardedAction(
   },
 );
 
-export const moveCategoryAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: categoryParentSchema, module: 'settings', action: 'MOVE', entityType: 'Category' },
+export const moveCategoryAction = globalAction({ permissions: ['catalog.categories.manage'], schema: categoryParentSchema, module: 'settings', action: 'MOVE', entityType: 'Category' },
   async ({ input, user }) => {
     const result = await setCategoryParent(user, input);
     refreshCatalogue();
@@ -169,8 +160,7 @@ export const moveCategoryAction = guardedAction(
   },
 );
 
-export const deleteCategoryAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Category' },
+export const deleteCategoryAction = globalAction({ permissions: ['catalog.categories.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Category' },
   async ({ input, user }) => {
     const result = await deleteCategory(user, input);
     refreshCatalogue();
@@ -178,8 +168,7 @@ export const deleteCategoryAction = guardedAction(
   },
 );
 
-export const renameBrandAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Brand' },
+export const renameBrandAction = globalAction({ permissions: ['catalog.brands.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Brand' },
   async ({ input, user }) => {
     const result = await renameBrand(user, input);
     refreshCatalogue();
@@ -187,8 +176,7 @@ export const renameBrandAction = guardedAction(
   },
 );
 
-export const deleteBrandAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Brand' },
+export const deleteBrandAction = globalAction({ permissions: ['catalog.brands.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Brand' },
   async ({ input, user }) => {
     const result = await deleteBrand(user, input);
     refreshCatalogue();
@@ -196,8 +184,7 @@ export const deleteBrandAction = guardedAction(
   },
 );
 
-export const renameAttributeAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Attribute' },
+export const renameAttributeAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: renameTaxonomySchema, module: 'settings', action: 'RENAME', entityType: 'Attribute' },
   async ({ input, user }) => {
     const result = await renameAttribute(user, input);
     refreshCatalogue();
@@ -205,8 +192,7 @@ export const renameAttributeAction = guardedAction(
   },
 );
 
-export const setAttributeImageSupportAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: attributeImageSupportSchema, module: 'settings', action: 'TOGGLE_IMAGES', entityType: 'Attribute' },
+export const setAttributeImageSupportAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: attributeImageSupportSchema, module: 'settings', action: 'TOGGLE_IMAGES', entityType: 'Attribute' },
   async ({ input, user }) => {
     const result = await setAttributeSupportsImages(user, input);
     refreshCatalogue();
@@ -214,8 +200,7 @@ export const setAttributeImageSupportAction = guardedAction(
   },
 );
 
-export const deleteAttributeAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Attribute' },
+export const deleteAttributeAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'Attribute' },
   async ({ input, user }) => {
     const result = await deleteAttribute(user, input);
     refreshCatalogue();
@@ -223,8 +208,7 @@ export const deleteAttributeAction = guardedAction(
   },
 );
 
-export const restoreAttributeValueAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: toggleActiveSchema.pick({ id: true }), module: 'settings', action: 'RESTORE', entityType: 'AttributeValue' },
+export const restoreAttributeValueAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: toggleActiveSchema.pick({ id: true }), module: 'settings', action: 'RESTORE', entityType: 'AttributeValue' },
   async ({ input, user }) => {
     const result = await restoreAttributeValue(user, input);
     refreshCatalogue();
@@ -232,8 +216,7 @@ export const restoreAttributeValueAction = guardedAction(
   },
 );
 
-export const deleteAttributeValueAction = guardedAction(
-  { permissions: ['catalog_settings.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'AttributeValue' },
+export const deleteAttributeValueAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: deleteTaxonomySchema, module: 'settings', action: 'DELETE', entityType: 'AttributeValue' },
   async ({ input, user }) => {
     const result = await deleteAttributeValue(user, input);
     refreshCatalogue();
@@ -243,5 +226,5 @@ export const deleteAttributeValueAction = guardedAction(
 
 /** Small helper so the admin pages can confirm the caller is allowed in. */
 export async function assertCanManageCatalogue(): Promise<void> {
-  await requirePermission('catalog_settings.manage');
+  await requireAnyPermission('catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage');
 }

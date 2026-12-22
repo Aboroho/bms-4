@@ -1,4 +1,5 @@
-/**
+
+import { can } from '@/lib/auth/authorize';/**
  * Turns an exception into something a shop-floor user can act on.
  *
  * Server actions and client handlers can throw anything: a Prisma constraint

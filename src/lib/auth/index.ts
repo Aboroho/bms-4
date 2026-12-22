@@ -50,12 +50,10 @@ export const auth = betterAuth({
     modelName: 'User',
     additionalFields: {
       username: { type: 'string', required: true, input: true },
-      roleId: { type: 'string', required: false, input: false },
       phone: { type: 'string', required: false, input: true },
       isActive: { type: 'boolean', required: false, input: false, defaultValue: true },
       mustChangePassword: { type: 'boolean', required: false, input: false, defaultValue: false },
       themePreference: { type: 'string', required: false, input: false },
-      primaryStoreId: { type: 'string', required: false, input: false },
     },
   },
   session: {

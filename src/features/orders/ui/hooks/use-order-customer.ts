@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { CustomerMatch, PendingOrderMatch } from '@/features/customers/server';
 import { canonicalDistrict, isUpazilaOf } from '@/lib/geo/bd-locations';
 import type { ExchangeContext, OrderFormInitial } from '@/features/orders/ui/forms/order-form-schema';
+import { can } from '@/lib/auth/authorize';
 
 export type CustomerDraft = {
   id: string | null;

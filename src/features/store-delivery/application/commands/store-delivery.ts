@@ -5,20 +5,22 @@ import { dec } from '@/lib/money';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { recordActivity } from '@/lib/activity';
-import type { SessionUser } from '@/lib/auth/session';
+
 import {
   conflictingDistrictAssignments,
   MAX_DELIVERY_GROUPS,
   storeDistrictKey,
 } from '@/features/store-delivery/domain/store-delivery.policy';
 import type { PermissionKey } from '@/lib/permissions';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Store delivery charges are configuration, so they reuse the existing
  * `settings.manage` grant rather than introducing a second permission system.
  */
 function assertPermission(user: SessionUser, permission: PermissionKey) {
-  if (!user.isAdministrator && !user.permissions.has(permission)) {
+  if (!user.isSuperAdmin && !can(user, permission)) {
     throw new ForbiddenError(`You need the "${permission}" permission to perform this action.`);
   }
 }
@@ -160,7 +162,7 @@ export async function updateStoreDefaultDeliveryCharge(
   user: SessionUser,
   input: { storeId: string; defaultDeliveryCharge: string },
 ) {
-  assertPermission(user, 'settings.manage');
+  assertPermission(user, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const store = await requireStore(tx, input.storeId);
     const before = await snapshot(tx, store.id);
@@ -185,7 +187,7 @@ export async function updateStoreDefaultDeliveryCharge(
 }
 
 export async function createStoreDeliveryGroup(user: SessionUser, input: GroupInput & { storeId: string }) {
-  assertPermission(user, 'settings.manage');
+  assertPermission(user, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const store = await requireStore(tx, input.storeId);
     await assertGroupRules(tx, store.id, input);
@@ -212,7 +214,7 @@ export async function createStoreDeliveryGroup(user: SessionUser, input: GroupIn
 }
 
 export async function updateStoreDeliveryGroup(user: SessionUser, input: GroupInput & { groupId: string }) {
-  assertPermission(user, 'settings.manage');
+  assertPermission(user, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const existing = await tx.storeDeliveryChargeGroup.findUnique({
       where: { id: input.groupId },
@@ -244,7 +246,7 @@ export async function updateStoreDeliveryGroup(user: SessionUser, input: GroupIn
 }
 
 export async function deleteStoreDeliveryGroup(user: SessionUser, input: { groupId: string }) {
-  assertPermission(user, 'settings.manage');
+  assertPermission(user, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const existing = await tx.storeDeliveryChargeGroup.findUnique({
       where: { id: input.groupId },
@@ -278,7 +280,7 @@ export async function moveStoreDeliveryGroup(
   user: SessionUser,
   input: { groupId: string; direction: 'up' | 'down' },
 ) {
-  assertPermission(user, 'settings.manage');
+  assertPermission(user, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const existing = await tx.storeDeliveryChargeGroup.findUnique({
       where: { id: input.groupId },

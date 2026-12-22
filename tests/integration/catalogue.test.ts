@@ -24,7 +24,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  user = await createUserContext(prisma, { isAdministrator: true });
+  user = await createUserContext(prisma, { isSuperAdmin: true });
   otherUser = await createUserContext(prisma, { permissions: ['products.create'] });
 });
 
@@ -630,7 +630,7 @@ describe('current cost', () => {
     const after = await prisma.stockItem.findUniqueOrThrow({ where: { id: created.id }, select: { currentCost: true } });
     expect(after.currentCost?.toString()).toBe('650.5');
 
-    const editor = await createUserContext(prisma, { permissions: ['products.view', 'products.edit'] });
+    const editor = await createUserContext(prisma, { permissions: ['products.view', 'products.content.edit'] });
     await expect(
       setStockItemCost(editor, { productId: id, stockItemId: created.id, cost: '1.00', reason: 'Trying without permission' }),
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });

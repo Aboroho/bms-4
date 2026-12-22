@@ -7,11 +7,13 @@ import { recordActivity } from '@/lib/activity';
 import { ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/application/commands/order-lines';
 import { recalculateOrderFinancials } from '@/features/financials/server';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
-import { OrderForTransition, loadOrderForTransition, readyParcelMovementIds, requirePermission } from './order-transitions';
+import { OrderForTransition, loadOrderForTransition, readyParcelMovementIds, requireOrderPermission } from './order-transitions';
 import { PRE_DISPATCH_LINE_STATUSES } from '@/features/orders/domain/status';
+import { requireResourceStorePermission } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Moves an order's lines to Ready to dispatch after a courier booking.
@@ -89,10 +91,9 @@ export async function markOrderDispatched(
   user: SessionUser,
   input: { orderId: string; note?: string | null; confirmRackOutWarning?: boolean },
 ): Promise<{ moved: number }> {
-  requirePermission(user, 'orders.mark_dispatched');
   return withTransaction(async (tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    requireResourceStorePermission(user, order.storeId, 'orders.mark_dispatched');
     assertOrderNotCancelledExchange(order);
     const result = await dispatchOrderTx(tx, user, order, input.note?.trim() || 'Parcel dispatched', Boolean(input.confirmRackOutWarning));
     await enqueueEcommerceTrackingEvent(tx, order.id, 'order.dispatched');

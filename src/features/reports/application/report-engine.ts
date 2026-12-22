@@ -1,5 +1,6 @@
 import 'server-only';
-import type { SessionUser } from '@/lib/auth/session';
+import { REPORT_FAMILY_KEYS } from '@/lib/permissions';
+
 import { reportBySlug, type ReportDefinition, type ReportFrequency } from '@/features/reports/domain/report-catalogue';
 import { discountsReport, orderTotals, salesByChannel, salesByDate, salesByProduct } from './queries/reports/sales';
 import { currentStock, inventoryValuation, lowStock, stockByStore, stockMovement } from './queries/reports/inventory';
@@ -9,6 +10,9 @@ import { paymentReconciliation } from './queries/reports/payments';
 import { exchanges, returnedQuantities } from './queries/reports/returns';
 import { profitAndLoss } from './queries/reports/financials';
 import { dispatchToday, readyToDispatch } from './queries/reports/dispatch';
+import { can , canAny } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import type { SessionUser } from '@/lib/auth/session';
 
 export type ReportRange = { from: string; to: string };
 
@@ -63,29 +67,29 @@ export type ReportResult = {
 };
 
 export function canSeeProfit(user: SessionUser): boolean {
-  return user.isAdministrator || user.permissions.has('reports.profit');
+  return user.isSuperAdmin || can(user, 'reports.profit');
 }
 
 export function canSeeCosts(user: SessionUser): boolean {
-  return user.isAdministrator || user.permissions.has('costs.view');
+  return user.isSuperAdmin || can(user, 'costs.view');
 }
 
 /** Central report gate: callers cannot accidentally bypass report-level data permissions. */
 export function canRunReport(user: SessionUser, definition: ReportDefinition): boolean {
   return (
-    user.isAdministrator ||
-    (user.permissions.has('reports.view') &&
+    user.isSuperAdmin ||
+    (canAny(user, ...REPORT_FAMILY_KEYS, 'reports.export') &&
       (!definition.needsProfit || canSeeProfit(user)) &&
       (!definition.needsCosts || canSeeCosts(user)) &&
-      (!definition.needsMovements || user.permissions.has('inventory.movements.view')))
+      (!definition.needsMovements || can(user, 'inventory.movements.view')))
   );
 }
 
 /** Pin report queries to stores the current user is allowed to see. */
 export function scopeReportFilters(user: SessionUser, filters: ReportFilters): ReportFilters {
-  if (user.isAdministrator) return filters;
-  const allowed = new Set(user.storeIds);
-  const requested = filters.storeIds ?? user.storeIds;
+  if (user.isSuperAdmin) return filters;
+  const allowed = new Set(assignedStoreIds(user));
+  const requested = filters.storeIds ?? assignedStoreIds(user);
   return { ...filters, storeIds: requested.filter((storeId) => allowed.has(storeId)) };
 }
 

@@ -2,9 +2,10 @@ import 'server-only';
 
 import { prisma } from '@/lib/db';
 import { recordActivity } from '@/lib/activity';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { hashPassword, verifyPassword } from 'better-auth/crypto';
 import { DomainError, ValidationError } from '@/lib/errors';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Changes the caller's password after verifying the current one, then signs

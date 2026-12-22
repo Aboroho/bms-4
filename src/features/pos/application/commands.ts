@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { prisma } from '@/lib/db';
 import { recordActivity } from '@/lib/activity';
 import { ValidationError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import {
   PRINTING_SETTINGS_KEY,
   defaultPrintDocumentSettings,
@@ -16,6 +16,8 @@ import {
   type PrintingSettings,
 } from '@/features/pos/schemas/printing-settings.schema';
 import { readPrintingSettings } from './queries';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 type SaveInput = z.infer<typeof savePrintDocumentSettingsSchema>;
 

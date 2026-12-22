@@ -5,6 +5,7 @@ import path from 'node:path';
 import { resolveUpload } from '@/lib/storage';
 import { getSessionUser } from '@/lib/auth/session';
 
+
 const MIME: Record<string, string> = {
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',

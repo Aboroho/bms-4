@@ -23,6 +23,7 @@ import {
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { generateIdempotencyKey } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 type StatusEvent = {
   id: string;

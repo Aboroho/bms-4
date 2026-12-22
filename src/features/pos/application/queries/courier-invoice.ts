@@ -4,8 +4,11 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { DomainError, ForbiddenError, ValidationError } from '@/lib/errors';
 import { getRegisteredProviderForMaintenance } from '@/integrations/courier';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import type { CourierLabelItem } from '@/features/pos/domain/courier-label-layout';
+import { hasStoreAccess } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { type SessionUser } from '@/lib/auth/session';
 
 const COURIER_LABEL_PAGE_SIZE = 20;
 const COURIER_LABEL_SELECTION_STATUSES = ['READY_TO_DISPATCH', 'PACKAGED'] as const;
@@ -107,11 +110,11 @@ function toPrintRow(order: LabelOrder, brandName: string): CourierInvoicePrintRo
 
 function accessibleStoreWhere(user: SessionUser, storeId: string | null): Prisma.OrderWhereInput | null {
   if (storeId) {
-    if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
     return { storeId };
   }
-  if (user.isAdministrator) return null;
-  return { storeId: { in: user.storeIds.length > 0 ? user.storeIds : ['__no_access__'] } };
+  if (user.isSuperAdmin) return null;
+  return { storeId: { in: assignedStoreIds(user).length > 0 ? assignedStoreIds(user) : ['__no_access__'] } };
 }
 
 function printableConsignmentWhere(): Prisma.OrderWhereInput {

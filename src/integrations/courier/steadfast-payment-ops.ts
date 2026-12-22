@@ -13,6 +13,7 @@ import { asObject, asString, asFiniteNumber, paymentMoney, responseRows, hasRows
 import type { SteadfastProvider } from './steadfast-transport';
 import { SteadfastBody } from './steadfast-transport';
 import { normalizeSteadfastPaymentId } from './steadfast-normalize';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Bill counts are whole numbers. A count alias that carries anything else

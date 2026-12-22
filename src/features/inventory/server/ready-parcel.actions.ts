@@ -1,7 +1,8 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { guardedAction } from '@/lib/action-guard';
+import { storeAction } from '@/lib/action-guard';
+
 import {
   readyParcelBatchActionSchema,
   readyParcelDecisionSchema,
@@ -24,8 +25,7 @@ import {
   startReadyParcelBatch,
 } from '@/features/inventory/application/workflows/ready-parcel';
 
-export const startReadyParcelBatchAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.start'], schema: readyParcelStartSchema, module: 'inventory.ready-parcel', action: 'START_BATCH', entityType: 'ReadyParcelBatch' },
+export const startReadyParcelBatchAction = storeAction({ permissions: ['inventory.ready_parcel.start'], schema: readyParcelStartSchema, module: 'inventory.ready-parcel', action: 'START_BATCH', entityType: 'ReadyParcelBatch' },
   async ({ input, user }) => {
     const result = await startReadyParcelBatch(user, input);
     revalidateReadyParcel();
@@ -33,8 +33,7 @@ export const startReadyParcelBatchAction = guardedAction(
   },
 );
 
-export const setReadyParcelDecisionAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.update'], schema: readyParcelDecisionSchema, module: 'inventory.ready-parcel', action: 'UPDATE_DECISION', entityType: 'ReadyParcelBatchOrder' },
+export const setReadyParcelDecisionAction = storeAction({ permissions: ['inventory.ready_parcel.update'], schema: readyParcelDecisionSchema, module: 'inventory.ready-parcel', action: 'UPDATE_DECISION', entityType: 'ReadyParcelBatchOrder' },
   async ({ input, user }) => {
     await setReadyParcelDecision(user, input);
     revalidateReadyParcel();
@@ -42,8 +41,7 @@ export const setReadyParcelDecisionAction = guardedAction(
   },
 );
 
-export const skipReadyParcelOrderAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.update'], schema: readyParcelSkipSchema, module: 'inventory.ready-parcel', action: 'SKIP_ORDER', entityType: 'ReadyParcelBatchOrder' },
+export const skipReadyParcelOrderAction = storeAction({ permissions: ['inventory.ready_parcel.update'], schema: readyParcelSkipSchema, module: 'inventory.ready-parcel', action: 'SKIP_ORDER', entityType: 'ReadyParcelBatchOrder' },
   async ({ input, user }) => {
     await skipReadyParcelOrder(user, input);
     revalidateReadyParcel();
@@ -51,8 +49,7 @@ export const skipReadyParcelOrderAction = guardedAction(
   },
 );
 
-export const refreshReadyParcelSuggestionAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.update'], schema: readyParcelDecisionSchema.pick({ storeId: true, batchId: true, expectedBatchVersion: true, entryId: true, expectedEntryVersion: true, idempotencyKey: true }), module: 'inventory.ready-parcel', action: 'REFRESH_SUGGESTION', entityType: 'ReadyParcelBatchOrder' },
+export const refreshReadyParcelSuggestionAction = storeAction({ permissions: ['inventory.ready_parcel.update'], schema: readyParcelDecisionSchema.pick({ storeId: true, batchId: true, expectedBatchVersion: true, entryId: true, expectedEntryVersion: true, idempotencyKey: true }), module: 'inventory.ready-parcel', action: 'REFRESH_SUGGESTION', entityType: 'ReadyParcelBatchOrder' },
   async ({ input, user }) => {
     await refreshReadyParcelSuggestion(user, input);
     revalidateReadyParcel();
@@ -60,8 +57,7 @@ export const refreshReadyParcelSuggestionAction = guardedAction(
   },
 );
 
-export const resetReadyParcelAllocationAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.update'], schema: readyParcelResetSuggestionSchema, module: 'inventory.ready-parcel', action: 'RESET_ALLOCATION', entityType: 'ReadyParcelBatchOrder' },
+export const resetReadyParcelAllocationAction = storeAction({ permissions: ['inventory.ready_parcel.update'], schema: readyParcelResetSuggestionSchema, module: 'inventory.ready-parcel', action: 'RESET_ALLOCATION', entityType: 'ReadyParcelBatchOrder' },
   async ({ input, user }) => {
     await resetReadyParcelAllocation(user, input);
     revalidateReadyParcel();
@@ -69,8 +65,7 @@ export const resetReadyParcelAllocationAction = guardedAction(
   },
 );
 
-export const navigateReadyParcelBatchAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.update'], schema: readyParcelNavigateSchema, module: 'inventory.ready-parcel', action: 'NAVIGATE_BATCH', entityType: 'ReadyParcelBatch' },
+export const navigateReadyParcelBatchAction = storeAction({ permissions: ['inventory.ready_parcel.update'], schema: readyParcelNavigateSchema, module: 'inventory.ready-parcel', action: 'NAVIGATE_BATCH', entityType: 'ReadyParcelBatch' },
   async ({ input, user }) => {
     await navigateReadyParcelBatch(user, input);
     revalidateReadyParcel();
@@ -78,8 +73,7 @@ export const navigateReadyParcelBatchAction = guardedAction(
   },
 );
 
-export const pauseReadyParcelBatchAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.update'], schema: readyParcelBatchActionSchema, module: 'inventory.ready-parcel', action: 'PAUSE_BATCH', entityType: 'ReadyParcelBatch' },
+export const pauseReadyParcelBatchAction = storeAction({ permissions: ['inventory.ready_parcel.update'], schema: readyParcelBatchActionSchema, module: 'inventory.ready-parcel', action: 'PAUSE_BATCH', entityType: 'ReadyParcelBatch' },
   async ({ input, user }) => {
     await pauseReadyParcelBatch(user, input);
     revalidateReadyParcel();
@@ -87,8 +81,7 @@ export const pauseReadyParcelBatchAction = guardedAction(
   },
 );
 
-export const resumeReadyParcelBatchAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.update'], schema: readyParcelBatchActionSchema, module: 'inventory.ready-parcel', action: 'RESUME_BATCH', entityType: 'ReadyParcelBatch' },
+export const resumeReadyParcelBatchAction = storeAction({ permissions: ['inventory.ready_parcel.update'], schema: readyParcelBatchActionSchema, module: 'inventory.ready-parcel', action: 'RESUME_BATCH', entityType: 'ReadyParcelBatch' },
   async ({ input, user }) => {
     await resumeReadyParcelBatch(user, input);
     revalidateReadyParcel();
@@ -96,8 +89,7 @@ export const resumeReadyParcelBatchAction = guardedAction(
   },
 );
 
-export const discardReadyParcelBatchAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.discard'], schema: readyParcelDiscardSchema, module: 'inventory.ready-parcel', action: 'DISCARD_BATCH', entityType: 'ReadyParcelBatch' },
+export const discardReadyParcelBatchAction = storeAction({ permissions: ['inventory.ready_parcel.discard'], schema: readyParcelDiscardSchema, module: 'inventory.ready-parcel', action: 'DISCARD_BATCH', entityType: 'ReadyParcelBatch' },
   async ({ input, user }) => {
     await discardReadyParcelBatch(user, input);
     revalidateReadyParcel();
@@ -105,8 +97,7 @@ export const discardReadyParcelBatchAction = guardedAction(
   },
 );
 
-export const confirmReadyParcelBatchAction = guardedAction(
-  { permissions: ['inventory.ready_parcel.confirm', 'inventory.racks.out'], schema: readyParcelBatchActionSchema, module: 'inventory.ready-parcel', action: 'CONFIRM_BATCH', entityType: 'ReadyParcelBatch' },
+export const confirmReadyParcelBatchAction = storeAction({ permissions: ['inventory.ready_parcel.confirm', 'inventory.racks.out'], schema: readyParcelBatchActionSchema, module: 'inventory.ready-parcel', action: 'CONFIRM_BATCH', entityType: 'ReadyParcelBatch' },
   async ({ input, user }) => {
     const result = await confirmReadyParcelBatch(user, input);
     revalidateReadyParcel();

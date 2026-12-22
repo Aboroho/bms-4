@@ -19,9 +19,11 @@ import {
   type BkashPaymentResponse,
 } from '@/features/ecommerce/infrastructure/bkash';
 import { decryptEcommerceSecret, encryptEcommerceSecret, sha256 } from '@/features/ecommerce/infrastructure/credentials';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { recordActivity } from '@/lib/activity';
 import { getEcommercePaymentProviderAdapter } from '@/features/ecommerce/infrastructure/payment-provider';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 const PAYMENT_TTL_MS = 15 * 60_000;
 const PAYMENT_REFERENCE_PREFIX = 'EC-';
@@ -433,7 +435,7 @@ export type EcommercePaymentSettingsView = {
 };
 
 export async function getEcommercePaymentSettings(user: SessionUser, siteId: string): Promise<EcommercePaymentSettingsView> {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.manage')) throw new ForbiddenError('You do not have permission to view Ecommerce payment settings.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.manage')) throw new ForbiddenError('You do not have permission to view Ecommerce payment settings.');
   const site = await prisma.ecommerceSite.findUnique({
     where: { id: siteId },
     select: { id: true, configuration: { select: { codEnabled: true } }, paymentConfig: true },
@@ -471,7 +473,7 @@ export async function updateEcommercePaymentSettings(
     };
   },
 ): Promise<EcommercePaymentSettingsView> {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.manage')) throw new ForbiddenError('You do not have permission to update Ecommerce payment settings.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.manage')) throw new ForbiddenError('You do not have permission to update Ecommerce payment settings.');
   const result = await withTransaction(async (tx) => {
     const site = await tx.ecommerceSite.findUnique({
       where: { id: input.siteId },
@@ -551,7 +553,7 @@ export async function updateEcommercePaymentSettings(
 }
 
 export async function testEcommerceBkashCredentials(user: SessionUser, siteId: string) {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.manage')) throw new ForbiddenError('You do not have permission to test Ecommerce payment credentials.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.manage')) throw new ForbiddenError('You do not have permission to test Ecommerce payment credentials.');
   const site = await prisma.ecommerceSite.findUnique({ where: { id: siteId }, select: { id: true } });
   if (!site) throw new NotFoundError('Ecommerce site');
   try {

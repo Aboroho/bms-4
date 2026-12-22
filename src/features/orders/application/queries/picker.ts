@@ -8,6 +8,7 @@ import { getAvailability, getAvailabilityForStores } from '@/features/inventory/
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import type { SessionUser } from '@/lib/auth/session';
 
+
 /**
  * Order product picker data (spec 7.4 C).
  *

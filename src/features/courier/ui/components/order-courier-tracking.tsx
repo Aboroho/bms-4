@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { formatDateTime } from '@/lib/dates';
 import { loadOrderCourierTrackingAction } from '@/features/courier/server/actions';
+import { can } from '@/lib/auth/authorize';
 
 type TrackingEntry = {
   kind: 'provider-event' | 'delivery-log';

@@ -151,7 +151,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   otherStoreId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   stockItemId = await makeProduct(unique('Batch item'));

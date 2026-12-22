@@ -13,9 +13,12 @@ import { bookWithCourier, bulkBookWithCourier } from '@/integrations/courier/ser
 import { CourierIntegrationError } from '@/integrations/courier/types';
 import { toCourierStatus } from '@/integrations/courier/status-map';
 import { DEMO_PROVIDER_ID, isCourierDemoAllowed } from '@/integrations/courier/demo';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { normalizePhone } from '@/lib/validation/phone';
 import { integrationDomainError } from './courier-errors';
+import { canAny, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+import { can } from '@/lib/auth/authorize';
 
 export async function bookConsignment(
   user: SessionUser,
@@ -153,9 +156,12 @@ export async function bookConsignmentsBulk(
   return { updated, failed };
 }
 
-export async function resolveSpecific(providerId: string): Promise<ResolvedCourier> {
+export async function resolveSpecific(providerId: string, storeId?: string | null): Promise<ResolvedCourier> {
   const normalizedProviderId = providerId.trim().toLowerCase();
-  const account = await prisma.courierAccount.findUnique({ where: { provider: normalizedProviderId } });
+  const account = await prisma.courierAccount.findFirst({
+    where: { provider: normalizedProviderId, ...(storeId ? { storeId } : {}) },
+    orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+  });
   const provider = getProvider(normalizedProviderId);
   const credentials = providerCredentials(account, normalizedProviderId);
   return { provider, credentials, accountId: account?.id ?? null, source: 'order', configured: provider.isConfigured(credentials) };
@@ -190,7 +196,8 @@ export async function recordManualConsignment(
     },
   });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  requireResourceStorePermission(user, order.storeId, 'courier.booking.manual');
   assertOrderNotCancelledExchange(order);
   /*
    * A tracking code is the courier's receipt for a parcel in their hands. It only
@@ -304,9 +311,14 @@ export async function recordManualConsignment(
   });
 }
 
+/**
+ * Coarse gate for the courier module. The exact booking permission is enforced
+ * per operation and per order store below — this only says "this user works
+ * with couriers at all".
+ */
 export function requireCourierPermission(user: SessionUser): void {
-  if (!user.isAdministrator && !user.permissions.has('orders.courier')) {
-    throw new ForbiddenError('You need the orders.courier permission to manage courier bookings.');
+  if (!canAny(user, 'courier.booking.create', 'courier.booking.manual', 'courier.booking.cancel', 'courier.booking.resume', 'courier.status.sync')) {
+    throw new ForbiddenError('You need a courier booking permission to manage courier bookings.');
   }
 }
 
@@ -388,7 +400,8 @@ async function prepareCourierBooking(
   requireCourierPermission(user);
   const order = await loadBookingOrder(input.orderId);
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  requireResourceStorePermission(user, order.storeId, 'courier.booking.create');
   assertOrderNotCancelledExchange(order);
   if (order.consignment) throw new DomainError('This order already has a courier booking. Refresh its tracking instead of booking another parcel.', 'ALREADY_BOOKED');
   if (order.status !== 'CONFIRMED') {
@@ -396,7 +409,7 @@ async function prepareCourierBooking(
     throw new DomainError(`Must be Confirmed before courier booking (currently ${current}).`, 'ORDER_NOT_CONFIRMED');
   }
 
-  const resolved = input.provider ? await resolveSpecific(input.provider) : await resolveCourierForOrder(order.id);
+  const resolved = input.provider ? await resolveSpecific(input.provider, order.storeId) : await resolveCourierForOrder(order.id);
   if (!resolved) {
     throw new DomainError(
       'No courier is configured. Set up a registered booking provider in Settings → Courier; development builds can also use the demo simulator.',

@@ -4,11 +4,13 @@ import { withTransaction } from '@/lib/db-utils';
 import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ValidationError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { z } from 'zod';
 import type { setAttributeImagePrioritySchema } from '@/features/catalogue/schemas/catalogue.schema';
 import { syncStockItemProjections } from '../pricing-sync';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Product-specific order of the attributes that may supply an image.

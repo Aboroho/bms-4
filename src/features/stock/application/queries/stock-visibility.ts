@@ -13,7 +13,9 @@ import type {
 } from '../../shared';
 import { prisma } from '@/lib/db';
 import { resolveStoreScopes, type StoreScopes } from '@/lib/auth/store-scopes';
+import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
+
 
 /**
  * Stock page read model (`/stock`).

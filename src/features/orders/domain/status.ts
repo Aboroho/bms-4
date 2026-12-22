@@ -1,5 +1,6 @@
 import type { CourierStatus, OrderStatus } from '@prisma/client';
 import type { PermissionKey } from '@/lib/permissions';
+import { can } from '@/lib/auth/authorize';
 
 // The data lives in a client-safe module so menus and pickers can share it;
 // this file re-exports it and owns the server-side helpers.
@@ -80,7 +81,7 @@ export function permissionForTransition(to: OrderStatus, override = false): Perm
   if (to === 'CANCELLED') return 'orders.cancel';
   if (to === 'ON_HOLD') return 'orders.hold';
   if (to === 'DISPATCHED') return 'orders.mark_dispatched';
-  if (to === 'READY_TO_DISPATCH') return 'orders.book_courier';
+  if (to === 'READY_TO_DISPATCH') return 'courier.booking.create';
   return 'orders.confirm';
 }
 
@@ -101,7 +102,7 @@ export function permissionForLineTransition(to: OrderLineStatusName, options: { 
     case 'CANCELLED':
       return 'orders.cancel';
     case 'READY_TO_DISPATCH':
-      return 'orders.book_courier';
+      return 'courier.booking.create';
     case 'DELIVERED':
       return 'returns.delivery_result';
     case 'RETURN_PROCESSING':

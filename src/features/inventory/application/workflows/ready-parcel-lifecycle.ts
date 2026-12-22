@@ -1,5 +1,5 @@
 import 'server-only';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
@@ -7,6 +7,8 @@ import { recordActivity } from '@/lib/activity';
 import { UNFINISHED, assertStoreAccess, requireCapability } from '../queries/ready-parcel-page';
 import { READY_PARCEL_SCOPE, createEvent } from './ready-parcel-support';
 import { lockStore, lockBatch } from './ready-parcel-locks';
+import { can } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 
 export async function navigateReadyParcelBatch(

@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { OrderRowActions } from '@/features/orders/ui/components//order-row-actions';
 import { OrderLabelBadges } from '@/features/orders/ui/components//order-label-badges';
 import type { OrderListCardData } from '@/features/orders/ui/view-models/order-list-card-data';
+import { can } from '@/lib/auth/authorize';
 
 type OrderListCardMobileUIProps = {
   data: OrderListCardData;

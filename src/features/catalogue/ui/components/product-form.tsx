@@ -27,6 +27,7 @@ import { VariantMatrix } from '@/features/catalogue/ui/components//variant-matri
 import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
 import { slugifyProductTitle } from '@/features/catalogue/domain/slug';
 import { generateIdempotencyKey } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 const formSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title'),

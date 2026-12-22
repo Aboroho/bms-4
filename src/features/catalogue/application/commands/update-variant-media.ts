@@ -4,10 +4,11 @@ import { withTransaction } from '@/lib/db-utils';
 import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ConflictError, NotFoundError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { UpdateVariantMediaInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { syncStockItemProjections } from '../pricing-sync';
 import { bumpProductVersion } from './quick-edit';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * One variant's photo and active state.

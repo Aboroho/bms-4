@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { requirePermission } from '@/lib/auth/session';
+
 import { NotFoundError } from '@/lib/errors';
 import { PaymentBatchDetailWorkspace, type PaymentBatchDetail } from '@/features/payment-batches/ui/components/payment-batch-detail-workspace';
 import { getPaymentBatch } from '@/features/payment-batches/server';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Payment Batch' };
 
@@ -65,7 +66,7 @@ export default async function PaymentBatchDetailPage({ params }: { params: Promi
       },
     })),
   };
-  const canManage = user.isAdministrator || user.permissions.has('payments.batches.manage');
+  const canManage = user.isSuperAdmin || can(user, 'payments.batches.manage');
 
   return <PaymentBatchDetailWorkspace batch={batch} canManage={canManage} />;
 }

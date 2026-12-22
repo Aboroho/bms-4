@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { PurchaseForm, type PurchaseFormInitial } from '@/features/purchases/ui/components//purchase-form';
 import { getPurchaseDetail } from '@/features/purchases/server';
 import { activeSupplierOptions } from '@/features/suppliers/server';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { toDateInputValue } from '@/lib/dates';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Edit purchase' };
 
@@ -67,8 +68,8 @@ export default async function EditPurchasePage({ params }: { params: Promise<{ i
   // A closed purchase is history; the service enforces the same rule on save.
   if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') notFound();
 
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const canSeeSuppliers = user.isAdministrator || user.permissions.has('suppliers.view');
+  const showCosts = user.isSuperAdmin || can(user, 'costs.view');
+  const canSeeSuppliers = user.isSuperAdmin || can(user, 'suppliers.view');
   const suppliers = canSeeSuppliers ? await activeSupplierOptions() : [];
   // Keep the purchase's own vendor selectable even after it was archived.
   const vendorOptions =

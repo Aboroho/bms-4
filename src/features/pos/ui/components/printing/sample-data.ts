@@ -3,6 +3,7 @@ import { dec, money } from '@/lib/money';
 import type { OrderInvoiceViewModel } from '@/features/pos/application/queries/invoice';
 import type { CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
 import type { PriceTagLabelData } from '@/features/pos/ui/components/print-documents/price-tag-document';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Test data for the printing workspace.

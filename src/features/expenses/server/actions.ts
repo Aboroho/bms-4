@@ -1,9 +1,10 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { guardedAction } from '@/lib/action-guard';
+
 import { deleteExpenseSchema, validatedCreateExpenseSchema, validatedUpdateExpenseSchema } from '@/features/expenses/schemas/expenses.schema';
 import { createExpense, deleteExpense, updateExpense } from '@/features/expenses/application/commands';
+import { storeAction } from '@/lib/action-guard';
 
 const refresh = () => {
   revalidatePath('/expenses');
@@ -11,8 +12,7 @@ const refresh = () => {
   revalidatePath('/reports');
 };
 
-export const createExpenseAction = guardedAction(
-  { permissions: ['expenses.create'], schema: validatedCreateExpenseSchema, module: 'expenses', action: 'CREATE', entityType: 'Expense' },
+export const createExpenseAction = storeAction({ permissions: ['expenses.create'], schema: validatedCreateExpenseSchema, module: 'expenses', action: 'CREATE', entityType: 'Expense' },
   async ({ input, user }) => {
     const result = await createExpense(user, input);
     refresh();
@@ -20,8 +20,7 @@ export const createExpenseAction = guardedAction(
   },
 );
 
-export const updateExpenseAction = guardedAction(
-  { permissions: ['expenses.edit'], schema: validatedUpdateExpenseSchema, module: 'expenses', action: 'UPDATE', entityType: 'Expense' },
+export const updateExpenseAction = storeAction({ permissions: ['expenses.edit'], schema: validatedUpdateExpenseSchema, module: 'expenses', action: 'UPDATE', entityType: 'Expense' },
   async ({ input, user }) => {
     const result = await updateExpense(user, input);
     refresh();
@@ -29,8 +28,7 @@ export const updateExpenseAction = guardedAction(
   },
 );
 
-export const deleteExpenseAction = guardedAction(
-  { permissions: ['expenses.delete'], schema: deleteExpenseSchema, module: 'expenses', action: 'DELETE', entityType: 'Expense' },
+export const deleteExpenseAction = storeAction({ permissions: ['expenses.delete'], schema: deleteExpenseSchema, module: 'expenses', action: 'DELETE', entityType: 'Expense' },
   async ({ input, user }) => {
     await deleteExpense(user, input);
     refresh();

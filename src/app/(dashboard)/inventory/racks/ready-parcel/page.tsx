@@ -6,7 +6,9 @@ import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/com
 import { ReadyParcelWorkspace } from '@/features/inventory/ui/components//ready-parcel-workspace';
 import { getRackStoreSelection } from '@/features/inventory/server';
 import { getReadyParcelPageData } from '@/features/inventory/server';
+import { can } from '@/lib/auth/authorize';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
+
 
 export const metadata: Metadata = { title: 'Ready Parcel' };
 
@@ -14,7 +16,7 @@ export default async function ReadyParcelPage({ searchParams }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const user = await requireUser();
-  const canView = user.isAdministrator || user.permissions.has('inventory.ready_parcel.view');
+  const canView = user.isSuperAdmin || can(user, 'inventory.ready_parcel.view');
   if (!canView) {
     return <div className="space-y-4"><PageHeader title="Ready Parcel" /><EmptyState icon={PackageCheck} title="No Ready Parcel access" description="Ask an administrator for permission to view parcel batches and history." /></div>;
   }
@@ -29,14 +31,14 @@ export default async function ReadyParcelPage({ searchParams }: {
 
   const data = await getReadyParcelPageData(user, storeId, first('batch') || null);
   const availableSections: RackSectionKey[] = [];
-  if (user.isAdministrator || user.permissions.has('inventory.racks.view') || user.permissions.has('inventory.racks.manage')) availableSections.push('list');
-  if (user.isAdministrator || user.permissions.has('inventory.racks.transfer')) availableSections.push('transfer');
-  if (user.isAdministrator || user.permissions.has('inventory.racks.view') || user.permissions.has('inventory.racks.in') || user.permissions.has('inventory.racks.out')) availableSections.push('pending');
+  if (user.isSuperAdmin || can(user, 'inventory.racks.view') || can(user, 'inventory.racks.manage')) availableSections.push('list');
+  if (user.isSuperAdmin || can(user, 'inventory.racks.transfer')) availableSections.push('transfer');
+  if (user.isSuperAdmin || can(user, 'inventory.racks.view') || can(user, 'inventory.racks.in') || can(user, 'inventory.racks.out')) availableSections.push('pending');
   availableSections.push('ready-parcel');
-  const canStart = user.isAdministrator || user.permissions.has('inventory.ready_parcel.start');
-  const canUpdate = user.isAdministrator || user.permissions.has('inventory.ready_parcel.update');
-  const canConfirm = (user.isAdministrator || user.permissions.has('inventory.ready_parcel.confirm')) && (user.isAdministrator || user.permissions.has('inventory.racks.out'));
-  const canDiscard = user.isAdministrator || user.permissions.has('inventory.ready_parcel.discard');
+  const canStart = user.isSuperAdmin || can(user, 'inventory.ready_parcel.start');
+  const canUpdate = user.isSuperAdmin || can(user, 'inventory.ready_parcel.update');
+  const canConfirm = (user.isSuperAdmin || can(user, 'inventory.ready_parcel.confirm')) && (user.isSuperAdmin || can(user, 'inventory.racks.out'));
+  const canDiscard = user.isSuperAdmin || can(user, 'inventory.ready_parcel.discard');
 
   return (
     <div className="space-y-4">

@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import type { PrismaClient } from '@prisma/client';
 import type { SessionUser } from '@/lib/auth/session';
+import { ALL_PERMISSION_KEYS, permissionScope, isElevated, isSystemPermission, type PermissionKey } from '@/lib/permissions';
+import { requiredKeysFor } from '@/lib/permissions/catalogue';
 import { applyMovements } from '@/features/inventory/server';
 
 /** Factories for integration tests. Every row uses unique suffixes. */
@@ -33,11 +35,12 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'ProductAttributeValue', 'ProductVariantAttribute', 'ProductAttribute', 'ProductImage',
     'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute', 'Category', 'Brand',
     'CustomerAddress', 'Customer', 'CourierPayment', 'CourierAccount',
-    // The two new assignments reference both User and Store, so they go first.
-    'UserOrderStore', 'UserStockViewStore',
+    // Per-store role assignments and print settings reference both User/Store,
+    // so they go before their parents.
+    'UserStoreRole', 'StorePrintDocumentSetting',
     'StoreDeliveryChargeDistrict', 'StoreDeliveryChargeGroup', 'Store',
     'BarcodeSequence', 'IdempotencyKey', 'DocumentSequence', 'ReportExport', 'ActivityLog', 'AppSetting',
-    'Employee', 'UserStore', 'Session', 'Account', 'Verification', 'User', 'RolePermission', 'Permission', 'Role',
+    'Employee', 'Session', 'Account', 'Verification', 'User', 'RolePermission', 'Permission', 'Role',
   ];
   // DELETE (not TRUNCATE) so the reset remains transactional and preserves
   // PostgreSQL identity/sequence state while respecting the explicit FK order.
@@ -93,32 +96,102 @@ export async function createStoreDeliveryGroup(
   });
 }
 
+/** Catalogue-driven scope lookup so factory-built sessions match engine rules. */
+function isGlobalKey(key: string): boolean {
+  return ALL_PERMISSION_KEYS.includes(key as PermissionKey) && permissionScope(key as PermissionKey) === 'GLOBAL';
+}
+
+function riskOf(key: string): 'STANDARD' | 'ELEVATED' | 'SYSTEM' {
+  if (!ALL_PERMISSION_KEYS.includes(key as PermissionKey)) return 'STANDARD';
+  if (isSystemPermission(key as PermissionKey)) return 'SYSTEM';
+  return isElevated(key as PermissionKey) ? 'ELEVATED' : 'STANDARD';
+}
+
+/**
+ * Builds a real user with role rows plus the matching in-memory SessionUser.
+ *
+ * `permissions` is a compatibility convenience: keys are split by catalogue
+ * scope — GLOBAL keys go to a Global Role, STORE keys to one Store Role
+ * assigned to every store in `storeIds`. Use `globalPermissions` /
+ * `storePermissions` when a test needs to be explicit (e.g. to build a session
+ * that violates a dependency on purpose).
+ */
 export async function createUserContext(
   prisma: PrismaClient,
-  options: { permissions?: string[]; isAdministrator?: boolean; storeIds?: string[] } = {},
-): Promise<SessionUser & { __roleId: string }> {
-  const permissions = await Promise.all(
-    (options.permissions ?? []).map((key) =>
-      prisma.permission.upsert({ where: { key }, update: {}, create: { key, label: key, group: 'Test' } }),
-    ),
-  );
-  const role = await prisma.role.create({
+  options: {
+    permissions?: string[];
+    globalPermissions?: string[];
+    storePermissions?: string[];
+    isSuperAdmin?: boolean;
+    storeIds?: string[];
+  } = {},
+): Promise<SessionUser & { __roleId: string; __globalRoleId: string | null }> {
+  const globalKeys = new Set<string>(options.globalPermissions ?? []);
+  const storeKeys = new Set<string>(options.storePermissions ?? []);
+  const convenience: string[] = [];
+  for (const key of options.permissions ?? []) {
+    (isGlobalKey(key) ? globalKeys : storeKeys).add(key);
+    convenience.push(key);
+  }
+  // The convenience `permissions` list builds a VALID assignment: every
+  // prerequisite (transitively) is added automatically, mirroring the admin
+  // assignment validation (missingPrerequisites). To forge an invalid
+  // combination, pass `globalPermissions`/`storePermissions` explicitly —
+  // those are used verbatim.
+  for (const key of convenience) {
+    for (const dep of requiredKeysFor(key as PermissionKey)) {
+      if (permissionScope(dep) === 'GLOBAL') globalKeys.add(dep);
+      else storeKeys.add(dep);
+    }
+  }
+
+  const upsertPermission = (key: string) =>
+    prisma.permission.upsert({
+      where: { key },
+      update: {},
+      create: { key, label: key, group: 'Test', scope: isGlobalKey(key) ? 'GLOBAL' : 'STORE', riskLevel: riskOf(key) },
+    });
+
+  const globalRows = await Promise.all([...globalKeys].map(upsertPermission));
+  const storeRows = await Promise.all([...storeKeys].map(upsertPermission));
+
+  let globalRoleId: string | null = null;
+  if (globalKeys.size > 0) {
+    const globalRole = await prisma.role.create({
+      data: {
+        name: unique('GlobalRole'),
+        scope: 'GLOBAL',
+        rolePermissions: { create: globalRows.map((permission) => ({ permissionId: permission.id })) },
+      },
+    });
+    globalRoleId = globalRole.id;
+  }
+  const storeRole = await prisma.role.create({
     data: {
-      name: unique('Role'),
-      isAdministrator: options.isAdministrator ?? false,
-      rolePermissions: { create: permissions.map((permission) => ({ permissionId: permission.id })) },
+      name: unique('StoreRole'),
+      scope: 'STORE',
+      rolePermissions: { create: storeRows.map((permission) => ({ permissionId: permission.id })) },
     },
   });
+
+  const storeIds = options.storeIds ?? [];
   const user = await prisma.user.create({
-    data: { name: 'Test User', email: `${unique('user')}@example.test`, username: unique('user'), roleId: role.id },
+    data: {
+      name: 'Test User',
+      email: `${unique('user')}@example.test`,
+      username: unique('user'),
+      isSuperAdmin: options.isSuperAdmin ?? false,
+      globalRoleId,
+      storeRoleAssignments: { create: storeIds.map((storeId) => ({ storeId, roleId: storeRole.id })) },
+    },
   });
-  for (const storeId of options.storeIds ?? []) {
-    await prisma.userStore.create({ data: { userId: user.id, storeId } });
-    // New accounts start with both new assignments mirroring the general scope,
-    // exactly like the migration did for existing users.
-    await prisma.userOrderStore.create({ data: { userId: user.id, storeId } });
-    await prisma.userStockViewStore.create({ data: { userId: user.id, storeId } });
-  }
+
+  // Super admins hold every permission in every store (like loadUser synthesis).
+  // Stores created later are covered by resolveStoreScopes' super-admin path.
+  const effectiveStoreIds = options.isSuperAdmin
+    ? [...new Set([...storeIds, ...(await prisma.store.findMany({ where: { isActive: true }, select: { id: true } })).map((entry) => entry.id)])]
+    : storeIds;
+  const storePermissionSet = new Set(storeRows.map((permission) => permission.key as PermissionKey));
   return {
     id: user.id,
     name: user.name,
@@ -126,17 +199,21 @@ export async function createUserContext(
     username: user.username,
     phone: null,
     image: null,
-    roleId: role.id,
-    roleName: role.name,
-    isAdministrator: options.isAdministrator ?? false,
-    permissions: new Set((options.permissions ?? []) as never),
-    storeIds: options.storeIds ?? [],
-    orderStoreIds: options.storeIds ?? [],
-    stockViewStoreIds: options.storeIds ?? [],
-    primaryStoreId: options.storeIds?.[0] ?? null,
+    isSuperAdmin: options.isSuperAdmin ?? false,
+    globalRoleId,
+    globalRoleName: globalRoleId ? 'Test Global Role' : null,
+    globalPermissions: new Set(globalRows.map((permission) => permission.key as PermissionKey)),
+    storeRoles: effectiveStoreIds.map((storeId) => ({
+      storeId,
+      roleId: storeRole.id,
+      roleName: storeRole.name,
+      permissions: storePermissionSet,
+    })),
+    activeStoreId: storeIds[0] ?? effectiveStoreIds[0] ?? null,
     mustChangePassword: false,
     themePreference: null,
-    __roleId: role.id,
+    __roleId: storeRole.id,
+    __globalRoleId: globalRoleId,
   };
 }
 

@@ -15,6 +15,7 @@ import { generateIdempotencyKey } from '@/lib/utils';
 import { mutateRackManagementAction, loadRackCardDetailsAction, loadVariantRackDetailsAction } from '@/features/inventory/server/rack.actions';
 import type { RackManagementInput } from '@/features/inventory/schemas/rack.schema';
 import type { RackSummaryRow, RackVariantSummary } from '@/features/inventory/application/queries/rack-queries';
+import { can } from '@/lib/auth/authorize';
 
 type Mutation = (scope: string, payload: Record<string, unknown>) => void;
 

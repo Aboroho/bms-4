@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { KeyRound, Pencil, Plus } from 'lucide-react';
+import { KeyRound, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Badge } from '@/components/ui/badge';
 import { createUserAction, resetPasswordAction, updateUserAction } from '@/features/admin/server/actions';
 
-type RoleOption = { id: string; name: string; isAdministrator: boolean };
+type RoleOption = { id: string; name: string };
 type StoreOption = { id: string; name: string };
 
 export type EditableUser = {
@@ -23,27 +23,35 @@ export type EditableUser = {
   email: string;
   username: string;
   phone: string | null;
-  roleId: string;
+  isSuperAdmin: boolean;
   isActive: boolean;
-  storeIds: string[];
-  orderStoreIds: string[];
-  stockViewStoreIds: string[];
+  globalRoleId: string | null;
+  storeRoles: Array<{ storeId: string; roleId: string }>;
 };
 
+type StoreRoleRow = { storeId: string; roleId: string };
+
 /**
- * Creates or edits a staff account. Store access is a checklist because a person
- * can work across branches; the first chosen store becomes their default.
+ * Creates or edits a staff account (spec 10). Store access is an explicit
+ * list of rows — store plus store role — and every row is required: there is no
+ * silent all-store assignment and no primary-store inference. The optional
+ * Global Role covers business-wide permissions; `isSuperAdmin` is only
+ * grantable by a Super Administrator.
  */
 export function UserDialog({
-  roles,
+  globalRoles,
+  storeRoles,
   stores,
   user,
   mode,
+  canGrantSuperAdmin = false,
 }: {
-  roles: RoleOption[];
+  globalRoles: RoleOption[];
+  storeRoles: RoleOption[];
   stores: StoreOption[];
   user?: EditableUser;
   mode: 'create' | 'edit';
+  canGrantSuperAdmin?: boolean;
 }) {
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
@@ -51,21 +59,24 @@ export function UserDialog({
   const [email, setEmail] = React.useState(user?.email ?? '');
   const [username, setUsername] = React.useState(user?.username ?? '');
   const [phone, setPhone] = React.useState(user?.phone ?? '');
-  const [roleId, setRoleId] = React.useState(user?.roleId ?? roles.find((role) => !role.isAdministrator)?.id ?? roles[0]?.id ?? '');
-  const [storeIds, setStoreIds] = React.useState<string[]>(user?.storeIds ?? stores.map((store) => store.id));
-  const [orderStoreIds, setOrderStoreIds] = React.useState<string[]>(user?.orderStoreIds ?? stores.map((store) => store.id));
-  const [stockViewStoreIds, setStockViewStoreIds] = React.useState<string[]>(user?.stockViewStoreIds ?? stores.map((store) => store.id));
+  const [globalRoleId, setGlobalRoleId] = React.useState(user?.globalRoleId ?? '');
+  const [rows, setRows] = React.useState<StoreRoleRow[]>(user?.storeRoles ?? []);
   const [password, setPassword] = React.useState('');
   const [isActive, setIsActive] = React.useState(user?.isActive ?? true);
+  const [isSuperAdmin, setIsSuperAdmin] = React.useState(user?.isSuperAdmin ?? false);
   const [mustChange, setMustChange] = React.useState(true);
   const [pending, startTransition] = React.useTransition();
 
-  const toggle = (setter: React.Dispatch<React.SetStateAction<string[]>>) => (storeId: string) => {
-    setter((current) => (current.includes(storeId) ? current.filter((id) => id !== storeId) : [...current, storeId]));
+  const addRow = () => {
+    const used = new Set(rows.map((row) => row.storeId));
+    const nextStore = stores.find((store) => !used.has(store.id));
+    if (!nextStore) return;
+    setRows((current) => [...current, { storeId: nextStore.id, roleId: storeRoles[0]?.id ?? '' }]);
   };
-  const toggleStore = toggle(setStoreIds);
-  const toggleOrderStore = toggle(setOrderStoreIds);
-  const toggleStockViewStore = toggle(setStockViewStoreIds);
+
+  const updateRow = (index: number, patch: Partial<StoreRoleRow>) =>
+    setRows((current) => current.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  const removeRow = (index: number) => setRows((current) => current.filter((_, i) => i !== index));
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -77,26 +88,30 @@ export function UserDialog({
               email,
               username,
               phone,
-              roleId,
-              storeIds,
-              orderStoreIds,
-              stockViewStoreIds,
-              primaryStoreId: storeIds[0] ?? null,
+              globalRoleId: globalRoleId || null,
+              storeRoles: rows.filter((row) => row.storeId && row.roleId),
+              isSuperAdmin,
               password,
               mustChangePassword: mustChange,
             })
-          : await updateUserAction({ userId: user!.id, name, phone, roleId, storeIds, orderStoreIds, stockViewStoreIds, isActive });
+          : await updateUserAction({
+              userId: user!.id,
+              name,
+              phone,
+              globalRoleId: globalRoleId || null,
+              storeRoles: rows.filter((row) => row.storeId && row.roleId),
+              isActive,
+              isSuperAdmin,
+            });
       if (result.ok) {
         toast.success(mode === 'create' ? 'Staff account created.' : 'Staff account updated.');
         setOpen(false);
         router.refresh();
       } else {
-        toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
+        toast.error(result.fieldErrors ? (Object.values(result.fieldErrors).flat()[0] ?? result.error) : result.error);
       }
     });
   };
-
-  const role = roles.find((candidate) => candidate.id === roleId);
 
   return (
     <>
@@ -112,223 +127,195 @@ export function UserDialog({
           <Pencil className="size-3.5" /> Edit
         </Button>
       )}
-      {/*
-       * A full account form: name, email, username, phone, role, per-store
-       * access and a password. On a phone that is the bottom drawer, not a
-       * modal whose footer disappears behind the keyboard.
-       */}
-      <ResponsiveDialog mobileDefaultHeight={0.68}
+      <ResponsiveDialog
+        mobileDefaultHeight={0.72}
         open={open}
         onOpenChange={setOpen}
-        title={mode === 'create' ? 'Add a staff account' : `Edit ${user?.name}`}
+        title={mode === 'create' ? 'Add staff account' : `Edit ${user?.name}`}
         description={
           mode === 'create'
-            ? 'The person signs in with their email or username and can switch between the stores they are given.'
-            : 'Changing the role takes effect on their next request. Their password is reset separately.'
+            ? 'Create a login and choose exactly which stores this person works in and with which store role.'
+            : 'Update the person’s details and their explicit store roles. Changes apply at next sign-in or store switch.'
         }
+        maxWidth="sm:max-w-2xl"
         footer={
           <>
             <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
-            <Button type="submit" form="staff-form" loading={pending}>
+            <Button type="submit" form="user-form" loading={pending}>
               {mode === 'create' ? 'Create account' : 'Save changes'}
             </Button>
           </>
         }
       >
-        <form id="staff-form" onSubmit={submit}>
+        <form id="user-form" onSubmit={submit} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label htmlFor="staff-name">Full name</Label>
-              <Input id="staff-name" value={name} onChange={(event) => setName(event.target.value)} maxLength={150} required />
+            <div className="space-y-1.5">
+              <Label htmlFor="user-name">Name</Label>
+              <Input id="user-name" value={name} onChange={(event) => setName(event.target.value)} required maxLength={150} />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="user-phone">Phone (optional)</Label>
+              <Input id="user-phone" value={phone} onChange={(event) => setPhone(event.target.value)} maxLength={30} />
             </div>
             {mode === 'create' ? (
               <>
                 <div className="space-y-1.5">
-                  <Label htmlFor="staff-email">Email</Label>
-                  <Input id="staff-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
+                  <Label htmlFor="user-email">Email</Label>
+                  <Input id="user-email" type="email" value={email} onChange={(event) => setEmail(event.target.value)} required />
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="staff-username">Username</Label>
-                  <Input id="staff-username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="e.g. rafiq" required />
+                  <Label htmlFor="user-username">Username</Label>
+                  <Input id="user-username" value={username} onChange={(event) => setUsername(event.target.value)} required maxLength={40} />
                 </div>
-              </>
-            ) : (
-              <div className="space-y-1.5 sm:col-span-2">
-                <Label>Sign-in</Label>
-                <p className="rounded-md bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">
-                  {user?.email} · <span className="font-mono">{user?.username}</span>
-                </p>
-              </div>
-            )}
-            <div className="space-y-1.5">
-              <Label htmlFor="staff-phone">Phone (optional)</Label>
-              <Input id="staff-phone" value={phone} onChange={(event) => setPhone(event.target.value)} maxLength={30} />
-            </div>
-            <div className="space-y-1.5">
-              <Label>Role</Label>
-              <Select value={roleId} onValueChange={setRoleId}>
-                <SelectTrigger>
-                  <SelectValue placeholder="Choose a role" />
-                </SelectTrigger>
-                <SelectContent>
-                  {roles.map((candidate) => (
-                    <SelectItem key={candidate.id} value={candidate.id}>
-                      {candidate.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {role?.isAdministrator ? <Badge variant="warning">Full administrator access</Badge> : null}
-            </div>
-            <div className="space-y-1.5 sm:col-span-2">
-              <Label>Store access</Label>
-              <div className="grid gap-1 rounded-md border p-2 sm:grid-cols-2">
-                {stores.map((store) => (
-                  <label key={store.id} className="flex items-center gap-2 text-sm">
-                    <Checkbox checked={storeIds.includes(store.id)} onCheckedChange={() => toggleStore(store.id)} />
-                    {store.name}
-                    {storeIds[0] === store.id ? <span className="text-xs text-muted-foreground">(default)</span> : null}
+                <div className="space-y-1.5">
+                  <Label htmlFor="user-password">Password</Label>
+                  <Input id="user-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} />
+                </div>
+                <div className="flex items-end pb-2">
+                  <label className="flex items-center gap-2 text-xs">
+                    <Checkbox checked={mustChange} onCheckedChange={(value) => setMustChange(value === true)} />
+                    Require a password change at first sign-in
                   </label>
-                ))}
-              </div>
-              <p className="text-xs text-muted-foreground">Leave all unchecked for administrators who only use the all-stores view.</p>
-            </div>
-            <StoreScopeField
-              id="staff-order-stores"
-              label="Stores for order creation"
-              hint="The stores this person may take customer orders from. Nothing else in the app uses this list."
-              stores={stores}
-              selected={orderStoreIds}
-              onToggle={toggleOrderStore}
-            />
-            <StoreScopeField
-              id="staff-stock-view-stores"
-              label="Stores for stock visibility"
-              hint="The stores whose stock this person can read on the Stock page and inside the order picker."
-              stores={stores}
-              selected={stockViewStoreIds}
-              onToggle={toggleStockViewStore}
-            />
-            {mode === 'create' ? (
-              <>
-                <div className="space-y-1.5">
-                  <Label htmlFor="staff-password">Temporary password</Label>
-                  <Input id="staff-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} required minLength={8} />
                 </div>
-                <label className="flex items-center gap-2 self-end pb-2 text-xs">
-                  <Checkbox checked={mustChange} onCheckedChange={(checked) => setMustChange(checked === true)} />
-                  Force a password change at first sign-in
-                </label>
               </>
             ) : (
-              <label className="flex items-center gap-2 text-xs sm:col-span-2">
-                <Checkbox checked={isActive} onCheckedChange={(checked) => setIsActive(checked === true)} />
-                Account is active (inactive accounts cannot sign in)
-              </label>
+              <div className="space-y-1.5">
+                <Label>Account status</Label>
+                <label className="flex items-center gap-2 pb-2 text-xs">
+                  <Checkbox checked={isActive} onCheckedChange={(value) => setIsActive(value === true)} />
+                  Active (can sign in)
+                </label>
+              </div>
             )}
           </div>
+
+          <div className="space-y-1.5">
+            <Label>Global role (optional)</Label>
+            <Select value={globalRoleId || '__none__'} onValueChange={(value) => setGlobalRoleId(value === '__none__' ? '' : value)}>
+              <SelectTrigger>
+                <SelectValue placeholder="No global role" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">No global role</SelectItem>
+                {globalRoles.map((role) => (
+                  <SelectItem key={role.id} value={role.id}>
+                    {role.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">Business-wide permissions only. Store work comes from the store roles below.</p>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <Label>Store roles</Label>
+              <Button type="button" size="sm" variant="outline" onClick={addRow} disabled={rows.length >= stores.length}>
+                <Plus className="size-3.5" /> Add store
+              </Button>
+            </div>
+            {rows.length === 0 ? <p className="text-xs text-muted-foreground">No stores yet — this account will not see any store data.</p> : null}
+            {rows.map((row, index) => {
+              const usedElsewhere = new Set(rows.filter((_, i) => i !== index).map((candidate) => candidate.storeId));
+              return (
+                <div key={index} className="flex flex-wrap items-center gap-2 rounded-lg border p-2">
+                  <Select value={row.storeId} onValueChange={(value) => updateRow(index, { storeId: value })}>
+                    <SelectTrigger className="w-[190px]">
+                      <SelectValue placeholder="Choose a store" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {stores.map((store) => (
+                        <SelectItem key={store.id} value={store.id} disabled={usedElsewhere.has(store.id)}>
+                          {store.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Select value={row.roleId} onValueChange={(value) => updateRow(index, { roleId: value })}>
+                    <SelectTrigger className="w-[210px]">
+                      <SelectValue placeholder="Choose a store role" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {storeRoles.map((role) => (
+                        <SelectItem key={role.id} value={role.id}>
+                          {role.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  <Button type="button" size="icon" variant="ghost" onClick={() => removeRow(index)} aria-label="Remove store role">
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </div>
+              );
+            })}
+            <p className="text-xs text-muted-foreground">Every row is explicit: one store, one store role. A store appears at most once.</p>
+          </div>
+
+          {canGrantSuperAdmin ? (
+            <div className="space-y-2 rounded-lg border p-3">
+              <label className="flex items-start gap-2 text-xs">
+                <Checkbox checked={isSuperAdmin} onCheckedChange={(value) => setIsSuperAdmin(value === true)} className="mt-0.5" />
+                <span>
+                  <span className="font-medium">Super Administrator</span>
+                  <span className="block text-muted-foreground">
+                    Full access to every store and every management area, including editing roles used by Super Administrators and the protected system role
+                    templates. Only a Super Administrator can grant or revoke this.
+                  </span>
+                </span>
+              </label>
+            </div>
+          ) : null}
+
+          {mode === 'edit' ? <ResetPassword userId={user!.id} name={user!.name} /> : null}
         </form>
       </ResponsiveDialog>
     </>
   );
 }
 
-/**
- * One of the two independent store assignments. Kept as a checklist (rather
- * than a multi-select) because the general store access control above already
- * works that way and a person can work across several branches.
- */
-function StoreScopeField({
-  id,
-  label,
-  hint,
-  stores,
-  selected,
-  onToggle,
-}: {
-  id: string;
-  label: string;
-  hint: string;
-  stores: StoreOption[];
-  selected: string[];
-  onToggle: (storeId: string) => void;
-}) {
-  return (
-    <div className="space-y-1.5 sm:col-span-2">
-      <Label htmlFor={id}>{label}</Label>
-      <div className="grid gap-1 rounded-md border p-2 sm:grid-cols-2">
-        {stores.map((store) => (
-          <label key={store.id} className="flex items-center gap-2 text-sm">
-            <Checkbox checked={selected.includes(store.id)} onCheckedChange={() => onToggle(store.id)} />
-            {store.name}
-          </label>
-        ))}
-      </div>
-      <p className="text-xs text-muted-foreground">{hint}</p>
-    </div>
-  );
-}
-
-/** Sets a new password and ends the person's other sessions. */
-export function ResetPasswordDialog({ userId, name }: { userId: string; name: string }) {
-  const router = useRouter();
-  const [open, setOpen] = React.useState(false);
+function ResetPassword({ userId, name }: { userId: string; name: string }) {
   const [password, setPassword] = React.useState('');
   const [mustChange, setMustChange] = React.useState(true);
   const [pending, startTransition] = React.useTransition();
-  const formId = React.useId();
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
     startTransition(async () => {
       const result = await resetPasswordAction({ userId, password, mustChangePassword: mustChange });
       if (result.ok) {
-        toast.success(`Password reset for ${name}. Their sessions were signed out.`);
+        toast.success(`Password reset for ${name}.`);
         setPassword('');
-        setOpen(false);
-        router.refresh();
       } else {
-        toast.error(result.fieldErrors ? Object.values(result.fieldErrors).flat()[0] ?? result.error : result.error);
+        toast.error(result.fieldErrors ? (Object.values(result.fieldErrors).flat()[0] ?? result.error) : result.error);
       }
     });
   };
 
   return (
-    <>
-      <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>
-        <KeyRound className="size-3.5" /> Password
-      </Button>
-      <ResponsiveDialog mobileDefaultHeight={0.55}
-        open={open}
-        onOpenChange={setOpen}
-        title={`Reset the password for ${name}`}
-        description="Their existing sessions are signed out immediately — that is the point of a reset."
-        maxWidth="max-w-md"
-        footer={
-          <>
-            <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>
-              Cancel
-            </Button>
-            <Button form={formId} type="submit" loading={pending}>
-              Reset password
-            </Button>
-          </>
-        }
-      >
-        <form id={formId} onSubmit={submit} className="space-y-3">
-          <div className="space-y-1.5">
-            <Label htmlFor="new-password">New password</Label>
-            <Input id="new-password" type="password" value={password} onChange={(event) => setPassword(event.target.value)} minLength={8} required />
-            <p className="text-xs text-muted-foreground">At least 8 characters, mixing letters and numbers.</p>
-          </div>
-          <label className="flex items-center gap-2 text-xs">
-            <Checkbox checked={mustChange} onCheckedChange={(checked) => setMustChange(checked === true)} />
-            Force a change at their next sign-in
-          </label>
-        </form>
-      </ResponsiveDialog>
-    </>
+    <div className="space-y-2 rounded-lg border p-3">
+      <Label htmlFor="reset-password">Reset password</Label>
+      <form onSubmit={submit} className="flex flex-wrap items-center gap-2">
+        <Input
+          id="reset-password"
+          type="password"
+          value={password}
+          onChange={(event) => setPassword(event.target.value)}
+          placeholder="New password"
+          className="w-[220px]"
+          minLength={8}
+          required
+        />
+        <label className="flex items-center gap-1.5 text-xs">
+          <Checkbox checked={mustChange} onCheckedChange={(value) => setMustChange(value === true)} />
+          Must change at next sign-in
+        </label>
+        <Button type="submit" size="sm" variant="outline" loading={pending}>
+          <KeyRound className="size-3.5" /> Reset
+        </Button>
+      </form>
+    </div>
   );
 }

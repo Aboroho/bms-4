@@ -13,6 +13,7 @@ import { formatPhone, isValidPhone } from '@/lib/validation/phone';
 import { formatRelative } from '@/lib/dates';
 import { findDistrict } from '@/lib/geo/bd-locations';
 import { cn } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 type CustomerErrors = {
   customerName?: string;

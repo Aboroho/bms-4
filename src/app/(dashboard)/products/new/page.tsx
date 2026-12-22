@@ -1,10 +1,12 @@
 import type { Metadata } from 'next';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { ProductForm } from '@/features/catalogue/ui/components//product-form';
 import { getCatalogueOptions } from '@/features/catalogue/server';
 import { activeSupplierOptions } from '@/features/suppliers/server';
 import { canEditCosts } from '@/features/catalogue/shared';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'New product' };
 
@@ -40,7 +42,7 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
           images: [],
           // Editing a cost needs `costs.edit`; seeing it is a separate permission.
           canEditCost: canEditCosts(user),
-          canCreate: user.isAdministrator || user.permissions.has('products.create'),
+          canCreate: user.isSuperAdmin || can(user, 'products.create'),
         }}
         categories={categories}
         brands={brands}

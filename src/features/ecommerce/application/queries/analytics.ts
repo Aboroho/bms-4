@@ -6,18 +6,20 @@ import { withTransaction } from '@/lib/db-utils';
 import { ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { sha256, type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
+import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
+
 
 const VISITOR_SESSION_TTL_MS = 5 * 60_000;
 
-function requirePermission(user: SessionUser, permission: 'ecommerce.manage' | 'ecommerce.analytics.view' | 'ecommerce.tracking.view') {
-  if (!user.isAdministrator && !user.permissions.has(permission)) {
+function requireEcommercePermission(user: SessionUser, permission: 'ecommerce.manage' | 'ecommerce.analytics.view' | 'ecommerce.tracking.view') {
+  if (!user.isSuperAdmin && !can(user, permission)) {
     throw new ForbiddenError(`You need the "${permission}" permission to perform this action.`);
   }
 }
 
 export async function issueEcommercePublicTrackingToken(user: SessionUser, siteId: string) {
-  requirePermission(user, 'ecommerce.manage');
+  requireEcommercePermission(user, 'ecommerce.manage');
   const site = await prisma.ecommerceSite.findUnique({ where: { id: siteId }, select: { id: true, name: true } });
   if (!site) throw new NotFoundError('Ecommerce site');
 
@@ -43,7 +45,7 @@ export async function issueEcommercePublicTrackingToken(user: SessionUser, siteI
 }
 
 export async function getEcommercePublicTrackingTokenStatus(user: SessionUser, siteId: string) {
-  requirePermission(user, 'ecommerce.tracking.view');
+  requireEcommercePermission(user, 'ecommerce.tracking.view');
   const config = await prisma.ecommerceAnalyticsConfig.findUnique({ where: { siteId }, select: { publicTokenHash: true } });
   if (!await prisma.ecommerceSite.findUnique({ where: { id: siteId }, select: { id: true } })) throw new NotFoundError('Ecommerce site');
   return { configured: Boolean(config?.publicTokenHash) };
@@ -82,7 +84,7 @@ export async function recordEcommerceVisitorHeartbeat(
 }
 
 export async function getEcommerceSiteAnalytics(user: SessionUser, siteId: string, days: number) {
-  requirePermission(user, 'ecommerce.analytics.view');
+  requireEcommercePermission(user, 'ecommerce.analytics.view');
   const site = await prisma.ecommerceSite.findUnique({ where: { id: siteId }, select: { id: true, name: true } });
   if (!site) throw new NotFoundError('Ecommerce site');
 

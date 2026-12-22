@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
-import { requirePermission } from '@/lib/auth/session';
+
 import { saveUpload } from '@/lib/storage';
+import { requireAnyPermission } from '@/lib/auth/authorize';
 
 const MAX_BYTES = Number(process.env.MAX_UPLOAD_BYTES ?? 5 * 1024 * 1024);
 
@@ -11,7 +12,7 @@ const MAX_BYTES = Number(process.env.MAX_UPLOAD_BYTES ?? 5 * 1024 * 1024);
  */
 async function postUpload(request: Request) {
   try {
-    await requirePermission('products.create', 'products.edit');
+    await requireAnyPermission('products.create', 'products.media.manage');
   } catch {
     return NextResponse.json({ error: 'You do not have permission to upload images.' }, { status: 403 });
   }

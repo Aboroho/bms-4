@@ -1,6 +1,6 @@
 import 'server-only';
-import type { SessionUser } from '@/lib/auth/session';
-import { canAccessStore } from '@/lib/auth/session';
+
+
 import { recordActivity } from '@/lib/activity';
 import { prisma, type Tx } from '@/lib/db';
 import { nextDocumentNumber } from '@/lib/documents';
@@ -19,6 +19,8 @@ import {
   reverseAccountingBatchSchema,
 } from '@/features/accounting-batches/schemas/accounting-batches.schema';
 import { requireBatchPermission } from './queries';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Accounting batches.
@@ -47,7 +49,7 @@ async function lockSources(tx: Tx, batchId: string): Promise<{ paymentBatchIds: 
 export async function createAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string }> {
   requireBatchPermission(user, 'accounting_batches.create');
   const input = createAccountingBatchSchema.parse(raw);
-  if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
   if (input.paymentBatchIds.length + input.expenseIds.length === 0) {
     throw new ValidationError('Select at least one eligible record for the batch.');
   }
@@ -146,7 +148,7 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
       select: { id: true, reference: true, accountingPeriod: true, accountingStatus: true, storeId: true },
     });
     if (!before) throw new NotFoundError('Accounting batch');
-    if (!canAccessStore(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (before.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('This batch has already been accounted.');
     if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
     const sources = await lockSources(tx, before.id);
@@ -256,7 +258,7 @@ export async function reopenAccountingBatch(user: SessionUser, raw: unknown): Pr
   return prisma.$transaction(async (tx) => {
     const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true, storeId: true } });
     if (!before) throw new NotFoundError('Accounting batch');
-    if (!canAccessStore(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (before.accountingStatus !== 'ACCOUNTED') throw new ConflictError('Only a closed batch can be reopened.');
     if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
     const sources = await lockSources(tx, before.id);
@@ -331,7 +333,7 @@ export async function deleteAccountingBatch(user: SessionUser, raw: unknown): Pr
   return prisma.$transaction(async (tx) => {
     const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true, storeId: true } });
     if (!before) throw new NotFoundError('Accounting batch');
-    if (!canAccessStore(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (before.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('Accounted batches cannot be deleted.');
     if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
     const sources = await lockSources(tx, before.id);

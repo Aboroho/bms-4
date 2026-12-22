@@ -1,4 +1,5 @@
 import { dec, money, sum, type Decimal, type DecimalValue } from '@/lib/money';
+import { can } from '@/lib/auth/authorize';
 import {
   computeOrderFinancials,
   isCostBearingLineStatus,

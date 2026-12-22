@@ -1,9 +1,11 @@
 import 'server-only';
 
-import type { SessionUser } from '@/lib/auth/session';
+
 import { getPurchaseDetail } from './purchase-queries';
 import { pendingOf, receivedValueOf } from '@/features/purchases/shared';
 import { getAvailability } from '@/features/inventory/server';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /** One receipt line offered by the receipt-correction form. */
 export type PurchaseCorrectionLine = {
@@ -52,23 +54,23 @@ export type PurchaseDetailPageData = {
  */
 export async function loadPurchaseDetailPage(id: string, user: SessionUser): Promise<PurchaseDetailPageData> {
   const purchase = await getPurchaseDetail(id, user);
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const showCosts = user.isSuperAdmin || can(user, 'costs.view');
   const isClosed = purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED';
-  const canReceive = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
-  const canEdit = (user.isAdministrator || user.permissions.has('purchases.edit')) && !isClosed;
-  const canComplete = (user.isAdministrator || user.permissions.has('purchases.complete')) && !isClosed;
-  const canCancel = (user.isAdministrator || user.permissions.has('purchases.cancel')) && !isClosed;
+  const canReceive = (user.isSuperAdmin || can(user, 'purchases.receive')) && !isClosed;
+  const canEdit = (user.isSuperAdmin || can(user, 'purchases.edit')) && !isClosed;
+  const canComplete = (user.isSuperAdmin || can(user, 'purchases.complete')) && !isClosed;
+  const canCancel = (user.isSuperAdmin || can(user, 'purchases.cancel')) && !isClosed;
   /*
    * Extra received is the one correction that survives Complete (policy §3.6),
    * and only opens once every ordered unit has arrived (§3.3.2).
    */
   const canAdjustExtra =
-    (user.isAdministrator || user.permissions.has('purchases.extra_received')) &&
+    (user.isSuperAdmin || can(user, 'purchases.extra_received')) &&
     purchase.status !== 'CANCELLED' &&
     purchase.lines.every((line) => pendingOf(line) === 0 && line.lostQuantity === 0);
   const extraUnits = purchase.lines.reduce((total, line) => total + line.extraReceivedQuantity, 0);
   const hasExtra = extraUnits !== 0;
-  const canCorrectReceipt = (user.isAdministrator || user.permissions.has('purchases.receive')) && !isClosed;
+  const canCorrectReceipt = (user.isSuperAdmin || can(user, 'purchases.receive')) && !isClosed;
 
   const stockItemIds = purchase.lines.map((line) => line.stockItemId);
   const availability = canCorrectReceipt ? await getAvailability(purchase.storeId, stockItemIds) : null;

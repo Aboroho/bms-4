@@ -6,13 +6,15 @@ import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/l
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { reverseMovements } from '@/features/inventory/server';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/server';
 import { recalculateOrderFinancials } from '@/features/financials/server';
 import { applyLineTransitions } from '@/features/orders/server';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { ReceiveExchangeGoodsInput } from '@/features/returns/schemas/returns.schema';
 import { requireExchangePermissions } from '../workflows/create-exchange';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Cancels an exchange replacement before dispatch or receipt. The replacement's
@@ -67,7 +69,7 @@ export async function receiveExchangeGoods(
     });
     if (!original) throw new NotFoundError('Original order');
     const receivingStoreId = link.transitStoreId ?? original.storeId;
-    if (!canAccessStore(user, original.storeId) || !canAccessStore(user, link.exchangeOrder.storeId) || !canAccessStore(user, receivingStoreId)) {
+    if (!hasStoreAccess(user, original.storeId) || !hasStoreAccess(user, link.exchangeOrder.storeId) || !hasStoreAccess(user, receivingStoreId)) {
       throw new ForbiddenError('You do not have access to every store involved in this exchange receipt.');
     }
     if (input.storeId !== receivingStoreId) {
@@ -270,13 +272,13 @@ async function cancelExchangeOrderTx(
   });
   if (!order) throw new NotFoundError('Exchange order');
   if (!order.isExchange || !order.originalOrderId) throw new DomainError('This order is not an exchange order.', 'NOT_EXCHANGE');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
   const original = await tx.order.findUnique({
     where: { id: order.originalOrderId },
     select: { id: true, code: true, storeId: true },
   });
   if (!original) throw new NotFoundError('Original order');
-  if (!canAccessStore(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
+  if (!hasStoreAccess(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
   if (order.exchangeLinksAsNew.length === 0) {
     throw new DomainError('This exchange order has no linked original quantities.', 'EXCHANGE_LINKS_MISSING');
   }

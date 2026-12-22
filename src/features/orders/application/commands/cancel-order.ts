@@ -3,7 +3,9 @@ import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { dec, sum } from '@/lib/money';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+
 
 export async function deleteCancelledOrder(
   user: SessionUser,
@@ -29,9 +31,9 @@ export async function deleteCancelledOrder(
       },
     });
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order’s store.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to this order’s store.');
     if (order.status !== 'CANCELLED') throw new DomainError('Only a cancelled order can be deleted. Cancel it first.', 'NOT_CANCELLED');
-    if (order.isExchange && !user.isAdministrator) {
+    if (order.isExchange && !user.isSuperAdmin) {
       throw new ForbiddenError('Only an administrator can delete a cancelled exchange order.');
     }
     const collected = sum(order.collections.map((collection) => collection.amount));

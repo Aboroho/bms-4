@@ -1,7 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { guardedAction } from '@/lib/action-guard';
+
 import {
   addDeliveryChargeSchema,
   importPaymentSchema,
@@ -15,6 +15,7 @@ import {
 import { importCourierPayment, resyncCourierPayment, verifyCourierPayment } from '@/features/payments/application/commands/payment-sync';
 import { recordCourierPayment, setPaymentOrderIncluded, unallocatePayment } from '@/features/payments/application/commands/payment-allocation';
 import { addCourierDeliveryCharge, removePaymentOrderMatch } from '@/features/payments/application/commands/payment-charges';
+import { storeAction } from '@/lib/action-guard';
 
 const refresh = (paymentId?: string) => {
   revalidatePath('/courier-payment');
@@ -24,17 +25,15 @@ const refresh = (paymentId?: string) => {
   }
 };
 
-export const recordCourierPaymentAction = guardedAction(
-  { permissions: ['payments.create'], schema: recordCourierPaymentSchema, module: 'payments', action: 'CREATE', entityType: 'CourierPayment' },
-  async ({ input, user }) => {
-    const result = await recordCourierPayment(user, input);
+export const recordCourierPaymentAction = storeAction({ permissions: ['payments.record'], schema: recordCourierPaymentSchema, module: 'payments', action: 'CREATE', entityType: 'CourierPayment' },
+  async ({ input, user, storeId }) => {
+    const result = await recordCourierPayment(user, input, { storeId: storeId ?? '' });
     refresh(result.id);
     return result;
   },
 );
 
-export const unallocatePaymentAction = guardedAction(
-  { permissions: ['payments.match'], schema: unallocatePaymentSchema, module: 'payments', action: 'REMOVE_ORDER', entityType: 'OrderPaymentAssociation' },
+export const unallocatePaymentAction = storeAction({ permissions: ['payments.match'], schema: unallocatePaymentSchema, module: 'payments', action: 'REMOVE_ORDER', entityType: 'OrderPaymentAssociation' },
   async ({ input, user }) => {
     const result = await unallocatePayment(user, input);
     refresh(result.paymentId);
@@ -43,8 +42,7 @@ export const unallocatePaymentAction = guardedAction(
   },
 );
 
-export const setPaymentOrderIncludedAction = guardedAction(
-  { permissions: ['payments.match'], schema: setPaymentOrderIncludedSchema, module: 'payments', action: 'SET_ORDER_INCLUSION', entityType: 'OrderPaymentAssociation' },
+export const setPaymentOrderIncludedAction = storeAction({ permissions: ['payments.match'], schema: setPaymentOrderIncludedSchema, module: 'payments', action: 'SET_ORDER_INCLUSION', entityType: 'OrderPaymentAssociation' },
   async ({ input, user }) => {
     const result = await setPaymentOrderIncluded(user, input);
     refresh(result.paymentId);
@@ -53,8 +51,7 @@ export const setPaymentOrderIncludedAction = guardedAction(
   },
 );
 
-export const addDeliveryChargeAction = guardedAction(
-  { permissions: ['payments.match'], schema: addDeliveryChargeSchema, module: 'payments', action: 'ADD_DELIVERY_CHARGE', entityType: 'OrderCharge' },
+export const addDeliveryChargeAction = storeAction({ permissions: ['payments.match'], schema: addDeliveryChargeSchema, module: 'payments', action: 'ADD_DELIVERY_CHARGE', entityType: 'OrderCharge' },
   async ({ input, user }) => {
     const result = await addCourierDeliveryCharge(user, input);
     refresh(result.paymentId);
@@ -63,8 +60,7 @@ export const addDeliveryChargeAction = guardedAction(
   },
 );
 
-export const removePaymentOrderAction = guardedAction(
-  { permissions: ['payments.match'], schema: removePaymentOrderSchema, module: 'payments', action: 'REMOVE_ORDER', entityType: 'OrderPaymentAssociation' },
+export const removePaymentOrderAction = storeAction({ permissions: ['payments.match'], schema: removePaymentOrderSchema, module: 'payments', action: 'REMOVE_ORDER', entityType: 'OrderPaymentAssociation' },
   async ({ input, user }) => {
     const result = await removePaymentOrderMatch(user, input);
     refresh(result.paymentId);
@@ -73,17 +69,15 @@ export const removePaymentOrderAction = guardedAction(
   },
 );
 
-export const importCourierPaymentAction = guardedAction(
-  { permissions: ['payments.create'], schema: importPaymentSchema, module: 'payments', action: 'IMPORT', entityType: 'CourierPayment' },
-  async ({ input, user }) => {
-    const result = await importCourierPayment(user, input);
+export const importCourierPaymentAction = storeAction({ permissions: ['payments.import'], schema: importPaymentSchema, module: 'payments', action: 'IMPORT', entityType: 'CourierPayment' },
+  async ({ input, user, storeId }) => {
+    const result = await importCourierPayment(user, { ...input, storeId: storeId ?? '' });
     refresh(result.id);
     return result;
   },
 );
 
-export const verifyCourierPaymentAction = guardedAction(
-  { permissions: ['payments.create'], schema: verifyPaymentSchema, module: 'payments', action: 'VERIFY', entityType: 'CourierPayment' },
+export const verifyCourierPaymentAction = storeAction({ permissions: ['payments.verify'], schema: verifyPaymentSchema, module: 'payments', action: 'VERIFY', entityType: 'CourierPayment' },
   async ({ input, user }) => {
     const result = await verifyCourierPayment(user, input.paymentId);
     refresh(input.paymentId);
@@ -91,8 +85,7 @@ export const verifyCourierPaymentAction = guardedAction(
   },
 );
 
-export const resyncCourierPaymentAction = guardedAction(
-  { permissions: ['payments.sync'], schema: resyncPaymentSchema, module: 'payments', action: 'RESYNC', entityType: 'CourierPayment' },
+export const resyncCourierPaymentAction = storeAction({ permissions: ['payments.sync'], schema: resyncPaymentSchema, module: 'payments', action: 'RESYNC', entityType: 'CourierPayment' },
   async ({ input, user }) => {
     const result = await resyncCourierPayment(user, input.paymentId);
     refresh(input.paymentId);

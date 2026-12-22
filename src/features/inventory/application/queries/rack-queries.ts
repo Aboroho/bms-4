@@ -3,9 +3,11 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError } from '@/lib/errors';
-import { canAccessStore, type SessionUser, type StoreContext } from '@/lib/auth/session';
+
 import type { PermissionKey } from '@/lib/permissions';
 import { planRackPick } from '@/features/inventory/domain/policies/rack.policy';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser, type StoreContext } from '@/lib/auth/session';
 
 const RACK_LIST_PERMISSIONS: PermissionKey[] = ['inventory.racks.view', 'inventory.racks.manage'];
 const RACK_PENDING_PERMISSIONS: PermissionKey[] = ['inventory.racks.view', 'inventory.racks.in', 'inventory.racks.out'];
@@ -29,10 +31,10 @@ function pageOffset(page: number, pageSize: number): number {
 }
 
 async function requireStorePermission(user: SessionUser, storeId: string, allowed: PermissionKey[]): Promise<void> {
-  if (!user.isAdministrator && !allowed.some((permission) => user.permissions.has(permission))) {
+  if (!user.isSuperAdmin && !allowed.some((permission) => can(user, permission))) {
     throw new ForbiddenError('You do not have permission to view this rack page.');
   }
-  if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
   const store = await prisma.store.findUnique({ where: { id: storeId }, select: { isActive: true } });
   if (!store) throw new NotFoundError('Store');
   if (!store.isActive) throw new DomainError('The selected store is inactive.', 'INACTIVE_STORE');
@@ -103,7 +105,7 @@ export async function listRackPage(user: SessionUser, input: PageInput): Promise
       WHERE ir."storeId" = ${input.storeId} ${filter}
     `,
   ]);
-  const canViewStock = user.isAdministrator || user.permissions.has('inventory.racks.view');
+  const canViewStock = user.isSuperAdmin || can(user, 'inventory.racks.view');
   return {
     rows: rawRows.map((row) => ({
       ...row,
@@ -284,10 +286,10 @@ export async function listPendingRackPage(
   input: PageInput & { task: 'IN' | 'OUT' },
 ): Promise<{ rows: PendingRackRow[]; total: number }> {
   await requireStorePermission(user, input.storeId, RACK_PENDING_PERMISSIONS);
-  if (input.task === 'IN' && !user.isAdministrator && !user.permissions.has('inventory.racks.view') && !user.permissions.has('inventory.racks.in')) {
+  if (input.task === 'IN' && !user.isSuperAdmin && !can(user, 'inventory.racks.view') && !can(user, 'inventory.racks.in')) {
     throw new ForbiddenError('You do not have permission to view rack-in work.');
   }
-  if (input.task === 'OUT' && !user.isAdministrator && !user.permissions.has('inventory.racks.view') && !user.permissions.has('inventory.racks.out')) {
+  if (input.task === 'OUT' && !user.isSuperAdmin && !can(user, 'inventory.racks.view') && !can(user, 'inventory.racks.out')) {
     throw new ForbiddenError('You do not have permission to view rack-out work.');
   }
   const q = input.q?.trim() ?? '';

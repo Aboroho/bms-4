@@ -2,7 +2,7 @@ import 'server-only';
 
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
-import { requireActiveStore, requireStoreAccess, type SessionUser } from '@/lib/auth/session';
+
 import { getInventoryOverview } from '@/features/inventory/server';
 import { getAdjustment, listAdjustments } from '@/features/inventory/server';
 import { recentMovements } from '@/features/inventory/server';
@@ -10,6 +10,10 @@ import { getTransferDetail, listTransfers, transferAvailability } from '@/featur
 import { requireApiPermission } from '@/lib/api/http';
 import { ForbiddenError } from '@/lib/errors';
 import { TRANSFER_STATUSES, canViewCosts, enumText, listParam, pageParams, requiredText, scopedStoreContext, text } from './api-query-shared';
+import { can } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { requireActiveStore, requireStoreAccess } from '@/lib/auth/session';
+import { type SessionUser } from '@/lib/auth/session';
 export async function inventoryQuery(url: URL, user: SessionUser) {
   requireApiPermission(user, 'inventory.view');
   const context = await scopedStoreContext(user, url, 'store');
@@ -18,7 +22,7 @@ export async function inventoryQuery(url: URL, user: SessionUser) {
   const result = await getInventoryOverview({
     storeId,
     stores: context.stores.map(({ id, name }) => ({ id, name })),
-    storeTotalLabel: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
+    storeTotalLabel: user.isSuperAdmin ? 'Business-wide total' : 'Visible-store total',
     q: text(url, 'q'),
     categoryId: text(url, 'categoryId'),
     brandId: text(url, 'brandId'),
@@ -74,7 +78,7 @@ export async function transfersQuery(url: URL, user: SessionUser) {
   const id = text(url, 'id');
   if (id) {
     const transfer = await getTransferDetail(id);
-    if (!user.isAdministrator && !user.storeIds.includes(transfer.fromStoreId) && !user.storeIds.includes(transfer.toStoreId)) {
+    if (!user.isSuperAdmin && !assignedStoreIds(user).includes(transfer.fromStoreId) && !assignedStoreIds(user).includes(transfer.toStoreId)) {
       throw new ForbiddenError('You do not have access to this transfer.');
     }
     return transfer;

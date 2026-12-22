@@ -1,9 +1,12 @@
 import 'server-only';
 import type { Prisma } from '@prisma/client';
-import type { SessionUser } from '@/lib/auth/session';
-import { canAccessStore } from '@/lib/auth/session';
+
+
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import type { SessionUser } from '@/lib/auth/session';
 import {
   ORDER_FINANCIAL_SELECT,
   orderFinancialsFromRow,
@@ -22,15 +25,15 @@ export type PaymentBatchPermission =
   | 'payments.batches.manage';
 
 export function requirePaymentBatchPermission(user: SessionUser, permission: PaymentBatchPermission): void {
-  if (!user.isAdministrator && !user.permissions.has(permission)) {
+  if (!user.isSuperAdmin && !can(user, permission)) {
     throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
   }
 }
 
 /** Stores a user may touch: `null` for administrators, otherwise the assigned stores. */
 export function accessibleStoreIds(user: SessionUser): string[] | null {
-  if (user.isAdministrator) return null;
-  return [...user.storeIds];
+  if (user.isSuperAdmin) return null;
+  return [...assignedStoreIds(user)];
 }
 
 export async function listPaymentBatches(user: SessionUser) {
@@ -80,7 +83,7 @@ export async function listPaymentBatchStores(user: SessionUser) {
  */
 export async function listEligiblePaymentBatchOrders(user: SessionUser, storeId: string) {
   requirePaymentBatchPermission(user, 'payments.batches.view');
-  if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
   const orders = await prisma.order.findMany({
     where: { storeId },
     select: ORDER_FINANCIAL_SELECT,
@@ -192,7 +195,7 @@ export async function getPaymentBatch(user: SessionUser, paymentBatchId: string)
     },
   });
   if (!batch) throw new NotFoundError('Payment batch');
-  if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
   const locked = batch.accountingBatch?.accountingStatus === 'ACCOUNTED';
   return {
     ...batch,
@@ -213,7 +216,7 @@ export async function getPaymentBatch(user: SessionUser, paymentBatchId: string)
 /** Payment batches an accounting batch may pick up: unattached and fully resolved. */
 export async function listPaymentBatchCandidatesForAccounting(user: SessionUser, storeId: string) {
   requirePaymentBatchPermission(user, 'payments.batches.view');
-  if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
   const batches = await prisma.paymentBatch.findMany({
     where: { storeId, accountingBatchId: null },
     select: {

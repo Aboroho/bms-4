@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { nonNegativeInt, positiveInt } from '@/lib/validation/primitives';
+import { can } from '@/lib/auth/authorize';
 
 const id = z.string().trim().min(1).max(60);
 const expectedVersion = z.number().int().nonnegative();

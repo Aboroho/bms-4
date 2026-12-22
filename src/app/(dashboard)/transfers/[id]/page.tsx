@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowRight, Undo2 } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -10,6 +10,7 @@ import { TransferActions } from '@/features/inventory/ui/components//transfer-ac
 import { getTransferDetail } from '@/features/inventory/server';
 import { formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -21,7 +22,7 @@ export default async function TransferDetailPage({ params }: { params: Promise<{
   const user = await requirePermission('transfers.view');
   const { id } = await params;
   const transfer = await loadOr404(() => getTransferDetail(id));
-  const canReverse = user.isAdministrator || user.permissions.has('transfers.reverse');
+  const canReverse = user.isSuperAdmin || can(user, 'transfers.reverse');
   const totalUnits = transfer.lines.reduce((sum, line) => sum + line.quantity, 0);
 
   return (

@@ -10,9 +10,11 @@ import {
   type EcommerceTrackingEventInput,
   type EcommerceTrackingSettingsInput,
 } from '@/features/ecommerce/schemas/ecommerce.schema';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { validateTrackingDataMapping, TrackingPlatform, TrackingEventName, TrackingDataMapping, DEFAULT_TRACKING_MAPPING, DEFAULT_TRACKING_TOGGLES } from './event-tracking-config';
 import { buildTrackingPayload, safeConfigMapping, safeEventToggles } from './event-tracking-payload';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 export function readSettings(config: {
   metaEnabled: boolean; metaPixelId: string | null; metaAccessTokenEncrypted: string | null;
   googleEnabled: boolean; googleMeasurementId: string | null; googleApiSecretEncrypted: string | null;
@@ -59,7 +61,7 @@ export function maskValue(value: string | null): string | null {
 }
 
 export async function getEcommerceTrackingSettings(user: SessionUser, siteId: string) {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.tracking.view')) throw new ForbiddenError('You do not have permission to view Ecommerce tracking settings.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.tracking.view')) throw new ForbiddenError('You do not have permission to view Ecommerce tracking settings.');
   const [config, analyticsConfig] = await Promise.all([
     prisma.ecommerceTrackingConfig.findUnique({ where: { siteId } }),
     prisma.ecommerceAnalyticsConfig.findUnique({ where: { siteId }, select: { publicTokenHash: true } }),
@@ -85,7 +87,7 @@ export async function getEcommerceTrackingSettings(user: SessionUser, siteId: st
 }
 
 export async function updateEcommerceTrackingSettings(user: SessionUser, rawInput: EcommerceTrackingSettingsInput) {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.manage')) throw new ForbiddenError('You do not have permission to manage Ecommerce tracking settings.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.manage')) throw new ForbiddenError('You do not have permission to manage Ecommerce tracking settings.');
   const input = ecommerceTrackingSettingsSchema.parse(rawInput);
   const existing = await prisma.ecommerceTrackingConfig.findUnique({ where: { siteId: input.siteId } });
   if (!await prisma.ecommerceSite.findUnique({ where: { id: input.siteId }, select: { id: true } })) throw new NotFoundError('Ecommerce site');
@@ -151,7 +153,7 @@ export function parsePayload(value: Prisma.JsonValue): Record<string, unknown> {
 }
 
 export async function previewEcommerceTrackingMapping(user: SessionUser, input: { siteId: string; platform: TrackingPlatform; eventName: TrackingEventName; mapping?: TrackingDataMapping }) {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.manage')) throw new ForbiddenError('You do not have permission to preview Ecommerce tracking mappings.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.manage')) throw new ForbiddenError('You do not have permission to preview Ecommerce tracking mappings.');
   const site = await prisma.ecommerceSite.findUnique({ where: { id: input.siteId }, select: { name: true } });
   if (!site) throw new NotFoundError('Ecommerce site');
   const example: EcommerceTrackingEventInput = {

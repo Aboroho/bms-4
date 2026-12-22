@@ -2,6 +2,7 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Headline counts and recent orders for the overview dashboard, scoped to the

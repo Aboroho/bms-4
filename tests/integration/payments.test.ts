@@ -6,7 +6,7 @@ import { createProduct } from '@/features/catalogue/server';
 import { createOrder, setCourierStatusFromProvider } from '@/features/orders/server';
 import { ORDER_FINANCIAL_SELECT, orderFinancialsFromRow } from '@/features/financials/server';
 import { courierCodCharge } from '@/features/financials/domain/courier-money';
-import { getCourierPayment, getCourierPaymentReconciliationDetails, importCourierPayment, listCourierPayments, paymentQuickCounts, paymentWarnings, recordCourierPayment, removePaymentOrderMatch, resyncCourierPayment, setPaymentOrderIncluded, unallocatePayment } from '@/features/payments/server';
+import { getCourierPayment, getCourierPaymentReconciliationDetails, importCourierPayment, listCourierPayments, paymentQuickCounts, paymentWarnings, recordCourierPayment as recordCourierPaymentRaw, removePaymentOrderMatch, resyncCourierPayment, setPaymentOrderIncluded, unallocatePayment } from '@/features/payments/server';
 import { demoPaymentSnapshot, demoProvider } from '@/integrations/courier/demo';
 import type { CourierPaymentSnapshot } from '@/integrations/courier/types';
 import { encryptCourierSecret } from '@/lib/courier-credentials';
@@ -23,6 +23,12 @@ const nodeEnv = process.env as Record<string, string | undefined>;
 function setNodeEnv(value: string) {
   nodeEnv.NODE_ENV = value;
 }
+
+/** Every record in this suite belongs to the test store. */
+const recordCourierPayment = (
+  user: Parameters<typeof recordCourierPaymentRaw>[0],
+  input: Parameters<typeof recordCourierPaymentRaw>[1],
+) => recordCourierPaymentRaw(user, input, { storeId });
 
 async function makeProduct(title: string, price = '1000.00'): Promise<string> {
   const category = await createCategory(prisma);
@@ -129,8 +135,8 @@ async function ensureDemoCourierAccount() {
   const apiKey = encryptCourierSecret('demo-key')!;
   const secretKey = encryptCourierSecret('demo-secret')!;
   await prisma.courierAccount.upsert({
-    where: { provider: 'demo' },
-    create: { provider: 'demo', apiKey, secretKey, isActive: true, isDefault: true },
+    where: { storeId_provider: { storeId, provider: 'demo' } },
+    create: { storeId, provider: 'demo', apiKey, secretKey, isActive: true, isDefault: true },
     update: { apiKey, secretKey, isActive: true, isDefault: true },
   });
 }
@@ -192,10 +198,10 @@ async function automaticallyMatchDemoPaymentForOrder(
   await ensureDemoCourierAccount();
   mockDemoPaymentSnapshots(snapshot);
   // Import exactly the payment ID this test registered — never the whole list.
-  const imported = await importCourierPayment(admin, { provider: 'demo', paymentId });
+  const imported = await importCourierPayment(admin, { provider: 'demo', paymentId, storeId });
   if (!imported.verified) throw new Error(`Demo payment import failed: ${imported.message}`);
   const payment = await prisma.courierPayment.findUniqueOrThrow({
-    where: { provider_paymentId: { provider: 'demo', paymentId } },
+    where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId } },
   });
   return { payment, snapshot, consignmentId };
 }
@@ -216,7 +222,7 @@ afterEach(() => {
 beforeEach(async () => {
   setNodeEnv('development');
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   stockItemId = await makeProduct(unique('Payment item'));
   await seedStockIn(prisma, { storeId, stockItemId, quantity: 20 });
@@ -283,6 +289,7 @@ describe('payment association inclusion', () => {
     mockDemoPaymentSnapshots(snapshot);
     await prisma.courierAccount.create({
       data: {
+        storeId,
         provider: 'demo',
         apiKey: encryptCourierSecret('demo-key')!,
         secretKey: encryptCourierSecret('demo-secret')!,
@@ -291,10 +298,10 @@ describe('payment association inclusion', () => {
       },
     });
 
-    const synced = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const synced = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(synced.verified).toBe(true);
     const storedPayment = await prisma.courierPayment.findUniqueOrThrow({
-      where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } },
+      where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId: snapshot.paymentId } },
     });
     const payment = await getCourierPayment(storedPayment.id);
     expect(payment.associations).toHaveLength(1);
@@ -457,6 +464,7 @@ describe('payment sync (spec 12.2)', () => {
   beforeEach(async () => {
     await prisma.courierAccount.create({
       data: {
+        storeId,
         provider: 'demo',
         apiKey: encryptCourierSecret('demo-key')!,
         secretKey: encryptCourierSecret('demo-secret')!,
@@ -470,12 +478,12 @@ describe('payment sync (spec 12.2)', () => {
     const snapshot = demoPaymentSnapshot('DEMO-PAY-1001');
     mockDemoPaymentSnapshots(snapshot);
 
-    const first = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const first = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(first.verified).toBe(true);
     expect(await prisma.courierPayment.count()).toBe(1);
     const firstRow = await prisma.courierPayment.findUniqueOrThrow({ where: { id: first.id } });
 
-    const second = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const second = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(second.id).toBe(first.id);
     // The record is refreshed in place; a second row would break the unique pair.
     expect(await prisma.courierPayment.count()).toBe(1);
@@ -514,9 +522,9 @@ describe('payment sync (spec 12.2)', () => {
       }],
     };
     mockDemoPaymentSnapshots(initial);
-    expect((await importCourierPayment(admin, { provider: 'demo', paymentId: initial.paymentId })).verified).toBe(true);
+    expect((await importCourierPayment(admin, { provider: 'demo', paymentId: initial.paymentId, storeId })).verified).toBe(true);
     const payment = await prisma.courierPayment.findUniqueOrThrow({
-      where: { provider_paymentId: { provider: 'demo', paymentId: initial.paymentId } },
+      where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId: initial.paymentId } },
     });
     const initialSavedDetails = await getCourierPaymentReconciliationDetails(payment.id);
     expect(initialSavedDetails.unmatchedRows[0]).toMatchObject({
@@ -729,7 +737,7 @@ describe('payment sync (spec 12.2)', () => {
     await ensureDemoCourierAccount();
     mockDemoPaymentSnapshots(snapshot);
 
-    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(result.verified).toBe(true);
 
     const associations = await prisma.orderPaymentAssociation.findMany({
@@ -763,7 +771,7 @@ describe('payment sync (spec 12.2)', () => {
     expect([(await collectedOf(firstOrder.id)).toFixed(2), (await collectedOf(secondOrder.id)).toFixed(2)]).toEqual(['1000.00', '1100.00']);
 
     const payment = await prisma.courierPayment.findUniqueOrThrow({
-      where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } },
+      where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId: snapshot.paymentId } },
     });
     expect(payment.apiTotalCollected?.toFixed(2)).toBe('1800.00');
     expect(payment.apiTotalReceived?.toFixed(2)).toBe('1700.00');
@@ -799,11 +807,11 @@ describe('payment sync (spec 12.2)', () => {
     };
     mockDemoPaymentSnapshots(snapshot);
 
-    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(result.verified).toBe(true);
     expect(await prisma.orderPaymentAssociation.count({ where: { orderId: order.id, isActive: true } })).toBe(0);
     const unmatched = await prisma.courierPayment.findUniqueOrThrow({
-      where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } },
+      where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId: snapshot.paymentId } },
     });
     expect(unmatched).toMatchObject({ matchedOrderCount: 0, unmatchedOrderCount: 1 });
   });
@@ -845,11 +853,11 @@ describe('payment sync (spec 12.2)', () => {
     };
     mockDemoPaymentSnapshots(snapshot);
 
-    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(result.verified).toBe(true);
     expect(await prisma.orderPaymentAssociation.count({ where: { orderId: order.id, isActive: true } })).toBe(0);
     expect(await prisma.order.findUnique({ where: { code: courierReference } })).toBeNull();
-    const payment = await prisma.courierPayment.findUniqueOrThrow({ where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } } });
+    const payment = await prisma.courierPayment.findUniqueOrThrow({ where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId: snapshot.paymentId } } });
     expect(payment).toMatchObject({ totalOrderCount: 1, matchedOrderCount: 0, unmatchedOrderCount: 1, rawPayload: null });
     const savedDetails = await getCourierPaymentReconciliationDetails(payment.id);
     expect(savedDetails).toMatchObject({ matchedCount: 0, totalOrderCount: 1, error: null });
@@ -891,8 +899,8 @@ describe('payment sync (spec 12.2)', () => {
       consignments: [{ ...base.consignments[0]!, reference, consignmentId: `CID-${unique('REMOTE')}` }],
     };
     mockDemoPaymentSnapshots(snapshot);
-    expect((await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId })).verified).toBe(true);
-    const payment = await prisma.courierPayment.findUniqueOrThrow({ where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } } });
+    expect((await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId })).verified).toBe(true);
+    const payment = await prisma.courierPayment.findUniqueOrThrow({ where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId: snapshot.paymentId } } });
     expect(payment).toMatchObject({ totalOrderCount: 1, matchedOrderCount: 0, unmatchedOrderCount: 1 });
     const reconciliation = await getCourierPaymentReconciliationDetails(payment.id);
     expect(reconciliation.unmatchedRows[0]).toMatchObject({
@@ -935,7 +943,7 @@ describe('payment sync (spec 12.2)', () => {
       provider: 'demo',
       paymentId: snapshot.paymentId,
     });
-    await expect(importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId })).rejects.toMatchObject({ code: 'PAYMENT_SNAPSHOT_INCOMPLETE' });
+    await expect(importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId })).rejects.toMatchObject({ code: 'PAYMENT_SNAPSHOT_INCOMPLETE' });
     expect(await prisma.orderPaymentAssociation.count({ where: { courierPaymentId: payment.id, isActive: true } })).toBe(0);
     expect(await prisma.orderPaymentAssociation.count({ where: { orderId: { in: [firstOrder.id, secondOrder.id] }, isActive: true } })).toBe(0);
     const unchanged = await prisma.courierPayment.findUniqueOrThrow({ where: { id: payment.id } });
@@ -979,7 +987,7 @@ describe('payment sync (spec 12.2)', () => {
     };
     mockDemoPaymentSnapshots(snapshot);
 
-    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(result.verified).toBe(true);
     const association = await prisma.orderPaymentAssociation.findFirstOrThrow({ where: { orderId: order.id, isActive: true } });
     expect(association.matchedBy).toBe('AUTOMATIC');
@@ -1011,7 +1019,7 @@ describe('payment sync (spec 12.2)', () => {
 
     // An add-by-ID that cannot validate keeps the documented unverified shell and
     // writes no partial totals for a different payment.
-    const shell = await importCourierPayment(admin, { provider: 'demo', paymentId: 'DEMO-PAY-1002' });
+    const shell = await importCourierPayment(admin, { provider: 'demo', paymentId: 'DEMO-PAY-1002', storeId });
     expect(shell.verified).toBe(false);
     const shellRow = await prisma.courierPayment.findUniqueOrThrow({ where: { id: shell.id } });
     expect(shellRow).toMatchObject({ status: 'UNVERIFIED', isVerified: false, apiTotalReceived: null, apiTotalCollected: null });
@@ -1047,7 +1055,7 @@ describe('payment sync (spec 12.2)', () => {
     };
     mockDemoPaymentSnapshots(snapshot);
 
-    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(result.verified).toBe(true);
     const association = await prisma.orderPaymentAssociation.findFirstOrThrow({ where: { orderId: order.id, isActive: true } });
     expect(association.amount.toFixed(2)).toBe((Number(order.collectable) - 200).toFixed(2));
@@ -1056,7 +1064,7 @@ describe('payment sync (spec 12.2)', () => {
     // The COD charge is derived, not copied from the provider's 3.00 field:
     // (1.00 collected − 12.00 delivery) × 1% rounds half-up to 0.
     expect((await chargesOf(order.id, 'COURIER_COD')).map((charge) => charge.amount.toFixed(2))).toEqual(['0.00']);
-    const payment = await prisma.courierPayment.findUniqueOrThrow({ where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } } });
+    const payment = await prisma.courierPayment.findUniqueOrThrow({ where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId: snapshot.paymentId } } });
     expect(payment).toMatchObject({ totalOrderCount: 1, matchedOrderCount: 1, unmatchedOrderCount: 0 });
     const current = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect((await collectedOf(order.id, 'MANUAL')).toFixed(2)).toBe('200.00');
@@ -1147,10 +1155,10 @@ describe('payment sync (spec 12.2)', () => {
       (consignments.reduce((total, row) => total + Math.round(Number(row[field] ?? 0) * 100), 0) / 100).toFixed(2);
     mockDemoPaymentSnapshots(snapshot);
 
-    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const result = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(result.verified).toBe(true);
     const payment = await prisma.courierPayment.findUniqueOrThrow({
-      where: { provider_paymentId: { provider: 'demo', paymentId: snapshot.paymentId } },
+      where: { storeId_provider_paymentId: { storeId, provider: 'demo', paymentId: snapshot.paymentId } },
     });
     expect(payment.apiTotalCollected?.toFixed(2)).toBe(rowTotal('collectedAmount'));
     expect(payment.deliveryCharge?.toFixed(2)).toBe(rowTotal('deliveryCharge'));
@@ -1160,7 +1168,7 @@ describe('payment sync (spec 12.2)', () => {
   });
 
   it('records the payment as verified with the courier figures', async () => {
-    await importCourierPayment(admin, { provider: 'demo', paymentId: 'DEMO-PAY-1001' });
+    await importCourierPayment(admin, { provider: 'demo', paymentId: 'DEMO-PAY-1001', storeId });
     const payment = await prisma.courierPayment.findFirstOrThrow({ where: { paymentId: 'DEMO-PAY-1001' } });
     expect(payment.isVerified).toBe(true);
     expect(payment.status).toBe('PAID');
@@ -1185,7 +1193,7 @@ describe('payment-level versus order-level figures', () => {
       return snapshot;
     };
 
-    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     expect(imported.verified).toBe(true);
     expect(fetched).toEqual([snapshot.paymentId]);
     expect(await prisma.courierPayment.count()).toBe(1);
@@ -1223,7 +1231,7 @@ describe('payment-level versus order-level figures', () => {
     };
     mockDemoPaymentSnapshots(snapshot);
 
-    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     const payment = await getCourierPayment(imported.id);
 
     // Payment-level figures are the courier's own totals, untouched by matching.
@@ -1266,7 +1274,7 @@ describe('payment-level versus order-level figures', () => {
       consignments: [{ ...base.consignments[0]!, collectedAmount: '0.00', deliveryCharge: null, codCharge: null }],
     };
     mockDemoPaymentSnapshots(zeroed);
-    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: zeroed.paymentId });
+    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: zeroed.paymentId, storeId });
     const payment = await getCourierPayment(imported.id);
 
     // A reported zero is zero, with its source; an omitted COD charge stays unset.
@@ -1291,7 +1299,7 @@ describe('payment-level versus order-level figures', () => {
       ],
     };
     mockDemoPaymentSnapshots(snapshot);
-    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId });
+    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: snapshot.paymentId, storeId });
     const payment = await getCourierPayment(imported.id);
 
     expect(payment.paymentLevel.collected.amount!.toFixed(2)).toBe('150.00');
@@ -1311,7 +1319,7 @@ describe('payment-level versus order-level figures', () => {
       consignments: [{ ...base.consignments[0]!, collectedAmount: '700.00', deliveryCharge: '45.00' }],
     };
     mockDemoPaymentSnapshots(rich);
-    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: rich.paymentId });
+    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: rich.paymentId, storeId });
     expect((await getCourierPayment(imported.id)).paymentLevel.deliveryCharge.amount!.toFixed(2)).toBe('45.00');
 
     const thinner: CourierPaymentSnapshot = {
@@ -1336,6 +1344,7 @@ describe('payment import and verification (spec 12.3)', () => {
   beforeEach(async () => {
     await prisma.courierAccount.create({
       data: {
+        storeId,
         provider: 'demo',
         apiKey: encryptCourierSecret('demo-key')!,
         secretKey: encryptCourierSecret('demo-secret')!,
@@ -1346,7 +1355,7 @@ describe('payment import and verification (spec 12.3)', () => {
   });
 
   it('stores a payment the courier cannot confirm as pending and unverified', async () => {
-    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: 'DEMO-PAY-1002' });
+    const imported = await importCourierPayment(admin, { provider: 'demo', paymentId: 'DEMO-PAY-1002', storeId });
     expect(imported.verified).toBe(true);
     expect(imported.message).toBe('Payment details and associated orders were fetched from the courier.');
 
@@ -1362,7 +1371,7 @@ describe('payment import and verification (spec 12.3)', () => {
       paymentId: '12345',
     });
 
-    await expect(importCourierPayment(admin, { provider: 'steadfast', paymentId: 'SFC-12345' }))
+    await expect(importCourierPayment(admin, { provider: 'steadfast', paymentId: 'SFC-12345', storeId }))
       .rejects.toMatchObject({ code: 'CONFLICT' });
     expect(await prisma.courierPayment.count({ where: { provider: 'steadfast' } })).toBe(1);
     expect((await prisma.courierPayment.findUniqueOrThrow({ where: { id: existing.id } })).paymentId).toBe('12345');
@@ -1371,8 +1380,8 @@ describe('payment import and verification (spec 12.3)', () => {
   it('still records the payment when the courier is unreachable, and verify retries later', async () => {
     // An inactive account leaves the provider unconfigured, which is an outage
     // from the caller's point of view.
-    await prisma.courierAccount.update({ where: { provider: 'demo' }, data: { isActive: false } });
-    const imported = await importCourierPayment(admin, { provider: 'steadfast', paymentId: unique('MANUAL') });
+    await prisma.courierAccount.update({ where: { storeId_provider: { storeId, provider: 'demo' } }, data: { isActive: false } });
+    const imported = await importCourierPayment(admin, { provider: 'steadfast', paymentId: unique('MANUAL'), storeId });
     expect(imported.verified).toBe(false);
     expect(imported.message).toBe('Could not fetch complete details. The payment reference was saved as unverified; no partial API data was applied.');
 

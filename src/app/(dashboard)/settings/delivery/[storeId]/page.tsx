@@ -1,17 +1,18 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { getStoreDeliverySettings } from '@/features/store-delivery/server';
 import { StoreDeliveryEditor } from '@/features/store-delivery/ui/components/store-delivery-editor';
+import { requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Store delivery charges' };
 
 type PageContext = { params: Promise<{ storeId: string }> };
 
 export default async function StoreDeliverySettingsPage({ params }: PageContext) {
-  await requirePermission('settings.manage');
+  await requirePermission('store.settings.view');
   const { storeId } = await params;
   const settings = await getStoreDeliverySettings(storeId);
   if (!settings) notFound();

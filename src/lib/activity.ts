@@ -4,6 +4,7 @@ import type { Tx } from '@/lib/db';
 import { prisma } from '@/lib/db';
 import type { SessionUser } from '@/lib/auth/session';
 
+
 /**
  * Immutable activity history. Every important action, override, permission
  * denial and reason-bearing operation writes one entry. Entries are never

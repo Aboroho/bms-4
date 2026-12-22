@@ -5,12 +5,14 @@ import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationEr
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { dec, money } from '@/lib/money';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import type { PermissionKey } from '@/lib/permissions';
 import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/server';
 import { recalculateOrderFinancials } from '@/features/financials/server';
 import { applyLineTransitions } from '@/features/orders/server';
 import type { CreateExchangeOrderInput } from '@/features/returns/schemas/returns.schema';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Creates the replacement order and starts exchange processing on the original
@@ -29,7 +31,7 @@ export async function createExchangeOrder(
   if (new Set(input.selections.map((selection) => selection.orderLineId)).size !== input.selections.length) {
     throw new ValidationError('The same original line was selected more than once.');
   }
-  if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to the selected exchange store.');
+  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to the selected exchange store.');
 
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'exchange.create');
@@ -47,7 +49,7 @@ export async function createExchangeOrder(
       },
     });
     if (!original) throw new NotFoundError('Original order');
-    if (!canAccessStore(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
+    if (!hasStoreAccess(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
     const selectedLines: Array<{ selection: CreateExchangeOrderInput['selections'][number]; line: (typeof original.lines)[number] }> = [];
     for (const selection of input.selections) {
       const line = original.lines.find((candidate) => candidate.id === selection.orderLineId);
@@ -209,9 +211,9 @@ export async function createExchangeOrder(
 }
 
 export function requireExchangePermissions(user: SessionUser, ...permissions: PermissionKey[]): void {
-  if (user.isAdministrator) return;
+  if (user.isSuperAdmin) return;
   for (const permission of permissions) {
-    if (!user.permissions.has(permission)) {
+    if (!can(user, permission)) {
       throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
     }
   }

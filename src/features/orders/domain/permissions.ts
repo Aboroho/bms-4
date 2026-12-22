@@ -8,6 +8,6 @@ export const DELIVERY_ATTENTION_PERMISSIONS = [
   'returns.outcome',
 ] as const satisfies readonly PermissionKey[];
 
-export function canResolveDeliveryAttention(permissions: ReadonlySet<PermissionKey>): boolean {
-  return DELIVERY_ATTENTION_PERMISSIONS.some((permission) => permissions.has(permission));
+export function canResolveDeliveryAttention(has: (key: PermissionKey) => boolean): boolean {
+  return DELIVERY_ATTENTION_PERMISSIONS.some((permission) => has(permission));
 }

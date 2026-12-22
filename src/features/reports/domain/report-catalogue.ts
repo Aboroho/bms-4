@@ -1,4 +1,5 @@
-/**
+
+import { can } from '@/lib/auth/authorize';/**
  * The report catalogue (spec 3).
  *
  * One entry per report: how it is labelled, what permissions it needs, which

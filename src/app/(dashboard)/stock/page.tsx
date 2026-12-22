@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { getInventoryFilterOptions } from '@/features/catalogue/server';
 import { getStockVisibilityPage, STOCK_PAGE_SIZE } from '@/features/stock/server';
 import { StockProductList } from '@/features/stock/ui/components/stock-product-list';
+import { requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Stock' };
 

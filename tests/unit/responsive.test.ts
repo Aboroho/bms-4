@@ -272,8 +272,8 @@ describe('responsive layout', () => {
     expect(page).toContain('canEditOrder = !isCancelledExchange');
     expect(page).toContain('canEditLineItems = !isCancelledExchange');
     expect(page).toContain('!EDITABLE_STATUSES.includes(order.status)');
-    expect(page).toContain('!order.isExchange || (isCancelledExchange && user.isAdministrator)');
-    expect(page).toContain("canDelete={order.isExchange ? user.isAdministrator : can('orders.delete')}");
+    expect(page).toContain('!order.isExchange || (isCancelledExchange && user.isSuperAdmin)');
+    expect(page).toContain("canDelete={order.isExchange ? user.isSuperAdmin : can('orders.delete')}");
     expect(page).toMatch(/\{!isCancelledExchange \? \(\s*<div className="col-span-2 min-w-0 sm:col-span-1">\s*<OrderStatusActions/);
     expect(page).toContain('canStartExchange={!isCancelledExchange');
 
@@ -359,7 +359,7 @@ describe('responsive layout', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
     const bulk = read('src/features/orders/ui/components//order-bulk-bar.tsx');
 
-    expect(page).toContain('rowTargets(row).filter((target) => user.isAdministrator || user.permissions.has(permissionForTransition(target.status)))');
+    expect(page).toContain('rowTargets(row).filter((target) => user.isSuperAdmin || can(user, permissionForTransition(target.status)))');
     expect(bulk).toContain('commonTargets.filter((status) => allowedTargets.includes(status))');
     expect(bulk).toContain('.filter((status) => allowedTargets.includes(status))');
     expect(page).toContain('const canSendAllVisibleConfirmed =');

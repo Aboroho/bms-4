@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Wallet } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { Pagination } from '@/components/shared/pagination';
@@ -16,6 +16,7 @@ import { availableProviders, providerSupportsPayments } from '@/integrations/cou
 import { dec, formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
 import { cn } from '@/lib/utils';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Courier Payment' };
 
@@ -66,7 +67,7 @@ export default async function CourierPaymentsPage({ searchParams }: { searchPara
     paymentQuickCounts(),
   ]);
 
-  const canCreate = user.isAdministrator || user.permissions.has('payments.create');
+  const canCreate = can(user, 'payments.record');
   const paymentProvidersForDialogs = availableProviders().map((entry) => ({
     id: entry.info.id,
     name: entry.info.name,

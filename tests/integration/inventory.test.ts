@@ -37,7 +37,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  actor = await createUserContext(prisma, { isAdministrator: true });
+  actor = await createUserContext(prisma, { isSuperAdmin: true });
   const store = await createStore(prisma);
   storeId = store.id;
   const category = await createCategory(prisma);

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { notFound } from 'next/navigation';
-import { getStoreContext, requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
@@ -16,6 +16,8 @@ import { getAvailabilityForStores, getInAirTotals } from '@/features/inventory/s
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Movement history' };
 
@@ -75,7 +77,7 @@ export default async function VariantMovementsPage({
   const scopedStores = storeId
     ? availableStores.filter((store) => store.id === storeId)
     : availableStores;
-  const canViewBalances = user.isAdministrator || user.permissions.has('inventory.view');
+  const canViewBalances = user.isSuperAdmin || can(user, 'inventory.view');
   const bucket = first('bucket');
   const movementType = first('type');
   const actorId = first('actor');
@@ -111,9 +113,9 @@ export default async function VariantMovementsPage({
     }),
     { onHand: 0, booked: 0, available: 0, damaged: 0, incomingTransit: 0, outgoingTransit: 0, complete: 0, lost: 0 },
   );
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view') || user.permissions.has('inventory.cost.view');
-  const canViewInventory = user.isAdministrator || user.permissions.has('inventory.view');
-  const canViewProducts = user.isAdministrator || user.permissions.has('products.view');
+  const showCosts = user.isSuperAdmin || can(user, 'costs.view') || can(user, 'inventory.cost.view');
+  const canViewInventory = user.isSuperAdmin || can(user, 'inventory.view');
+  const canViewProducts = user.isSuperAdmin || can(user, 'products.view');
   const backHref = canViewInventory ? '/inventory' : canViewProducts ? `/products/${context.productId}` : null;
   const backLabel = canViewInventory ? 'Inventory' : 'Product';
   const activeFilterCount = [storeId, bucket, movementType, actorId, includeReservations ? '1' : ''].filter(Boolean).length;

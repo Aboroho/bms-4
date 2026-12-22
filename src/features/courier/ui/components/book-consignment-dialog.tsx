@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { bookConsignmentAction } from '@/features/courier/server/actions';
+import { can } from '@/lib/auth/authorize';
 
 export type CourierBookingOption = { id: string; name: string };
 

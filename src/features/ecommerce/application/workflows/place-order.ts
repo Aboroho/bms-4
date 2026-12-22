@@ -4,7 +4,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { PermissionKey } from '@/lib/permissions';
 import { canonicalDistrict } from '@/lib/geo/bd-locations';
 import { isAggregateStockSufficient, storefrontOrderStatus } from '@/features/ecommerce/domain/policies/store.policy';
@@ -17,6 +17,7 @@ import { getAggregatedAvailability, requireSiteConfig } from '../queries/public-
 import type { EcommerceCustomerIdentity } from '../commands/cart';
 import { getPurchasableItems, resolveEcommerceCoupon } from '../queries/public-offers';
 import { connectedOrderStore, storeDeliveryQuoteForSite } from '../queries/site-delivery';
+import type { SessionUser } from '@/lib/auth/session';
 
 export async function placeEcommerceOrder(
   context: EcommerceApiContext,
@@ -161,12 +162,28 @@ export function apiActor(site: { id: string; name: string }, stores: string[], a
     username: 'ecommerce-api',
     phone: null,
     image: null,
-    roleId: 'ecommerce-api',
-    roleName: 'Ecommerce API',
-    isAdministrator: false,
-    permissions: new Set<PermissionKey>(['orders.cancel', 'customers.create', 'customers.edit']),
-    storeIds: stores,
-    primaryStoreId: stores[0] ?? null,
+    isSuperAdmin: false,
+    globalRoleId: 'ecommerce-api',
+    globalRoleName: 'Ecommerce API',
+    globalPermissions: new Set<PermissionKey>([
+      'products.lookup',
+      'customers.lookup',
+      'customers.view',
+      'customers.create',
+      'customers.edit',
+    ]),
+    storeRoles: stores.map((storeId) => ({
+      storeId,
+      roleId: 'ecommerce-api',
+      roleName: 'Ecommerce API',
+      permissions: new Set<PermissionKey>([
+        'orders.view',
+        'orders.create',
+        'orders.cancel',
+        'inventory.stock.view',
+      ]),
+    })),
+    activeStoreId: stores[0] ?? null,
     mustChangePassword: false,
     themePreference: null,
   };

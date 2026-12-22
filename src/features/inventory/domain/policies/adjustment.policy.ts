@@ -1,7 +1,9 @@
 import 'server-only';
 import type { InventoryBucket } from '@prisma/client';
-import { type SessionUser } from '@/lib/auth/session';
+
 import type { AdjustmentType } from '../../application/commands/adjustments';
+import { can } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export function adjustmentTypeOf(line: { sourceBucket: InventoryBucket; destinationBucket: InventoryBucket }): AdjustmentType {
   if (line.sourceBucket === 'NULL' && line.destinationBucket === 'AVAILABLE') return 'STOCK_INCREASE';
@@ -17,5 +19,5 @@ export function adjustmentTypeOf(line: { sourceBucket: InventoryBucket; destinat
  * human overrule the documents that normally account for those units.
  */
 export function canOverrideWorkflowBuckets(user: SessionUser): boolean {
-  return user.isAdministrator || user.permissions.has('inventory.override');
+  return user.isSuperAdmin || can(user, 'inventory.override');
 }

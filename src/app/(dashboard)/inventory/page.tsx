@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Boxes, ChevronDown, Package } from 'lucide-react';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -14,6 +14,9 @@ import { getInventoryFilterOptions } from '@/features/catalogue/server';
 import { getInventoryOverview } from '@/features/inventory/server';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Inventory' };
 
@@ -55,10 +58,10 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   // even when the headline totals are filtered to one store. This exposes
   // zeros consistently without revealing stores outside the user's access.
   const inventoryStores = context.stores;
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
-  const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
-  const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
-  const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
+  const showCosts = user.isSuperAdmin || can(user, 'costs.view');
+  const canAdjust = user.isSuperAdmin || can(user, 'inventory.adjust');
+  const canTransfer = user.isSuperAdmin || can(user, 'transfers.create');
+  const canViewMovements = user.isSuperAdmin || can(user, 'inventory.movements.view');
 
   const stockStatus = tab === 'ALL' ? filterStatus || 'ALL' : tab;
 
@@ -68,7 +71,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     getInventoryOverview({
       storeId: scopedStoreId,
       stores: inventoryStores.map(({ id, name }) => ({ id, name })),
-      storeTotalLabel: user.isAdministrator ? 'Business-wide total' : 'Visible-store total',
+      storeTotalLabel: user.isSuperAdmin ? 'Business-wide total' : 'Visible-store total',
       q,
       categoryId,
       brandId,
@@ -212,7 +215,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
           <select id="store" name="store" defaultValue={storeFilterValue} className={`${filterInputClass()} w-full`}>
             {context.isAllStores ? <option value="all">All stores</option> : null}
             {context.stores
-              .filter((store) => user.isAdministrator || user.storeIds.includes(store.id))
+              .filter((store) => user.isSuperAdmin || assignedStoreIds(user).includes(store.id))
               .map((store) => (
                 <option key={store.id} value={store.id}>{store.name}</option>
               ))}

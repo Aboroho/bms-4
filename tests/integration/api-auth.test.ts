@@ -36,8 +36,9 @@ describe('versioned API bearer authentication', () => {
     const requestHeaders = new Headers({ authorization: `Bearer ${bearerToken}` });
     const user = await getApiSessionUser(requestHeaders);
 
-    expect(user).toMatchObject({ id: actor.id, roleId: actor.roleId, storeIds: [store.id], isAdministrator: false });
-    expect(user?.permissions.has('orders.view')).toBe(true);
+    expect(user).toMatchObject({ id: actor.id, isSuperAdmin: false });
+    expect(user?.storeRoles.map((role) => role.storeId)).toEqual([store.id]);
+    expect(user?.storeRoles[0]?.permissions.has('orders.view')).toBe(true);
 
     const response = await handleApiV1Request(
       new Request('http://localhost/api/v1/queries/me', { headers: requestHeaders }),
@@ -65,7 +66,7 @@ describe('versioned API bearer authentication', () => {
   it('blocks purchase-cost report reads and queued exports without costs.view', async () => {
     const store = await createStore(prisma);
     const actor = await createUserContext(prisma, {
-      permissions: ['reports.view', 'reports.export'],
+      permissions: ['reports.purchases.view', 'reports.export'],
       storeIds: [store.id],
     });
     const token = unique('report-session');

@@ -1,5 +1,6 @@
 import 'server-only';
 import type { Actor, ProductDetail } from '../../application/queries/product-detail';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Cost visibility and cost editing are two different rights.
@@ -35,12 +36,12 @@ export function costVisible(user: Actor): boolean {
 
 /** True when the actor may read current cost. */
 export function requiresCostVisibility(user: Actor): boolean {
-  if (user.isAdministrator) return true;
-  return user.permissions ? user.permissions.has('costs.view') : false;
+  if (user.isSuperAdmin) return true;
+  return can(user, 'costs.view');
 }
 
 /** True when the actor may change current cost. */
 export function canEditCosts(user: Actor): boolean {
-  if (user.isAdministrator) return true;
-  return user.permissions ? user.permissions.has('costs.edit') : false;
+  if (user.isSuperAdmin) return true;
+  return can(user, 'costs.edit');
 }

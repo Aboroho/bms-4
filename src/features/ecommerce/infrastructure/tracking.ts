@@ -5,6 +5,7 @@ import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { decryptEcommerceSecret } from '@/features/ecommerce/infrastructure/credentials';
 import { postEcommerceWebhook, resolveSafeEcommerceWebhookTarget } from '@/features/ecommerce/infrastructure/webhook-security';
+import { can } from '@/lib/auth/authorize';
 
 const MAX_ATTEMPTS = 8;
 const LEASE_DURATION_MS = 2 * 60_000;

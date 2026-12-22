@@ -13,18 +13,23 @@ const usernameSchema = z
   .max(40)
   .regex(/^[a-z0-9._-]+$/i, 'Letters, numbers, dot, dash or underscore only');
 
+/** One explicit store role row: exactly one Store Role per store, never implicit. */
+export const storeRoleRowSchema = z.object({
+  storeId: z.string().min(1, 'Choose a store'),
+  roleId: z.string().min(1, 'Choose a store role'),
+});
+
 export const createUserSchema = z.object({
   name: z.string().trim().min(2, 'Enter the person’s name').max(150),
   email: z.string().trim().toLowerCase().email('Enter a valid email'),
   username: usernameSchema,
   phone: z.string().trim().max(30).nullish().transform((value) => (value ? value : null)),
-  roleId: z.string().min(1, 'Choose a role'),
-  storeIds: z.array(z.string().min(1)).default([]),
-  /** Stores this person may take customer orders from. Independent of `storeIds`. */
-  orderStoreIds: z.array(z.string().min(1)).default([]),
-  /** Stores whose stock this person may read. Independent of `storeIds`. */
-  stockViewStoreIds: z.array(z.string().min(1)).default([]),
-  primaryStoreId: z.string().trim().nullish().transform((value) => (value ? value : null)),
+  /** Optional Global Role; store work is granted through `storeRoles`. */
+  globalRoleId: z.string().trim().nullish().transform((value) => (value ? value : null)),
+  /** Explicit per-store role rows. There is no silent all-store assignment. */
+  storeRoles: z.array(storeRoleRowSchema).default([]),
+  /** Protected flag; only Super Administrators may grant it. */
+  isSuperAdmin: z.boolean().default(false),
   password: passwordSchema,
   mustChangePassword: z.boolean().default(true),
 });
@@ -33,12 +38,11 @@ export const updateUserSchema = z.object({
   userId: z.string().min(1),
   name: z.string().trim().min(2).max(150),
   phone: z.string().trim().max(30).nullish().transform((value) => (value ? value : null)),
-  roleId: z.string().min(1),
-  storeIds: z.array(z.string().min(1)).default([]),
-  /** Omitted keys keep the stored assignment: editing one never clears the other. */
-  orderStoreIds: z.array(z.string().min(1)).optional(),
-  stockViewStoreIds: z.array(z.string().min(1)).optional(),
+  globalRoleId: z.string().trim().nullish().transform((value) => (value ? value : null)),
+  storeRoles: z.array(storeRoleRowSchema).default([]),
   isActive: z.boolean(),
+  /** Protected flag; only Super Administrators may grant or revoke it. */
+  isSuperAdmin: z.boolean().default(false),
 });
 
 export const resetPasswordSchema = z.object({
@@ -50,6 +54,8 @@ export const resetPasswordSchema = z.object({
 export const roleSchema = z.object({
   name: z.string().trim().min(2, 'Enter a role name').max(100),
   description: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
+  /** A role holds only permissions of its own scope. */
+  scope: z.enum(['GLOBAL', 'STORE']),
   permissions: z.array(z.string().min(1)).default([]),
 });
 

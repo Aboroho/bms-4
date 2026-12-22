@@ -7,12 +7,14 @@ import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec } from '@/lib/money';
 import { applyMovements, reverseMovements, validateMovements } from '@/features/inventory/server';
 import type { MovementInput } from '@/features/inventory/shared';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import type { EditPurchaseReceiptInput } from '@/features/purchases/schemas/purchases.schema';
 import { pendingOf } from '../../domain/purchase-rules';
 import { canViewCosts } from './create-purchase';
 import { lockPurchaseRow, refreshPurchaseStatus } from './update-purchase';
 import { PURCHASE_MOVEMENT_SELECT, reversalInput, planReceiptReversals, type PurchaseMovement } from './receipt-corrections-shared';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Replaces the active items on one receipt. Existing item costs remain historical;
@@ -24,7 +26,7 @@ export async function editPurchaseReceipt(
   user: SessionUser,
   input: EditPurchaseReceiptInput,
 ): Promise<{ changedLines: number; receivedDelta: number }> {
-  if (!user.isAdministrator && !user.permissions.has('purchases.receive')) {
+  if (!user.isSuperAdmin && !can(user, 'purchases.receive')) {
     throw new ForbiddenError('You need the "purchases.receive" permission.');
   }
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
@@ -59,7 +61,7 @@ export async function editPurchaseReceipt(
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
-    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
     if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') {
       throw new DomainError('Receipts on a completed or cancelled purchase cannot be edited.', 'INVALID_STATUS');
     }

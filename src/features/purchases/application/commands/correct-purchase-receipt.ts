@@ -6,9 +6,11 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { lineAmount } from '@/lib/money';
 import { reverseMovements, validateMovements } from '@/features/inventory/server';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { lockPurchaseRow, refreshPurchaseStatus } from './update-purchase';
 import { PURCHASE_MOVEMENT_SELECT, reversalInput, planReceiptReversals, type PurchaseMovement } from './receipt-corrections-shared';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Replaces the active items on one receipt. Existing item costs remain historical;
@@ -20,7 +22,7 @@ export async function correctPurchaseReceipt(
   user: SessionUser,
   input: { purchaseId: string; lines: Array<{ receiptLineId: string; quantity: number }>; reason: string; idempotencyKey?: string | null },
 ): Promise<{ total: number }> {
-  if (!user.isAdministrator && !user.permissions.has('purchases.receive')) {
+  if (!user.isSuperAdmin && !can(user, 'purchases.receive')) {
     throw new ForbiddenError('You need the "purchases.receive" permission.');
   }
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
@@ -40,7 +42,7 @@ export async function correctPurchaseReceipt(
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
-    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
     if (purchase.status === 'COMPLETE') throw new DomainError('A completed purchase cannot be corrected. Only extra received can still change.', 'INVALID_STATUS');
     if (purchase.status === 'CANCELLED') throw new DomainError('This purchase was cancelled.', 'INVALID_STATUS');
 

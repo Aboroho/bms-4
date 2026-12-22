@@ -3,15 +3,16 @@ import type { CourierAccount } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { courierConfigurationSummary, resolveCourierForOrder } from '@/integrations/courier';
 import { isCourierDemoAllowed } from '@/integrations/courier/demo';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { COURIER_WEBHOOK_ENDPOINT_PREFIX } from '@/features/courier/application/workflows/courier-webhook-requests';
 import { courierWebhookEndpointView } from '@/features/courier/infrastructure/webhook-endpoint';
+import { type SessionUser } from '@/lib/auth/session';
 
 export type CourierSettingsView = Awaited<ReturnType<typeof courierConfigurationSummary>>;
 
-export async function getCourierSettings(user: SessionUser) {
-  const summary = await courierConfigurationSummary();
-  const resolved = await resolveCourierForOrder();
+export async function getCourierSettings(user: SessionUser, storeId: string) {
+  const summary = await courierConfigurationSummary(storeId);
+  const resolved = await resolveCourierForOrder(undefined, storeId);
   return {
     paymentSupport: Object.fromEntries(summary.map((entry) => [entry.provider.id, entry.supportsPayments])),
     providers: summary.map((entry) => ({
@@ -39,12 +40,12 @@ export async function getCourierSettings(user: SessionUser) {
     effective: resolved ? { provider: resolved.provider.info.id, name: resolved.provider.info.name, source: resolved.source } : null,
     webhookPath: COURIER_WEBHOOK_ENDPOINT_PREFIX,
     webhookEndpoint: courierWebhookEndpointView(summary.map((entry) => entry.provider.id)),
-    canManage: user.isAdministrator,
+    canManage: user.isSuperAdmin,
   };
 }
 
-export async function courierAccountsRaw(): Promise<CourierAccount[]> {
-  return prisma.courierAccount.findMany({ orderBy: { provider: 'asc' } });
+export async function courierAccountsRaw(storeId?: string | null): Promise<CourierAccount[]> {
+  return prisma.courierAccount.findMany({ where: storeId ? { storeId } : {}, orderBy: { provider: 'asc' } });
 }
 
 export const LEGACY_SECRET_FIELDS = new Set(['apiKey', 'secretKey', 'webhookSecret']);

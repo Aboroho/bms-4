@@ -86,9 +86,9 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
-  configurationManager = await createUserContext(prisma, { permissions: ['settings.manage'] });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
+  configurationManager = await createUserContext(prisma, { permissions: ['store.delivery.manage'], storeIds: [storeId] });
   clerk = await createUserContext(prisma, {
     permissions: ['orders.view', 'orders.create', 'orders.edit'],
     storeIds: [storeId],
@@ -98,7 +98,7 @@ beforeEach(async () => {
 });
 
 describe('store delivery configuration commands', () => {
-  it('saves the default charge, audits the change and refuses the write without settings.manage', async () => {
+  it('saves the default charge, audits the change and refuses the write without store.delivery.manage', async () => {
     const result = await updateStoreDefaultDeliveryCharge(configurationManager, { storeId, defaultDeliveryCharge: '80.00' });
     expect(result).toMatchObject({ storeId, changed: true });
     expect((await prisma.store.findUniqueOrThrow({ where: { id: storeId } })).defaultDeliveryCharge.toFixed(2)).toBe('80.00');

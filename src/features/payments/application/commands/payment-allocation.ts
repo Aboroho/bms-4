@@ -7,15 +7,21 @@ import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { CourierPaymentInput } from '@/features/payments/schemas/payments.schema';
 import { getProvider } from '@/integrations/courier';
 import { normalizeCourierPaymentId } from '@/integrations/courier/service';
 import { lockCourierPaymentRow, lockOrderRow } from '@/features/financials/server';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 export type CourierPaymentRow = Prisma.CourierPaymentGetPayload<{ select: typeof PAYMENT_SELECT }>;
 
-export async function recordCourierPayment(user: SessionUser, input: CourierPaymentInput): Promise<{ id: string }> {
+export async function recordCourierPayment(
+  user: SessionUser,
+  input: CourierPaymentInput,
+  scope: { storeId: string; accountId?: string | null },
+): Promise<{ id: string }> {
   const providerId = input.provider.trim().toLowerCase();
   const paymentId = canonicalPaymentId(providerId, input.paymentId);
   const amount = money(dec(input.amount));
@@ -27,11 +33,13 @@ export async function recordCourierPayment(user: SessionUser, input: CourierPaym
 
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'courier-payment.create');
-    const existing = await findPaymentBySnapshotId(tx, providerId, paymentId);
+    const existing = await findPaymentBySnapshotId(tx, providerId, paymentId, scope.storeId);
     if (existing) throw new ConflictError('This courier payment has already been recorded.', { paymentId });
 
     const payment = await tx.courierPayment.create({
       data: {
+        storeId: scope.storeId,
+        courierAccountId: scope.accountId ?? null,
         provider: providerId,
         paymentId,
         status: 'PAID',
@@ -239,18 +247,26 @@ export function steadfastPaymentIdAlias(providerId: string, value: string): stri
   return numeric ? `SFC-${numeric[1]}` : null;
 }
 
-export async function findPaymentBySnapshotId(tx: Tx, providerId: string, paymentId: string) {
+/**
+ * Provider references are unique per store (spec 12): two stores may each hold
+ * the same provider payment ID. When `storeId` is given the lookup is scoped to
+ * that store; without it the legacy first match is returned for read-only flows.
+ */
+export async function findPaymentBySnapshotId(tx: Tx, providerId: string, paymentId: string, storeId?: string | null) {
   const canonical = canonicalPaymentId(providerId, paymentId);
-  const exact = await tx.courierPayment.findUnique({
-    where: { provider_paymentId: { provider: providerId, paymentId: canonical } },
-    select: { id: true, paymentId: true },
-  });
+  const lookup = (id: string) =>
+    storeId
+      ? tx.courierPayment.findUnique({
+          where: { storeId_provider_paymentId: { storeId, provider: providerId, paymentId: id } },
+          select: { id: true, paymentId: true },
+        })
+      : tx.courierPayment.findFirst({
+          where: { provider: providerId, paymentId: id },
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, paymentId: true },
+        });
+  const exact = await lookup(canonical);
   if (exact) return exact;
   const alias = steadfastPaymentIdAlias(providerId, canonical);
-  return alias
-    ? tx.courierPayment.findUnique({
-        where: { provider_paymentId: { provider: providerId, paymentId: alias } },
-        select: { id: true, paymentId: true },
-      })
-    : null;
+  return alias ? lookup(alias) : null;
 }

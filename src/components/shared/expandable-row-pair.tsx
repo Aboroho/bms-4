@@ -4,6 +4,7 @@ import * as React from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { TableCell, TableRow } from '@/components/ui/table';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * One table row that can open in place, plus the detail row it reveals.

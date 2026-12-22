@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
 import { getOverviewOrderStats } from '@/features/orders/server';
@@ -19,6 +19,8 @@ import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { recordRequestMeasurement } from '@/lib/db-query-profiler';
 import { AlertTriangle, Package, ShoppingBag, Truck, Wallet } from 'lucide-react';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Overview' };
 
@@ -28,7 +30,7 @@ export default async function OverviewPage() {
   const requestStartedAt = performance.now();
   const user = await requirePermission('orders.view');
   const orderScopes = await resolveStoreScopes(user);
-  const canCreateOrders = (user.isAdministrator || user.permissions.has('orders.create')) && orderScopes.orderStoreIds.length > 0;
+  const canCreateOrders = (user.isSuperAdmin || can(user, 'orders.create')) && orderScopes.orderStoreIds.length > 0;
   const context = await getStoreContext();
   const storeIds = context.isAllStores ? null : [context.activeStoreId];
 
@@ -63,7 +65,7 @@ export default async function OverviewPage() {
           <AlertTitle>No courier is configured</AlertTitle>
           <AlertDescription>
             Parcels cannot be booked until a courier account is active.
-            {user.isAdministrator || user.permissions.has('settings.manage') ? (
+            {can(user, 'courier.settings.view') ? (
               <>
                 {' '}
                 <Link href="/settings/courier" className="underline underline-offset-2">
@@ -152,7 +154,7 @@ export default async function OverviewPage() {
             { href: '/courier-payment', label: 'Reconcile payments', permission: 'payments.view' },
             { href: '/reports', label: 'Reports', permission: 'reports.view' },
           ]
-            .filter((link) => (user.isAdministrator || user.permissions.has(link.permission as never)) && (link.href !== '/orders/new' || canCreateOrders))
+            .filter((link) => (user.isSuperAdmin || can(user, link.permission as never)) && (link.href !== '/orders/new' || canCreateOrders))
             .map((link) => (
               <Button key={link.href} asChild variant="outline" size="sm">
                 <Link href={link.href}>{link.label}</Link>

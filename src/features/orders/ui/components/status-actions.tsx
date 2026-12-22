@@ -11,6 +11,7 @@ import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { changeOrderStatusAction, overridePreviewAction, stockShortagesAction } from '@/features/orders/server/actions';
 import { allowedOrderTransitions, isManualOrderStatus, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import type { OrderStatus } from '@prisma/client';
+import { can } from '@/lib/auth/authorize';
 
 /*
  * Moves that have dedicated, audited workflows (quantity-level delivery, return

@@ -2,15 +2,17 @@ import 'server-only';
 
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { canSeeProfit, runReport, type ReportFilters } from '@/features/reports/server';
 import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, REPORT_STOCK_STATUS_OPTIONS, reportBySlug } from '@/features/reports/shared';
 import { parseFilters } from '@/features/reports/server';
 import { defaultReportRange } from '@/lib/dates';
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/shared';
-import { requireApiPermission } from '@/lib/api/http';
+import { requireApiPermission, requireAnyApiPermission } from '@/lib/api/http';
+import { REPORT_FAMILY_KEYS } from '@/lib/permissions';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { canViewCosts, scopedStoreContext, text } from './api-query-shared';
+import { type SessionUser } from '@/lib/auth/session';
 export function reportFilters(url: URL, storeIds: string[] | null): ReportFilters {
   return {
     ...parseFilters(url.searchParams.toString()),
@@ -30,7 +32,7 @@ export function reportFilters(url: URL, storeIds: string[] | null): ReportFilter
 }
 
 export async function reportQuery(url: URL, user: SessionUser) {
-  requireApiPermission(user, 'reports.view');
+  requireAnyApiPermission(user, [...REPORT_FAMILY_KEYS, 'reports.export']);
   const slug = text(url, 'slug') ?? 'sales-by-date';
   const definition = reportBySlug(slug);
   if (!definition) throw new NotFoundError('Report');
@@ -61,7 +63,7 @@ export async function reportQuery(url: URL, user: SessionUser) {
 }
 
 export async function reportOptionsQuery(url: URL, user: SessionUser) {
-  requireApiPermission(user, 'reports.view');
+  requireAnyApiPermission(user, [...REPORT_FAMILY_KEYS, 'reports.export']);
   const context = await scopedStoreContext(user, url, 'store');
   const storeIds = context.isAllStores ? null : [context.activeStoreId];
   const [categories, brands, suppliers, stores, couriers] = await Promise.all([

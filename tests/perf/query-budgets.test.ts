@@ -38,7 +38,7 @@ async function latestProfile() {
 beforeAll(async () => {
   prisma = createTestClient();
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma)).id;
   secondStoreId = (await createStore(prisma)).id;
   const category = await createCategory(prisma);
@@ -102,6 +102,7 @@ beforeAll(async () => {
   for (let index = 0; index < 40; index += 1) {
     const payment = await prisma.courierPayment.create({
       data: {
+        storeId,
         provider: 'steadfast',
         paymentId: unique('PERF-PAY'),
         status: index % 4 === 0 ? 'UNPAID' : 'PAID',

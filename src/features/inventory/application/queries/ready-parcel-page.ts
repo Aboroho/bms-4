@@ -2,10 +2,12 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { validateReadyParcelAllocation, type ReadyParcelAllocation, type ReadyParcelRackStock, type RackPendingSnapshot } from '@/features/inventory/domain/policies/ready-parcel.policy';
 import { parseReadyParcelAllocation } from '@/features/inventory/schemas/ready-parcel.schema';
 import type { ReadyParcelBatchState, ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelFinalSnapshot, ReadyParcelOrderSnapshot, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export async function getReadyParcelPageData(
   user: SessionUser,
@@ -126,13 +128,13 @@ export type ReadyParcelEntryRecord = {
 };
 
 export function requireCapability(user: SessionUser, permission: string): void {
-  if (!user.isAdministrator && !user.permissions.has(permission as never)) {
+  if (!user.isSuperAdmin && !can(user, permission as never)) {
     throw new ForbiddenError(`You need the "${permission}" permission for this Ready Parcel action.`);
   }
 }
 
 export function assertStoreAccess(user: SessionUser, storeId: string): void {
-  if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to the selected store.');
+  if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to the selected store.');
 }
 
 export function orderSnapshot(order: ReadyParcelOrderRecord): ReadyParcelOrderSnapshot {

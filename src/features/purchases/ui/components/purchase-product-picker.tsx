@@ -13,6 +13,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { searchPurchaseProductsAction } from '@/features/purchases/server/picker.actions';
 import type { PurchasePickerProduct } from '@/features/purchases/application/queries/picker';
 import { cn } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Purchase product picker (spec 5, "Add Products").

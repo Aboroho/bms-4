@@ -2,8 +2,9 @@ import 'server-only';
 
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { notificationVisibilityWhere } from '../queries';
+import type { SessionUser } from '@/lib/auth/session';
 
 const notificationIdSchema = z.string().min(1);
 

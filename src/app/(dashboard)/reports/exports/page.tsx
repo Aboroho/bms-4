@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Download, RefreshCw } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -10,6 +10,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { formatDateTime } from '@/lib/dates';
 import { listExports } from '@/features/reports/server';
 import { ProcessQueueButton } from '@/features/reports/ui/components//process-queue-button';
+import { can } from '@/lib/auth/authorize';
+import { requireAnyPermission } from '@/lib/auth/authorize';
+import { REPORT_FAMILY_KEYS } from '@/lib/permissions';
 
 export const metadata: Metadata = { title: 'Report exports' };
 
@@ -18,9 +21,9 @@ export const metadata: Metadata = { title: 'Report exports' };
  * person who asked for one is notified when it is ready. Files live for a day.
  */
 export default async function ReportExportsPage() {
-  const user = await requirePermission('reports.view');
+  const user = await requireAnyPermission(...REPORT_FAMILY_KEYS, 'reports.export');
   const jobs = await listExports(user);
-  const canExport = user.isAdministrator || user.permissions.has('reports.export');
+  const canExport = user.isSuperAdmin || can(user, 'reports.export');
 
   return (
     <div className="space-y-5">

@@ -1,14 +1,15 @@
 import type { Metadata } from 'next';
-import { requirePermission } from '@/lib/auth/session';
+
 import { getSettings } from '@/lib/settings';
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { GeneralSettingsForm } from '@/features/settings/ui/components//general-settings-form';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'General settings' };
 
 export default async function GeneralSettingsPage() {
-  const user = await requirePermission('settings.manage');
+  const user = await requirePermission('business.settings.view');
   const settings = await getSettings();
 
   return (
@@ -30,7 +31,7 @@ export default async function GeneralSettingsPage() {
           { href: '/admin/roles', label: 'Roles' },
         ]}
       />
-      <GeneralSettingsForm settings={settings} canManage={user.isAdministrator || user.permissions.has('settings.manage')} />
+      <GeneralSettingsForm settings={settings} canManage={user.isSuperAdmin || can(user, 'business.settings.manage')} />
     </div>
   );
 }

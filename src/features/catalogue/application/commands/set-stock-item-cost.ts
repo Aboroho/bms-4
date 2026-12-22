@@ -4,9 +4,10 @@ import { withTransaction } from '@/lib/db-utils';
 import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { canEditCosts } from '../../domain/policies/cost-visibility.policy';
 import { sameMoney } from '../pricing-sync';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Sets the current unit cost of one sellable item.

@@ -1,10 +1,12 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { guardedAction } from '@/lib/action-guard';
-import { requireStoreAccess } from '@/lib/auth/session';
+
+
 import { createTransferSchema, reverseTransferSchema } from '@/features/inventory/schemas/transfer.schema';
 import { createTransfer, reverseTransfer } from '@/features/inventory/application/commands/transfers';
+import { storeAction } from '@/lib/action-guard';
+import { requireStoreAccess } from '@/lib/auth/session';
 
 const paths = (id?: string) => {
   revalidatePath('/transfers');
@@ -12,8 +14,7 @@ const paths = (id?: string) => {
   if (id) revalidatePath(`/transfers/${id}`);
 };
 
-export const createTransferAction = guardedAction(
-  { permissions: ['transfers.create'], schema: createTransferSchema, module: 'transfers', action: 'POST', entityType: 'Transfer' },
+export const createTransferAction = storeAction({ permissions: ['transfers.create'], schema: createTransferSchema, module: 'transfers', action: 'POST', entityType: 'Transfer' },
   async ({ input, user }) => {
     await requireStoreAccess(input.fromStoreId, user);
     await requireStoreAccess(input.toStoreId, user);
@@ -23,8 +24,7 @@ export const createTransferAction = guardedAction(
   },
 );
 
-export const reverseTransferAction = guardedAction(
-  { permissions: ['transfers.reverse'], schema: reverseTransferSchema, module: 'transfers', action: 'REVERSE', entityType: 'Transfer' },
+export const reverseTransferAction = storeAction({ permissions: ['transfers.reverse'], schema: reverseTransferSchema, module: 'transfers', action: 'REVERSE', entityType: 'Transfer' },
   async ({ input, user }) => {
     const result = await reverseTransfer(user, input);
     paths(input.transferId);

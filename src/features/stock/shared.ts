@@ -1,4 +1,5 @@
-/**
+
+import { can } from '@/lib/auth/authorize';/**
  * Client-safe shapes for the Stock page (`/stock`).
  *
  * Kept out of the query module so UI components can import the types without

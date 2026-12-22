@@ -1,4 +1,5 @@
-/**
+
+import { can } from '@/lib/auth/authorize';/**
  * Provider webhook documentation shown in the settings guide.
  *
  * Everything here describes *this application's implemented behaviour* for the

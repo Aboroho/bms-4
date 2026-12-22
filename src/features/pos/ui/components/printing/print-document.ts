@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Printing from a dedicated document.

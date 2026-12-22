@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { toast } from 'sonner';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * A last-resort safety net so a failed server action never looks like nothing

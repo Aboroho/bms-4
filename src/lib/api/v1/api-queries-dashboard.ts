@@ -2,11 +2,12 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { getOrderWarnings, getInventoryWarnings } from '@/lib/warnings';
 import { needsCourierSetup } from '@/integrations/courier';
 import { requireApiPermission } from '@/lib/api/http';
 import { canViewCosts, pageParams, redactAuditRow, scopedStoreContext, text } from './api-query-shared';
+import { type SessionUser } from '@/lib/auth/session';
 export async function overviewQuery(url: URL, user: SessionUser) {
   requireApiPermission(user, 'orders.view');
   const context = await scopedStoreContext(user, url);

@@ -5,7 +5,9 @@ import { DomainError, NotFoundError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { recordActivity } from '@/lib/activity';
 import type { SupplierInput } from '@/features/suppliers/schemas/suppliers.schema';
+import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
+
 
 export async function createSupplier(user: SessionUser, input: SupplierInput): Promise<{ id: string; code: string }> {
   await assertNameAvailable(input.name);

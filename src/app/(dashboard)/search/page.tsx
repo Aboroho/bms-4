@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Search } from 'lucide-react';
-import { requireUser, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -9,6 +9,8 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { searchGlobalExact } from '@/features/search/server';
 import { OrderSearchCard } from '@/features/search/ui/components//order-search-card';
 import { MobileProductCard } from '@/features/inventory/ui/components//mobile-product-card';
+import { can } from '@/lib/auth/authorize';
+import { requireUser, getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Search' };
 
@@ -23,15 +25,15 @@ export default async function SearchPage({
   const rawQ = Array.isArray(params.q) ? params.q[0] : params.q;
   const q = (rawQ ?? '').trim();
 
-  const canReadOrders = user.isAdministrator || user.permissions.has('orders.view');
-  const canReadProducts = user.isAdministrator || user.permissions.has('inventory.view');
-  const canViewProducts = user.isAdministrator || user.permissions.has('products.view');
+  const canReadOrders = user.isSuperAdmin || can(user, 'orders.view');
+  const canReadProducts = user.isSuperAdmin || can(user, 'inventory.view');
+  const canViewProducts = user.isSuperAdmin || can(user, 'products.view');
 
   const storeScope = {
     storeId: context.isAllStores ? null : (context.activeStoreId || null),
     storeIds: context.stores.map((store) => store.id),
     stores: context.stores.map((store) => ({ id: store.id, name: store.name })),
-    storeTotalLabel: user.isAdministrator ? 'All stores total' : 'Your stores total',
+    storeTotalLabel: user.isSuperAdmin ? 'All stores total' : 'Your stores total',
   };
 
   const result = q
@@ -45,9 +47,9 @@ export default async function SearchPage({
 
   const showCosts = false;
   const showInTransit = storeScope.storeId === null;
-  const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
-  const canTransfer = user.isAdministrator || user.permissions.has('transfers.create');
-  const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
+  const canAdjust = user.isSuperAdmin || can(user, 'inventory.adjust');
+  const canTransfer = user.isSuperAdmin || can(user, 'transfers.create');
+  const canViewMovements = user.isSuperAdmin || can(user, 'inventory.movements.view');
 
   const hasResults = (result?.orders.length ?? 0) > 0 || (result?.products.length ?? 0) > 0;
 

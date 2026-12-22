@@ -8,13 +8,15 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { nextDocumentNumber } from '@/lib/documents';
 import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
 import { recordLineStatusChangesTx, type LineStatusChange } from '@/features/orders/server';
 import { lockAccountingBatchRow, lockOrderRow, recalculateOrderFinancials } from '@/features/financials/server';
 import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { CreateReturnInput, RecordRefundInput } from '@/features/returns/schemas/returns.schema';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /** Route external order-line changes through the return audit and store rules. */
 export async function recordReturnAwareLineChanges(
@@ -52,7 +54,7 @@ export async function createReturn(
       },
     });
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
     if (!RETURN_HOME_STATUSES.includes(order.status)) {
       throw new DomainError('A return can only start once the order has been dispatched.', 'ORDER_NOT_DISPATCHABLE');
     }
@@ -148,7 +150,7 @@ export async function recordRefund(
       },
     });
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     await assertNoAccountedPaymentForRefund(tx, input.orderId);
     assertOrderNotCancelledExchange(order);
     if (!REFUNDABLE_ORDER_STATUSES.includes(order.status)) {
@@ -272,7 +274,7 @@ async function recordReturnAwareLineChangesTx(
     select: { id: true, storeId: true, lines: { select: { id: true, status: true } } },
   });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
   if (input.storeId && input.storeId !== order.storeId) {
     throw new ForbiddenError('Returns must remain at the initiating order\'s store.');
   }

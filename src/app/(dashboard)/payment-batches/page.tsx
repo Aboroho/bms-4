@@ -1,15 +1,16 @@
 import type { Metadata } from 'next';
 import { CreditCard } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PaymentBatchesWorkspace } from '@/features/payment-batches/ui/components/payment-batches-workspace';
 import { listPaymentBatchStores, listPaymentBatches } from '@/features/payment-batches/server';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Payment Batches' };
 
 export default async function PaymentBatchesPage() {
   const user = await requirePermission('payments.batches.view');
-  const canCreate = user.isAdministrator || user.permissions.has('payments.batches.create');
+  const canCreate = user.isSuperAdmin || can(user, 'payments.batches.create');
   const [records, stores] = await Promise.all([
     listPaymentBatches(user),
     canCreate ? listPaymentBatchStores(user) : Promise.resolve([]),

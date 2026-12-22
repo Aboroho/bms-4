@@ -4,10 +4,11 @@ import { withTransaction } from '@/lib/db-utils';
 import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ValidationError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { UpdateProductClassificationInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { replaceTags } from './update-product';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
+import type { SessionUser } from '@/lib/auth/session';
 
 /** Category, brand, featured flag and merchandising tags. */
 export async function updateProductClassification(

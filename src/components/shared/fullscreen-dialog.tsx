@@ -4,6 +4,7 @@ import * as React from 'react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { useIsMobile } from '@/components/shared/responsive-dialog';
 import { cn } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * A dialog that owns the whole screen on a phone and is a large centred window

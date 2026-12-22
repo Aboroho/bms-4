@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Phone, Plus, Users } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
@@ -17,6 +17,7 @@ import { formatPhone } from '@/lib/validation/phone';
 import { formatDate } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { Badge } from '@/components/ui/badge';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Customers' };
 
@@ -49,7 +50,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
     return `/customers?${search.toString()}`;
   };
 
-  const canEdit = user.isAdministrator || user.permissions.has('customers.edit');
+  const canEdit = user.isSuperAdmin || can(user, 'customers.edit');
 
   const columns: Column<(typeof rows)[number]>[] = [
     {
@@ -132,7 +133,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
         description="Search by name or phone. Two people who share a number stay as separate profiles, so orders are never mixed up."
         breadcrumbs={[{ label: 'Customers' }]}
         actions={
-          user.permissions.has('customers.create') || user.isAdministrator ? (
+          can(user, 'customers.create') || user.isSuperAdmin ? (
             <Button asChild className="hidden md:inline-flex">
               <Link href="/customers/new">
                 <Plus className="size-4" /> Add customer
@@ -240,7 +241,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
         emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/customers' : null}
         emptyIcon={Users}
         emptyAction={
-          user.permissions.has('customers.create') || user.isAdministrator ? (
+          can(user, 'customers.create') || user.isSuperAdmin ? (
             <Button asChild size="sm">
               <Link href="/customers/new">Add customer</Link>
             </Button>
@@ -250,7 +251,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
       />
       <MobileCreateFab
         label="Create customer"
-        items={user.permissions.has('customers.create') || user.isAdministrator ? [{ href: '/customers/new', label: 'Add customer' }] : []}
+        items={can(user, 'customers.create') || user.isSuperAdmin ? [{ href: '/customers/new', label: 'Add customer' }] : []}
       />
     </div>
   );

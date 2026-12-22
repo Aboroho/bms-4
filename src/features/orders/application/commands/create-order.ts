@@ -17,11 +17,13 @@ import { upsertSystemOrderLabel } from '@/features/orders/application/commands/o
 import { priceOrder } from '@/features/orders/domain/pricing';
 import { deriveOrderStatus } from '@/features/orders/domain/status';
 import { recalculateOrderFinancials, recordOrderCollection, syncOrderCollectable } from '@/features/financials/server';
-import { type SessionUser } from '@/lib/auth/session';
+
 import type { CreateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
 import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
+import { can } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export type EcommerceOrderCreateContext = {
   /** Derived from the authenticated Ecommerce API credential; never from the request body. */

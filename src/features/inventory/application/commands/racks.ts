@@ -6,7 +6,9 @@ import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+
 
 export async function createRack(
   user: SessionUser,
@@ -611,7 +613,7 @@ type LockedRackPending = { id: string; pendingIn: number; pendingOut: number; ve
 type RackPermission = 'inventory.racks.manage' | 'inventory.racks.in' | 'inventory.racks.out' | 'inventory.racks.transfer';
 
 function requireRackPermission(user: SessionUser, permission: RackPermission): void {
-  if (!user.isAdministrator && !user.permissions.has(permission)) {
+  if (!user.isSuperAdmin && !can(user, permission)) {
     throw new ForbiddenError(`You need the "${permission}" permission to perform this rack operation.`);
   }
 }
@@ -629,7 +631,7 @@ function assertQuantity(quantity: number, allowZero = true): void {
 }
 
 function assertStoreAccess(user: SessionUser, storeId: string): void {
-  if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
 }
 
 async function reserveMutation(tx: Tx, key: string): Promise<void> {
@@ -730,7 +732,7 @@ function isUniqueConstraint(error: unknown): boolean {
  */
 export async function setRackStorePreference(user: SessionUser, storeId: string): Promise<void> {
   const hasRackAccess =
-    user.isAdministrator ||
+    user.isSuperAdmin ||
     ([
       'inventory.racks.view',
       'inventory.racks.manage',
@@ -738,9 +740,9 @@ export async function setRackStorePreference(user: SessionUser, storeId: string)
       'inventory.racks.out',
       'inventory.racks.transfer',
       'inventory.ready_parcel.view',
-    ] as const).some((permission) => user.permissions.has(permission));
+    ] as const).some((permission) => can(user, permission));
   if (!hasRackAccess) throw new ForbiddenError('You do not have permission to use rack operations.');
-  if (!canAccessStore(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
   const store = await prisma.store.findFirst({ where: { id: storeId, isActive: true }, select: { id: true } });
   if (!store) throw new NotFoundError('Store');
   const current = await prisma.user.findUnique({ where: { id: user.id }, select: { metadata: true } });

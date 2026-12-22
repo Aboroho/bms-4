@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import { requireUser } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -7,6 +7,9 @@ import { Separator } from '@/components/ui/separator';
 import { ChangePasswordForm } from '@/features/auth/ui/components//change-password-form';
 import { THEME } from '@/lib/theme';
 import { permissionLabel } from '@/lib/permissions';
+import { can } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { requireUser } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'My profile' };
 
@@ -14,7 +17,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
   const user = await requireUser();
   const params = await searchParams;
   const forced = user.mustChangePassword || params.forcePassword === '1';
-  const permissions = Array.from(user.permissions).sort((a, b) => permissionLabel(a).localeCompare(permissionLabel(b)));
+  const permissions = Array.from(new Set([...user.globalPermissions, ...user.storeRoles.flatMap((role) => [...role.permissions])])).sort((a, b) => permissionLabel(a).localeCompare(permissionLabel(b)));
 
   return (
     <div className="space-y-6">
@@ -35,9 +38,9 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
             <Separator />
             <DetailRow label="Phone" value={user.phone ?? '—'} />
             <Separator />
-            <DetailRow label="Role" value={<Badge variant={user.isAdministrator ? 'default' : 'secondary'}>{user.roleName}</Badge>} />
+            <DetailRow label="Role" value={<Badge variant={user.isSuperAdmin ? 'default' : 'secondary'}>{[user.globalRoleName, ...user.storeRoles.map((role) => role.roleName)].filter(Boolean).join(' · ') || '—'}</Badge>} />
             <Separator />
-            <DetailRow label="Store access" value={user.isAdministrator ? 'All stores' : `${user.storeIds.length} store(s)`} />
+            <DetailRow label="Store access" value={user.isSuperAdmin ? 'All stores' : `${assignedStoreIds(user).length} store(s)`} />
             <Separator />
             <DetailRow label="Theme" value={THEME.options.find((option) => option.value === user.themePreference)?.label ?? 'Follow device setting'} />
           </CardContent>
@@ -57,7 +60,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
       <Card>
         <CardHeader>
           <CardTitle>Permissions</CardTitle>
-          <CardDescription>{user.isAdministrator ? 'Administrators can use every feature.' : `${permissions.length} permission(s) granted by your role.`}</CardDescription>
+          <CardDescription>{user.isSuperAdmin ? 'Administrators can use every feature.' : `${permissions.length} permission(s) granted by your role.`}</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-1.5">
           {permissions.length === 0 ? <p className="text-sm text-muted-foreground">No explicit permissions.</p> : null}

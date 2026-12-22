@@ -14,13 +14,15 @@ import type { MovementInput } from '@/features/inventory/shared';
 import { priceOrder } from '@/features/orders/domain/pricing';
 import { PRE_DISPATCH_ORDER_STATUSES, lineStatusHoldsReservation, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 import { recalculateOrderFinancials, syncOrderCollectable } from '@/features/financials/server';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import type { UpdateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
 import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 import { changeOrderStatus } from './change-order-status';
 import { holdUntilNote, resolveHoldUntil, syncCustomerAddress } from './create-order';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export async function assertOrderEditable(user: SessionUser, orderId: string): Promise<void> {
   const order = await prisma.order.findUnique({
@@ -28,16 +30,16 @@ export async function assertOrderEditable(user: SessionUser, orderId: string): P
     select: { storeId: true, status: true, isExchange: true, courierStatus: true, settlementStatus: true, consignment: { select: { id: true } } },
   });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   assertOrderNotCancelledExchange(order);
-  if (!user.isAdministrator && !user.permissions.has('orders.edit')) {
+  if (!user.isSuperAdmin && !can(user, 'orders.edit')) {
     throw new ForbiddenError('You need the "orders.edit" permission to change this order.');
   }
   const afterDispatchRestricted =
     !STAFF_EDITABLE_ORDER.includes(order.status) ||
     order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment) ||
     order.settlementStatus === 'SETTLED';
-  if (!afterDispatchRestricted || user.isAdministrator || user.permissions.has('orders.edit_after_dispatch')) return;
+  if (!afterDispatchRestricted || user.isSuperAdmin || can(user, 'orders.edit_after_dispatch')) return;
   throw new DomainError(
     `A ${ORDER_STATUS_LABELS[order.status].toLowerCase()} order or courier-booked order can only be edited with the "orders.edit_after_dispatch" permission.`,
     'EDIT_REQUIRES_ADMIN',
@@ -51,10 +53,10 @@ export async function assertOrderEditable(user: SessionUser, orderId: string): P
  * line behaviour.
  */
 export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput): Promise<void> {
-  if (!user.isAdministrator && !user.permissions.has('orders.edit')) {
+  if (!user.isSuperAdmin && !can(user, 'orders.edit')) {
     throw new ForbiddenError('You need the "orders.edit" permission to change this order.');
   }
-  const canEditAfterDispatch = user.isAdministrator || user.permissions.has('orders.edit_after_dispatch');
+  const canEditAfterDispatch = user.isSuperAdmin || can(user, 'orders.edit_after_dispatch');
   const input = normalizeDeliveryLocation(rawInput);
   await withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, `order.update.${input.orderId}`);
@@ -88,7 +90,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       },
     });
     if (!order) throw new NotFoundError('Order');
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     assertOrderNotCancelledExchange(order);
     if (order.version !== input.expectedVersion) throw new VersionConflictError('order');
 

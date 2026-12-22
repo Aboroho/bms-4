@@ -7,6 +7,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, Di
 import { Checkbox } from '@/components/ui/checkbox';
 import type { ReadyParcelEntryView, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
 import { BatchOverview, BatchStatus, CompletedSnapshot, ParcelCard, ParcelStepNavigation, packageConflictsForEntries } from '@/features/inventory/ui/components/ready-parcel-shared';
+import { can } from '@/lib/auth/authorize';
 
 /** Active batch editing workspace used inside the ready-parcel flow. */
 export function BatchWorkspace({

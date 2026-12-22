@@ -1,4 +1,5 @@
 import type { ReportFilters } from '@/features/reports/application/report-engine';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Serialises the active report filters back into the query string the export

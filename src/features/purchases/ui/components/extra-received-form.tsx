@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { recordExtraReceivedAction } from '@/features/purchases/server/actions';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Extra received (policy §3.3.2).

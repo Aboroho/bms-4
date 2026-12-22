@@ -2,11 +2,12 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { listCustomers, getCustomer } from '@/features/customers/server';
 import { listSuppliers, getSupplier } from '@/features/suppliers/server';
 import { requireApiPermission } from '@/lib/api/http';
 import { CUSTOMER_STATUSES, canViewCosts, canViewOrderHistory, dateText, enumText, pageParams, scopedStoreContext, stripFields, text } from './api-query-shared';
+import { type SessionUser } from '@/lib/auth/session';
 export async function customersQuery(url: URL, user: SessionUser) {
   requireApiPermission(user, 'customers.view');
   const id = text(url, 'id');

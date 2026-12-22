@@ -1,7 +1,7 @@
 import 'server-only';
 import type { Prisma } from '@prisma/client';
 import type { Tx } from '@/lib/db';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { ValidationError } from '@/lib/errors';
 import { dec, money, sum } from '@/lib/money';
 import { recordActivity } from '@/lib/activity';
@@ -9,6 +9,8 @@ import { computeCollectableAmount, inStoreDeliveryChargeViolation } from '@/feat
 import { COURIER_COD_RATE, courierCodCharge, courierNetReceived, isCancelledProviderStatus, normalizeProviderStatus } from '@/features/financials/domain/courier-money';
 import { recalculateOrderFinancials } from '@/features/financials/application/workflows/recalculation';
 import { courierWebhookDeliveryChargeKey } from '@/features/financials/domain/courier-charge-keys';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Collection and charge writes.

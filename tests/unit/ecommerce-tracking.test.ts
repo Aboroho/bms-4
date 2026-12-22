@@ -233,7 +233,7 @@ describe('Ecommerce platform-event retry leases', () => {
   });
 
   it('allows manual retry only for failed/retry events and claims the status transition atomically', async () => {
-    const user = { id: 'admin', name: 'Admin', isAdministrator: true } as never;
+    const user = { id: 'admin', name: 'Admin', isSuperAdmin: true } as never;
     mocks.record = makeRecord({ status: 'PROCESSING', leaseToken: 'live-worker', leaseExpiresAt: new Date(Date.now() + 60_000) });
     mocks.prisma.ecommerceTrackingEvent.findFirst.mockResolvedValue({ id: 'event-record-1', platform: 'meta', eventName: 'PageView', eventId: 'browser-event-1', status: 'PROCESSING' } as never);
     await expect(tracking.retryEcommerceTrackingEvent(user, 'site-1', 'event-record-1')).rejects.toThrow(/only failed or retryable/i);

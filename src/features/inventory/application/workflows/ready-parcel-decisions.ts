@@ -1,5 +1,5 @@
 import 'server-only';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { Prisma } from '@prisma/client';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, NotFoundError, VersionConflictError } from '@/lib/errors';
@@ -9,6 +9,7 @@ import { suggestReadyParcelAllocation, validateReadyParcelAllocation } from '@/f
 import { allocationFrom, assertStoreAccess, entryRecord, loadRackState, packagedAllocations, readOrderSnapshot, requireCapability, snapshotLines } from '../queries/ready-parcel-page';
 import { READY_PARCEL_SCOPE, createEvent, rackShortages, assertOrderSnapshotStillReady, refreshUnfrozenSuggestions } from './ready-parcel-support';
 import { lockStore, lockBatch, lockEntries, lockOrders } from './ready-parcel-locks';
+import { type SessionUser } from '@/lib/auth/session';
 
 
 export async function setReadyParcelDecision(

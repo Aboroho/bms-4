@@ -2,6 +2,7 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { dec } from '@/lib/money';
+import { can } from '@/lib/auth/authorize';
 import {
   calculateStoreDeliveryCharge,
   DeliveryConfigurationError,

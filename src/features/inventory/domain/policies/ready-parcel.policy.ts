@@ -1,4 +1,5 @@
 import { planRackPick } from '@/features/inventory/domain/policies/rack.policy';
+import { can } from '@/lib/auth/authorize';
 
 export type ReadyParcelLineInput = {
   lineId: string;

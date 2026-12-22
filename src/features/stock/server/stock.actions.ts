@@ -1,7 +1,8 @@
 'use server';
 
-import { requirePermission } from '@/lib/auth/session';
+
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
+import { can, requirePermission } from '@/lib/auth/authorize';
 import {
   getStockStoreBreakdown,
   productStockItemIds,

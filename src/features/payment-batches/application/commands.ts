@@ -1,7 +1,7 @@
 import 'server-only';
 import type { Prisma } from '@prisma/client';
-import type { SessionUser } from '@/lib/auth/session';
-import { canAccessStore } from '@/lib/auth/session';
+
+
 import { prisma, type Tx } from '@/lib/db';
 import { isUniqueConstraintError } from '@/lib/db-utils';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
@@ -24,6 +24,8 @@ import {
   resyncPaymentBatchSchema,
 } from '@/features/payment-batches/schemas/payment-batches.schema';
 import { requirePaymentBatchPermission } from './queries';
+import { hasStoreAccess } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Payment batch commands.
@@ -101,7 +103,7 @@ async function refreshPaymentBatchTotals(tx: Tx, paymentBatchId: string): Promis
 export async function createPaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string; orderCount: number }> {
   requirePaymentBatchPermission(user, 'payments.batches.create');
   const input = createPaymentBatchSchema.parse(raw);
-  if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
   if (input.orderIds.length === 0) throw new ValidationError('Select at least one eligible order.');
 
   return prisma.$transaction(async (tx) => {
@@ -211,7 +213,7 @@ export async function resyncPaymentBatch(user: SessionUser, raw: unknown): Promi
   const input = resyncPaymentBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
     const rows = await tx.paymentBatchOrder.findMany({
       where: { paymentBatchId: batch.id },
       select: { id: true, orderId: true, isStale: true },
@@ -284,7 +286,7 @@ export async function addOrdersToPaymentBatch(
   const input = addPaymentBatchOrdersSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
 
     const orderIds = [...input.orderIds].sort();
     for (const orderId of orderIds) {
@@ -373,7 +375,7 @@ export async function removeOrderFromPaymentBatch(user: SessionUser, raw: unknow
   const input = removePaymentBatchOrderSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (!(await lockOrderRow(tx, input.orderId))) throw new NotFoundError('Order');
     const row = await tx.paymentBatchOrder.findUnique({
       where: { orderId: input.orderId },
@@ -402,7 +404,7 @@ export async function renamePaymentBatch(user: SessionUser, raw: unknown): Promi
   const input = renamePaymentBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
     const title = input.title?.trim() || null;
     await tx.paymentBatch.update({ where: { id: batch.id }, data: { title } });
     await recordActivity(tx, user, {
@@ -423,7 +425,7 @@ export async function deletePaymentBatch(user: SessionUser, raw: unknown): Promi
   const input = deletePaymentBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!canAccessStore(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (batch.accountingBatchId) {
       await tx.paymentBatch.update({ where: { id: batch.id }, data: { accountingBatchId: null } });
       await refreshAccountingBatchSummary(tx, batch.accountingBatchId);

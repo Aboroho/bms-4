@@ -16,6 +16,7 @@ import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/com
 import type { RackOption, RackTransferItem } from '@/features/inventory/application/queries/rack-queries';
 import type { RackStoreChoice } from '@/features/inventory/ui/components//rack-store-selector';
 import { stageRackTransferMove } from '@/features/inventory/domain/policies/rack.policy';
+import { can } from '@/lib/auth/authorize';
 
 type StagedMove = {
   stockItemId: string;

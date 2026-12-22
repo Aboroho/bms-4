@@ -3,10 +3,11 @@ import 'server-only';
 import { withTransaction } from '@/lib/db-utils';
 import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { UpdateProductContentInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { replaceSpecifications, replaceTags } from './update-product';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
+import type { SessionUser } from '@/lib/auth/session';
 
 /** Descriptions, SEO/social metadata and the structured specification table. */
 export async function updateProductContent(user: SessionUser, input: UpdateProductContentInput): Promise<{ id: string }> {

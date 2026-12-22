@@ -12,6 +12,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { issueEcommercePublicTrackingTokenAction, previewEcommerceTrackingMappingAction, retryEcommerceTrackingAction, retryEcommerceTrackingEventAction, testEcommerceTrackingProviderAction, updateEcommerceTrackingSettingsAction } from '@/features/ecommerce/server/actions';
 import type { TrackingLog, EcommerceTrackingSettingsView, EcommerceTrackingEventLog } from '@/features/ecommerce/ui/components/admin-shared';
 import { actionError, SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
+import { can } from '@/lib/auth/authorize';
 
 /** Tracking event log, retry controls and tracking settings admin. */
 export function EcommerceTrackingLogs({ siteId, logs, canRetry }: { siteId: string; logs: TrackingLog[]; canRetry: boolean }) {

@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Plus, Truck } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFabButton } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
@@ -13,12 +13,14 @@ import { SupplierDialog } from '@/features/suppliers/ui/components//supplier-dia
 import { SupplierRowActions } from '@/features/suppliers/ui/components//supplier-actions';
 import { listSuppliers } from '@/features/suppliers/server';
 import { formatPhone } from '@/lib/validation/phone';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { canAny } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Suppliers' };
 
 export default async function SuppliersPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('suppliers.view');
-  const canManage = user.isAdministrator || user.permissions.has('suppliers.manage');
+  const canManage = user.isSuperAdmin || canAny(user, 'suppliers.create', 'suppliers.edit');
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const q = first('q');

@@ -1,4 +1,5 @@
 import type { loadOrderDetailPage } from '@/features/orders/server';
+import { can } from '@/lib/auth/authorize';
 
 type Loader = Awaited<ReturnType<typeof loadOrderDetailPage>>;
 

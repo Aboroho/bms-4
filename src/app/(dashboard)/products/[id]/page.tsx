@@ -26,6 +26,8 @@ import { effectiveLowStockThreshold } from '@/features/catalogue/domain/stock-po
 import { canEditCosts } from '@/features/catalogue/domain/policies/cost-visibility.policy';
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
+import { can } from '@/lib/auth/authorize';
+import { canAny } from '@/lib/auth/authorize';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -40,7 +42,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
   const options = await getCatalogueOptions();
   const attributeImages = attributeImageMap(product.attributes);
   const mayEditCosts = canEditCosts(user);
-  const canEdit = user.isAdministrator || user.permissions.has('products.edit');
+  const canEdit = user.isSuperAdmin || canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
 
   const stockFor = (stockItemId: string) =>
     scopedBalances.filter((balance) => balance.stockItemId === stockItemId).reduce((sum, balance) => sum + balance.onHand, 0);
@@ -556,8 +558,8 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
               productId={product.id}
               productTitle={product.title}
               status={product.status}
-              canArchive={user.isAdministrator || user.permissions.has('products.archive')}
-              canRestore={user.isAdministrator || user.permissions.has('products.restore')}
+              canArchive={user.isSuperAdmin || can(user, 'products.archive')}
+              canRestore={user.isSuperAdmin || can(user, 'products.restore')}
             />
             {canEdit ? (
               <Button asChild size="sm">

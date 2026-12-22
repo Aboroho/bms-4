@@ -1,9 +1,10 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { requireUser } from '@/lib/auth/session';
+
 import { toActionResult, ok, type ActionResult } from '@/lib/errors';
 import { markNotificationRead, markAllNotificationsRead } from '@/features/notifications/application/commands/mark-read';
+import { requireUser } from '@/lib/auth/session';
 
 /** Marks one notification as read (idempotent). */
 export async function markNotificationReadAction(id: unknown): Promise<ActionResult<undefined>> {

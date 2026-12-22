@@ -15,6 +15,7 @@ import { bulkCourierBookingAction, bulkOrderStatusAction, previewBulkStatusActio
 import { allowedOrderTransitions, isManualOrderStatus, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import type { OrderStatus } from '@prisma/client';
 import type { BulkPreview, BulkResult } from '@/features/orders/application/commands/order-bulk';
+import { can } from '@/lib/auth/authorize';
 
 const BULK_WORKFLOW_ONLY_TARGETS = new Set<OrderStatus>([
   'READY_TO_DISPATCH', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED',

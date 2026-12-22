@@ -7,6 +7,7 @@ import type { ReportFilters, ReportRange, ReportResult } from '../../report-engi
 import { toStr } from './sales';
 import { pct } from './inventory';
 import { orderScope } from './report-scopes';
+import { can } from '@/lib/auth/authorize';
 
 export async function ordersByCourier(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
   const orders = await prisma.order.findMany({

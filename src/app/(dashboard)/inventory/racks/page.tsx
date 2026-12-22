@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Boxes, Search } from 'lucide-react';
-import { requireUser, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
@@ -10,14 +10,16 @@ import { Pagination } from '@/components/shared/pagination';
 import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
 import { RackListWorkspace } from '@/features/inventory/ui/components//rack-list-workspace';
 import { getRackStoreSelection, listRackPage, listRackVariantPage, parseRackPageNumber } from '@/features/inventory/server';
+import { can } from '@/lib/auth/authorize';
+import { requireUser, getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Rack list' };
 const PAGE_SIZE = 12;
 
 export default async function InventoryRacksPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser();
-  const canView = user.isAdministrator || user.permissions.has('inventory.racks.view');
-  const canManage = user.isAdministrator || user.permissions.has('inventory.racks.manage');
+  const canView = user.isSuperAdmin || can(user, 'inventory.racks.view');
+  const canManage = user.isSuperAdmin || can(user, 'inventory.racks.manage');
   if (!canView && !canManage) {
     return <div className="space-y-4"><PageHeader title="Rack list" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks' }]} /><EmptyState icon={Boxes} title="No rack access" description="Ask an administrator for rack viewing or rack management permission." /></div>;
   }
@@ -37,9 +39,9 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
   const base = { storeId, q, page, pageSize: PAGE_SIZE };
   const result = view === 'racks' ? await listRackPage(user, base) : await listRackVariantPage(user, base);
   const availableSections: RackSectionKey[] = ['list'];
-  if (user.isAdministrator || user.permissions.has('inventory.racks.transfer')) availableSections.push('transfer');
-  if (canView || user.isAdministrator || user.permissions.has('inventory.racks.in') || user.permissions.has('inventory.racks.out')) availableSections.push('pending');
-  if (user.isAdministrator || user.permissions.has('inventory.ready_parcel.view')) availableSections.push('ready-parcel');
+  if (user.isSuperAdmin || can(user, 'inventory.racks.transfer')) availableSections.push('transfer');
+  if (canView || user.isSuperAdmin || can(user, 'inventory.racks.in') || can(user, 'inventory.racks.out')) availableSections.push('pending');
+  if (user.isSuperAdmin || can(user, 'inventory.ready_parcel.view')) availableSections.push('ready-parcel');
   const makeHref = (nextPage: number) => {
     const query = new URLSearchParams({ store: storeId, view, page: String(nextPage) });
     if (q) query.set('q', q);

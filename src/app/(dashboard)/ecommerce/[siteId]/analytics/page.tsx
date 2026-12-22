@@ -6,7 +6,8 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EcommerceSiteNav } from '@/features/ecommerce/ui/components//site-nav';
 import { getEcommerceSiteAnalytics } from '@/features/ecommerce/server';
 import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
-import { requirePermission } from '@/lib/auth/session';
+import { can, requirePermission } from '@/lib/auth/authorize';
+
 
 export const metadata: Metadata = { title: 'Ecommerce site analytics' };
 
@@ -25,10 +26,10 @@ export default async function EcommerceSiteAnalyticsPage({ params, searchParams 
     getEcommerceSiteAnalytics(user, siteId, days),
   ]);
   const paymentStates = Object.entries(analytics.payments).sort(([left], [right]) => left.localeCompare(right));
-  const canManage = user.isAdministrator || user.permissions.has('ecommerce.manage');
+  const canManage = user.isSuperAdmin || can(user, 'ecommerce.manage');
   return <div className="space-y-5">
     <PageHeader title={`${site.name} · Analytics`} description="Site-scoped Ecommerce order totals, payment states, top products and privacy-minimized live sessions from stored application data." breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce', href: '/ecommerce' }, { label: site.name, href: `/ecommerce/${site.id}` }, { label: 'Analytics' }]} actions={<div className="flex gap-2">{[7, 30, 90].map((range) => <Link key={range} href={`/ecommerce/${site.id}/analytics?days=${range}`} className={`rounded-md border px-3 py-2 text-sm ${days === range ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}>{range} days</Link>)}</div>} />
-    <EcommerceSiteNav site={site} canManage={canManage} canKeys={user.isAdministrator || user.permissions.has('ecommerce.keys.manage')} canPlayground={user.isAdministrator || user.permissions.has('ecommerce.playground')} canTracking={user.isAdministrator || user.permissions.has('ecommerce.tracking.view')} canAnalytics={true} />
+    <EcommerceSiteNav site={site} canManage={canManage} canKeys={user.isSuperAdmin || can(user, 'ecommerce.keys.manage')} canPlayground={user.isSuperAdmin || can(user, 'ecommerce.playground')} canTracking={user.isSuperAdmin || can(user, 'ecommerce.tracking.view')} canAnalytics={true} />
     <p className="text-xs text-muted-foreground">Range: {new Date(analytics.range.from).toLocaleDateString()} – {new Date(analytics.range.to).toLocaleDateString()}. Test/playground orders are excluded. Figures reflect actual persisted BMS order and payment records; visitor counts are session-based, not a third-party estimate.</p>
     <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
       <Metric title="Orders">{analytics.orders.count}</Metric>

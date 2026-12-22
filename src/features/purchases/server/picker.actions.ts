@@ -1,8 +1,9 @@
 'use server';
 
-import { requirePermission } from '@/lib/auth/session';
+
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
 import { listPurchasePickerProducts, purchasePickerProduct, type PurchasePickerProduct } from '@/features/purchases/application/queries/picker';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 /**
  * Paginated base-product search for the purchase picker (spec 5).
@@ -31,7 +32,7 @@ export async function searchPurchaseProductsAction(
       brandId: text(payload.brandId, 40) || undefined,
       page,
     });
-    if (user.isAdministrator || user.permissions.has('costs.view')) return ok(result);
+    if (user.isSuperAdmin || can(user, 'costs.view')) return ok(result);
     return ok({
       ...result,
       rows: result.rows.map((product) => ({
@@ -51,7 +52,7 @@ export async function purchaseProductVariantsAction(productId: unknown): Promise
     const id = typeof productId === 'string' ? productId : '';
     if (!id) return ok(null);
     const product = await purchasePickerProduct(id);
-    if (!product || user.isAdministrator || user.permissions.has('costs.view')) return ok(product);
+    if (!product || user.isSuperAdmin || can(user, 'costs.view')) return ok(product);
     return ok({
       ...product,
       variants: product.variants.map((variant) => ({ ...variant, defaultUnitCost: null })),

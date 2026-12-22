@@ -56,6 +56,7 @@ async function makeOrder(deliveryCharge = '60.00'): Promise<{ id: string; code: 
 
 async function configureSteadfast(): Promise<void> {
   await saveCourierAccount(admin, {
+    storeId,
     provider: 'steadfast',
     isActive: true,
     isDefault: true,
@@ -138,7 +139,7 @@ afterAll(async () => {
 beforeEach(async () => {
   setNodeEnv('development');
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   const category = await createCategory(prisma);
   const { id } = await createProduct(admin, {
@@ -627,8 +628,8 @@ describe('webhook history and order tracking queries', () => {
   });
 
   it('gates raw webhook material behind the dedicated permission', async () => {
-    const settingsManager = await createUserContext(prisma, { permissions: ['settings.manage'], storeIds: [storeId] });
-    const rawViewer = await createUserContext(prisma, { permissions: ['settings.manage', 'courier.webhooks.raw'], storeIds: [storeId] });
+    const settingsManager = await createUserContext(prisma, { permissions: ['courier.settings.manage', 'courier.webhooks.view'], storeIds: [storeId] });
+    const rawViewer = await createUserContext(prisma, { permissions: ['courier.webhooks.view', 'courier.webhooks.raw.view'], storeIds: [storeId] });
     expect(canRevealCourierWebhookRaw(admin)).toBe(true);
     expect(canRevealCourierWebhookRaw(settingsManager)).toBe(false);
     expect(canRevealCourierWebhookRaw(rawViewer)).toBe(true);
@@ -638,19 +639,19 @@ describe('webhook history and order tracking queries', () => {
     const previous = env.PUBLIC_BASE_URL;
     env.PUBLIC_BASE_URL = 'https://admin.example.com/';
     try {
-      const settings = await getCourierSettings(admin);
+      const settings = await getCourierSettings(admin, storeId);
       expect(settings.webhookEndpoint.baseUrl).toBe('https://admin.example.com');
       expect(settings.webhookEndpoint.source).toBe('PUBLIC_BASE_URL');
       expect(settings.webhookEndpoint.pathFor.steadfast).toBe('/api/courier/webhook/steadfast');
       expect(settings.webhookEndpoint.warnings).toEqual([]);
 
       env.PUBLIC_BASE_URL = 'http://127.0.0.1:3000';
-      const local = await getCourierSettings(admin);
+      const local = await getCourierSettings(admin, storeId);
       expect(local.webhookEndpoint.warnings.join(' ')).toContain('local or private address');
 
       env.PUBLIC_BASE_URL = undefined;
       env.BETTER_AUTH_URL = undefined;
-      const unset = await getCourierSettings(admin);
+      const unset = await getCourierSettings(admin, storeId);
       expect(unset.webhookEndpoint.baseUrl).toBeNull();
       expect(unset.webhookEndpoint.warnings.join(' ')).toContain('No public base URL is configured');
     } finally {

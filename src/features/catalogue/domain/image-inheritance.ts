@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Image inheritance for variants and stock items.

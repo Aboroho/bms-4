@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { RotateCcw } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
@@ -11,6 +11,7 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { listReturns } from '@/features/returns/server';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Returns & exchanges' };
 
@@ -38,7 +39,7 @@ const REASON_LABELS: Record<string, string> = {
 };
 
 export default async function ReturnsPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const user = await requirePermission('returns.manage');
+  const user = await requirePermission('returns.view');
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
   const status = first('status') || 'ALL';

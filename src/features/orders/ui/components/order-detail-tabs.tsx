@@ -8,6 +8,7 @@ import { OrderDetailCustomerCourierTab } from './order-detail-customer-courier-t
 import { OrderDetailFinancialTab } from './order-detail-financial-tab';
 import { OrderDetailActivityTab } from './order-detail-activity-tab';
 import { OrderDetailTabsShell } from './order-detail-tabs-shell';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Order detail tab panels: line items, customer/courier, delivery, audit.

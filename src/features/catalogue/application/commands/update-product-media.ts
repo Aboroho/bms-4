@@ -3,10 +3,11 @@ import 'server-only';
 import { withTransaction } from '@/lib/db-utils';
 import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { UpdateProductMediaInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { syncStockItemProjections } from '../pricing-sync';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Primary image and the ordered gallery.

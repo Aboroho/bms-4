@@ -3,6 +3,7 @@ import 'server-only';
 import { prisma } from '@/lib/db';
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/shared';
 import { REPORT_STOCK_STATUS_OPTIONS } from '@/features/reports/shared';
+import { can } from '@/lib/auth/authorize';
 
 /** One recent export badge on the reports landing page. */
 export async function listRecentExports(userId: string, take = 3) {

@@ -2,7 +2,10 @@ import 'server-only';
 import type { CourierStatus, OrderLineStatus, OrderStatus } from '@prisma/client';
 import type { Tx } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
+import { canInStore } from '@/lib/auth/authorize';
+import type { PermissionKey } from '@/lib/permissions';
 import type { SessionUser } from '@/lib/auth/session';
+
 
 export type OrderForTransition = {
   id: string;
@@ -40,8 +43,12 @@ export async function readyParcelMovementIds(tx: Tx, orderId: string, batchId: s
   return entry.movementIds.filter((value): value is string => typeof value === 'string');
 }
 
-export function requirePermission(user: SessionUser, permission: string): void {
-  if (!user.isAdministrator && !user.permissions.has(permission as never)) {
+/**
+ * Per-order permission check: the order's owning store decides the scope.
+ * Without an explicit store the globally selected store is used.
+ */
+export function requireOrderPermission(user: SessionUser, permission: PermissionKey, storeId?: string): void {
+  if (!canInStore(user, storeId ?? user.activeStoreId, permission)) {
     throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
   }
 }

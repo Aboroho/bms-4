@@ -2,6 +2,7 @@ import * as React from 'react';
 import { formatMoney } from '@/lib/money';
 import { PRINT_BREAK_CSS, printPageCss } from '@/features/pos/domain/print-documents';
 import type { PrintDocumentId } from '@/features/pos/schemas/printing-settings.schema';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Shared building blocks for every printable document.

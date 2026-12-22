@@ -1,14 +1,15 @@
 import type { Metadata } from 'next';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { CatalogueManager } from '@/features/settings/ui/components//catalogue-manager';
 import { listCatalogueSettings } from '@/features/settings/server';
+import { canAny, requireAnyPermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Catalogue settings' };
 
 export default async function CatalogueSettingsPage() {
-  const user = await requirePermission('catalog_settings.manage');
+  const user = await requireAnyPermission('catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage');
   const { categories, brands, attributes } = await listCatalogueSettings();
 
   return (
@@ -30,7 +31,7 @@ export default async function CatalogueSettingsPage() {
           { href: '/admin/roles', label: 'Roles' },
         ]}
       />
-      <CatalogueManager categories={categories} brands={brands} attributes={attributes} canManage={user.isAdministrator || user.permissions.has('catalog_settings.manage')} />
+      <CatalogueManager categories={categories} brands={brands} attributes={attributes} canManage={user.isSuperAdmin || canAny(user, 'catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage')} />
     </div>
   );
 }

@@ -2,8 +2,10 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { PermissionKey } from '@/lib/permissions';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 export async function listEcommerceSites(user: SessionUser) {
   assertPermission(user, 'ecommerce.view');
@@ -80,7 +82,7 @@ export async function getEcommerceSiteAdmin(user: SessionUser, siteId: string) {
       metaFeedEnabled: site.configuration.metaFeedEnabled,
       metaFeedTitle: site.configuration.metaFeedTitle,
       metaFeedDescription: site.configuration.metaFeedDescription,
-      trackingWebhookUrl: user.isAdministrator || user.permissions.has('ecommerce.manage') ? site.configuration.trackingWebhookUrl : null,
+      trackingWebhookUrl: user.isSuperAdmin || can(user, 'ecommerce.manage') ? site.configuration.trackingWebhookUrl : null,
       trackingWebhookSecretConfigured: Boolean(site.configuration.trackingWebhookSecret),
       metaFeedTokenConfigured: Boolean(site.configuration.feedTokenHash),
     } : null,
@@ -123,7 +125,7 @@ export async function listEcommerceProductOptions(user: SessionUser, siteId: str
 }
 
 export function assertPermission(user: SessionUser, permission: PermissionKey): void {
-  if (!user.isAdministrator && !user.permissions.has(permission)) {
+  if (!user.isSuperAdmin && !can(user, permission)) {
     throw new ForbiddenError(`You need the "${permission}" permission to perform this action.`);
   }
 }

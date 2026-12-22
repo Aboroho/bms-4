@@ -2,10 +2,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const migrationPath = join(process.cwd(), 'prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql');
+const migrationPath = join(process.cwd(), 'prisma/migrations/20261219120000_init/migration.sql');
 const migration = readFileSync(migrationPath, 'utf8');
 const normalizedMigration = migration.replaceAll("''", "'");
-const holdUntilLabelsMigration = readFileSync(join(process.cwd(), 'prisma/migrations/20261213180000_order_labels_hold_until/migration.sql'), 'utf8');
+// The label trigger and holdUntil column were carried into the single fresh baseline.
+const holdUntilLabelsMigration = migration;
 
 const triggerTables = [
   'Order',

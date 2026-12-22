@@ -14,6 +14,7 @@ import { orderProfitDetail } from '@/features/reports/server';
 import { enqueueExport, processQueue, getExportForDownload } from '@/features/reports/server';
 import { businessDateKey, businessDayRange } from '@/lib/dates';
 import { dec } from '@/lib/money';
+import type { PermissionKey } from '@/lib/permissions';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -124,7 +125,7 @@ afterEach(() => {
 beforeEach(async () => {
   setNodeEnv('development');
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   const category = await createCategory(prisma);
   const { id } = await createProduct(admin, {
@@ -368,36 +369,38 @@ describe('profit and loss rules', () => {
   });
 
   it('refuses report access without reports.view at the engine boundary', async () => {
-    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: [] });
+    const viewer = await createUserContext(prisma, { isSuperAdmin: false, permissions: [] });
     const result = await runReport(viewer, 'sales-by-date', filters(), RANGE());
     expect(result).toBeNull();
   });
 
   it('refuses the profit report without reports.profit', async () => {
-    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    const viewer = await createUserContext(prisma, { isSuperAdmin: false, permissions: ['reports.financials.view'] });
     const result = await runReport(viewer, 'profit-and-loss', filters(), RANGE());
     expect(result).toBeNull();
   });
 
   it('protects purchase-cost reports with costs.view at the engine boundary', async () => {
-    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    const viewer = await createUserContext(prisma, { isSuperAdmin: false, permissions: ['reports.purchases.view'] });
     expect(await runReport(viewer, 'purchase-costs', filters(), RANGE())).toBeNull();
     expect(await runReport(viewer, 'purchases-by-supplier', filters(), RANGE())).toBeNull();
 
     const costViewer = await createUserContext(prisma, {
-      isAdministrator: false,
-      permissions: ['reports.view', 'costs.view'],
+      isSuperAdmin: false,
+      permissions: ['reports.purchases.view', 'costs.view'],
+      storeIds: [storeId],
     });
     expect(await runReport(costViewer, 'purchase-costs', filters(), RANGE())).not.toBeNull();
   });
 
   it('protects stock-movement reports with inventory.movements.view', async () => {
-    const viewer = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    const viewer = await createUserContext(prisma, { isSuperAdmin: false, permissions: ['reports.inventory.view'] });
     expect(await runReport(viewer, 'stock-movement', filters(), RANGE())).toBeNull();
 
     const movementViewer = await createUserContext(prisma, {
-      isAdministrator: false,
-      permissions: ['reports.view', 'inventory.movements.view'],
+      isSuperAdmin: false,
+      permissions: ['reports.inventory.view', 'inventory.movements.view'],
+      storeIds: [storeId],
     });
     expect(await runReport(movementViewer, 'stock-movement', filters(), RANGE())).not.toBeNull();
   });
@@ -499,8 +502,8 @@ describe('stock reports', () => {
     const otherStoreId = (await createStore(prisma)).id;
     await seedStockIn(prisma, { storeId: otherStoreId, stockItemId, quantity: 7, actorName: admin.name });
     const limited = await createUserContext(prisma, {
-      isAdministrator: false,
-      permissions: ['reports.view', 'inventory.movements.view'],
+      isSuperAdmin: false,
+      permissions: ['reports.inventory.view', 'inventory.movements.view'],
       storeIds: [storeId],
     });
 
@@ -535,7 +538,7 @@ describe('exports', () => {
 
 describe('background exports', () => {
   it('rejects queue requests the user is not permitted to run', async () => {
-    const exportOnly = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.export'] });
+    const exportOnly = await createUserContext(prisma, { isSuperAdmin: false, permissions: ['reports.export'] });
     await expect(enqueueExport(exportOnly, {
       slug: 'sales-by-date',
       format: 'csv',
@@ -543,7 +546,7 @@ describe('background exports', () => {
       filters: filters(),
     })).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    const viewOnly = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view'] });
+    const viewOnly = await createUserContext(prisma, { isSuperAdmin: false, permissions: ['reports.sales.view'], storeIds: [storeId] });
     await expect(enqueueExport(viewOnly, {
       slug: 'sales-by-date',
       format: 'csv',
@@ -552,8 +555,9 @@ describe('background exports', () => {
     })).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const noCosts = await createUserContext(prisma, {
-      isAdministrator: false,
-      permissions: ['reports.view', 'reports.export'],
+      isSuperAdmin: false,
+      permissions: ['reports.purchases.view', 'reports.export'],
+      storeIds: [storeId],
     });
     await expect(enqueueExport(noCosts, {
       slug: 'purchase-costs',
@@ -563,8 +567,9 @@ describe('background exports', () => {
     })).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const noMovements = await createUserContext(prisma, {
-      isAdministrator: false,
-      permissions: ['reports.view', 'reports.export'],
+      isSuperAdmin: false,
+      permissions: ['reports.inventory.view', 'reports.export'],
+      storeIds: [storeId],
     });
     await expect(enqueueExport(noMovements, {
       slug: 'stock-movement',
@@ -603,7 +608,7 @@ describe('background exports', () => {
     expect(file.content[0]).toBe(0x50);
 
     // Someone else cannot download it, even with the token.
-    const stranger = await createUserContext(prisma, { isAdministrator: false, permissions: ['reports.view', 'reports.export'] });
+    const stranger = await createUserContext(prisma, { isSuperAdmin: false, permissions: ['reports.export', 'reports.sales.view'], storeIds: [storeId] });
     await expect(getExportForDownload(stranger, queued.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
@@ -615,12 +620,15 @@ describe('background exports', () => {
       filters: filters(),
     });
     await processQueue();
-    const noExport = {
+    // A store-scoped user with the family key but not the export key.
+    const restricted = (storePermissions: string[]) => ({
       ...admin,
-      isAdministrator: false,
-      storeIds: [storeId],
-      permissions: new Set(['reports.view', 'reports.profit']) as typeof admin.permissions,
-    };
+      isSuperAdmin: false,
+      globalPermissions: new Set<PermissionKey>(),
+      storeRoles: [{ storeId, roleId: admin.__roleId, roleName: 'Restricted', permissions: new Set(storePermissions as PermissionKey[]) }],
+      activeStoreId: storeId,
+    });
+    const noExport = restricted(['reports.profit']);
     await expect(getExportForDownload(noExport, profitJob.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const costJob = await enqueueExport(admin, {
@@ -630,12 +638,7 @@ describe('background exports', () => {
       filters: filters(),
     });
     await processQueue();
-    const noCosts = {
-      ...admin,
-      isAdministrator: false,
-      storeIds: [storeId],
-      permissions: new Set(['reports.view', 'reports.export']) as typeof admin.permissions,
-    };
+    const noCosts = restricted(['reports.export', 'reports.sales.view']);
     await expect(getExportForDownload(noCosts, costJob.token)).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
     const movementJob = await enqueueExport(admin, {

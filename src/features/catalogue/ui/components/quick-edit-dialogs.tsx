@@ -21,6 +21,7 @@ import {
   updateVariantPricingAction,
 } from '@/features/catalogue/server/actions';
 import { formatMoney } from '@/lib/money';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Focused editors for the product detail page.

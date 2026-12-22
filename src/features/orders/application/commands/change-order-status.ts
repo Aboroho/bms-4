@@ -10,13 +10,14 @@ import type { MovementInput } from '@/features/inventory/shared';
 import { canTransitionOrder, POST_DISPATCH_ORDER_STATUSES, lineStatusForOrderTarget, ORDER_STATUS_LABELS, permissionForLineTransition } from '@/features/orders/domain/status';
 import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/application/commands/order-lines';
 import { recalculateOrderFinancials } from '@/features/financials/server';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
-import { hasOrderStatusOverride } from '@/lib/permissions';
+
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { ORDER_WORKFLOW_TARGETS, assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 import { PRE_DISPATCH_LINE_STATUSES } from '@/features/orders/domain/status';
-import { loadOrderForTransition, readyParcelMovementIds, requirePermission } from './order-transitions';
+import { loadOrderForTransition, readyParcelMovementIds, requireOrderPermission } from './order-transitions';
 import { dispatchOrderTx } from './dispatch-order';
+import { can, canInStore, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Moves the whole order to a pre-dispatch status — or records the physical
@@ -37,7 +38,7 @@ export async function changeOrderStatus(
   if (!dispatching && !ORDER_WORKFLOW_TARGETS.includes(input.status)) {
     throw new ValidationError(`${ORDER_STATUS_LABELS[input.status]} is derived from line quantities and cannot be set directly.`);
   }
-  const override = Boolean(input.override) && (user.isAdministrator || hasOrderStatusOverride(user.permissions));
+  const override = Boolean(input.override) && can(user, 'orders.status.override');
   if (input.override && !override) throw new ForbiddenError('You do not have permission to override order status.');
   if (dispatching) {
     // The handover depends on a real courier booking and moves stock; an
@@ -45,10 +46,8 @@ export async function changeOrderStatus(
     if (input.override) {
       throw new ValidationError('Dispatch is the physical courier handover and cannot be forced with a status override.');
     }
-    requirePermission(user, 'orders.mark_dispatched');
-  } else if (!override) {
-    requirePermission(user, input.status === 'CANCELLED' ? 'orders.cancel' : input.status === 'ON_HOLD' ? 'orders.hold' : 'orders.confirm');
   }
+  const requiredStatusPermission = input.status === 'CANCELLED' ? 'orders.cancel' : input.status === 'ON_HOLD' ? 'orders.hold' : input.status === 'DISPATCHED' ? 'orders.mark_dispatched' : 'orders.confirm';
   const reasonText = input.reason?.trim() ?? '';
   if (input.status === 'CANCELLED' && reasonText.length < 5) {
     throw new ValidationError('A cancellation reason of at least 5 characters is required.', { reason: ['Required'] });
@@ -59,7 +58,13 @@ export async function changeOrderStatus(
 
   const execute = async (tx: Tx) => {
     const order = await loadOrderForTransition(tx, input.orderId);
-    if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+    // The order's own store decides the scope — a forged body or a different
+    // active store can never widen the check.
+    const storeOverride = Boolean(input.override) && canInStore(user, order.storeId, 'orders.status.override');
+    if (input.override && !storeOverride) {
+      throw new ForbiddenError('You do not have permission to override order status in that store.');
+    }
+    if (!storeOverride) requireResourceStorePermission(user, order.storeId, requiredStatusPermission);
     assertOrderNotCancelledExchange(order);
     if (order.status === 'PACKAGED' && !dispatching && !['ON_HOLD', 'PRE_ORDER', 'CANCELLED'].includes(input.status)) {
       throw new DomainError('A Packaged order can only be dispatched, placed On hold, moved to Pre-order, or cancelled.', 'PACKAGED_ORDER_LOCKED');
@@ -274,7 +279,7 @@ export async function recordLineStatusChangesTx(
   if (input.reason.trim().length < 3) throw new ValidationError('Describe the reason for this change.', { reason: ['Required'] });
   await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.line-status');
   const order = await loadOrderForTransition(tx, input.orderId);
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   assertOrderNotCancelledExchange(order);
   if (input.expectedVersion !== undefined && input.expectedVersion !== order.version) throw new VersionConflictError('order');
 
@@ -299,7 +304,7 @@ export async function recordLineStatusChangesTx(
       throw new DomainError('Ready Parcel packaging is the only workflow that can assign Packaged.', 'WORKFLOW_ONLY');
     }
     const permission = permissionForLineTransition(change.targetStatus);
-    requirePermission(user, permission);
+    requireOrderPermission(user, permission, order.storeId);
     /*
      * Order-level statuses move only with their workflow (booking, dispatch)
      * or with the order itself; a single line is never edited into one (§4.1).

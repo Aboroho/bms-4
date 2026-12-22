@@ -2,9 +2,11 @@ import 'server-only';
 import type { Tx } from '@/lib/db';
 import { ForbiddenError, ValidationError } from '@/lib/errors';
 import { dec } from '@/lib/money';
-import { hasPermission } from '@/lib/permissions';
-import type { SessionUser } from '@/lib/auth/session';
+
+
 import { loadStoreDeliveryConfig } from '@/features/store-delivery/server';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 import {
   calculateStoreDeliveryCharge,
   DeliveryConfigurationError,
@@ -50,7 +52,7 @@ export async function resolveOrderDeliveryCharge(
   if (input.overrideRequested && input.ecommerce) {
     throw new ValidationError('Ecommerce orders cannot override the delivery charge.');
   }
-  if (input.overrideRequested && !input.user.isAdministrator && !hasPermission(input.user.permissions, 'orders.edit_price')) {
+  if (input.overrideRequested && !input.user.isSuperAdmin && !can(input.user, 'orders.edit_price')) {
     throw new ForbiddenError('You do not have permission to override the delivery charge.');
   }
 

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { IdCard } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { EmployeeDialog } from '@/features/admin/ui/components//employee-dialog';
 import { listEmployees, listUsers } from '@/features/admin/server';
 import { formatDate } from '@/lib/dates';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Employees' };
 

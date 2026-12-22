@@ -2,9 +2,9 @@
 
 import { revalidatePath } from 'next/cache';
 import { getOrderVersion } from '@/features/orders/server';
-import { guardedAction } from '@/lib/action-guard';
+
 import { DomainError, ValidationError } from '@/lib/errors';
-import { getStoreContext, requirePermission, requireStoreAccess } from '@/lib/auth/session';
+
 import {
   cancelOrderSchema,
   changeOrderStatusSchema,
@@ -31,13 +31,14 @@ import { stockShortagesFor } from '@/features/orders/application/queries/order-d
 import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, confirmedCourierCandidates, overridePreview, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
 import { recordReturnAwareLineChanges } from '@/features/returns/server';
 import { permissionForTransition } from '@/features/orders/domain/status';
-import { hasOrderStatusOverride } from '@/lib/permissions';
 import { reasonField } from '@/lib/validation/primitives';
 import { z } from 'zod';
 import { userFacingError } from '@/lib/user-facing-error';
+import { storeAction } from '@/lib/action-guard';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext, requireStoreAccess } from '@/lib/auth/session';
 
-export const createOrderAction = guardedAction(
-  { permissions: ['orders.create'], schema: createOrderSchema, module: 'orders', action: 'CREATE', entityType: 'Order' },
+export const createOrderAction = storeAction({ permissions: ['orders.create'], schema: createOrderSchema, module: 'orders', action: 'CREATE', entityType: 'Order' },
   async ({ input, user }) => {
     await requireStoreAccess(input.storeId, user);
     const result = await createOrder(user, input);
@@ -48,8 +49,7 @@ export const createOrderAction = guardedAction(
   },
 );
 
-export const updateOrderAction = guardedAction(
-  { permissions: ['orders.edit'], schema: updateOrderSchema, module: 'orders', action: 'UPDATE', entityType: 'Order' },
+export const updateOrderAction = storeAction({ permissions: ['orders.edit'], schema: updateOrderSchema, module: 'orders', action: 'UPDATE', entityType: 'Order' },
   async ({ input, user }) => {
     // Spec 7.7: editing is its own permission, granted separately from taking
     // orders. Staff may correct an order up to "ready to dispatch"; anything
@@ -64,8 +64,7 @@ export const updateOrderAction = guardedAction(
   },
 );
 
-export const addOrderLabelAction = guardedAction(
-  { permissions: ['orders.labels.manage'], schema: createOrderLabelSchema, module: 'orders', action: 'LABEL_ADD', entityType: 'Order' },
+export const addOrderLabelAction = storeAction({ permissions: ['orders.labels.manage'], schema: createOrderLabelSchema, module: 'orders', action: 'LABEL_ADD', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await addManualOrderLabel(user, input);
     revalidatePath('/orders');
@@ -74,8 +73,7 @@ export const addOrderLabelAction = guardedAction(
   },
 );
 
-export const removeOrderLabelAction = guardedAction(
-  { permissions: ['orders.labels.manage'], schema: removeOrderLabelSchema, module: 'orders', action: 'LABEL_REMOVE', entityType: 'Order' },
+export const removeOrderLabelAction = storeAction({ permissions: ['orders.labels.manage'], schema: removeOrderLabelSchema, module: 'orders', action: 'LABEL_REMOVE', entityType: 'Order' },
   async ({ input, user }) => {
     await removeManualOrderLabel(user, input);
     revalidatePath('/orders');
@@ -89,8 +87,7 @@ export const removeOrderLabelAction = guardedAction(
  * else. Manual labels keep using `removeOrderLabelAction`, which still refuses
  * every system label, so this command cannot be pointed at another annotation.
  */
-export const removeStoreTransferRequestedLabelAction = guardedAction(
-  {
+export const removeStoreTransferRequestedLabelAction = storeAction({
     permissions: ['orders.labels.manage'],
     schema: removeStoreTransferRequestedLabelSchema,
     module: 'orders',
@@ -105,10 +102,9 @@ export const removeStoreTransferRequestedLabelAction = guardedAction(
   },
 );
 
-export const changeOrderStatusAction = guardedAction(
-  { permissions: ['orders.view'], schema: changeOrderStatusSchema, module: 'orders', action: 'STATUS', entityType: 'Order' },
+export const changeOrderStatusAction = storeAction({ permissions: ['orders.view'], schema: changeOrderStatusSchema, module: 'orders', action: 'STATUS', entityType: 'Order' },
   async ({ input, user }) => {
-    const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
+    const canOverride = user.isSuperAdmin || can(user, 'orders.status.override');
     if (input.override && !canOverride) throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
     // Override is authorised directly so legacy underscore grants remain valid;
     // normal operations still require the exact target permission.
@@ -128,8 +124,7 @@ export const changeOrderStatusAction = guardedAction(
   },
 );
 
-export const cancelOrderAction = guardedAction(
-  { permissions: ['orders.cancel'], schema: cancelOrderSchema, module: 'orders', action: 'CANCEL', entityType: 'Order' },
+export const cancelOrderAction = storeAction({ permissions: ['orders.cancel'], schema: cancelOrderSchema, module: 'orders', action: 'CANCEL', entityType: 'Order' },
   async ({ input, user }) => {
     await changeOrderStatus(user, { orderId: input.orderId, status: 'CANCELLED', reason: input.reason });
     revalidatePath('/orders');
@@ -145,8 +140,7 @@ export const cancelOrderAction = guardedAction(
  * cancelling is a business decision staff make daily, deleting is housekeeping
  * that removes the paperwork.
  */
-export const deleteOrderAction = guardedAction(
-  { permissions: ['orders.delete'], schema: z.object({ orderId: z.string().min(1), reason: reasonField }), module: 'orders', action: 'DELETE', entityType: 'Order' },
+export const deleteOrderAction = storeAction({ permissions: ['orders.delete'], schema: z.object({ orderId: z.string().min(1), reason: reasonField }), module: 'orders', action: 'DELETE', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await deleteCancelledOrder(user, { orderId: input.orderId, reason: input.reason });
     if (result.originalOrderId) revalidatePath(`/orders/${result.originalOrderId}`);
@@ -161,8 +155,7 @@ export const deleteOrderAction = guardedAction(
  * Pre-flight for confirming an order (spec 7.6): the dialog shows Required /
  * Available / Short by per line instead of letting the confirm fail obscurely.
  */
-export const changeOrderLineAllocationAction = guardedAction(
-  {
+export const changeOrderLineAllocationAction = storeAction({
     permissions: ['orders.view'],
     schema: transitionOrderLineAllocationSchema,
     module: 'orders',
@@ -201,13 +194,11 @@ export const changeOrderLineAllocationAction = guardedAction(
   },
 );
 
-export const stockShortagesAction = guardedAction(
-  { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1) }), module: 'orders', action: 'STOCK_CHECK', entityType: 'Order' },
+export const stockShortagesAction = storeAction({ permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1) }), module: 'orders', action: 'STOCK_CHECK', entityType: 'Order' },
   async ({ input, user }) => ({ shortages: await stockShortagesFor(input.orderId, user) }),
 );
 
-export const recordLineStatusChangesAction = guardedAction(
-  { permissions: ['orders.view'], schema: recordLineStatusChangesSchema, module: 'orders', action: 'LINE_STATUS_CHANGE', entityType: 'Order' },
+export const recordLineStatusChangesAction = storeAction({ permissions: ['orders.view'], schema: recordLineStatusChangesSchema, module: 'orders', action: 'LINE_STATUS_CHANGE', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await recordReturnAwareLineChanges(user, {
       orderId: input.orderId,
@@ -237,8 +228,7 @@ export const recordLineStatusChangesAction = guardedAction(
  * fact, so it is recorded once here — from the courier card, where the booking
  * it depends on already lives — and never as a line or status edit.
  */
-export const markOrderDispatchedAction = guardedAction(
-  { permissions: ['orders.mark_dispatched'], schema: markOrderDispatchedSchema, module: 'orders', action: 'DISPATCH', entityType: 'Order' },
+export const markOrderDispatchedAction = storeAction({ permissions: ['orders.mark_dispatched'], schema: markOrderDispatchedSchema, module: 'orders', action: 'DISPATCH', entityType: 'Order' },
   async ({ input, user }) => {
     const result = await markOrderDispatched(user, {
       orderId: input.orderId,
@@ -254,8 +244,7 @@ export const markOrderDispatchedAction = guardedAction(
   },
 );
 
-export const resolveDeliveryAttentionAction = guardedAction(
-  { permissions: ['orders.view'], schema: resolveDeliveryAttentionSchema, module: 'orders', action: 'RESOLVE_DELIVERY_ATTENTION', entityType: 'Order' },
+export const resolveDeliveryAttentionAction = storeAction({ permissions: ['orders.view'], schema: resolveDeliveryAttentionSchema, module: 'orders', action: 'RESOLVE_DELIVERY_ATTENTION', entityType: 'Order' },
   async ({ input, user }) => {
     await resolveDeliveryAttention(user, input.orderId, input.reason);
     revalidatePath(`/orders/${input.orderId}`);
@@ -266,8 +255,7 @@ export const resolveDeliveryAttentionAction = guardedAction(
   },
 );
 
-export const recordCollectedAction = guardedAction(
-  { permissions: ['payments.match', 'orders.edit'], schema: recordCollectedSchema, module: 'orders', action: 'COLLECTED', entityType: 'Order' },
+export const recordCollectedAction = storeAction({ permissions: ['payments.match', 'orders.edit'], schema: recordCollectedSchema, module: 'orders', action: 'COLLECTED', entityType: 'Order' },
   async ({ input, user }) => {
     await recordCollectedAmount(user, input.orderId, input.collectedAmount, input.note);
     revalidatePath(`/orders/${input.orderId}`);
@@ -288,10 +276,9 @@ const orderStatusEnum = z.enum([
  * the workflow would otherwise refuse, so the dialog previews every line's
  * effect before it runs.
  */
-export const overridePreviewAction = guardedAction(
-  { permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1), target: orderStatusEnum }), module: 'orders', action: 'OVERRIDE_PREVIEW', entityType: 'Order' },
+export const overridePreviewAction = storeAction({ permissions: ['orders.view'], schema: z.object({ orderId: z.string().min(1), target: orderStatusEnum }), module: 'orders', action: 'OVERRIDE_PREVIEW', entityType: 'Order' },
   async ({ input, user }) => {
-    if (!user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+    if (!user.isSuperAdmin && !can(user, 'orders.status.override')) {
       throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
     }
     return overridePreview(input.orderId, input.target);
@@ -300,8 +287,7 @@ export const overridePreviewAction = guardedAction(
 
 
 /** Eligibility preview for the bulk Change Status dialog (spec 7.2). */
-export const previewBulkStatusAction = guardedAction(
-  {
+export const previewBulkStatusAction = storeAction({
     permissions: ['orders.view'],
     schema: z.object({ orderIds: bulkIds, target: orderStatusEnum, override: z.boolean().optional() }),
     module: 'orders',
@@ -309,15 +295,14 @@ export const previewBulkStatusAction = guardedAction(
     entityType: 'Order',
   },
   async ({ input, user }) => {
-    if (input.override && !user.isAdministrator && !hasOrderStatusOverride(user.permissions)) {
+    if (input.override && !user.isSuperAdmin && !can(user, 'orders.status.override')) {
       throw new DomainError('You do not have permission to override order status.', 'FORBIDDEN');
     }
     return previewBulkStatus(user, input);
   }
 );
 
-export const bulkOrderStatusAction = guardedAction(
-  {
+export const bulkOrderStatusAction = storeAction({
     permissions: ['orders.view'],
     schema: z.object({
       orderIds: bulkIds,
@@ -332,7 +317,7 @@ export const bulkOrderStatusAction = guardedAction(
   },
   async ({ input, user }) => {
     // An override is an administrator power; the flag is dropped otherwise.
-    const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
+    const canOverride = user.isSuperAdmin || can(user, 'orders.status.override');
     // A normal workflow move needs no reason; only an override or a cancellation.
     const reasonRequired = input.override || input.target === 'CANCELLED';
     if (input.override && !canOverride) {
@@ -350,9 +335,8 @@ export const bulkOrderStatusAction = guardedAction(
   },
 );
 
-export const bulkCourierBookingAction = guardedAction(
-  {
-    permissions: ['orders.courier'],
+export const bulkCourierBookingAction = storeAction({
+    permissions: ['courier.booking.create'],
     schema: z.object({
       orderIds: bulkIds,
       provider: z.string().trim().max(40).optional(),
@@ -371,9 +355,8 @@ export const bulkCourierBookingAction = guardedAction(
 );
 
 /** Exact candidate list used to collect demo consignment IDs before a send-all booking. */
-export const bulkCourierBookingCandidatesAction = guardedAction(
-  {
-    permissions: ['orders.courier'],
+export const bulkCourierBookingCandidatesAction = storeAction({
+    permissions: ['courier.booking.create'],
     schema: z.object({
       filterQ: z.string().trim().max(120).optional(),
       district: z.string().trim().max(100).optional(),
@@ -397,9 +380,8 @@ export const bulkCourierBookingCandidatesAction = guardedAction(
  * Book every confirmed order that still has no parcel — the one-click sweep used
  * from the Confirmed filter. Bounded by the caller's stores and the list filters.
  */
-export const bulkBookAllConfirmedAction = guardedAction(
-  {
-    permissions: ['orders.courier'],
+export const bulkBookAllConfirmedAction = storeAction({
+    permissions: ['courier.booking.create'],
     schema: z.object({
       provider: z.string().trim().max(40).optional(),
       filterQ: z.string().trim().max(120).optional(),
@@ -433,8 +415,7 @@ const idInput = z.object({ orderId: z.string().min(1) });
 /** Fetches an order's current server version so forms can detect conflicts. */
 export async function refreshOrderVersionAction(rawInput: unknown) {
   try {
-    return await guardedAction(
-      { permissions: ['orders.view'], schema: idInput, module: 'orders', action: 'VERSION', entityType: 'Order' },
+    return await storeAction({ permissions: ['orders.view'], schema: idInput, module: 'orders', action: 'VERSION', entityType: 'Order' },
       async ({ input }) => {
         return { version: await getOrderVersion(input.orderId) };
       },

@@ -5,7 +5,9 @@ import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { nextDocumentNumber } from '@/lib/documents';
 import { recordActivity } from '@/lib/activity';
 import type { CustomerInput } from '@/features/customers/schemas/customers.schema';
+import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
+
 
 export async function createCustomer(user: SessionUser, input: CustomerInput, transaction?: Tx): Promise<{ id: string; code: string }> {
   const create = async (tx: Tx) => {

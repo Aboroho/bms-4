@@ -4,7 +4,7 @@ import { isUniqueConstraintError, withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { dec } from '@/lib/money';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { CourierPaymentSnapshot } from '@/integrations/courier/types';
 import { canonicalPaymentId, findPaymentBySnapshotId } from './payment-allocation';
 import type { UnmatchedPaymentReference } from '../queries/payment-reconciliation';
@@ -12,16 +12,19 @@ import { paymentProviderFor } from './payment-sync-normalize';
 import { validatePaymentSnapshot } from './payment-sync-snapshot';
 import { upsertPaymentFromProvider } from './payment-sync-settlement';
 import { fetchCourierPayment as fetchPaymentFromAdapter } from '@/integrations/courier/service';
+import type { SessionUser } from '@/lib/auth/session';
+import { requireResourceStorePermission } from '@/lib/auth/authorize';
 /**
  * Add a payment by courier ID. Complete API details are applied atomically; if an
  * initial lookup fails, a new unverified shell is retained for later verification.
  */
 export async function importCourierPayment(
   user: SessionUser,
-  input: { provider: string; paymentId: string },
+  input: { provider: string; paymentId: string; storeId: string },
 ): Promise<{ id: string; verified: boolean; message: string }> {
   const providerId = input.provider.trim().toLowerCase();
-  const { provider, credentials, supportsPayments } = await paymentProviderFor(providerId);
+  requireResourceStorePermission(user, input.storeId, 'payments.import');
+  const { provider, credentials, supportsPayments, accountId } = await paymentProviderFor(providerId, input.storeId);
   const requestedId = canonicalPaymentId(provider.info.id, input.paymentId);
   let snapshot: CourierPaymentSnapshot | null = null;
   let failure: string | null = null;
@@ -39,7 +42,7 @@ export async function importCourierPayment(
   }
 
   if (snapshot) {
-    const imported = await upsertPaymentFromProvider(user, provider.info.id, snapshot, requestedId);
+    const imported = await upsertPaymentFromProvider(user, provider.info.id, snapshot, requestedId, { storeId: input.storeId, accountId });
     await recordActivity(prisma, user, {
       module: 'payments',
       action: 'COURIER_PAYMENT_IMPORTED',
@@ -51,7 +54,7 @@ export async function importCourierPayment(
     return { id: imported.id, verified: true, message: 'Payment details and associated orders were fetched from the courier.' };
   }
 
-  const existing = await findPaymentBySnapshotId(prisma, provider.info.id, requestedId);
+  const existing = await findPaymentBySnapshotId(prisma, provider.info.id, requestedId, input.storeId);
   if (existing) {
     throw new ConflictError(`This payment already exists. The courier lookup failed, so its existing data was left unchanged${failure ? ` (${failure})` : ''}.`);
   }
@@ -59,10 +62,12 @@ export async function importCourierPayment(
   let payment: { id: string };
   try {
     payment = await withTransaction(async (tx) => {
-      const duplicate = await findPaymentBySnapshotId(tx, provider.info.id, requestedId);
+      const duplicate = await findPaymentBySnapshotId(tx, provider.info.id, requestedId, input.storeId);
       if (duplicate) throw new ConflictError('This courier payment has already been recorded.');
       return tx.courierPayment.create({
         data: {
+          storeId: input.storeId,
+          courierAccountId: accountId,
           provider: provider.info.id,
           paymentId: requestedId,
           status: 'UNVERIFIED',
@@ -91,9 +96,10 @@ export async function importCourierPayment(
 
 /** Verify retries retrieval for an unverified payment (spec 12.3). */
 export async function verifyCourierPayment(user: SessionUser, paymentId: string): Promise<{ verified: boolean; message: string }> {
-  const payment = await prisma.courierPayment.findUnique({ where: { id: paymentId }, select: { id: true, provider: true, paymentId: true } });
+  const payment = await prisma.courierPayment.findUnique({ where: { id: paymentId }, select: { id: true, provider: true, paymentId: true, storeId: true, courierAccountId: true } });
   if (!payment) throw new NotFoundError('Courier payment');
-  const { provider, credentials, supportsPayments } = await paymentProviderFor(payment.provider);
+  requireResourceStorePermission(user, payment.storeId, 'payments.verify');
+  const { provider, credentials, supportsPayments, accountId } = await paymentProviderFor(payment.provider, payment.storeId);
   if (!supportsPayments) throw new DomainError(`${provider.info.name} does not expose a payment API.`, 'NO_PAYMENT_API');
   if (!provider.isConfigured(credentials)) throw new ValidationError(`${provider.info.name} is not configured yet.`);
   const requestedId = canonicalPaymentId(provider.info.id, payment.paymentId);
@@ -103,7 +109,7 @@ export async function verifyCourierPayment(user: SessionUser, paymentId: string)
   } catch (error) {
     throw new DomainError(`Could not verify with ${provider.info.name}: ${error instanceof Error ? error.message : 'unknown error'}. Nothing was changed.`, 'COURIER_UNAVAILABLE');
   }
-  const imported = await upsertPaymentFromProvider(user, provider.info.id, snapshot, requestedId);
+  const imported = await upsertPaymentFromProvider(user, provider.info.id, snapshot, requestedId, { storeId: payment.storeId, accountId: payment.courierAccountId ?? accountId });
   await recordActivity(prisma, user, {
     module: 'payments',
     action: 'COURIER_PAYMENT_VERIFIED',
@@ -126,9 +132,10 @@ export async function resyncCourierPayment(
   matchedOrders: string[];
   unmatchedRows: UnmatchedPaymentReference[];
 }> {
-  const payment = await prisma.courierPayment.findUnique({ where: { id: paymentId }, select: { id: true, provider: true, paymentId: true } });
+  const payment = await prisma.courierPayment.findUnique({ where: { id: paymentId }, select: { id: true, provider: true, paymentId: true, storeId: true, courierAccountId: true } });
   if (!payment) throw new NotFoundError('Courier payment');
-  const { provider, credentials, supportsPayments } = await paymentProviderFor(payment.provider);
+  requireResourceStorePermission(user, payment.storeId, 'payments.sync');
+  const { provider, credentials, supportsPayments, accountId } = await paymentProviderFor(payment.provider, payment.storeId);
   if (!supportsPayments) throw new DomainError(`${provider.info.name} does not expose a payment API.`, 'NO_PAYMENT_API');
   if (!provider.isConfigured(credentials)) throw new ValidationError(`${provider.info.name} is not configured yet.`);
   const requestedId = canonicalPaymentId(provider.info.id, payment.paymentId);
@@ -139,7 +146,7 @@ export async function resyncCourierPayment(
   } catch (error) {
     throw new DomainError(`Could not resync with ${provider.info.name}: ${error instanceof Error ? error.message : 'unknown error'}. Nothing was changed.`, 'COURIER_UNAVAILABLE');
   }
-  const imported = await upsertPaymentFromProvider(user, provider.info.id, snapshot, requestedId);
+  const imported = await upsertPaymentFromProvider(user, provider.info.id, snapshot, requestedId, { storeId: payment.storeId, accountId: payment.courierAccountId ?? accountId });
   await recordActivity(prisma, user, {
     module: 'payments',
     action: 'COURIER_PAYMENT_RESYNCED',

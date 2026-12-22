@@ -7,9 +7,8 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Pagination } from '@/components/shared/pagination';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
-import { hasOrderStatusOverride } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 import { listOrders, orderStatusCountsFor, prepareOrderListScope, type OrderListRow } from '@/features/orders/server';
 import { INTERNAL_STATUS_LABELS, permissionForTransition } from '@/features/orders/shared';
@@ -26,6 +25,8 @@ import { StatusChips } from '@/features/orders/ui/components//status-chips';
 import { courierConfigurationSummary } from '@/integrations/courier';
 import { getPrintDocumentSettings } from '@/features/pos/server';
 import { CourierInvoiceBulkPrintDialog } from '@/features/pos/ui/components//courier-invoice-bulk-print-dialog';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Orders' };
 
@@ -100,7 +101,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     storeId,
   };
 
-  const canPrintInvoices = user.isAdministrator || user.permissions.has('invoices.print');
+  const canPrintInvoices = user.isSuperAdmin || can(user, 'invoices.print');
   // Resolve the shared filters once (pre-order availability is a database query);
   // the rows and the status chips must not repeat that work.
   const scope = await prepareOrderListScope(filters);
@@ -114,21 +115,21 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   // Spec 4: without an order-creation store assignment there is nothing to
   // create from, so the entry is hidden rather than shown and then refused.
   const orderScopes = await resolveStoreScopes(user);
-  const canCreate = (user.isAdministrator || user.permissions.has('orders.create')) && orderScopes.orderStoreIds.length > 0;
-  const canBookCourier = user.isAdministrator || user.permissions.has('orders.courier');
-  const canOverride = user.isAdministrator || hasOrderStatusOverride(user.permissions);
+  const canCreate = (user.isSuperAdmin || can(user, 'orders.create')) && orderScopes.orderStoreIds.length > 0;
+  const canBookCourier = can(user, 'courier.booking.create');
+  const canOverride = user.isSuperAdmin || can(user, 'orders.status.override');
   // The bulk status workflow supports normal order transitions, dispatch, and
   // authorized overrides. Courier-only booking has its own permission/action.
   const canChangeStatus =
-    user.isAdministrator ||
-    ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched'].some((permission) => user.permissions.has(permission as never)) ||
+    user.isSuperAdmin ||
+    ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched'].some((permission) => can(user, permission as never)) ||
     canOverride;
   const canSeeNeedsAttention =
     canBookCourier ||
     canChangeStatus ||
-    user.permissions.has('returns.manage' as never) ||
-    user.permissions.has('returns.inspect' as never) ||
-    user.permissions.has('exchanges.manage' as never);
+    can(user, 'returns.view') ||
+    can(user, 'returns.inspect' as never) ||
+    can(user, 'exchanges.manage' as never);
 
   const totalsByStatus = STATUS_ORDER.reduce(
     (accumulator, status) => {
@@ -197,11 +198,11 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const currentStatuses = Object.fromEntries(selectableRows.map((row) => [row.id, row.status]));
   const orderCodes = Object.fromEntries(selectableRows.map((row) => [row.id, row.code]));
   const demoCourierActive = couriers.some((entry) => entry.provider.id === 'demo' && entry.effective);
-  const allowedTargets = STATUS_ORDER.filter((status) => user.isAdministrator || user.permissions.has(permissionForTransition(status)));
+  const allowedTargets = STATUS_ORDER.filter((status) => user.isSuperAdmin || can(user, permissionForTransition(status)));
   const permittedTargetsById = new Map(
     rows.map((row) => [
       row.id,
-      rowTargets(row).filter((target) => user.isAdministrator || user.permissions.has(permissionForTransition(target.status))),
+      rowTargets(row).filter((target) => user.isSuperAdmin || can(user, permissionForTransition(target.status))),
     ] as const),
   );
   const targetsForRow = (row: OrderListRow) => permittedTargetsById.get(row.id) ?? [];

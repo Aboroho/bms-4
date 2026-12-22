@@ -1,7 +1,8 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
-import { guardedAction } from '@/lib/action-guard';
+import { storeAction } from '@/lib/action-guard';
+
 import {
   accountingBatchIdSchema,
   createAccountingBatchSchema,
@@ -24,8 +25,7 @@ function refresh(batchId?: string) {
   if (batchId) revalidatePath(`/accounting-batches/${batchId}`);
 }
 
-export const createAccountingBatchAction = guardedAction(
-  { permissions: ['accounting_batches.create'], schema: createAccountingBatchSchema, module: 'accounting_batches', action: 'CREATE', entityType: 'AccountingBatch' },
+export const createAccountingBatchAction = storeAction({ permissions: ['accounting_batches.create'], schema: createAccountingBatchSchema, module: 'accounting_batches', action: 'CREATE', entityType: 'AccountingBatch' },
   async ({ input, user }) => {
     const result = await createAccountingBatch(user, input);
     refresh(result.id);
@@ -33,8 +33,7 @@ export const createAccountingBatchAction = guardedAction(
   },
 );
 
-export const finalizeAccountingBatchAction = guardedAction(
-  { permissions: ['accounting_batches.finalize'], schema: accountingBatchIdSchema, module: 'accounting_batches', action: 'FINALIZE', entityType: 'AccountingBatch' },
+export const finalizeAccountingBatchAction = storeAction({ permissions: ['accounting_batches.finalize'], schema: accountingBatchIdSchema, module: 'accounting_batches', action: 'FINALIZE', entityType: 'AccountingBatch' },
   async ({ input, user }) => {
     const result = await finalizeAccountingBatch(user, input);
     refresh(result.id);
@@ -42,8 +41,7 @@ export const finalizeAccountingBatchAction = guardedAction(
   },
 );
 
-export const reopenAccountingBatchAction = guardedAction(
-  { permissions: ['accounting_batches.revert'], schema: reverseAccountingBatchSchema, module: 'accounting_batches', action: 'REOPEN', entityType: 'AccountingBatch' },
+export const reopenAccountingBatchAction = storeAction({ permissions: ['accounting_batches.revert'], schema: reverseAccountingBatchSchema, module: 'accounting_batches', action: 'REOPEN', entityType: 'AccountingBatch' },
   async ({ input, user }) => {
     const result = await reopenAccountingBatch(user, input);
     refresh(result.id);
@@ -51,8 +49,7 @@ export const reopenAccountingBatchAction = guardedAction(
   },
 );
 
-export const deleteAccountingBatchAction = guardedAction(
-  { permissions: ['accounting_batches.delete'], schema: deleteAccountingBatchSchema, module: 'accounting_batches', action: 'DELETE', entityType: 'AccountingBatch' },
+export const deleteAccountingBatchAction = storeAction({ permissions: ['accounting_batches.delete'], schema: deleteAccountingBatchSchema, module: 'accounting_batches', action: 'DELETE', entityType: 'AccountingBatch' },
   async ({ input, user }) => {
     const result = await deleteAccountingBatch(user, input);
     refresh();

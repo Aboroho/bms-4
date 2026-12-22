@@ -5,11 +5,13 @@ import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
 import { decOrNull } from '@/lib/money';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { BulkVariantUpdateInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { canEditCosts } from '../../domain/policies/cost-visibility.policy';
 import { syncStockItemProjections } from '../pricing-sync';
 import { bumpProductVersion } from './quick-edit';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Applies one price/discount/cost change to several variants of *one* product.

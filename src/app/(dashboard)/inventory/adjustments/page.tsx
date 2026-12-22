@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import { SlidersHorizontal } from 'lucide-react';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
@@ -18,6 +18,8 @@ import { BUCKET_LABELS } from '@/features/inventory/shared';
 import { listAdjustments } from '@/features/inventory/server';
 import { formatDateTime } from '@/lib/dates';
 import type { AdjustmentReasonKind, InventoryBucket } from '@prisma/client';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Stock adjustments' };
 
@@ -57,9 +59,9 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
     );
   }
 
-  const canAdjust = user.isAdministrator || user.permissions.has('inventory.adjust');
-  const canReverse = user.isAdministrator || user.permissions.has('inventory.adjust.reverse');
-  const canApprove = user.isAdministrator || user.permissions.has('inventory.adjust.approve');
+  const canAdjust = user.isSuperAdmin || can(user, 'inventory.adjust');
+  const canReverse = user.isSuperAdmin || can(user, 'inventory.adjust.reverse');
+  const canApprove = user.isSuperAdmin || can(user, 'inventory.adjust.approve');
   const { rows, total } = await listAdjustments({ storeId: context.activeStoreId, q, status, page, pageSize: PAGE_SIZE });
   const activeFilterCount = [status].filter(Boolean).length;
   const storeName = context.stores.find((store) => store.id === context.activeStoreId)?.name ?? 'Store';
@@ -157,7 +159,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
           code={row.code}
           status={row.status}
           canReverse={canReverse}
-          canPost={canAdjust && (user.isAdministrator || row.createdById !== user.id)}
+          canPost={canAdjust && (user.isSuperAdmin || row.createdById !== user.id)}
           canApprove={canApprove && row.createdById !== user.id}
           isOwnDraft={row.createdById === user.id}
         />
@@ -186,7 +188,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
             <CardTitle className="text-base">Record an adjustment</CardTitle>
           </CardHeader>
           <CardContent>
-            <AdjustmentForm storeId={context.activeStoreId} canPostDirectly={user.isAdministrator} />
+            <AdjustmentForm storeId={context.activeStoreId} canPostDirectly={user.isSuperAdmin} />
           </CardContent>
         </Card>
       ) : (
@@ -266,7 +268,7 @@ export default async function AdjustmentsPage({ searchParams }: { searchParams: 
                   code={row.code}
                   status={row.status}
                   canReverse={canReverse}
-                  canPost={canAdjust && (user.isAdministrator || row.createdById !== user.id)}
+                  canPost={canAdjust && (user.isSuperAdmin || row.createdById !== user.id)}
                   canApprove={canApprove && row.createdById !== user.id}
                   isOwnDraft={row.createdById === user.id}
                 />

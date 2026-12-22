@@ -3,6 +3,7 @@ import 'server-only';
 import { zipSync, strToU8 } from 'fflate';
 import type { ReportResult } from '@/features/reports/application/report-engine';
 import { formatMoney } from '@/lib/money';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Exports (spec 3: CSV or Excel, respecting the current filters).

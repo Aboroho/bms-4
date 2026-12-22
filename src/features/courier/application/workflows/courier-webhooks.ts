@@ -7,7 +7,7 @@ import { getProvider, hasCourierCapability, providerCredentials } from '@/integr
 import { parseCourierWebhook, sanitizeCourierWebhookEvent, verifyCourierWebhook } from '@/integrations/courier/service';
 import type { CourierCredentials, CourierWebhookEvent } from '@/integrations/courier/types';
 import { isCourierDemoAllowed } from '@/integrations/courier/demo';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { getCourierWebhookEvent } from '../queries/courier-webhook-events';
 import { isUniqueConflict } from '../commands/book-consignment';
 import {
@@ -17,6 +17,8 @@ import {
   type CourierWebhookResult,
 } from './courier-webhook-result';
 import { processStoredCourierEvent } from './courier-webhook-processing';
+import { requireResourceStorePermission } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 import {
   changeSummaryJson,
   completeCourierWebhookRequest,
@@ -69,18 +71,43 @@ export async function processCourierWebhook(input: {
       errorCode: 'PROVIDER_NO_WEBHOOKS',
     });
   }
-  const account = await prisma.courierAccount.findUnique({ where: { provider: providerId } });
-  const credentials = providerCredentials(account, providerId);
-  const presence = courierWebhookCredentialPresence(input.headers);
-  const credentialsPresent = presence.authorizationProvided || presence.signatureProvided;
-  if (!verifyCourierWebhook(provider, { headers: input.headers, rawBody: input.rawBody, credentials })) {
-    return rejectedCourierWebhookResult({
-      reason: 'Webhook authentication failed.',
-      statusCode: 401,
-      errorCode: credentialsPresent ? 'SIGNATURE_INVALID' : 'CREDENTIALS_MISSING',
-      authentication: credentialsPresent ? 'INVALID_SIGNATURE' : 'MISSING_CREDENTIALS',
-    });
+  /*
+   * Courier accounts are store-owned, so a provider webhook can match more than
+   * one account. The request is attributed to the account whose credentials
+   * verify the signature — the same verification as before, never weakened —
+   * and falls back to deployment environment credentials for installations that
+   * configure providers without database accounts.
+   */
+  const candidateAccounts = await prisma.courierAccount.findMany({
+    where: { provider: providerId, isActive: true },
+    orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+  });
+  let account: (typeof candidateAccounts)[number] | null = null;
+  let credentials: CourierCredentials | null = null;
+  for (const candidate of candidateAccounts) {
+    const candidateCredentials = providerCredentials(candidate, providerId);
+    if (verifyCourierWebhook(provider, { headers: input.headers, rawBody: input.rawBody, credentials: candidateCredentials })) {
+      account = candidate;
+      credentials = candidateCredentials;
+      break;
+    }
   }
+  if (!credentials) {
+    const environmentCredentials = providerCredentials(null, providerId);
+    const presence = courierWebhookCredentialPresence(input.headers);
+    const credentialsPresent = presence.authorizationProvided || presence.signatureProvided;
+    if (!verifyCourierWebhook(provider, { headers: input.headers, rawBody: input.rawBody, credentials: environmentCredentials })) {
+      return rejectedCourierWebhookResult({
+        reason: 'Webhook authentication failed.',
+        statusCode: 401,
+        errorCode: credentialsPresent ? 'SIGNATURE_INVALID' : 'CREDENTIALS_MISSING',
+        authentication: credentialsPresent ? 'INVALID_SIGNATURE' : 'MISSING_CREDENTIALS',
+      });
+    }
+    credentials = environmentCredentials;
+  }
+  const resolvedStoreId = account?.storeId ?? null;
+  const resolvedAccountId = account?.id ?? null;
   const parsed = parseCourierWebhook(provider, input.payload);
   if (!parsed) {
     return rejectedCourierWebhookResult({
@@ -113,7 +140,7 @@ export async function processCourierWebhook(input: {
      * flagged, and the provider gets a non-retryable conflict answer.
      */
     const conflict = `Conflict: the idempotency key was already used for a different body (request ${idempotencyConflict.id.slice(0, 12)}…, received ${idempotencyConflict.receivedAt.toISOString()}). Nothing was applied.`;
-    const stored = await storeCourierEvent({ providerId, providerEventId, event, rawBodyHash });
+    const stored = await storeCourierEvent({ providerId, providerEventId, event, rawBodyHash, storeId: resolvedStoreId, accountId: resolvedAccountId });
     await prisma.courierEvent.update({
       where: { id: stored.id },
       data: {
@@ -147,7 +174,7 @@ export async function processCourierWebhook(input: {
     if (existing) return existing;
   }
   if (!stored) {
-    stored = await storeCourierEvent({ providerId, providerEventId, event, rawBodyHash });
+    stored = await storeCourierEvent({ providerId, providerEventId, event, rawBodyHash, storeId: resolvedStoreId, accountId: resolvedAccountId });
     const existing = duplicateWebhookResult(stored, facts);
     if (existing) return existing;
   }
@@ -163,18 +190,38 @@ export async function processCourierWebhook(input: {
 
 /** Retry a previously authenticated event after staff have linked its parcel. */
 export async function retryCourierWebhookEvent(user: SessionUser, eventId: string): Promise<{ orderId: string | null }> {
-  if (!user.isAdministrator && !user.permissions.has('settings.manage')) {
-    throw new ForbiddenError('You need the settings.manage permission to retry courier webhooks.');
-  }
   const stored = await getCourierWebhookEvent(eventId);
   if (!stored) throw new NotFoundError('Courier event');
+  // Resolve the owning store for the permission check: the event itself, the
+  // order it already matched, or the consignment staff linked in the meantime.
+  const linkedConsignment = stored.consignmentId || stored.trackingCode
+    ? await prisma.courierConsignment.findFirst({
+        where: {
+          provider: stored.provider,
+          ...(stored.consignmentId ? { consignmentId: stored.consignmentId } : {}),
+          ...(stored.trackingCode ? { trackingCode: stored.trackingCode } : {}),
+        },
+        select: { order: { select: { storeId: true } } },
+      })
+    : null;
+  const linkedOrderStoreId = stored.orderId
+    ? (await prisma.order.findUnique({ where: { id: stored.orderId }, select: { storeId: true } }))?.storeId ?? null
+    : null;
+  requireResourceStorePermission(
+    user,
+    stored.storeId ?? linkedOrderStoreId ?? linkedConsignment?.order.storeId ?? user.activeStoreId ?? '',
+    'courier.webhooks.retry',
+  );
   if (!stored.signatureValid) throw new DomainError('An event without valid authentication cannot be replayed.', 'WEBHOOK_UNTRUSTED');
   if (stored.processed) throw new DomainError('This courier event has already been applied.', 'WEBHOOK_ALREADY_PROCESSED');
   if (!isRetryableWebhookResult(stored.processingResult) && stored.processingResult !== null) {
     throw new DomainError('This courier event is not in a retryable state.', 'WEBHOOK_NOT_RETRYABLE');
   }
   const provider = getProvider(stored.provider);
-  const account = await prisma.courierAccount.findUnique({ where: { provider: stored.provider } });
+  const account = await prisma.courierAccount.findFirst({
+    where: { provider: stored.provider, ...(stored.storeId ? { storeId: stored.storeId } : {}) },
+    orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }],
+  });
   const credentials = providerCredentials(account, stored.provider);
   if (!hasCourierCapability(provider, 'webhooks')) throw new DomainError(`${provider.info.name} no longer supports webhook processing.`, 'COURIER_CAPABILITY_UNSUPPORTED');
   const parsed = parseCourierWebhook(provider, stored.payload);
@@ -264,11 +311,15 @@ async function storeCourierEvent(input: {
   providerEventId: string;
   event: CourierWebhookEvent;
   rawBodyHash: string;
+  /** Store/account the delivery was verified against, when one matched. */
+  storeId?: string | null;
+  accountId?: string | null;
 }): Promise<StoredEventRow> {
   try {
     return await prisma.courierEvent.create({
       data: {
         provider: input.providerId,
+        storeId: input.storeId ?? null,
         providerEventId: input.providerEventId,
         eventType: input.event.eventType.slice(0, 60),
         payload: input.event.payload as Prisma.InputJsonValue,

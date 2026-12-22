@@ -7,16 +7,18 @@ import { recordActivity } from '@/lib/activity';
 import { dec } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyMovements } from '@/features/inventory/server';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import type { PurchaseInput } from '@/features/purchases/schemas/purchases.schema';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export async function createPurchase(user: SessionUser, input: PurchaseInput): Promise<{ id: string; code: string }> {
-  if (!user.isAdministrator && !user.permissions.has('purchases.create')) {
+  if (!user.isSuperAdmin && !can(user, 'purchases.create')) {
     throw new ForbiddenError('You need the "purchases.create" permission.');
   }
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.create');
-    if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to this purchase store.');
+    if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to this purchase store.');
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true } });
     if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
 
@@ -115,5 +117,5 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
 
 export function canViewCosts(user: SessionUser): boolean {
   // Purchase costs use the same explicit permission as purchase detail/API reads.
-  return user.isAdministrator || user.permissions.has('costs.view');
+  return user.isSuperAdmin || can(user, 'costs.view');
 }

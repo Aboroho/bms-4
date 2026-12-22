@@ -9,10 +9,12 @@ import {
   type EcommerceTrackingEventInput,
 
 } from '@/features/ecommerce/schemas/ecommerce.schema';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { TrackingPlatform, TrackingEventName, MAX_ATTEMPTS, MAX_CONCURRENT_DELIVERIES, RETRY_DELAYS_MS, LEASE_MS } from './event-tracking-config';
 import { buildTrackingPayload } from './event-tracking-payload';
 import { readSettings, platformEnabled, parsePayload } from './event-tracking-settings';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 async function sendToProvider(platform: TrackingPlatform, payload: Record<string, unknown>, config: {
   metaPixelId: string | null; metaAccessTokenEncrypted: string | null; googleMeasurementId: string | null; googleApiSecretEncrypted: string | null;
   tiktokPixelId: string | null; tiktokAccessTokenEncrypted: string | null;
@@ -55,7 +57,7 @@ async function sendToProvider(platform: TrackingPlatform, payload: Record<string
 }
 
 export async function testEcommerceTrackingProvider(user: SessionUser, input: { siteId: string; platform: TrackingPlatform; eventName: TrackingEventName; testCode: string }) {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.manage')) throw new ForbiddenError('You do not have permission to test Ecommerce tracking.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.manage')) throw new ForbiddenError('You do not have permission to test Ecommerce tracking.');
   const config = await prisma.ecommerceTrackingConfig.findUnique({ where: { siteId: input.siteId } });
   if (!config) throw new NotFoundError('Tracking configuration');
   const site = await prisma.ecommerceSite.findUnique({ where: { id: input.siteId }, select: { name: true } });
@@ -74,7 +76,7 @@ export async function testEcommerceTrackingProvider(user: SessionUser, input: { 
 }
 
 export async function listEcommerceTrackingEventLogs(user: SessionUser, siteId: string) {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.tracking.view')) throw new ForbiddenError('You do not have permission to view Ecommerce tracking events.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.tracking.view')) throw new ForbiddenError('You do not have permission to view Ecommerce tracking events.');
   const events = await prisma.ecommerceTrackingEvent.findMany({ where: { siteId }, orderBy: { createdAt: 'desc' }, take: 100,
     select: { id: true, platform: true, eventName: true, eventId: true, status: true, attempts: true, nextAttemptAt: true, lastHttpStatus: true, lastError: true, deliveredAt: true, createdAt: true },
   });
@@ -82,7 +84,7 @@ export async function listEcommerceTrackingEventLogs(user: SessionUser, siteId: 
 }
 
 export async function retryEcommerceTrackingEvent(user: SessionUser, siteId: string, eventId: string) {
-  if (!user.isAdministrator && !user.permissions.has('ecommerce.tracking.retry')) throw new ForbiddenError('You do not have permission to retry Ecommerce tracking events.');
+  if (!user.isSuperAdmin && !can(user, 'ecommerce.tracking.retry')) throw new ForbiddenError('You do not have permission to retry Ecommerce tracking events.');
   const event = await prisma.ecommerceTrackingEvent.findFirst({ where: { id: eventId, siteId }, select: { id: true, platform: true, eventName: true, eventId: true, status: true } });
   if (!event) throw new NotFoundError('Tracking event');
   if (!['FAILED', 'RETRY'].includes(event.status)) throw new ConflictError('Only failed or retryable tracking events can be manually retried.');

@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { saveGeneralSettingsAction } from '@/features/settings/server/actions';
 import type { SettingsMap } from '@/lib/settings';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Business identity and formatting defaults. BDT and the Asia/Dhaka timezone are

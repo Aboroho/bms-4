@@ -3,9 +3,12 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { money, sum } from '@/lib/money';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { REFUNDABLE_ORDER_STATUSES, RETURN_HOME_STATUSES } from '../commands/process-return';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { type SessionUser } from '@/lib/auth/session';
 
 export async function getReturnContext(orderId: string, user: SessionUser) {
   const order = await prisma.order.findUnique({
@@ -114,7 +117,7 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
     },
   });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
 
   // Money actually received and the refund records themselves are authoritative.
   const paid = money(sum(order.collections.map((collection) => collection.amount)));
@@ -174,7 +177,7 @@ export async function getExchangeDraft(
     },
   });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to the original order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to the original order.');
   if (order.lines.length !== selections.length) return null;
 
   const lines = selections.map((selection) => {
@@ -254,8 +257,8 @@ export function exchangeCoverage(context: ReturnContext) {
 /** Compact list for the returns index page. */
 export async function listReturns(user: SessionUser, params: { status?: string; q?: string } = {}) {
   const conditions: Prisma.ReturnEntryWhereInput[] = [];
-  if (!user.isAdministrator) {
-    conditions.push({ order: { is: { storeId: { in: user.storeIds.length ? user.storeIds : ['__none__'] } } } });
+  if (!user.isSuperAdmin) {
+    conditions.push({ order: { is: { storeId: { in: assignedStoreIds(user).length ? assignedStoreIds(user) : ['__none__'] } } } });
   }
   if (params.status && params.status !== 'ALL') conditions.push({ status: params.status });
   if (params.q) conditions.push({ OR: [{ code: { contains: params.q, mode: 'insensitive' } }, { order: { is: { code: { contains: params.q, mode: 'insensitive' } } } }] });

@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ResponsiveDialog, useIsMobile } from '@/components/shared/responsive-dialog';
+import { can } from '@/lib/auth/authorize';
 import {
   addAttributeValueAction,
   createAttributeAction,

@@ -59,7 +59,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeA = (await createStore(prisma, 'Web order store', { defaultDeliveryCharge: '60.00' })).id;
   storeB = (await createStore(prisma, 'Other order store', { defaultDeliveryCharge: '120.00' })).id;
   await createStoreDeliveryGroup(prisma, { storeId: storeA, name: 'Bogura local', priority: 100, deliveryCharge: '40.00', districts: ['Bogura'] });

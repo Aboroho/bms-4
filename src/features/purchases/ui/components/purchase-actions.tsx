@@ -7,6 +7,7 @@ import { Ban, CheckCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { cancelPurchaseAction, completePurchaseAction } from '@/features/purchases/server/actions';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * The two ways a purchase closes (policy §3.5, §3.7).

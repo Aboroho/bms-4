@@ -1,9 +1,10 @@
 import 'server-only';
 
-import { type SessionUser } from '@/lib/auth/session';
+
 import { getCourierPayment, listCourierPayments, paymentProviders, paymentQuickCounts } from '@/features/payments/server';
 import { requireApiPermission } from '@/lib/api/http';
 import { PAYMENT_STATUSES, dateText, enumText, pageParams, text } from './api-query-shared';
+import { type SessionUser } from '@/lib/auth/session';
 export async function paymentsQuery(url: URL, user: SessionUser) {
   requireApiPermission(user, 'payments.view');
   const id = text(url, 'id');

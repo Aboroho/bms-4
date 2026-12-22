@@ -1,4 +1,5 @@
 import { cn } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 /** Horizontal, wrap-friendly container for filter forms. */
 /**

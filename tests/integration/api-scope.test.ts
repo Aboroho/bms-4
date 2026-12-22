@@ -117,7 +117,7 @@ describe('v1 query store and financial visibility', () => {
   it('narrows product balances and movements to the selected store and redacts catalogue costs', async () => {
     const storeA = await createStore(prisma, 'API Store A');
     const storeB = await createStore(prisma, 'API Store B');
-    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const admin = await createUserContext(prisma, { isSuperAdmin: true });
     const product = await makeProduct(admin);
     const purchaseA = await createPurchaseMovementReference(prisma, {
       storeId: storeA.id,
@@ -235,7 +235,7 @@ describe('v1 query store and financial visibility', () => {
   it('scopes customer order history and hides order-history summaries without orders.view', async () => {
     const storeA = await createStore(prisma, 'Customer Store A');
     const storeB = await createStore(prisma, 'Customer Store B');
-    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const admin = await createUserContext(prisma, { isSuperAdmin: true });
     const product = await makeProduct(admin);
     const customer = await prisma.customer.create({ data: { code: unique('CUST').toUpperCase(), name: 'History Customer' } });
     const orderA = await makeOrder(storeA.id, product.stockItem.id, customer.id);
@@ -269,7 +269,7 @@ describe('v1 query store and financial visibility', () => {
   it('checks store access for return and per-order profit detail, with costs gated by the appropriate permission', async () => {
     const storeA = await createStore(prisma, 'Detail Store A');
     const storeB = await createStore(prisma, 'Detail Store B');
-    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const admin = await createUserContext(prisma, { isSuperAdmin: true });
     const product = await makeProduct(admin);
     const order = await makeOrder(storeB.id, product.stockItem.id);
 
@@ -310,7 +310,7 @@ describe('v1 query store and financial visibility', () => {
   it('accepts every advertised order-line and internal status and exposes current purchase/report filters', async () => {
     const store = await createStore(prisma, 'Filter Contract Store');
     const actor = await createUserContext(prisma, {
-      permissions: ['orders.view', 'purchases.view', 'reports.view'],
+      permissions: ['orders.view', 'purchases.view', 'reports.sales.view', 'reports.purchases.view'],
       storeIds: [store.id],
     });
     const bearer = await bearerFor(actor);
@@ -345,7 +345,7 @@ describe('v1 query store and financial visibility', () => {
 
   it('redacts purchase and receipt costs from detail queries without cost visibility', async () => {
     const store = await createStore(prisma, 'Purchase Cost Visibility Store');
-    const admin = await createUserContext(prisma, { isAdministrator: true });
+    const admin = await createUserContext(prisma, { isSuperAdmin: true });
     const product = await makeProduct(admin);
     const stockItem = await prisma.stockItem.findUniqueOrThrow({
       where: { id: product.stockItem.id },
@@ -414,6 +414,7 @@ describe('v1 query store and financial visibility', () => {
     const store = await createStore(prisma, 'Payment Store');
     const payment = await prisma.courierPayment.create({
       data: {
+        storeId: store.id,
         provider: 'API-test',
         paymentId: unique('PAYMENT').toUpperCase(),
         status: 'PAID',

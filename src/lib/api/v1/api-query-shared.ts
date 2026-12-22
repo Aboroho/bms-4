@@ -1,9 +1,12 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { getStoreContext, type SessionUser } from '@/lib/auth/session';
+
 import { STATUS_ORDER } from '@/features/orders/shared';
 import { ForbiddenError } from '@/lib/errors';
+import { can } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
+import { type SessionUser } from '@/lib/auth/session';
 export const pageSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(100).default(25),
@@ -72,7 +75,7 @@ export async function scopedStoreContext(user: SessionUser, url: URL, key: 'stor
   const base = await getStoreContext();
   const requested = url.searchParams.get(key);
   if (requested === 'all') {
-    if (!user.isAdministrator) throw new ForbiddenError('Only an administrator can view all stores.');
+    if (!user.isSuperAdmin) throw new ForbiddenError('Only an administrator can view all stores.');
     return { ...base, activeStoreId: 'all', isAllStores: true };
   }
   if (requested) {
@@ -85,11 +88,11 @@ export async function scopedStoreContext(user: SessionUser, url: URL, key: 'stor
 }
 
 export function canViewCosts(user: SessionUser): boolean {
-  return user.isAdministrator || user.permissions.has('costs.view');
+  return user.isSuperAdmin || can(user, 'costs.view');
 }
 
 export function canViewOrderHistory(user: SessionUser): boolean {
-  return user.isAdministrator || user.permissions.has('orders.view');
+  return user.isSuperAdmin || can(user, 'orders.view');
 }
 
 export function stripFields(value: Record<string, unknown>, fields: string[]): Record<string, unknown> {

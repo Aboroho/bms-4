@@ -17,6 +17,7 @@ import type { CustomerDraft } from './use-order-customer';
 import type { OrderDraftLine } from '@/features/orders/ui/components//order-line-table';
 import type { FormValues, OrderFormInitial, ExchangeContext } from '@/features/orders/ui/forms/order-form-schema';
 import { userFacingError } from '@/lib/user-facing-error';
+import { can } from '@/lib/auth/authorize';
 
 type Totals = ReturnType<typeof priceOrder>;
 

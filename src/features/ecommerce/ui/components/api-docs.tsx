@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/domain/openapi';
 import { SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
+import { can } from '@/lib/auth/authorize';
 
 /** Rendered OpenAPI reference for the public Ecommerce API. */
 export function EcommerceApiDocs() {

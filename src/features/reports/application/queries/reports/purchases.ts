@@ -6,6 +6,7 @@ import { businessDateKey, businessDayRange } from '@/lib/dates';
 import { reportBySlug } from '@/features/reports/domain/report-catalogue';
 import type { ReportFilters, ReportRange, ReportResult } from '../../report-engine';
 import { toStr } from './sales';
+import { can } from '@/lib/auth/authorize';
 
 export async function purchasesBySupplier(filters: ReportFilters, range: ReportRange): Promise<ReportResult> {
   const { start, end } = businessDayRange(range.from, range.to);

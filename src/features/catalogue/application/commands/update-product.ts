@@ -8,11 +8,12 @@ import { DomainError, NotFoundError, ValidationError, VersionConflictError } fro
 import { recordActivity } from '@/lib/activity';
 import { decOrNull } from '@/lib/money';
 import type { UpdateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { nextSellableBarcode, translateProductError, uniqueSlug, uniqueTags } from './create-product';
 import { syncStockItemProjections } from '../pricing-sync';
 import { canEditCosts } from '../../domain/policies/cost-visibility.policy';
 import { assertProductType, ensureRegularStockItem, syncProductAttributes, syncVariants } from './variant-sync';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Saves the whole product form.

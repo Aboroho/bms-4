@@ -1,10 +1,11 @@
 import type { Metadata } from 'next';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { getPrintingSettings } from '@/features/pos/server';
 import { PRINT_DOCUMENTS, type PrintDocumentId } from '@/features/pos/schemas/printing-settings.schema';
 import { PrintingWorkspace } from '@/features/pos/ui/components/printing/printing-workspace';
+import { requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Printing settings' };
 
@@ -18,7 +19,7 @@ export default async function PrintingSettingsPage({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  await requirePermission('pos.settings');
+  await requirePermission('printing.settings.view');
   const params = await searchParams;
   const settings = await getPrintingSettings();
 

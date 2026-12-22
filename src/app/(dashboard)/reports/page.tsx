@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { History, Lock } from 'lucide-react';
-import { getPermittedUser, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { StatCard } from '@/components/shared/stat-card';
 import { Badge } from '@/components/ui/badge';
@@ -16,6 +16,12 @@ import { ReportNav } from '@/features/reports/ui/components//report-nav';
 import { ReportFilters as ReportFilterBar, type ActiveFilters } from '@/features/reports/ui/components//report-filters';
 import { ReportChart, ReportTable } from '@/features/reports/ui/components//report-table';
 import { ExportMenu } from '@/features/reports/ui/components//export-menu';
+import { can } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
+import { getStoreContext } from '@/lib/auth/session';
+import { canAny } from '@/lib/auth/authorize';
+import { requireUser } from '@/lib/auth/session';
+import { REPORT_FAMILY_KEYS } from '@/lib/permissions';
 
 export const metadata: Metadata = { title: 'Reports' };
 
@@ -62,7 +68,8 @@ function resolveRange(preset: string, from: string, to: string): { from: string;
 export default async function ReportsPage({ searchParams }: { searchParams: Promise<Params> }) {
   // Reports needs reports.view; without it we explain rather than throw, because
   // a thrown guard surfaces as a 500 and looks like a broken page.
-  const { user, allowed } = await getPermittedUser('reports.view');
+  const user = await requireUser();
+  const allowed = canAny(user, ...REPORT_FAMILY_KEYS);
   if (!allowed) return <NoReportAccess />;
   const context = await getStoreContext();
   const params = await searchParams;
@@ -72,7 +79,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
 
   // Store scope: an explicit store wins, but only one the user may see.
   const requestedStore = first(params, 'store');
-  const visibleStores = context.stores.filter((store) => user.isAdministrator || user.storeIds.includes(store.id));
+  const visibleStores = context.stores.filter((store) => user.isSuperAdmin || assignedStoreIds(user).includes(store.id));
   const storeFilterValue = requestedStore !== '' && visibleStores.some((store) => store.id === requestedStore) ? requestedStore : '';
   const storeIds = storeFilterValue ? [storeFilterValue] : context.isAllStores ? null : [context.activeStoreId];
 
@@ -116,7 +123,7 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
   const [options, recent] = await Promise.all([filterOptions(storeIds), listRecentExports(user.id)]);
 
   const canExport =
-    result !== null && (user.isAdministrator || user.permissions.has('reports.export'));
+    result !== null && (user.isSuperAdmin || can(user, 'reports.export'));
   const exportQuery = reportExportQuery({ from: range.from, to: range.to, preset: range.preset, store: storeFilterValue, filters });
 
   return (

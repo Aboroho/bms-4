@@ -1,6 +1,3 @@
--- Generated from prisma/schema.prisma with Prisma 6.19.3 using prisma migrate diff --from-empty.
--- Bootstrap for an empty PostgreSQL database. Custom database-only policies and triggers follow.
-
 -- CreateSchema
 CREATE SCHEMA IF NOT EXISTS "public";
 
@@ -38,10 +35,16 @@ CREATE TYPE "ProductType" AS ENUM ('REGULAR', 'VARIANT');
 CREATE TYPE "OrderChannel" AS ENUM ('FACEBOOK', 'IN_STORE', 'OTHER', 'WEBSITE');
 
 -- CreateEnum
+CREATE TYPE "OrderLabelType" AS ENUM ('DANGER', 'ATTENTION', 'POSITIVE', 'GENERAL');
+
+-- CreateEnum
+CREATE TYPE "OrderLabelSource" AS ENUM ('MANUAL', 'SYSTEM');
+
+-- CreateEnum
 CREATE TYPE "OrderStatus" AS ENUM ('PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST', 'CANCELLED', 'PD_PROCESSING', 'PX_PROCESSING', 'PARTIALLY_EXCHANGED', 'PARTIALLY_DELIVERED', 'MIXED');
 
 -- CreateEnum
-CREATE TYPE "OrderLineStatus" AS ENUM ('PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST', 'CANCELLED');
+CREATE TYPE "OrderLineStatus" AS ENUM ('PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED', 'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST', 'CANCELLED');
 
 -- CreateEnum
 CREATE TYPE "CourierStatus" AS ENUM ('NOT_BOOKED', 'BOOKED', 'IN_TRANSIT', 'DELIVERED', 'PARTIAL_DELIVERED', 'RETURNED', 'CANCELLED', 'UNKNOWN');
@@ -57,6 +60,24 @@ CREATE TYPE "TransferStatus" AS ENUM ('POSTED', 'REVERSED');
 
 -- CreateEnum
 CREATE TYPE "PaymentStatus" AS ENUM ('UNPAID', 'UNVERIFIED', 'PAID', 'PARTIAL', 'CANCELLED_PAYMENT');
+
+-- CreateEnum
+CREATE TYPE "AccountingStatus" AS ENUM ('NOT_ACCOUNTED', 'ACCOUNTED');
+
+-- CreateEnum
+CREATE TYPE "CollectionSource" AS ENUM ('MANUAL', 'COURIER', 'ONLINE');
+
+-- CreateEnum
+CREATE TYPE "PaymentMethod" AS ENUM ('CASH', 'BKASH', 'NAGAD', 'BANK_TRANSFER', 'OTHER');
+
+-- CreateEnum
+CREATE TYPE "ChargeType" AS ENUM ('COURIER_DELIVERY', 'COURIER_COD', 'COURIER_OTHER', 'COURIER_RETURN', 'MANUAL', 'SYSTEM');
+
+-- CreateEnum
+CREATE TYPE "ChargeSource" AS ENUM ('COURIER', 'MANUAL', 'SYSTEM');
+
+-- CreateEnum
+CREATE TYPE "ExpenseType" AS ENUM ('ADVERTISEMENT', 'SALARY', 'PACKAGING_MATERIALS', 'RENT', 'OTHER');
 
 -- CreateEnum
 CREATE TYPE "InventoryBucket" AS ENUM ('NULL', 'IN_AIR', 'LOST_IN_AIR', 'AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT', 'OUTGOING_TRANSIT', 'DAMAGED', 'COMPLETE', 'LOST');
@@ -85,6 +106,18 @@ CREATE TYPE "NotificationSeverity" AS ENUM ('INFO', 'WARNING', 'CRITICAL');
 -- CreateEnum
 CREATE TYPE "CourierSyncStatus" AS ENUM ('OK', 'REQUIRED', 'RESOLVED');
 
+-- CreateEnum
+CREATE TYPE "PermissionScope" AS ENUM ('GLOBAL', 'STORE');
+
+-- CreateEnum
+CREATE TYPE "PermissionRisk" AS ENUM ('STANDARD', 'ELEVATED', 'SYSTEM');
+
+-- CreateEnum
+CREATE TYPE "WebhookAuthentication" AS ENUM ('NOT_CHECKED', 'VERIFIED', 'INVALID_SIGNATURE', 'MISSING_CREDENTIALS');
+
+-- CreateEnum
+CREATE TYPE "WebhookRequestOutcome" AS ENUM ('PENDING', 'PROCESSED', 'DUPLICATE', 'UNMATCHED', 'CONFLICT', 'REJECTED', 'FAILED');
+
 -- CreateTable
 CREATE TABLE "User" (
     "id" TEXT NOT NULL,
@@ -98,8 +131,8 @@ CREATE TABLE "User" (
     "mustChangePassword" BOOLEAN NOT NULL DEFAULT false,
     "themePreference" VARCHAR(20),
     "lastLoginAt" TIMESTAMPTZ(3),
-    "roleId" TEXT NOT NULL,
-    "primaryStoreId" TEXT,
+    "isSuperAdmin" BOOLEAN NOT NULL DEFAULT false,
+    "globalRoleId" TEXT,
     "metadata" JSONB,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
@@ -157,8 +190,8 @@ CREATE TABLE "Role" (
     "id" TEXT NOT NULL,
     "name" VARCHAR(100) NOT NULL,
     "description" VARCHAR(500),
+    "scope" "PermissionScope" NOT NULL DEFAULT 'STORE',
     "isSystem" BOOLEAN NOT NULL DEFAULT false,
-    "isAdministrator" BOOLEAN NOT NULL DEFAULT false,
     "version" INTEGER NOT NULL DEFAULT 0,
     "metadata" JSONB,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -173,7 +206,9 @@ CREATE TABLE "Permission" (
     "key" VARCHAR(100) NOT NULL,
     "label" VARCHAR(150) NOT NULL,
     "group" VARCHAR(60) NOT NULL,
-    "adminOnly" BOOLEAN NOT NULL DEFAULT false,
+    "description" VARCHAR(500) NOT NULL DEFAULT '',
+    "scope" "PermissionScope" NOT NULL DEFAULT 'STORE',
+    "riskLevel" "PermissionRisk" NOT NULL DEFAULT 'STANDARD',
 
     CONSTRAINT "Permission_pkey" PRIMARY KEY ("id")
 );
@@ -188,14 +223,14 @@ CREATE TABLE "RolePermission" (
 );
 
 -- CreateTable
-CREATE TABLE "UserStore" (
+CREATE TABLE "UserStoreRole" (
     "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
     "storeId" TEXT NOT NULL,
-    "isPrimary" BOOLEAN NOT NULL DEFAULT false,
+    "roleId" TEXT NOT NULL,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-    CONSTRAINT "UserStore_pkey" PRIMARY KEY ("id")
+    CONSTRAINT "UserStoreRole_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -208,10 +243,47 @@ CREATE TABLE "Store" (
     "phone" VARCHAR(30),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
     "metadata" JSONB,
+    "defaultDeliveryCharge" DECIMAL(14,2) NOT NULL DEFAULT 0,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "Store_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "StoreDeliveryChargeGroup" (
+    "id" TEXT NOT NULL,
+    "storeId" TEXT NOT NULL,
+    "name" VARCHAR(80) NOT NULL,
+    "priority" INTEGER NOT NULL,
+    "deliveryCharge" DECIMAL(14,2) NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "StoreDeliveryChargeGroup_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "StoreDeliveryChargeDistrict" (
+    "id" TEXT NOT NULL,
+    "storeId" TEXT NOT NULL,
+    "groupId" TEXT NOT NULL,
+    "district" VARCHAR(100) NOT NULL,
+    "districtKey" VARCHAR(100) NOT NULL,
+
+    CONSTRAINT "StoreDeliveryChargeDistrict_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "StorePrintDocumentSetting" (
+    "id" TEXT NOT NULL,
+    "storeId" TEXT NOT NULL,
+    "documentType" VARCHAR(40) NOT NULL,
+    "configuration" JSONB NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "StorePrintDocumentSetting_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -270,9 +342,6 @@ CREATE TABLE "EcommerceSiteConfig" (
     "currency" CHAR(3) NOT NULL DEFAULT 'BDT',
     "codEnabled" BOOLEAN NOT NULL DEFAULT true,
     "guestCheckoutEnabled" BOOLEAN NOT NULL DEFAULT true,
-    "defaultDeliveryCharge" DECIMAL(14,2) NOT NULL DEFAULT 0,
-    "freeShippingThreshold" DECIMAL(14,2),
-    "shippingRules" JSONB NOT NULL,
     "catalogMode" "EcommerceCatalogMode" NOT NULL DEFAULT 'ALL_ACTIVE',
     "metaFeedEnabled" BOOLEAN NOT NULL DEFAULT false,
     "metaFeedTitle" VARCHAR(150),
@@ -601,6 +670,7 @@ CREATE TABLE "Attribute" (
     "name" VARCHAR(100) NOT NULL,
     "slug" VARCHAR(120) NOT NULL,
     "position" INTEGER NOT NULL DEFAULT 0,
+    "supportsImages" BOOLEAN NOT NULL DEFAULT false,
     "isActive" BOOLEAN NOT NULL DEFAULT true,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
@@ -629,6 +699,7 @@ CREATE TABLE "Product" (
     "productType" "ProductType" NOT NULL,
     "categoryId" TEXT NOT NULL,
     "brandId" TEXT,
+    "shortDescription" TEXT,
     "description" TEXT,
     "status" "RecordStatus" NOT NULL DEFAULT 'ACTIVE',
     "isFeatured" BOOLEAN NOT NULL DEFAULT false,
@@ -637,7 +708,20 @@ CREATE TABLE "Product" (
     "lowStockThreshold" INTEGER,
     "seoTitle" VARCHAR(200),
     "seoDescription" VARCHAR(400),
+    "socialTitle" VARCHAR(200),
+    "socialDescription" VARCHAR(400),
+    "socialImage" VARCHAR(1000),
     "primaryImage" VARCHAR(1000),
+    "unitOfMeasure" VARCHAR(20),
+    "preferredSupplierId" TEXT,
+    "supplierSku" VARCHAR(120),
+    "reorderLevel" INTEGER,
+    "reorderQuantity" INTEGER,
+    "leadTimeDays" INTEGER,
+    "shippingWeightGrams" INTEGER,
+    "packageLengthMm" INTEGER,
+    "packageWidthMm" INTEGER,
+    "packageHeightMm" INTEGER,
     "metadata" JSONB,
     "version" INTEGER NOT NULL DEFAULT 0,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -645,6 +729,26 @@ CREATE TABLE "Product" (
     "archivedAt" TIMESTAMPTZ(3),
 
     CONSTRAINT "Product_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProductSpecification" (
+    "id" TEXT NOT NULL,
+    "productId" TEXT NOT NULL,
+    "label" VARCHAR(80) NOT NULL,
+    "value" VARCHAR(400) NOT NULL,
+    "position" INTEGER NOT NULL DEFAULT 0,
+
+    CONSTRAINT "ProductSpecification_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProductTag" (
+    "id" TEXT NOT NULL,
+    "productId" TEXT NOT NULL,
+    "label" VARCHAR(60) NOT NULL,
+
+    CONSTRAINT "ProductTag_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -663,6 +767,7 @@ CREATE TABLE "ProductAttribute" (
     "id" TEXT NOT NULL,
     "productId" TEXT NOT NULL,
     "attributeId" TEXT NOT NULL,
+    "imagePriority" INTEGER NOT NULL DEFAULT 0,
 
     CONSTRAINT "ProductAttribute_pkey" PRIMARY KEY ("id")
 );
@@ -684,9 +789,10 @@ CREATE TABLE "ProductVariant" (
     "sku" VARCHAR(80) NOT NULL,
     "barcode" CHAR(13),
     "label" VARCHAR(200) NOT NULL,
-    "cost" DECIMAL(14,2),
     "sellingPrice" DECIMAL(14,2),
     "discountPrice" DECIMAL(14,2),
+    "discountDisabled" BOOLEAN NOT NULL DEFAULT false,
+    "lowStockThreshold" INTEGER,
     "imageUrl" VARCHAR(1000),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
     "position" INTEGER NOT NULL DEFAULT 0,
@@ -723,6 +829,7 @@ CREATE TABLE "StockItem" (
     "imageUrl" VARCHAR(1000),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
     "lowStockThreshold" INTEGER,
+    "currentCost" DECIMAL(14,2),
     "metadata" JSONB,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
@@ -1129,6 +1236,7 @@ CREATE TABLE "Order" (
     "channel" "OrderChannel" NOT NULL DEFAULT 'FACEBOOK',
     "storeId" TEXT NOT NULL,
     "orderDate" TIMESTAMPTZ(3) NOT NULL,
+    "holdUntil" TIMESTAMPTZ(3),
     "status" "OrderStatus" NOT NULL DEFAULT 'PENDING',
     "courierStatus" "CourierStatus" NOT NULL DEFAULT 'NOT_BOOKED',
     "settlementStatus" "SettlementStatus" NOT NULL DEFAULT 'UNSETTLED',
@@ -1148,17 +1256,6 @@ CREATE TABLE "Order" (
     "orderDiscountValue" DECIMAL(14,2),
     "orderDiscountAmount" DECIMAL(14,2) NOT NULL DEFAULT 0,
     "deliveryCharge" DECIMAL(14,2) NOT NULL DEFAULT 0,
-    "customerCollectable" DECIMAL(14,2) NOT NULL DEFAULT 0,
-    "amountPaid" DECIMAL(14,2),
-    "collectedAmount" DECIMAL(14,2),
-    "refundedAmount" DECIMAL(14,2) NOT NULL DEFAULT 0,
-    "courierDeductionDelivery" DECIMAL(14,2),
-    "courierDeductionCod" DECIMAL(14,2),
-    "courierDeductionOther" DECIMAL(14,2),
-    "courierDeductionReturn" DECIMAL(14,2),
-    "profitLossAmount" DECIMAL(14,2),
-    "profitLossResolved" BOOLEAN NOT NULL DEFAULT false,
-    "resolvedLineItemCost" DECIMAL(14,2),
     "isPriceOverridden" BOOLEAN NOT NULL DEFAULT false,
     "attentionNeeded" BOOLEAN NOT NULL DEFAULT false,
     "attentionNeededAt" TIMESTAMPTZ(3),
@@ -1188,6 +1285,21 @@ CREATE TABLE "Order" (
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "Order_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "OrderLabel" (
+    "id" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "text" VARCHAR(100) NOT NULL,
+    "normalizedText" VARCHAR(100) NOT NULL,
+    "type" "OrderLabelType" NOT NULL,
+    "source" "OrderLabelSource" NOT NULL DEFAULT 'MANUAL',
+    "createdById" TEXT,
+    "createdByName" VARCHAR(150),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "OrderLabel_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -1253,6 +1365,7 @@ CREATE TABLE "OrderDeliveryLog" (
     "actorId" TEXT,
     "actorName" VARCHAR(150),
     "isSystem" BOOLEAN NOT NULL DEFAULT false,
+    "courierEventId" TEXT,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "OrderDeliveryLog_pkey" PRIMARY KEY ("id")
@@ -1285,6 +1398,9 @@ CREATE TABLE "ExchangeLink" (
     "originalLineId" TEXT NOT NULL,
     "exchangeOrderId" TEXT,
     "quantity" INTEGER NOT NULL,
+    "originalUnitCostSnapshot" DECIMAL(14,2),
+    "originalCostSnapshot" DECIMAL(14,2),
+    "costSnapshotAt" TIMESTAMPTZ(3),
     "status" VARCHAR(20) NOT NULL DEFAULT 'PROCESSING',
     "transitStoreId" TEXT,
     "acceptedAt" TIMESTAMPTZ(3),
@@ -1325,6 +1441,7 @@ CREATE TABLE "Refund" (
 -- CreateTable
 CREATE TABLE "CourierAccount" (
     "id" TEXT NOT NULL,
+    "storeId" TEXT NOT NULL,
     "provider" VARCHAR(40) NOT NULL,
     "isActive" BOOLEAN NOT NULL DEFAULT false,
     "isDefault" BOOLEAN NOT NULL DEFAULT false,
@@ -1371,9 +1488,15 @@ CREATE TABLE "CourierEvent" (
     "id" TEXT NOT NULL,
     "provider" VARCHAR(40) NOT NULL,
     "providerEventId" VARCHAR(120) NOT NULL,
+    "storeId" TEXT,
     "orderId" TEXT,
     "eventType" VARCHAR(60) NOT NULL,
     "normalizedStatus" VARCHAR(40),
+    "rawStatus" VARCHAR(80),
+    "consignmentId" VARCHAR(80),
+    "invoice" VARCHAR(80),
+    "trackingCode" VARCHAR(80),
+    "providerOccurredAt" TIMESTAMPTZ(3),
     "payload" JSONB NOT NULL,
     "rawBodyHash" VARCHAR(64),
     "processingResult" VARCHAR(500),
@@ -1383,6 +1506,49 @@ CREATE TABLE "CourierEvent" (
     "processedAt" TIMESTAMPTZ(3),
 
     CONSTRAINT "CourierEvent_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CourierWebhookRequest" (
+    "id" TEXT NOT NULL,
+    "storeId" TEXT,
+    "courierAccountId" TEXT,
+    "provider" VARCHAR(40) NOT NULL,
+    "endpoint" VARCHAR(160) NOT NULL,
+    "httpMethod" VARCHAR(10) NOT NULL,
+    "contentType" VARCHAR(150),
+    "userAgent" VARCHAR(300),
+    "idempotencyKey" VARCHAR(200),
+    "remoteIp" VARCHAR(64),
+    "contentLength" INTEGER,
+    "headers" JSONB,
+    "authentication" "WebhookAuthentication" NOT NULL DEFAULT 'NOT_CHECKED',
+    "authorizationProvided" BOOLEAN NOT NULL DEFAULT false,
+    "signatureProvided" BOOLEAN NOT NULL DEFAULT false,
+    "rawBody" TEXT,
+    "rawBodyHash" VARCHAR(64),
+    "bodyTruncated" BOOLEAN NOT NULL DEFAULT false,
+    "bodyBytes" INTEGER,
+    "jsonParsed" BOOLEAN NOT NULL DEFAULT false,
+    "parseError" VARCHAR(500),
+    "providerEventId" VARCHAR(120),
+    "eventType" VARCHAR(60),
+    "consignmentId" VARCHAR(80),
+    "invoice" VARCHAR(80),
+    "courierEventId" TEXT,
+    "orderId" TEXT,
+    "outcome" "WebhookRequestOutcome" NOT NULL DEFAULT 'PENDING',
+    "httpStatus" INTEGER NOT NULL DEFAULT 0,
+    "message" VARCHAR(500),
+    "errorCode" VARCHAR(60),
+    "changeSummary" JSONB,
+    "processingStartedAt" TIMESTAMPTZ(3),
+    "processingFinishedAt" TIMESTAMPTZ(3),
+    "durationMs" INTEGER,
+    "receivedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "CourierWebhookRequest_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -1400,9 +1566,15 @@ CREATE TABLE "CourierStatusOverride" (
 -- CreateTable
 CREATE TABLE "CourierPayment" (
     "id" TEXT NOT NULL,
+    "storeId" TEXT NOT NULL,
+    "courierAccountId" TEXT,
     "provider" VARCHAR(40) NOT NULL,
     "paymentId" VARCHAR(80) NOT NULL,
     "status" "PaymentStatus" NOT NULL DEFAULT 'PAID',
+    "apiStatus" VARCHAR(80),
+    "apiStatusLabel" VARCHAR(120),
+    "apiCreatedAt" TIMESTAMPTZ(3),
+    "apiReadyAt" TIMESTAMPTZ(3),
     "method" VARCHAR(40),
     "dueBills" INTEGER,
     "paidBills" INTEGER,
@@ -1414,11 +1586,14 @@ CREATE TABLE "CourierPayment" (
     "apiTotalReceived" DECIMAL(14,2),
     "totalReceivedOverride" DECIMAL(14,2),
     "totalOrderCount" INTEGER,
+    "matchedOrderCount" INTEGER,
+    "removedOrderCount" INTEGER,
+    "unmatchedOrderCount" INTEGER,
+    "unmatchedRows" JSONB,
     "deliveryCharge" DECIMAL(14,2),
     "codCharge" DECIMAL(14,2),
     "otherCharge" DECIMAL(14,2),
     "returnCharge" DECIMAL(14,2),
-    "allocatedDeductions" DECIMAL(14,2) NOT NULL DEFAULT 0,
     "unallocatedAmount" DECIMAL(14,2),
     "isVerified" BOOLEAN NOT NULL DEFAULT false,
     "rawPayload" JSONB,
@@ -1430,44 +1605,20 @@ CREATE TABLE "CourierPayment" (
 );
 
 -- CreateTable
-CREATE TABLE "CourierPaymentUnmatched" (
-    "id" TEXT NOT NULL,
-    "courierPaymentId" TEXT NOT NULL,
-    "reference" VARCHAR(80) NOT NULL,
-    "invoice" VARCHAR(80),
-    "consignmentId" VARCHAR(80),
-    "trackingCode" VARCHAR(80),
-    "unmatchedReason" VARCHAR(160),
-    "collectedAmount" DECIMAL(14,2),
-    "deliveryCharge" DECIMAL(14,2),
-    "codCharge" DECIMAL(14,2),
-    "otherCharge" DECIMAL(14,2),
-    "returnCharge" DECIMAL(14,2),
-    "rawPayload" JSONB,
-    "resolvedAt" TIMESTAMPTZ(3),
-    "resolvedOrderId" TEXT,
-    "resolvedActorName" VARCHAR(150),
-    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    CONSTRAINT "CourierPaymentUnmatched_pkey" PRIMARY KEY ("id")
-);
-
--- CreateTable
 CREATE TABLE "OrderPaymentAssociation" (
     "id" TEXT NOT NULL,
     "orderId" TEXT NOT NULL,
-    "courierPaymentId" TEXT NOT NULL,
+    "courierPaymentId" TEXT,
     "activeOrderId" VARCHAR(191),
     "amount" DECIMAL(14,2) NOT NULL,
-    "allocatedDelivery" DECIMAL(14,2),
-    "allocatedCod" DECIMAL(14,2),
-    "allocatedOther" DECIMAL(14,2),
-    "allocatedReturn" DECIMAL(14,2),
-    "allocatedDeduction" DECIMAL(14,2) NOT NULL DEFAULT 0,
     "matchedBy" VARCHAR(20) NOT NULL DEFAULT 'MANUAL',
     "courierReference" VARCHAR(80),
-    "allocationNote" VARCHAR(500),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "isIncluded" BOOLEAN NOT NULL DEFAULT true,
+    "inclusionChangedAt" TIMESTAMPTZ(3),
+    "inclusionReason" VARCHAR(500),
+    "inclusionActorId" TEXT,
+    "inclusionActorName" VARCHAR(150),
     "suppressAutomaticMatch" BOOLEAN NOT NULL DEFAULT false,
     "replacedAt" TIMESTAMPTZ(3),
     "replacedReason" VARCHAR(500),
@@ -1478,6 +1629,152 @@ CREATE TABLE "OrderPaymentAssociation" (
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "OrderPaymentAssociation_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "OrderCollectable" (
+    "id" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "amount" DECIMAL(14,2) NOT NULL,
+    "computedAt" TIMESTAMPTZ(3) NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "OrderCollectable_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "OrderCollection" (
+    "id" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "amount" DECIMAL(14,2) NOT NULL,
+    "source" "CollectionSource" NOT NULL,
+    "paymentMethod" "PaymentMethod" NOT NULL DEFAULT 'CASH',
+    "sourceKey" VARCHAR(120),
+    "externalRef" VARCHAR(120),
+    "collectedAt" TIMESTAMPTZ(3) NOT NULL,
+    "metadata" JSONB,
+    "recordedById" TEXT,
+    "recordedByName" VARCHAR(150),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "OrderCollection_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "OrderCharge" (
+    "id" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "amount" DECIMAL(14,2) NOT NULL,
+    "chargeType" "ChargeType" NOT NULL,
+    "source" "ChargeSource" NOT NULL,
+    "sourceKey" VARCHAR(120),
+    "externalRef" VARCHAR(120),
+    "chargedAt" TIMESTAMPTZ(3) NOT NULL,
+    "metadata" JSONB,
+    "recordedById" TEXT,
+    "recordedByName" VARCHAR(150),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "OrderCharge_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "PaymentBatch" (
+    "id" TEXT NOT NULL,
+    "reference" VARCHAR(30) NOT NULL,
+    "title" VARCHAR(160),
+    "storeId" TEXT NOT NULL,
+    "accountingBatchId" TEXT,
+    "totalCollected" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "totalCharges" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "totalRefunds" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "totalProductCost" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "totalOriginalExchangedCost" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "profitLossAmount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "isResolved" BOOLEAN NOT NULL DEFAULT false,
+    "staleOrderCount" INTEGER NOT NULL DEFAULT 0,
+    "lastSyncedAt" TIMESTAMPTZ(3),
+    "lastSyncedById" TEXT,
+    "lastSyncedByName" VARCHAR(150),
+    "createdById" TEXT,
+    "createdByName" VARCHAR(150),
+    "metadata" JSONB,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "PaymentBatch_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "PaymentBatchOrder" (
+    "id" TEXT NOT NULL,
+    "paymentBatchId" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "orderCode" VARCHAR(30) NOT NULL,
+    "totalCollected" DECIMAL(14,2) NOT NULL,
+    "totalCharges" DECIMAL(14,2) NOT NULL,
+    "netReceived" DECIMAL(14,2) NOT NULL,
+    "totalRefunds" DECIMAL(14,2) NOT NULL,
+    "productCost" DECIMAL(14,2) NOT NULL,
+    "originalExchangedCost" DECIMAL(14,2) NOT NULL,
+    "profitLoss" DECIMAL(14,2) NOT NULL,
+    "resolved" BOOLEAN NOT NULL DEFAULT false,
+    "breakdown" JSONB NOT NULL,
+    "snapshotAt" TIMESTAMPTZ(3) NOT NULL,
+    "isStale" BOOLEAN NOT NULL DEFAULT false,
+    "staleReason" VARCHAR(500),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "PaymentBatchOrder_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "Expense" (
+    "id" TEXT NOT NULL,
+    "type" "ExpenseType" NOT NULL,
+    "amount" DECIMAL(14,2) NOT NULL,
+    "storeId" TEXT NOT NULL,
+    "notes" VARCHAR(1000),
+    "salaryUserId" TEXT,
+    "accountingStatus" "AccountingStatus" NOT NULL DEFAULT 'NOT_ACCOUNTED',
+    "accountingBatchId" TEXT,
+    "createdById" TEXT,
+    "createdByName" VARCHAR(150),
+    "updatedById" TEXT,
+    "updatedByName" VARCHAR(150),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "Expense_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "AccountingBatch" (
+    "id" TEXT NOT NULL,
+    "reference" VARCHAR(30) NOT NULL,
+    "accountingPeriod" VARCHAR(7) NOT NULL,
+    "accountingStatus" "AccountingStatus" NOT NULL DEFAULT 'NOT_ACCOUNTED',
+    "storeId" TEXT NOT NULL,
+    "totalPaymentBatchProfitLoss" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "totalExpenses" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "profitLossAmount" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "createdById" TEXT,
+    "createdByName" VARCHAR(150),
+    "finalizedAt" TIMESTAMPTZ(3),
+    "finalizedById" TEXT,
+    "finalizedByName" VARCHAR(150),
+    "lastRevertedAt" TIMESTAMPTZ(3),
+    "lastRevertedById" TEXT,
+    "lastRevertedByName" VARCHAR(150),
+    "lastReversalReason" VARCHAR(500),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "AccountingBatch_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -1595,7 +1892,7 @@ CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
 CREATE UNIQUE INDEX "User_username_key" ON "User"("username");
 
 -- CreateIndex
-CREATE INDEX "User_roleId_idx" ON "User"("roleId");
+CREATE INDEX "User_globalRoleId_idx" ON "User"("globalRoleId");
 
 -- CreateIndex
 CREATE INDEX "User_isActive_idx" ON "User"("isActive");
@@ -1616,6 +1913,9 @@ CREATE INDEX "Verification_identifier_idx" ON "Verification"("identifier");
 CREATE UNIQUE INDEX "Role_name_key" ON "Role"("name");
 
 -- CreateIndex
+CREATE INDEX "Role_scope_idx" ON "Role"("scope");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Permission_key_key" ON "Permission"("key");
 
 -- CreateIndex
@@ -1625,13 +1925,34 @@ CREATE INDEX "RolePermission_permissionId_idx" ON "RolePermission"("permissionId
 CREATE UNIQUE INDEX "RolePermission_roleId_permissionId_key" ON "RolePermission"("roleId", "permissionId");
 
 -- CreateIndex
-CREATE INDEX "UserStore_storeId_idx" ON "UserStore"("storeId");
+CREATE INDEX "UserStoreRole_storeId_idx" ON "UserStoreRole"("storeId");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "UserStore_userId_storeId_key" ON "UserStore"("userId", "storeId");
+CREATE INDEX "UserStoreRole_roleId_idx" ON "UserStoreRole"("roleId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "UserStoreRole_userId_storeId_key" ON "UserStoreRole"("userId", "storeId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Store_code_key" ON "Store"("code");
+
+-- CreateIndex
+CREATE INDEX "StoreDeliveryChargeGroup_storeId_idx" ON "StoreDeliveryChargeGroup"("storeId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "StoreDeliveryChargeGroup_storeId_priority_key" ON "StoreDeliveryChargeGroup"("storeId", "priority");
+
+-- CreateIndex
+CREATE INDEX "StoreDeliveryChargeDistrict_groupId_idx" ON "StoreDeliveryChargeDistrict"("groupId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "StoreDeliveryChargeDistrict_storeId_districtKey_key" ON "StoreDeliveryChargeDistrict"("storeId", "districtKey");
+
+-- CreateIndex
+CREATE INDEX "StorePrintDocumentSetting_documentType_idx" ON "StorePrintDocumentSetting"("documentType");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "StorePrintDocumentSetting_storeId_documentType_key" ON "StorePrintDocumentSetting"("storeId", "documentType");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Employee_userId_key" ON "Employee"("userId");
@@ -1826,7 +2147,25 @@ CREATE INDEX "Product_productType_idx" ON "Product"("productType");
 CREATE INDEX "Product_title_idx" ON "Product"("title");
 
 -- CreateIndex
+CREATE INDEX "Product_preferredSupplierId_idx" ON "Product"("preferredSupplierId");
+
+-- CreateIndex
+CREATE INDEX "ProductSpecification_productId_idx" ON "ProductSpecification"("productId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ProductSpecification_productId_label_key" ON "ProductSpecification"("productId", "label");
+
+-- CreateIndex
+CREATE INDEX "ProductTag_productId_idx" ON "ProductTag"("productId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ProductTag_productId_label_key" ON "ProductTag"("productId", "label");
+
+-- CreateIndex
 CREATE INDEX "ProductImage_productId_idx" ON "ProductImage"("productId");
+
+-- CreateIndex
+CREATE INDEX "ProductAttribute_productId_imagePriority_idx" ON "ProductAttribute"("productId", "imagePriority");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ProductAttribute_productId_attributeId_key" ON "ProductAttribute"("productId", "attributeId");
@@ -2102,6 +2441,9 @@ CREATE INDEX "Order_customerPhone_idx" ON "Order"("customerPhone");
 CREATE INDEX "Order_orderDate_idx" ON "Order"("orderDate");
 
 -- CreateIndex
+CREATE INDEX "Order_status_holdUntil_idx" ON "Order"("status", "holdUntil");
+
+-- CreateIndex
 CREATE INDEX "Order_createdAt_idx" ON "Order"("createdAt");
 
 -- CreateIndex
@@ -2112,6 +2454,12 @@ CREATE INDEX "Order_originalOrderId_idx" ON "Order"("originalOrderId");
 
 -- CreateIndex
 CREATE INDEX "Order_readyParcelRackOutBatchId_idx" ON "Order"("readyParcelRackOutBatchId");
+
+-- CreateIndex
+CREATE INDEX "OrderLabel_orderId_createdAt_idx" ON "OrderLabel"("orderId", "createdAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "OrderLabel_orderId_normalizedText_key" ON "OrderLabel"("orderId", "normalizedText");
 
 -- CreateIndex
 CREATE INDEX "OrderLine_orderId_idx" ON "OrderLine"("orderId");
@@ -2130,6 +2478,9 @@ CREATE INDEX "OrderStatusHistory_orderId_orderLineId_createdAt_idx" ON "OrderSta
 
 -- CreateIndex
 CREATE INDEX "OrderDeliveryLog_orderId_idx" ON "OrderDeliveryLog"("orderId");
+
+-- CreateIndex
+CREATE INDEX "OrderDeliveryLog_courierEventId_idx" ON "OrderDeliveryLog"("courierEventId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ReturnEntry_code_key" ON "ReturnEntry"("code");
@@ -2159,7 +2510,10 @@ CREATE INDEX "Refund_orderId_idx" ON "Refund"("orderId");
 CREATE INDEX "Refund_refundDate_idx" ON "Refund"("refundDate");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "CourierAccount_provider_key" ON "CourierAccount"("provider");
+CREATE INDEX "CourierAccount_storeId_idx" ON "CourierAccount"("storeId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CourierAccount_storeId_provider_key" ON "CourierAccount"("storeId", "provider");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "CourierConsignment_orderId_key" ON "CourierConsignment"("orderId");
@@ -2177,7 +2531,52 @@ CREATE INDEX "CourierEvent_orderId_idx" ON "CourierEvent"("orderId");
 CREATE INDEX "CourierEvent_receivedAt_idx" ON "CourierEvent"("receivedAt");
 
 -- CreateIndex
+CREATE INDEX "CourierEvent_provider_receivedAt_idx" ON "CourierEvent"("provider", "receivedAt");
+
+-- CreateIndex
+CREATE INDEX "CourierEvent_processed_idx" ON "CourierEvent"("processed");
+
+-- CreateIndex
+CREATE INDEX "CourierEvent_consignmentId_idx" ON "CourierEvent"("consignmentId");
+
+-- CreateIndex
+CREATE INDEX "CourierEvent_invoice_idx" ON "CourierEvent"("invoice");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "CourierEvent_provider_providerEventId_key" ON "CourierEvent"("provider", "providerEventId");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_provider_receivedAt_idx" ON "CourierWebhookRequest"("provider", "receivedAt");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_receivedAt_idx" ON "CourierWebhookRequest"("receivedAt");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_outcome_receivedAt_idx" ON "CourierWebhookRequest"("outcome", "receivedAt");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_courierEventId_idx" ON "CourierWebhookRequest"("courierEventId");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_orderId_idx" ON "CourierWebhookRequest"("orderId");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_providerEventId_idx" ON "CourierWebhookRequest"("providerEventId");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_idempotencyKey_idx" ON "CourierWebhookRequest"("idempotencyKey");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_consignmentId_idx" ON "CourierWebhookRequest"("consignmentId");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_invoice_idx" ON "CourierWebhookRequest"("invoice");
+
+-- CreateIndex
+CREATE INDEX "CourierPayment_storeId_idx" ON "CourierPayment"("storeId");
+
+-- CreateIndex
+CREATE INDEX "CourierPayment_courierAccountId_idx" ON "CourierPayment"("courierAccountId");
 
 -- CreateIndex
 CREATE INDEX "CourierPayment_paidAt_idx" ON "CourierPayment"("paidAt");
@@ -2186,13 +2585,7 @@ CREATE INDEX "CourierPayment_paidAt_idx" ON "CourierPayment"("paidAt");
 CREATE INDEX "CourierPayment_status_idx" ON "CourierPayment"("status");
 
 -- CreateIndex
-CREATE UNIQUE INDEX "CourierPayment_provider_paymentId_key" ON "CourierPayment"("provider", "paymentId");
-
--- CreateIndex
-CREATE INDEX "CourierPaymentUnmatched_courierPaymentId_idx" ON "CourierPaymentUnmatched"("courierPaymentId");
-
--- CreateIndex
-CREATE UNIQUE INDEX "CourierPaymentUnmatched_courierPaymentId_reference_key" ON "CourierPaymentUnmatched"("courierPaymentId", "reference");
+CREATE UNIQUE INDEX "CourierPayment_storeId_provider_paymentId_key" ON "CourierPayment"("storeId", "provider", "paymentId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "OrderPaymentAssociation_activeOrderId_key" ON "OrderPaymentAssociation"("activeOrderId");
@@ -2202,6 +2595,69 @@ CREATE INDEX "OrderPaymentAssociation_orderId_isActive_idx" ON "OrderPaymentAsso
 
 -- CreateIndex
 CREATE INDEX "OrderPaymentAssociation_courierPaymentId_idx" ON "OrderPaymentAssociation"("courierPaymentId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "OrderCollectable_orderId_key" ON "OrderCollectable"("orderId");
+
+-- CreateIndex
+CREATE INDEX "OrderCollection_orderId_idx" ON "OrderCollection"("orderId");
+
+-- CreateIndex
+CREATE INDEX "OrderCollection_collectedAt_idx" ON "OrderCollection"("collectedAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "OrderCollection_orderId_source_sourceKey_key" ON "OrderCollection"("orderId", "source", "sourceKey");
+
+-- CreateIndex
+CREATE INDEX "OrderCharge_orderId_idx" ON "OrderCharge"("orderId");
+
+-- CreateIndex
+CREATE INDEX "OrderCharge_chargedAt_idx" ON "OrderCharge"("chargedAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "OrderCharge_orderId_chargeType_sourceKey_key" ON "OrderCharge"("orderId", "chargeType", "sourceKey");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PaymentBatch_reference_key" ON "PaymentBatch"("reference");
+
+-- CreateIndex
+CREATE INDEX "PaymentBatch_storeId_createdAt_idx" ON "PaymentBatch"("storeId", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "PaymentBatch_accountingBatchId_idx" ON "PaymentBatch"("accountingBatchId");
+
+-- CreateIndex
+CREATE INDEX "PaymentBatch_accountingBatchId_isResolved_idx" ON "PaymentBatch"("accountingBatchId", "isResolved");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "PaymentBatchOrder_orderId_key" ON "PaymentBatchOrder"("orderId");
+
+-- CreateIndex
+CREATE INDEX "PaymentBatchOrder_paymentBatchId_idx" ON "PaymentBatchOrder"("paymentBatchId");
+
+-- CreateIndex
+CREATE INDEX "Expense_accountingStatus_accountingBatchId_idx" ON "Expense"("accountingStatus", "accountingBatchId");
+
+-- CreateIndex
+CREATE INDEX "Expense_createdAt_idx" ON "Expense"("createdAt");
+
+-- CreateIndex
+CREATE INDEX "Expense_storeId_createdAt_idx" ON "Expense"("storeId", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "Expense_salaryUserId_idx" ON "Expense"("salaryUserId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "AccountingBatch_reference_key" ON "AccountingBatch"("reference");
+
+-- CreateIndex
+CREATE INDEX "AccountingBatch_accountingStatus_createdAt_idx" ON "AccountingBatch"("accountingStatus", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "AccountingBatch_accountingPeriod_idx" ON "AccountingBatch"("accountingPeriod");
+
+-- CreateIndex
+CREATE INDEX "AccountingBatch_storeId_accountingStatus_idx" ON "AccountingBatch"("storeId", "accountingStatus");
 
 -- CreateIndex
 CREATE INDEX "OrderCacheOutbox_isPending_updatedAt_idx" ON "OrderCacheOutbox"("isPending", "updatedAt");
@@ -2249,10 +2705,7 @@ CREATE INDEX "ReportExport_status_idx" ON "ReportExport"("status");
 CREATE INDEX "ReportExport_createdAt_idx" ON "ReportExport"("createdAt");
 
 -- AddForeignKey
-ALTER TABLE "User" ADD CONSTRAINT "User_roleId_fkey" FOREIGN KEY ("roleId") REFERENCES "Role"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "User" ADD CONSTRAINT "User_primaryStoreId_fkey" FOREIGN KEY ("primaryStoreId") REFERENCES "Store"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+ALTER TABLE "User" ADD CONSTRAINT "User_globalRoleId_fkey" FOREIGN KEY ("globalRoleId") REFERENCES "Role"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "Session" ADD CONSTRAINT "Session_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2267,10 +2720,25 @@ ALTER TABLE "RolePermission" ADD CONSTRAINT "RolePermission_roleId_fkey" FOREIGN
 ALTER TABLE "RolePermission" ADD CONSTRAINT "RolePermission_permissionId_fkey" FOREIGN KEY ("permissionId") REFERENCES "Permission"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "UserStore" ADD CONSTRAINT "UserStore_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "UserStoreRole" ADD CONSTRAINT "UserStoreRole_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "UserStore" ADD CONSTRAINT "UserStore_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "UserStoreRole" ADD CONSTRAINT "UserStoreRole_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "UserStoreRole" ADD CONSTRAINT "UserStoreRole_roleId_fkey" FOREIGN KEY ("roleId") REFERENCES "Role"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "StoreDeliveryChargeGroup" ADD CONSTRAINT "StoreDeliveryChargeGroup_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "StoreDeliveryChargeDistrict" ADD CONSTRAINT "StoreDeliveryChargeDistrict_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "StoreDeliveryChargeDistrict" ADD CONSTRAINT "StoreDeliveryChargeDistrict_groupId_fkey" FOREIGN KEY ("groupId") REFERENCES "StoreDeliveryChargeGroup"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "StorePrintDocumentSetting" ADD CONSTRAINT "StorePrintDocumentSetting_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "Employee" ADD CONSTRAINT "Employee_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE SET NULL ON UPDATE CASCADE;
@@ -2367,6 +2835,15 @@ ALTER TABLE "Product" ADD CONSTRAINT "Product_categoryId_fkey" FOREIGN KEY ("cat
 
 -- AddForeignKey
 ALTER TABLE "Product" ADD CONSTRAINT "Product_brandId_fkey" FOREIGN KEY ("brandId") REFERENCES "Brand"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "Product" ADD CONSTRAINT "Product_preferredSupplierId_fkey" FOREIGN KEY ("preferredSupplierId") REFERENCES "Supplier"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProductSpecification" ADD CONSTRAINT "ProductSpecification_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProductTag" ADD CONSTRAINT "ProductTag_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "ProductImage" ADD CONSTRAINT "ProductImage_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2525,6 +3002,9 @@ ALTER TABLE "Order" ADD CONSTRAINT "Order_originalOrderId_fkey" FOREIGN KEY ("or
 ALTER TABLE "Order" ADD CONSTRAINT "Order_readyParcelRackOutBatchId_fkey" FOREIGN KEY ("readyParcelRackOutBatchId") REFERENCES "ReadyParcelBatch"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "OrderLabel" ADD CONSTRAINT "OrderLabel_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "OrderLine" ADD CONSTRAINT "OrderLine_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
@@ -2538,6 +3018,9 @@ ALTER TABLE "OrderStatusHistory" ADD CONSTRAINT "OrderStatusHistory_orderId_fkey
 
 -- AddForeignKey
 ALTER TABLE "OrderDeliveryLog" ADD CONSTRAINT "OrderDeliveryLog_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "OrderDeliveryLog" ADD CONSTRAINT "OrderDeliveryLog_courierEventId_fkey" FOREIGN KEY ("courierEventId") REFERENCES "CourierEvent"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "ReturnEntry" ADD CONSTRAINT "ReturnEntry_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
@@ -2561,19 +3044,73 @@ ALTER TABLE "Refund" ADD CONSTRAINT "Refund_orderId_fkey" FOREIGN KEY ("orderId"
 ALTER TABLE "Refund" ADD CONSTRAINT "Refund_orderLineId_fkey" FOREIGN KEY ("orderLineId") REFERENCES "OrderLine"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "CourierAccount" ADD CONSTRAINT "CourierAccount_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "CourierConsignment" ADD CONSTRAINT "CourierConsignment_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CourierEvent" ADD CONSTRAINT "CourierEvent_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "CourierEvent" ADD CONSTRAINT "CourierEvent_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "CourierPaymentUnmatched" ADD CONSTRAINT "CourierPaymentUnmatched_courierPaymentId_fkey" FOREIGN KEY ("courierPaymentId") REFERENCES "CourierPayment"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+ALTER TABLE "CourierWebhookRequest" ADD CONSTRAINT "CourierWebhookRequest_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CourierWebhookRequest" ADD CONSTRAINT "CourierWebhookRequest_courierAccountId_fkey" FOREIGN KEY ("courierAccountId") REFERENCES "CourierAccount"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CourierWebhookRequest" ADD CONSTRAINT "CourierWebhookRequest_courierEventId_fkey" FOREIGN KEY ("courierEventId") REFERENCES "CourierEvent"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CourierWebhookRequest" ADD CONSTRAINT "CourierWebhookRequest_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CourierPayment" ADD CONSTRAINT "CourierPayment_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CourierPayment" ADD CONSTRAINT "CourierPayment_courierAccountId_fkey" FOREIGN KEY ("courierAccountId") REFERENCES "CourierAccount"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "OrderPaymentAssociation" ADD CONSTRAINT "OrderPaymentAssociation_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
-ALTER TABLE "OrderPaymentAssociation" ADD CONSTRAINT "OrderPaymentAssociation_courierPaymentId_fkey" FOREIGN KEY ("courierPaymentId") REFERENCES "CourierPayment"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+ALTER TABLE "OrderPaymentAssociation" ADD CONSTRAINT "OrderPaymentAssociation_courierPaymentId_fkey" FOREIGN KEY ("courierPaymentId") REFERENCES "CourierPayment"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "OrderCollectable" ADD CONSTRAINT "OrderCollectable_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "OrderCollection" ADD CONSTRAINT "OrderCollection_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "OrderCharge" ADD CONSTRAINT "OrderCharge_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentBatch" ADD CONSTRAINT "PaymentBatch_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentBatch" ADD CONSTRAINT "PaymentBatch_accountingBatchId_fkey" FOREIGN KEY ("accountingBatchId") REFERENCES "AccountingBatch"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentBatchOrder" ADD CONSTRAINT "PaymentBatchOrder_paymentBatchId_fkey" FOREIGN KEY ("paymentBatchId") REFERENCES "PaymentBatch"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "PaymentBatchOrder" ADD CONSTRAINT "PaymentBatchOrder_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "Expense" ADD CONSTRAINT "Expense_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "Expense" ADD CONSTRAINT "Expense_salaryUserId_fkey" FOREIGN KEY ("salaryUserId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "Expense" ADD CONSTRAINT "Expense_accountingBatchId_fkey" FOREIGN KEY ("accountingBatchId") REFERENCES "AccountingBatch"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "AccountingBatch" ADD CONSTRAINT "AccountingBatch_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "Notification" ADD CONSTRAINT "Notification_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE SET NULL ON UPDATE CASCADE;
@@ -2825,3 +3362,8 @@ CREATE TRIGGER bms_order_cache_ecommerce_tracking_event
 CREATE TRIGGER bms_order_cache_ecommerce_site
     AFTER UPDATE OR DELETE ON "EcommerceSite"
     FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();
+
+-- Order detail caches include labels. Invalidate them in the same transaction as label writes.
+CREATE TRIGGER bms_order_cache_order_label
+  AFTER INSERT OR UPDATE OR DELETE ON "OrderLabel"
+  FOR EACH ROW EXECUTE FUNCTION bms_order_cache_row_trigger();

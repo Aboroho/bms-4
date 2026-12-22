@@ -7,7 +7,9 @@ import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyMovements, reverseMovements } from '@/features/inventory/application/movement.service';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+
 
 export type TransferLineInput = { stockItemId: string; quantity: number };
 
@@ -135,7 +137,7 @@ export async function postTransferInTx(
 }
 
 export async function createTransfer(user: SessionUser, input: TransferInput): Promise<{ id: string; code: string }> {
-  if (!user.isAdministrator && !user.permissions.has('transfers.create')) {
+  if (!user.isSuperAdmin && !can(user, 'transfers.create')) {
     throw new ForbiddenError('You need the "transfers.create" permission to transfer stock.');
   }
   requireStores(user, input.fromStoreId, input.toStoreId);
@@ -171,7 +173,7 @@ export async function reverseTransfer(
   user: SessionUser,
   input: { transferId: string; reason: string },
 ): Promise<{ code: string }> {
-  if (!user.isAdministrator && !user.permissions.has('transfers.reverse')) {
+  if (!user.isSuperAdmin && !can(user, 'transfers.reverse')) {
     throw new ForbiddenError('You need the "transfers.reverse" permission to reverse a transfer.');
   }
   if (input.reason.trim().length < 5) throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
@@ -233,7 +235,7 @@ export async function reverseTransfer(
 }
 
 function requireStores(user: SessionUser, fromStoreId: string, toStoreId: string): void {
-  if (!canAccessStore(user, fromStoreId) || !canAccessStore(user, toStoreId)) {
+  if (!hasStoreAccess(user, fromStoreId) || !hasStoreAccess(user, toStoreId)) {
     throw new ForbiddenError('You do not have access to one of those stores.');
   }
   if (fromStoreId === toStoreId) throw new ValidationError('Choose two different stores.', { toStoreId: ['Same store'] });

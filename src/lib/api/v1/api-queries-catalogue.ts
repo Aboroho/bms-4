@@ -2,12 +2,14 @@ import 'server-only';
 
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
-import { type SessionUser } from '@/lib/auth/session';
+
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { listProducts } from '@/features/catalogue/server';
 import { getProductDetail } from '@/features/catalogue/server';
 import { requireApiPermission } from '@/lib/api/http';
 import { canViewCosts, pageParams, scopedStoreContext, stripFields, text } from './api-query-shared';
+import { can } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 export async function productsQuery(url: URL, user: SessionUser) {
   requireApiPermission(user, 'products.view');
   const id = text(url, 'id');
@@ -59,7 +61,7 @@ export async function productsQuery(url: URL, user: SessionUser) {
       }];
     });
     const scopedBalances = balances.filter((balance) => !balance.isAggregateTotal);
-    const canViewMovements = user.isAdministrator || user.permissions.has('inventory.movements.view');
+    const canViewMovements = user.isSuperAdmin || can(user, 'inventory.movements.view');
     const movements = canViewMovements
       ? await prisma.inventoryMovement.findMany({
           where: {

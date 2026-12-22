@@ -6,10 +6,11 @@ import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ValidationError } from '@/lib/errors';
 import { decOrNull } from '@/lib/money';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { UpdateProductPricingInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { syncStockItemProjections, sameMoney } from '../pricing-sync';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Changes the product-level selling price and discount.

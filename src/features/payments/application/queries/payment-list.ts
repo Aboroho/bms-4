@@ -8,6 +8,7 @@ import { ORDER_FINANCIAL_SELECT, courierCollectionKey, orderFinancialsFromRow } 
 import { outstandingAfterCollections } from '@/features/financials/domain/order-financials';
 import { courierCodCharge, courierNetReceived } from '@/features/financials/domain/courier-money';
 import { PAYMENT_SELECT } from '../commands/payment-allocation';
+import { can } from '@/lib/auth/authorize';
 
 export type PaymentListFilters = {
   q?: string;

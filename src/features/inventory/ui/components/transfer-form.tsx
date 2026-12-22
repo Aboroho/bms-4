@@ -19,6 +19,7 @@ import { createTransferAction } from '@/features/inventory/server/transfer.actio
 import { useLocalDraft } from '@/lib/use-local-draft';
 import { Package } from 'lucide-react';
 import { generateIdempotencyKey } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 type DraftLine = {
   stockItemId: string;

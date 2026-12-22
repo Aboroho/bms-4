@@ -17,6 +17,7 @@ import { generateIdempotencyKey } from '@/lib/utils';
 import { FieldError } from '@/components/shared/form-field';
 import { useFieldErrors } from '@/lib/forms/field-errors';
 import type { AdjustmentReasonKind, InventoryBucket } from '@prisma/client';
+import { can } from '@/lib/auth/authorize';
 
 type BucketOption = { value: InventoryBucket; label: string; scope: 'none' | 'store' };
 type ReasonOption = { value: AdjustmentReasonKind; label: string };

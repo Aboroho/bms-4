@@ -1,9 +1,10 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import { requirePermission } from '@/lib/auth/session';
+
 import { NotFoundError } from '@/lib/errors';
 import { AccountingBatchDetailWorkspace } from '@/features/accounting-batches/ui/components//accounting-batch-detail-workspace';
 import { getAccountingBatch } from '@/features/accounting-batches/server';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Accounting Batch' };
 
@@ -61,9 +62,9 @@ export default async function AccountingBatchDetailPage({ params }: { params: Pr
       salaryUser: expense.salaryUser,
     })),
   };
-  const canFinalize = user.isAdministrator || user.permissions.has('accounting_batches.finalize');
-  const canReopen = user.isAdministrator || user.permissions.has('accounting_batches.revert');
-  const canDelete = user.isAdministrator || user.permissions.has('accounting_batches.delete');
+  const canFinalize = user.isSuperAdmin || can(user, 'accounting_batches.finalize');
+  const canReopen = user.isSuperAdmin || can(user, 'accounting_batches.revert');
+  const canDelete = user.isSuperAdmin || can(user, 'accounting_batches.delete');
 
   return <AccountingBatchDetailWorkspace batch={batch} canFinalize={canFinalize} canReopen={canReopen} canDelete={canDelete} />;
 }

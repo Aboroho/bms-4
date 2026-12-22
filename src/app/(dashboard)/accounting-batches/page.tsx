@@ -1,16 +1,17 @@
 import type { Metadata } from 'next';
 import { Layers } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
-import { requirePermission } from '@/lib/auth/session';
+
 import { AccountingBatchesWorkspace } from '@/features/accounting-batches/ui/components//accounting-batches-workspace';
 import { listAccountingBatchCandidates, listAccountingBatches } from '@/features/accounting-batches/server';
 import { businessDateKey } from '@/lib/dates';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Accounting Batches' };
 
 export default async function AccountingBatchesPage() {
   const user = await requirePermission('accounting_batches.view');
-  const canCreate = user.isAdministrator || user.permissions.has('accounting_batches.create');
+  const canCreate = user.isSuperAdmin || can(user, 'accounting_batches.create');
   const [records, candidates] = await Promise.all([
     listAccountingBatches(user),
     canCreate ? listAccountingBatchCandidates(user) : Promise.resolve({ stores: [], paymentBatches: [], expenses: [] }),

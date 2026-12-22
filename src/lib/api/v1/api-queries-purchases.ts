@@ -1,10 +1,11 @@
 import 'server-only';
 
-import { type SessionUser } from '@/lib/auth/session';
+
 import { PURCHASE_STATUS_FILTERS } from '@/features/purchases/shared';
 import { listPurchases, getPurchaseDetail } from '@/features/purchases/server';
 import { requireApiPermission } from '@/lib/api/http';
 import { canViewCosts, enumText, pageParams, redactPurchaseCosts, scopedStoreContext, stripFields, text } from './api-query-shared';
+import { type SessionUser } from '@/lib/auth/session';
 export async function purchasesQuery(url: URL, user: SessionUser) {
   requireApiPermission(user, 'purchases.view');
   const id = text(url, 'id');

@@ -28,7 +28,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  actor = await createUserContext(prisma, { isAdministrator: true });
+  actor = await createUserContext(prisma, { isSuperAdmin: true });
   const store = await createStore(prisma);
   const otherStore = await createStore(prisma);
   storeId = store.id;
@@ -97,6 +97,8 @@ describe('store-scoped physical racks', () => {
     const viewer = await createUserContext(prisma, { permissions: ['inventory.racks.view'], storeIds: [storeId] });
     await expect(createRack(viewer, { storeId, number: 1, idempotencyKey: 'rack-viewer-create-01' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
+    // Manage declares `inventory.racks.view` as a prerequisite, so a manager
+    // legitimately sees rack quantities.
     const manager = await createUserContext(prisma, { permissions: ['inventory.racks.manage'], storeIds: [storeId] });
     const rack = await createRack(manager, { storeId, number: 1, idempotencyKey: 'rack-manager-create-01' });
     expect(rack.number).toBe(1);
@@ -108,11 +110,18 @@ describe('store-scoped physical racks', () => {
       idempotencyKey: 'rack-manager-redacted-stock-01',
     });
     const managerPage = await listRackPage(manager, { storeId, q: '', page: 1, pageSize: 10 });
-    expect(managerPage.rows[0]).toMatchObject({ id: rack.id, totalItems: 0, totalVariants: 0 });
+    expect(managerPage.rows[0]).toMatchObject({ id: rack.id, totalItems: 3, totalVariants: 1 });
     const viewerPage = await listRackPage(viewer, { storeId, q: '', page: 1, pageSize: 10 });
     expect(viewerPage.rows[0]).toMatchObject({ id: rack.id, totalItems: 3, totalVariants: 1 });
-    await expect(listRackVariantPage(manager, { storeId, q: '', page: 1, pageSize: 10 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(listRackVariantPage(manager, { storeId, q: '', page: 1, pageSize: 10 })).resolves.toMatchObject({ total: 1 });
     await expect(createRack(manager, { storeId: otherStoreId, number: 1, idempotencyKey: 'rack-manager-other-store-01' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // A forged assignment that strips the declared prerequisite stays unusable
+    // at session time — dependencies are enforced on every check, not only at
+    // assignment validation.
+    const forged = await createUserContext(prisma, { storePermissions: ['inventory.racks.manage'], storeIds: [storeId] });
+    await expect(listRackPage(forged, { storeId, q: '', page: 1, pageSize: 10 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(createRack(forged, { storeId, number: 2, idempotencyKey: 'rack-forged-create-01' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('keeps rack numbers unique per store, preserves rack identity on renumber, and deletes only empty racks', async () => {

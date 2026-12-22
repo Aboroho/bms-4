@@ -1,8 +1,10 @@
 import type { Metadata } from 'next';
 import { notFound, redirect } from 'next/navigation';
-import { getSessionUser } from '@/lib/auth/session';
+
 import { buildOrderInvoiceViewModel, getPrintingSettings } from '@/features/pos/server';
 import { InvoicePrintView } from '@/features/pos/ui/components//invoice-print-view';
+import { can } from '@/lib/auth/authorize';
+import { getSessionUser } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Print invoice' };
 
@@ -15,7 +17,7 @@ export default async function PrintOrderInvoicePage({
 }) {
   const user = await getSessionUser();
   if (!user) redirect('/login');
-  if (!user.isAdministrator && (!user.permissions.has('orders.view') || !user.permissions.has('invoices.print'))) {
+  if (!user.isSuperAdmin && (!can(user, 'orders.view') || !can(user, 'invoices.print'))) {
     redirect('/orders');
   }
 

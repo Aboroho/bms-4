@@ -1,18 +1,20 @@
 import type { Metadata } from 'next';
 import { ArrowLeftRight } from 'lucide-react';
-import { requireUser, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
 import { getRackStoreSelection, listRackOptions, listRackTransferItems, parseRackPageNumber } from '@/features/inventory/server';
 import { RackTransferWorkspace } from '@/features/inventory/ui/components//rack-transfer-workspace';
 import type { RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
+import { can } from '@/lib/auth/authorize';
+import { requireUser, getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Rack transfer' };
 const PAGE_SIZE = 20;
 
 export default async function RackTransferPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser();
-  if (!user.isAdministrator && !user.permissions.has('inventory.racks.transfer')) {
+  if (!user.isSuperAdmin && !can(user, 'inventory.racks.transfer')) {
     return <div className="space-y-4"><PageHeader title="Rack transfer" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks', href: '/inventory/racks' }, { label: 'Rack transfer' }]} /><EmptyState icon={ArrowLeftRight} title="No rack-transfer access" description="Ask an administrator to grant permission to move stock between racks." /></div>;
   }
   const context = await getStoreContext();
@@ -32,9 +34,9 @@ export default async function RackTransferPage({ searchParams }: { searchParams:
     ? await listRackTransferItems(user, { storeId, rackAId, rackBId, q, page, pageSize: PAGE_SIZE })
     : { rows: [], total: 0 };
   const availableSections: RackSectionKey[] = ['transfer'];
-  if (user.isAdministrator || user.permissions.has('inventory.racks.view') || user.permissions.has('inventory.racks.manage')) availableSections.push('list');
-  if (user.isAdministrator || user.permissions.has('inventory.racks.view') || user.permissions.has('inventory.racks.in') || user.permissions.has('inventory.racks.out')) availableSections.push('pending');
-  if (user.isAdministrator || user.permissions.has('inventory.ready_parcel.view')) availableSections.push('ready-parcel');
+  if (user.isSuperAdmin || can(user, 'inventory.racks.view') || can(user, 'inventory.racks.manage')) availableSections.push('list');
+  if (user.isSuperAdmin || can(user, 'inventory.racks.view') || can(user, 'inventory.racks.in') || can(user, 'inventory.racks.out')) availableSections.push('pending');
+  if (user.isSuperAdmin || can(user, 'inventory.ready_parcel.view')) availableSections.push('ready-parcel');
 
   return (
     <RackTransferWorkspace

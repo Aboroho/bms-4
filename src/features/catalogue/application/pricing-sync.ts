@@ -8,6 +8,7 @@ import {
   resolveVariantImageDetailed,
 } from '@/features/catalogue/domain/image-inheritance';
 import { resolveEffectivePricing } from '@/features/catalogue/domain/pricing';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Keeps the `StockItem` projections in step with the authoritative product and

@@ -166,25 +166,33 @@ export type ResolvedCourier = {
 };
 
 /**
- * Choose the provider already pinned to the order, then the active default,
- * then a configured provider from environment settings, then development demo.
+ * Choose the provider already pinned to the order, then the store's active
+ * default, then a configured provider from environment settings, then
+ * development demo. Courier accounts are store-owned: every lookup is scoped to
+ * the order's store (or an explicitly passed store).
  */
-export async function resolveCourierForOrder(orderId?: string): Promise<ResolvedCourier | null> {
+export async function resolveCourierForOrder(orderId?: string, storeId?: string | null): Promise<ResolvedCourier | null> {
+  let effectiveStoreId = storeId ?? null;
   if (orderId) {
     const order = await prisma.order.findUnique({
       where: { id: orderId },
-      select: { consignment: { select: { provider: true } }, metadata: true },
+      select: { storeId: true, consignment: { select: { provider: true } }, metadata: true },
     });
+    effectiveStoreId = order?.storeId ?? effectiveStoreId;
     const pinned = order?.consignment?.provider ?? providerFromMetadata(order?.metadata);
     if (pinned) {
-      const account = await prisma.courierAccount.findUnique({ where: { provider: pinned } });
+      const account = effectiveStoreId
+        ? await prisma.courierAccount.findUnique({ where: { storeId_provider: { storeId: effectiveStoreId, provider: pinned } } })
+        : null;
       const provider = getProvider(pinned);
       const credentials = providerCredentials(account, provider.info.id);
       return { provider, credentials, accountId: account?.id ?? null, source: 'order', configured: provider.isConfigured(credentials) };
     }
   }
 
-  const accounts = await prisma.courierAccount.findMany({ where: { isActive: true } });
+  const accounts = await prisma.courierAccount.findMany({
+    where: { isActive: true, ...(effectiveStoreId ? { storeId: effectiveStoreId } : {}) },
+  });
   const bookingProviders = bookableProviderIds();
   const realAccounts = accounts.filter((account) => account.provider !== 'demo' && bookingProviders.has(account.provider));
   const preferred = realAccounts.find((account) => account.isDefault) ?? realAccounts[0];
@@ -217,11 +225,17 @@ function providerFromMetadata(metadata: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-/** Safe configuration summary used by settings and order pages. */
-export async function courierConfigurationSummary() {
-  const accounts = await prisma.courierAccount.findMany({ orderBy: { provider: 'asc' } });
+/**
+ * Safe configuration summary used by settings and order pages. Scoped to one
+ * store: courier accounts are configured per store.
+ */
+export async function courierConfigurationSummary(storeId?: string | null) {
+  const accounts = await prisma.courierAccount.findMany({
+    where: storeId ? { storeId } : {},
+    orderBy: { provider: 'asc' },
+  });
   const byProvider = new Map(accounts.map((account) => [account.provider, account]));
-  const resolved = await resolveCourierForOrder();
+  const resolved = await resolveCourierForOrder(undefined, storeId ?? null);
   const bookingProviders = bookableProviderIds();
   const hasActiveRealAccount = accounts.some((entry) => entry.isActive && entry.provider !== 'demo' && bookingProviders.has(entry.provider));
 

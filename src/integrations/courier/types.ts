@@ -1,4 +1,5 @@
-/**
+
+import { can } from '@/lib/auth/authorize';/**
  * Provider-independent courier contract.
  *
  * Application services use these types (which mirror the application's courier

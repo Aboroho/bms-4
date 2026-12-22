@@ -265,7 +265,7 @@ describe('transactional order-cache invalidation outbox triggers', () => {
     await expectGenerationAdvanced(nestedExchange.id, childBeforeParentCode);
 
     const payment = await prisma.courierPayment.create({
-      data: { provider: 'pathao', paymentId: unique('payment'), amount: '300.00' },
+      data: { storeId, provider: 'pathao', paymentId: unique('payment'), amount: '300.00' },
       select: { id: true },
     });
     let associationGeneration = (await generation(original.id)).generation;

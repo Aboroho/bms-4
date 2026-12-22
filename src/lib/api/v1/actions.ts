@@ -18,8 +18,11 @@ import * as Reports from '@/features/reports/server';;
 import * as Returns from '@/features/returns/server';;
 import * as Settings from '@/features/settings/server';;
 import * as Suppliers from '@/features/suppliers/server';;
-import { getStoreContext, requireActiveStore, type SessionUser } from '@/lib/auth/session';
+
 import { ForbiddenError } from '@/lib/errors';
+import { can } from '@/lib/auth/authorize';
+import { getStoreContext, requireActiveStore } from '@/lib/auth/session';
+import { type SessionUser } from '@/lib/auth/session';
 
 export type ApiActionHandler = (input: unknown, user: SessionUser) => Promise<unknown>;
 
@@ -31,7 +34,7 @@ function field(input: unknown, key: string): unknown {
 async function pickerStoreId(input: unknown, user: SessionUser): Promise<string | null> {
   const requested = field(input, 'storeId');
   if (requested === 'all') {
-    if (!user.isAdministrator) throw new ForbiddenError('Only an administrator can view all stores.');
+    if (!user.isSuperAdmin) throw new ForbiddenError('Only an administrator can view all stores.');
     return null;
   }
   if (typeof requested === 'string' && requested.length > 0) {
@@ -52,20 +55,20 @@ async function scopedExportInput(input: unknown, user: SessionUser): Promise<unk
   const requestedStores = (filters.get('storeIds') ?? '').split(',').map((id) => id.trim()).filter(Boolean);
 
   if (requestedStores.includes('all')) {
-    if (!user.isAdministrator || requestedStores.length !== 1) {
+    if (!user.isSuperAdmin || requestedStores.length !== 1) {
       throw new ForbiddenError('Only an administrator can export all stores.');
     }
     filters.delete('storeIds');
     return Reports.queueExportAction({ ...payload, query: filters.toString() });
   }
 
-  if (payload.slug === 'purchase-costs' && !user.isAdministrator && !user.permissions.has('costs.view')) {
+  if (payload.slug === 'purchase-costs' && !user.isSuperAdmin && !can(user, 'costs.view')) {
     throw new ForbiddenError('The purchase-costs report needs the costs.view permission.');
   }
 
   if (requestedStores.length > 0) {
     for (const storeId of requestedStores) await requireActiveStore(storeId, user);
-  } else if (!user.isAdministrator) {
+  } else if (!user.isSuperAdmin) {
     const context = await getStoreContext();
     if (!context.activeStoreId) throw new ForbiddenError('No active store is assigned to this account.');
     requestedStores.push(context.activeStoreId);

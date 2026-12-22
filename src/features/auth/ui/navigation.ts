@@ -1,13 +1,20 @@
-import type { PermissionKey } from '@/lib/permissions';
+import { REPORT_FAMILY_KEYS, type PermissionKey } from '@/lib/permissions';
 
 export type NavItem = {
   label: string;
   href: string;
   icon: string;
+  /** A single key, or several when any one of them makes the entry useful. */
   permission: PermissionKey | PermissionKey[];
   exact?: boolean;
   /** Hidden unless the user holds at least one order-creation store assignment. */
   requiresOrderStore?: boolean;
+  /**
+   * Aggregate-read entry (spec 11): visible when the user holds the permission
+   * in *any* assigned store, because the page aggregates those stores — the
+   * active store alone does not decide availability.
+   */
+  aggregateRead?: boolean;
 };
 
 export type NavGroup = {
@@ -17,7 +24,8 @@ export type NavGroup = {
 
 /**
  * Navigation structure. Items are hidden when the user lacks the view
- * permission; the server still enforces permissions on every page and action.
+ * permission; the server still enforces permissions on every page and action —
+ * a hidden entry is never the enforcement.
  */
 export const NAV_GROUPS: NavGroup[] = [
   { label: 'Overview', items: [{ label: 'Overview', href: '/overview', icon: 'LayoutDashboard', permission: 'orders.view' }] },
@@ -26,19 +34,19 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: 'Create Order', href: '/orders/new', icon: 'PlusCircle', permission: 'orders.create', requiresOrderStore: true },
       { label: 'Orders', href: '/orders', icon: 'ShoppingBag', permission: 'orders.view', exact: true },
-      { label: 'Returns', href: '/returns', icon: 'RotateCcw', permission: 'returns.manage' },
+      { label: 'Returns', href: '/returns', icon: 'RotateCcw', permission: 'returns.view' },
     ],
   },
   {
     label: 'Catalog',
     items: [
       { label: 'Products', href: '/products', icon: 'Package', permission: 'products.view', exact: true },
-      { label: 'Catalogue Settings', href: '/settings/catalog', icon: 'Tags', permission: 'catalog_settings.manage', exact: true },
+      { label: 'Catalogue Settings', href: '/settings/catalog', icon: 'Tags', permission: ['catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage'], exact: true },
       { label: 'Price Tags', href: '/price-tags', icon: 'Printer', permission: 'price_tags.print' },
-      { label: 'Stock', href: '/stock', icon: 'PackageSearch', permission: 'inventory.stock.view', exact: true },
-      { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view', exact: true },
+      { label: 'Stock', href: '/stock', icon: 'PackageSearch', permission: 'inventory.stock.view', exact: true, aggregateRead: true },
+      { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view', exact: true, aggregateRead: true },
       { label: 'Transfers', href: '/transfers', icon: 'ArrowLeftRight', permission: 'transfers.view' },
-      { label: 'Adjustments', href: '/inventory/adjustments', icon: 'SlidersHorizontal', permission: 'inventory.view' },
+      { label: 'Adjustments', href: '/inventory/adjustments', icon: 'SlidersHorizontal', permission: 'inventory.view', aggregateRead: true },
     ],
   },
   {
@@ -74,35 +82,46 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Accounting Batches', href: '/accounting-batches', icon: 'Layers', permission: 'accounting_batches.view' },
     ],
   },
-  { label: 'Insight', items: [{ label: 'Reports', href: '/reports', icon: 'BarChart3', permission: 'reports.view' }] },
+  { label: 'Insight', items: [{ label: 'Reports', href: '/reports', icon: 'BarChart3', permission: [...REPORT_FAMILY_KEYS, 'reports.export'] as PermissionKey[], aggregateRead: true }] },
   {
     label: 'Administration',
     items: [
       { label: 'Users', href: '/admin/users', icon: 'UserCog', permission: 'users.manage' },
       { label: 'Roles', href: '/admin/roles', icon: 'ShieldCheck', permission: 'roles.manage' },
       { label: 'Employees', href: '/admin/employees', icon: 'IdCard', permission: 'employees.manage' },
-      { label: 'Courier Settings', href: '/settings/courier', icon: 'Truck', permission: 'settings.manage' },
-      { label: 'Printing Settings', href: '/settings/printing', icon: 'Printer', permission: 'pos.settings' },
-      { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'settings.manage' },
+      { label: 'Courier Settings', href: '/settings/courier', icon: 'Truck', permission: 'courier.settings.view' },
+      { label: 'Printing Settings', href: '/settings/printing', icon: 'Printer', permission: 'printing.settings.view' },
+      { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'business.settings.view' },
       { label: 'Activity', href: '/activity', icon: 'History', permission: 'activity.view' },
     ],
   },
 ];
 
+/**
+ * Builds the visible navigation.
+ *
+ * `permissions` is the union of the Global Role keys and the active Store Role
+ * keys. `aggregateRead` (optional) carries keys the user holds in any assigned
+ * store: entries flagged `aggregateRead` become visible from that set too,
+ * because those pages aggregate every permitted store.
+ */
 export function visibleGroups(
   permissions: ReadonlySet<PermissionKey> | string[],
   isAdministrator: boolean,
   /** False when the user holds no order-creation store assignment (spec 4). */
   canCreateOrders = true,
+  aggregateRead: ReadonlySet<PermissionKey> | string[] | null = null,
 ): NavGroup[] {
   const set = permissions instanceof Set ? permissions : new Set(permissions);
-  const has = (permission: PermissionKey | PermissionKey[]) => {
+  const aggregate = aggregateRead ? (aggregateRead instanceof Set ? aggregateRead : new Set(aggregateRead)) : null;
+  const has = (item: NavItem) => {
     if (isAdministrator) return true;
-    const keys = Array.isArray(permission) ? permission : [permission];
-    return keys.some((key) => set.has(key));
+    const keys = Array.isArray(item.permission) ? item.permission : [item.permission];
+    if (keys.some((key) => set.has(key))) return true;
+    return Boolean(item.aggregateRead && aggregate && keys.some((key) => aggregate.has(key)));
   };
   return NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => has(item.permission) && (!item.requiresOrderStore || canCreateOrders)),
+    items: group.items.filter((item) => has(item) && (!item.requiresOrderStore || canCreateOrders)),
   })).filter((group) => group.items.length > 0);
 }

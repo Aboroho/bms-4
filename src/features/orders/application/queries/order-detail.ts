@@ -2,8 +2,10 @@ import 'server-only';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { getAvailability } from '@/features/inventory/server';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs } from '@/features/orders/infrastructure/cache/order-cache';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export type StockShortage = {
   lineId: string;
@@ -67,7 +69,7 @@ export async function stockShortagesFor(orderId: string, user?: SessionUser): Pr
     },
   });
   if (!order) throw new NotFoundError('Order');
-  if (user && !canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (user && !hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   const availability = await getAvailability(order.storeId, order.lines.map((line) => line.stockItemId));
   return stockShortagesForLines(order.lines, availability, order.storeId);
 }

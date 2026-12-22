@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Plus } from 'lucide-react';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
@@ -15,6 +15,8 @@ import { Package } from 'lucide-react';
 import { listProducts } from '@/features/catalogue/server';
 import { formatMoney } from '@/lib/money';
 import { getCatalogueOptions } from '@/features/catalogue/server';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Products' };
 
@@ -41,7 +43,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
     listProducts({ ...filters, storeId: context.isAllStores ? null : context.activeStoreId }),
     getCatalogueOptions(),
   ]);
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const showCosts = user.isSuperAdmin || can(user, 'costs.view');
   const hasFilters = Boolean(
     filters.q ||
       (filters.status && filters.status !== 'ALL') ||
@@ -103,7 +105,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
         description="Regular products hold one stock item; variant products hold one per combination."
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Products' }]}
         actions={
-          user.permissions.has('products.create') || user.isAdministrator ? (
+          can(user, 'products.create') || user.isSuperAdmin ? (
             <Button asChild className="hidden md:inline-flex">
               <Link href="/products/new">
                 <Plus className="size-4" /> Add product
@@ -212,7 +214,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
         emptyClearHref={hasFilters ? '/products' : null}
         emptyIcon={Package}
         emptyAction={
-          user.permissions.has('products.create') || user.isAdministrator ? (
+          can(user, 'products.create') || user.isSuperAdmin ? (
             <Button asChild size="sm">
               <Link href="/products/new">Add product</Link>
             </Button>
@@ -220,12 +222,12 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
         }
         footer={<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />}
       />
-      {!user.permissions.has('costs.view') && !user.isAdministrator ? (
+      {!can(user, 'costs.view') && !user.isSuperAdmin ? (
         <p className="text-xs text-muted-foreground">Cost and valuation columns are hidden because your role lacks the costs.view permission.</p>
       ) : null}
       <MobileCreateFab
         label="Create product"
-        items={user.permissions.has('products.create') || user.isAdministrator ? [{ href: '/products/new', label: 'Add product' }] : []}
+        items={can(user, 'products.create') || user.isSuperAdmin ? [{ href: '/products/new', label: 'Add product' }] : []}
       />
     </div>
   );

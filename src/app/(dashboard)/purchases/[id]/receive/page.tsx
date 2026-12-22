@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import { getPurchaseDetail } from '@/features/purchases/server';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { toDateInputValue } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const user = await requirePermission('purchases.receive');
@@ -38,7 +39,7 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
   // record instead of showing a form that cannot be submitted.
   if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') notFound();
 
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const showCosts = user.isSuperAdmin || can(user, 'costs.view');
   const vendorName = purchase.vendor?.name ?? purchase.vendorName ?? 'the vendor';
   const anyPending = purchase.lines.some((line) => line.orderedQuantity - line.receivedQuantity - line.lostQuantity > 0);
 

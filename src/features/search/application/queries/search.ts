@@ -5,6 +5,7 @@ import { normalizePhone, isValidPhone } from '@/lib/validation/phone';
 import { ORDER_LIST_SELECT, type OrderListRow } from '@/features/orders/server';
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { getInventoryOverview, type ProductStockRow } from '@/features/inventory/server';
+import { can } from '@/lib/auth/authorize';
 
 export type SearchKind = 'phone' | 'order_code' | 'sku';
 

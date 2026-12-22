@@ -13,6 +13,7 @@ import { Label } from '@/components/ui/label';
 import { CopyButton } from '@/components/shared/copy-button';
 import { CourierWebhookGuide } from './courier-webhook-guide';
 import { clearCourierAccountAction, saveCourierAccountAction, testCourierConnectionAction } from '@/features/courier/server/actions';
+import { can } from '@/lib/auth/authorize';
 
 type CredentialField = {
   key: string;

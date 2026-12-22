@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { normalizePhone } from '@/lib/validation/phone';
+import { can } from '@/lib/auth/authorize';
 
 export const ORDER_DETAIL_CACHE_TTL_SECONDS = 30 * 24 * 60 * 60;
 const ORDER_CACHE_KEY_VERSION = 'order-detail-v2';

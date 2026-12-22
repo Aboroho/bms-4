@@ -3,7 +3,9 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+
 
 /**
  * Courier tracking timeline for one order.
@@ -153,10 +155,10 @@ export async function loadOrderCourierTracking(input: {
  * cached projection.
  */
 export async function authorizeOrderTracking(user: SessionUser, orderId: string): Promise<void> {
-  if (!user.isAdministrator && !user.permissions.has('orders.view')) {
+  if (!user.isSuperAdmin && !can(user, 'orders.view')) {
     throw new ForbiddenError('You need the "orders.view" permission to read courier tracking.');
   }
   const order = await prisma.order.findUnique({ where: { id: orderId }, select: { storeId: true } });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
 }

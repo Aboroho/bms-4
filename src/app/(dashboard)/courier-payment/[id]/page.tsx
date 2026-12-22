@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { AlertTriangle, ChevronDown, Wallet } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
@@ -21,6 +21,7 @@ import { getCourierPayment, getCourierPaymentReconciliationDetails, paymentWarni
 import { dec, formatMoney, money, type Decimal } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -52,9 +53,9 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
 
   // Courier payments are provider reconciliation records only: accounting lives in
   // payment batches, so nothing here is locked by an accounting batch.
-  const canMatch = user.isAdministrator || user.permissions.has('payments.match');
-  const canVerify = user.isAdministrator || user.permissions.has('payments.create');
-  const canResync = user.isAdministrator || user.permissions.has('payments.sync');
+  const canMatch = user.isSuperAdmin || can(user, 'payments.match');
+  const canVerify = can(user, 'payments.verify');
+  const canResync = user.isSuperAdmin || can(user, 'payments.sync');
 
   const paymentLevel = payment.paymentLevel;
   const chargeFigures = [paymentLevel.deliveryCharge, paymentLevel.codCharge, paymentLevel.otherCharge, paymentLevel.returnCharge];

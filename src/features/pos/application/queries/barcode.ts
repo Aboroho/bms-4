@@ -3,7 +3,10 @@ import 'server-only';
 import { prisma } from '@/lib/db';
 import { DomainError, ValidationError, NotFoundError } from '@/lib/errors';
 import { isValidEan13 } from '@/lib/barcode';
+import { can } from '@/lib/auth/authorize';
+import { assignedStoreIds } from '@/lib/auth/session';
 import type { SessionUser } from '@/lib/auth/session';
+
 
 export type ScannedVariantResult = {
   variantId: string;
@@ -30,7 +33,7 @@ export type ScannedVariantResult = {
  * and returns the sellable stock item + current store availability.
  */
 export async function scanBarcode(user: SessionUser, input: { barcode: string; storeId: string }): Promise<ScannedVariantResult> {
-    if (!user.isAdministrator && !user.permissions.has('orders.create') && !user.permissions.has('orders.edit')) {
+    if (!user.isSuperAdmin && !can(user, 'orders.create') && !can(user, 'orders.edit')) {
       throw new DomainError('You do not have permission to add products to orders.', 'FORBIDDEN');
     }
     // Normalize: keep leading zeros, strip whitespace only.
@@ -83,7 +86,7 @@ export async function scanBarcode(user: SessionUser, input: { barcode: string; s
     }
 
     // Store access: respect the same store scope as order creation.
-    if (!user.isAdministrator && !user.storeIds.includes(input.storeId)) {
+    if (!user.isSuperAdmin && !assignedStoreIds(user).includes(input.storeId)) {
       throw new DomainError('You do not have access to this store.', 'FORBIDDEN');
     }
     const store = await prisma.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true } });

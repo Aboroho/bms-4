@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Plus, Truck } from 'lucide-react';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { DataTable, type Column } from '@/components/shared/data-table-shell';
@@ -15,6 +15,8 @@ import { listPurchases } from '@/features/purchases/server';
 import { PURCHASE_STATUS_FILTERS, type PurchaseStatusFilter } from '@/features/purchases/shared';
 import { formatMoney } from '@/lib/money';
 import { formatDate } from '@/lib/dates';
+import { can, requirePermission } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Purchases' };
 
@@ -41,7 +43,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
     page,
     pageSize: PAGE_SIZE,
   });
-  const showCosts = user.isAdministrator || user.permissions.has('costs.view');
+  const showCosts = user.isSuperAdmin || can(user, 'costs.view');
   const activeFilterCount = [vendorId, status !== 'ALL' ? status : ''].filter(Boolean).length;
 
   const makeHref = (nextPage: number) => {
@@ -107,7 +109,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         description="Vendor details are captured per purchase. Units enter In air when ordered and move into Available only when received."
         breadcrumbs={[{ label: 'Purchasing' }, { label: 'Purchases' }]}
         actions={
-          user.permissions.has('purchases.create') || user.isAdministrator ? (
+          can(user, 'purchases.create') || user.isSuperAdmin ? (
             <Button asChild className="hidden md:inline-flex">
               <Link href="/purchases/new">
                 <Plus className="size-4" /> New purchase
@@ -191,7 +193,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
         emptyClearHref={Boolean(q || (status && status !== 'ALL')) ? '/purchases' : null}
         emptyIcon={Truck}
         emptyAction={
-          user.permissions.has('purchases.create') || user.isAdministrator ? (
+          can(user, 'purchases.create') || user.isSuperAdmin ? (
             <Button asChild size="sm">
               <Link href="/purchases/new">New purchase</Link>
             </Button>
@@ -201,7 +203,7 @@ export default async function PurchasesPage({ searchParams }: { searchParams: Pr
       />
       <MobileCreateFab
         label="Create purchase"
-        items={user.permissions.has('purchases.create') || user.isAdministrator ? [{ href: '/purchases/new', label: 'New purchase' }] : []}
+        items={can(user, 'purchases.create') || user.isSuperAdmin ? [{ href: '/purchases/new', label: 'New purchase' }] : []}
       />
     </div>
   );

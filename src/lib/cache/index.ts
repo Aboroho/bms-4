@@ -2,6 +2,7 @@ import 'server-only';
 
 import Redis from 'ioredis';
 import type { ZodType } from 'zod';
+import { can } from '@/lib/auth/authorize';
 import {
   createCacheService,
   type CacheBackend,

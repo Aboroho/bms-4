@@ -64,7 +64,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await resetDatabase(prisma);
-  admin = await createUserContext(prisma, { isAdministrator: true });
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
   storeA = (await createStore(prisma, 'Main branch')).id;
   storeB = (await createStore(prisma, 'Second branch')).id;
   storeC = (await createStore(prisma, 'Third branch')).id;

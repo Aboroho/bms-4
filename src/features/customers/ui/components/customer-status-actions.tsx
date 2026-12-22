@@ -7,6 +7,7 @@ import { Archive, RotateCcw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { archiveCustomerAction, deleteCustomerAction, restoreCustomerAction } from '@/features/customers/server/actions';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Archive, restore and delete for one customer (spec 6.6). Deleting is only

@@ -18,6 +18,7 @@ import {
 import { EXPENSE_TYPES } from '@/features/expenses/shared';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
+import { can } from '@/lib/auth/authorize';
 
 const expenseLabel = (type: string) => EXPENSE_TYPES.find((entry) => entry.id === type)?.label ?? type;
 

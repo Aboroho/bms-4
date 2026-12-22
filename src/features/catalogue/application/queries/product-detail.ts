@@ -4,9 +4,11 @@ import { prisma, type Tx } from '@/lib/db';
 import { PRODUCT_ATTRIBUTE_IMAGE_ORDER, PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@/features/catalogue/domain/image-inheritance';
 import { NotFoundError } from '@/lib/errors';
 import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
-import type { SessionUser } from '@/lib/auth/session';
+
 import type { PermissionSet } from '@/lib/permissions';
 import { redactCosts, requiresCostVisibility } from '../../domain/policies/cost-visibility.policy';
+import type { PermissionSubject } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 export type ProductDetail = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
 
@@ -116,7 +118,7 @@ const productSelect = {
   },
 } satisfies Prisma.ProductSelect;
 
-export type Actor = Pick<SessionUser, 'id' | 'name' | 'isAdministrator'> & { permissions?: PermissionSet };
+export type Actor = PermissionSubject & { id: string; name: string };
 
 /** Attribute assignments restored by the product edit form (per-value photos included). */
 export async function getProductAttributeAssignments(productId: string) {

@@ -1,8 +1,9 @@
 'use server';
 
-import { requirePermission } from '@/lib/auth/session';
+
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
 import { searchStockItems } from '@/features/catalogue/application/queries';
+import { requirePermission } from '@/lib/auth/authorize';
 
 /** SKU search used by order and purchase line pickers. */
 export async function searchStockItemsAction(input: unknown): Promise<

@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import type { FieldValues, Path, UseFormReturn } from 'react-hook-form';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Focus utilities for forms.

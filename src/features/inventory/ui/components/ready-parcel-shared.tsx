@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { formatDateTime } from '@/lib/dates';
 import type { ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
+import { can } from '@/lib/auth/authorize';
 
 /** Shared ready-parcel components: step nav, batch cards, status badges, helpers. */
 export function ParcelStepNavigation({

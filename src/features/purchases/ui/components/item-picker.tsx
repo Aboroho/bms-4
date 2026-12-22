@@ -8,6 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { searchStockItemsAction } from '@/features/catalogue/server/picker.actions';
 import { formatMoney } from '@/lib/money';
+import { can } from '@/lib/auth/authorize';
 
 export type PickedStockItem = {
   id: string;

@@ -5,7 +5,7 @@ import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { dec, money } from '@/lib/money';
-import type { SessionUser } from '@/lib/auth/session';
+
 import {
   clearCourierPaymentFinancials,
   courierChargeKey,
@@ -16,6 +16,8 @@ import {
   lockOrderRow,
 } from '@/features/financials/server';
 import { refreshCourierPaymentMatchCounts, recomputePaymentTotals } from './payment-allocation';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Courier-payment reconciliation commands.
@@ -28,7 +30,7 @@ import { refreshCourierPaymentMatchCounts, recomputePaymentTotals } from './paym
  */
 
 function requirePaymentMatchPermission(user: SessionUser): void {
-  if (!user.isAdministrator && !user.permissions.has('payments.match')) {
+  if (!user.isSuperAdmin && !can(user, 'payments.match')) {
     throw new ForbiddenError('You need the "payments.match" permission for this action.');
   }
 }

@@ -30,6 +30,7 @@ import {
   useCourierLabelPreparation,
 } from '@/features/pos/ui/components/print-documents/courier-label-document';
 import { printDocument } from '@/features/pos/ui/components/printing/print-document';
+import { can } from '@/lib/auth/authorize';
 
 type StoreOption = { id: string; name: string };
 type SearchResponse = Awaited<ReturnType<typeof searchCourierInvoiceOrdersAction>>;

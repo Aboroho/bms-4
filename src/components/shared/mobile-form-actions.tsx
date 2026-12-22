@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import { cn } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Primary actions for a long form, pinned to the bottom of a phone screen.

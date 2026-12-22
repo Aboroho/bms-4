@@ -10,6 +10,7 @@ import type { NavGroup } from '@/features/auth/ui/navigation';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { initials } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 export function SidebarNav({
   groups,

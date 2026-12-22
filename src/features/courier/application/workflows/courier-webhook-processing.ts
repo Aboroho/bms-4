@@ -9,9 +9,11 @@ import { applyCourierDeliveryPolicy, setCourierStatusFromProvider } from '@/feat
 import { canTransitionCourier } from '@/features/orders/shared';
 import { toCourierStatus } from '@/integrations/courier/status-map';
 import type { CourierProvider, CourierWebhookEvent } from '@/integrations/courier/types';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { recordWebhookCourierDeliveryCharge } from '@/features/financials/server';
 import { eventMetadata, webhookTimestamp } from '../commands/courier-status-sync';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 import {
   isRetryableWebhookResult,
   type CourierWebhookChangeSummary,

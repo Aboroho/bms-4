@@ -3,10 +3,11 @@ import { randomBytes } from 'node:crypto';
 import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { NotFoundError, ValidationError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { recordActivity } from '@/lib/activity';
 import { createApiCredentialSecret, sha256 } from '@/features/ecommerce/infrastructure/credentials';
 import { assertPermission } from '../queries/site-admin-queries';
+import type { SessionUser } from '@/lib/auth/session';
 
 export async function issueEcommerceCredential(user: SessionUser, input: { siteId: string; label: string; scopes: Array<'read' | 'write' | 'customer'>; expiresAt?: string | null }) {
   assertPermission(user, 'ecommerce.keys.manage');

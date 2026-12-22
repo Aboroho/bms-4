@@ -30,14 +30,14 @@ import { signOutAction } from '@/features/auth/server/actions';
 export function StoreSelect({
   stores,
   activeStoreId,
-  isAdministrator,
+  isSuperAdmin,
   pending,
   onValueChange,
   className,
 }: {
   stores: ShellStore[];
   activeStoreId: string;
-  isAdministrator: boolean;
+  isSuperAdmin: boolean;
   pending: boolean;
   onValueChange: (value: string) => void;
   className?: string;
@@ -48,7 +48,7 @@ export function StoreSelect({
         <SelectValue placeholder="Select store" />
       </SelectTrigger>
       <SelectContent>
-        {isAdministrator ? <SelectItem value="all">All stores</SelectItem> : null}
+        {isSuperAdmin ? <SelectItem value="all">All stores</SelectItem> : null}
         {stores.map((store) => (
           <SelectItem key={store.id} value={store.id}>
             {store.name}
@@ -87,7 +87,7 @@ export function Topbar({
             <StoreSelect
               stores={stores}
               activeStoreId={activeStoreId}
-              isAdministrator={user.isAdministrator}
+              isSuperAdmin={user.isSuperAdmin}
               pending={storePending}
               onValueChange={onStoreChange}
               className="w-[132px] lg:w-[170px]"
@@ -155,7 +155,7 @@ export function Topbar({
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
-        {user.isAdministrator ? (
+        {user.isSuperAdmin ? (
           <Badge variant="outline" className="hidden lg:inline-flex">
             Administrator
           </Badge>

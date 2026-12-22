@@ -9,8 +9,10 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyMovements, reverseMovements } from '@/features/inventory/application/movement.service';
 import { BUCKET_SCOPE } from '@/features/inventory/domain/types';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { canOverrideWorkflowBuckets } from '../../domain/policies/adjustment.policy';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 export type AdjustmentLineInput = {
   stockItemId: string;
@@ -43,7 +45,7 @@ export async function createAdjustment(
   input: AdjustmentInput,
 ): Promise<{ id: string; code: string; status: 'DRAFT' | 'POSTED' }> {
   requireAdjust(user);
-  if (!canAccessStore(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
   if (input.lines.length === 0) throw new ValidationError('Add at least one adjustment line.');
   for (const line of input.lines) {
@@ -137,7 +139,7 @@ export async function postAdjustmentTx(tx: Tx, user: SessionUser, adjustmentId: 
    * one-person store still needs a second pair of eyes, so the check is on the
    * ids, not on the permission alone.
    */
-  if (adjustment.createdById === user.id && !user.isAdministrator) {
+  if (adjustment.createdById === user.id && !user.isSuperAdmin) {
     throw new ForbiddenError('The person who created an adjustment cannot approve it. Ask a colleague to post it.');
   }
   if (adjustment.lines.length === 0) throw new ValidationError('Add at least one adjustment line before posting.');
@@ -221,10 +223,10 @@ export async function updateAdjustmentDraft(
       select: { id: true, code: true, storeId: true, status: true, version: true, createdById: true },
     });
     if (!adjustment) throw new NotFoundError('Adjustment');
-    if (!canAccessStore(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (adjustment.status !== 'DRAFT') throw new DomainError('Only a draft adjustment can be edited.', 'INVALID_STATUS');
     if (adjustment.version !== input.expectedVersion) throw new VersionConflictError('adjustment');
-    if (adjustment.createdById !== user.id && !user.isAdministrator) {
+    if (adjustment.createdById !== user.id && !user.isSuperAdmin) {
       throw new ForbiddenError('Only the person who wrote a draft (or an administrator) can edit it.');
     }
 
@@ -282,9 +284,9 @@ export async function deleteAdjustmentDraft(user: SessionUser, adjustmentId: str
       select: { id: true, code: true, storeId: true, status: true, createdById: true },
     });
     if (!adjustment) throw new NotFoundError('Adjustment');
-    if (!canAccessStore(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (adjustment.status !== 'DRAFT') throw new DomainError('Only a draft adjustment can be deleted. Reverse a posted adjustment instead.', 'INVALID_STATUS');
-    if (adjustment.createdById !== user.id && !user.isAdministrator) {
+    if (adjustment.createdById !== user.id && !user.isSuperAdmin) {
       throw new ForbiddenError('Only the person who wrote a draft (or an administrator) can delete it.');
     }
     const movement = await tx.inventoryMovement.findFirst({
@@ -310,13 +312,13 @@ export async function deleteAdjustmentDraft(user: SessionUser, adjustmentId: str
  * to review (an administrator), otherwise a second person posts and approves it.
  */
 export async function approveAdjustment(user: SessionUser, adjustmentId: string): Promise<void> {
-  if (!user.isAdministrator && !user.permissions.has('inventory.adjust.approve')) {
+  if (!user.isSuperAdmin && !can(user, 'inventory.adjust.approve')) {
     throw new ForbiddenError('You need the "inventory.adjust.approve" permission to approve an adjustment.');
   }
   await withTransaction(async (tx) => {
     const adjustment = await tx.inventoryAdjustment.findUnique({ where: { id: adjustmentId }, select: { storeId: true, code: true, createdById: true } });
     if (!adjustment) throw new NotFoundError('Adjustment');
-    if (!canAccessStore(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (adjustment.createdById === user.id) {
       throw new DomainError('You cannot approve your own adjustment.', 'SELF_APPROVAL');
     }
@@ -337,7 +339,7 @@ export async function postAdjustment(user: SessionUser, adjustmentId: string): P
   await withTransaction(async (tx) => {
     const adjustment = await tx.inventoryAdjustment.findUnique({ where: { id: adjustmentId }, select: { storeId: true, code: true } });
     if (!adjustment) throw new NotFoundError('Adjustment');
-    if (!canAccessStore(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
     await postAdjustmentTx(tx, user, adjustmentId);
     await recordActivity(tx, user, {
       module: 'inventory',
@@ -358,7 +360,7 @@ export async function reverseAdjustment(
   user: SessionUser,
   input: { adjustmentId: string; reason: string },
 ): Promise<{ reversalId: string; code: string }> {
-  if (!user.isAdministrator && !user.permissions.has('inventory.adjust.reverse')) {
+  if (!user.isSuperAdmin && !can(user, 'inventory.adjust.reverse')) {
     throw new ForbiddenError('You need the "inventory.adjust.reverse" permission to reverse an adjustment.');
   }
   if (input.reason.trim().length < 5) throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
@@ -377,7 +379,7 @@ export async function reverseAdjustment(
       },
     });
     if (!adjustment) throw new NotFoundError('Adjustment');
-    if (!canAccessStore(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!hasStoreAccess(user, adjustment.storeId)) throw new ForbiddenError('You do not have access to that store.');
     if (adjustment.status !== 'POSTED') throw new DomainError('Only a posted adjustment can be reversed.', 'INVALID_STATUS');
 
     const movementIds = adjustment.lines.flatMap((line) => (Array.isArray(line.movementIds) ? (line.movementIds as string[]) : []));
@@ -538,7 +540,7 @@ function assertLineScope(
 }
 
 function requireAdjust(user: SessionUser): void {
-  if (!user.isAdministrator && !user.permissions.has('inventory.adjust')) {
+  if (!user.isSuperAdmin && !can(user, 'inventory.adjust')) {
     throw new ForbiddenError('You need the "inventory.adjust" permission to change inventory.');
   }
 }

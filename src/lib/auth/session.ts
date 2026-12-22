@@ -1,13 +1,32 @@
 import 'server-only';
 
-import { cache } from 'react';
 import { cookies, headers } from 'next/headers';
+import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { auth } from '@/lib/auth';
+import { STORE_PERMISSION_KEYS, type PermissionKey } from '@/lib/permissions';
 import { prisma } from '@/lib/db';
-import { ForbiddenError, DomainError } from '@/lib/errors';
-import type { PermissionKey, PermissionSet } from '@/lib/permissions';
+import { DomainError, ForbiddenError } from '@/lib/errors';
 
+/**
+ * One Store Role assignment: the user holds `roleId` (a Store-scope role) in
+ * `storeId`. The absence of a row for a store means the user has no access to
+ * that store at all — there is no implicit "all stores" membership.
+ */
+export type StoreRoleAssignment = {
+  storeId: string;
+  roleId: string;
+  roleName: string;
+  permissions: ReadonlySet<PermissionKey>;
+};
+
+/**
+ * Resolved authorization state for the signed-in user.
+ *
+ * `globalPermissions` comes only from the optional Global Role. Store-scoped
+ * permissions are never merged into it: they are read per store through
+ * `storeRoles`. `activeStoreId` is the globally selected store.
+ */
 export type SessionUser = {
   id: string;
   name: string;
@@ -15,38 +34,39 @@ export type SessionUser = {
   username: string;
   phone: string | null;
   image: string | null;
-  roleId: string;
-  roleName: string;
-  isAdministrator: boolean;
-  permissions: PermissionSet;
-  storeIds: string[]; // empty means "all stores" for administrators
-  /** Stores this user may create customer orders from (empty = all, for administrators). */
-  orderStoreIds?: string[];
-  /** Stores whose stock this user may read (empty = all, for administrators). */
-  stockViewStoreIds?: string[];
-  primaryStoreId: string | null;
+  isSuperAdmin: boolean;
+  globalRoleId: string | null;
+  globalRoleName: string | null;
+  globalPermissions: ReadonlySet<PermissionKey>;
+  storeRoles: StoreRoleAssignment[];
+  activeStoreId: string | null;
   mustChangePassword: boolean;
   themePreference: string | null;
 };
 
-export type StoreContext = {
-  /** Stores the user may select; administrators see every active store. */
-  stores: Array<{ id: string; name: string; code: string; isActive: boolean }>;
-  activeStoreId: string;
-  isAllStores: boolean;
-};
+const ACTIVE_STORE_COOKIE = 'bms_store';
 
 /**
- * Loads the current user together with role permissions and store access.
- * Cookie sessions and API bearer tokens use the same Better Auth validation and
- * application-user lookup, so neither transport gets a different access profile.
+ * A Super Administrator does not need a personal Store Role row per store: the
+ * session synthesises one for every active store holding every STORE-scope
+ * permission, so store-scoped checks stay uniform and synchronous. Regular
+ * users never get this — their `storeRoles` is exactly what was assigned.
  */
-async function loadSessionUserFromHeaders(requestHeaders: Headers): Promise<SessionUser | null> {
-  const session = await auth.api.getSession({ headers: requestHeaders });
-  if (!session?.user) return null;
+function allStoreKeys(): ReadonlySet<PermissionKey> {
+  return STORE_PERMISSION_KEYS;
+}
 
+function permissionSetOf(rows: Array<{ permission: { key: string } }>): ReadonlySet<PermissionKey> {
+  return new Set(rows.map((row) => row.permission.key as PermissionKey));
+}
+
+/**
+ * Builds a SessionUser from a database row. Both role levels are loaded in one
+ * query so a page render never needs a second round trip.
+ */
+export async function loadUser(userId: string): Promise<SessionUser | null> {
   const user = await prisma.user.findUnique({
-    where: { id: session.user.id },
+    where: { id: userId },
     select: {
       id: true,
       name: true,
@@ -55,101 +75,201 @@ async function loadSessionUserFromHeaders(requestHeaders: Headers): Promise<Sess
       phone: true,
       image: true,
       isActive: true,
+      isSuperAdmin: true,
       mustChangePassword: true,
       themePreference: true,
-      roleId: true,
-      primaryStoreId: true,
-      role: {
+      globalRoleId: true,
+      globalRole: {
         select: {
+          id: true,
           name: true,
-          isAdministrator: true,
           rolePermissions: { select: { permission: { select: { key: true } } } },
         },
       },
-      stores: { select: { storeId: true } },
-      orderStores: { select: { storeId: true } },
-      stockViewStores: { select: { storeId: true } },
+      storeRoleAssignments: {
+        orderBy: { storeId: 'asc' },
+        select: {
+          storeId: true,
+          roleId: true,
+          role: {
+            select: {
+              name: true,
+              rolePermissions: { select: { permission: { select: { key: true } } } },
+            },
+          },
+        },
+      },
     },
   });
+
   if (!user || !user.isActive) return null;
 
-  const permissions = new Set(
-    user.role.rolePermissions.map((rp) => rp.permission.key as PermissionKey),
-  );
+  const storeRoles: StoreRoleAssignment[] = user.storeRoleAssignments.map((assignment) => ({
+    storeId: assignment.storeId,
+    roleId: assignment.roleId,
+    roleName: assignment.role.name,
+    permissions: permissionSetOf(assignment.role.rolePermissions),
+  }));
+
+  if (user.isSuperAdmin) {
+    const held = new Set(storeRoles.map((role) => role.storeId));
+    const activeStores = await prisma.store.findMany({
+      where: { isActive: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true },
+    });
+    for (const store of activeStores) {
+      if (held.has(store.id)) continue;
+      storeRoles.push({
+        storeId: store.id,
+        roleId: 'super-admin',
+        roleName: 'Super Administrator',
+        permissions: allStoreKeys(),
+      });
+    }
+    storeRoles.sort((a, b) => a.storeId.localeCompare(b.storeId));
+  }
 
   return {
     id: user.id,
     name: user.name,
     email: user.email,
-    username: user.username ?? user.email,
+    username: user.username,
     phone: user.phone,
     image: user.image,
-    roleId: user.roleId,
-    roleName: user.role.name,
-    isAdministrator: user.role.isAdministrator,
-    permissions,
-    storeIds: user.role.isAdministrator ? [] : user.stores.map((s) => s.storeId),
-    orderStoreIds: user.role.isAdministrator ? [] : user.orderStores.map((s) => s.storeId),
-    stockViewStoreIds: user.role.isAdministrator ? [] : user.stockViewStores.map((s) => s.storeId),
-    primaryStoreId: user.primaryStoreId,
+    isSuperAdmin: user.isSuperAdmin,
+    globalRoleId: user.globalRoleId,
+    globalRoleName: user.globalRole?.name ?? null,
+    globalPermissions: permissionSetOf(user.globalRole?.rolePermissions ?? []),
+    storeRoles,
+    activeStoreId: null,
     mustChangePassword: user.mustChangePassword,
     themePreference: user.themePreference,
   };
 }
+
+/**
+ * Resolves the globally selected store for a user.
+ *
+ * The value comes from the `bms_store` cookie, but it is only honoured when the
+ * user actually holds a Store Role in that store. Otherwise the user's first
+ * assigned store is used. Super Administrators may target any active store.
+ */
+export async function resolveActiveStore(user: SessionUser, storeId?: string | null): Promise<string | null> {
+  const assigned = new Set(user.storeRoles.map((role) => role.storeId));
+  let fromCookie: string | null = storeId ?? null;
+  if (!storeId) {
+    try {
+      fromCookie = (await cookies()).get(ACTIVE_STORE_COOKIE)?.value ?? null;
+    } catch {
+      // Route handlers invoked outside a Next request scope (integration
+      // tests) have no request-scoped cookie store; fall back to the
+      // assigned-store default below.
+      fromCookie = null;
+    }
+  }
+
+  // The cookie is only honoured for a store the user actually holds a Store
+  // Role in — a forged cookie can never widen access.
+  if (fromCookie && assigned.has(fromCookie)) return fromCookie;
+  return user.storeRoles[0]?.storeId ?? null;
+}
+
+/**
+ * Session lookup with React `cache()` so one request reads the session once.
+ * Cookie sessions and API bearer tokens use the same Better Auth validation and
+ * application-user lookup, so neither transport gets a different access profile.
+ */
+async function loadSessionUserFromHeaders(requestHeaders: Headers): Promise<SessionUser | null> {
+  const session = await auth.api.getSession({ headers: requestHeaders });
+  if (!session?.user) return null;
+
+  const user = await loadUser(session.user.id);
+  if (!user) return null;
+  user.activeStoreId = await resolveActiveStore(user);
+  return user;
+}
+
+export const getSessionUser = cache(async (): Promise<SessionUser | null> =>
+  loadSessionUserFromHeaders(await headers()),
+);
 
 /** Direct request-header lookup for Route Handlers (cookies or Bearer token). */
 export async function getApiSessionUser(requestHeaders: Headers): Promise<SessionUser | null> {
   return loadSessionUserFromHeaders(requestHeaders);
 }
 
-/** Cached per-request lookup for layouts, pages and server actions. */
-export const getSessionUser = cache(async (): Promise<SessionUser | null> =>
-  loadSessionUserFromHeaders(await headers()),
-);
-
-export async function requireUser(): Promise<SessionUser> {
+/**
+ * The signed-in user, or a redirect to the sign-in page.
+ *
+ * A user without any Store Role is still a valid session — Global-only users
+ * exist (for example a report analyst with no store) — so this never rejects
+ * them; store-scoped guards do that with a specific message.
+ */
+export async function getPermittedUser(): Promise<SessionUser> {
   const user = await getSessionUser();
   if (!user) redirect('/login');
   return user;
 }
 
-/** The app-level authorization guard used by pages, actions and route handlers. */
-export async function requirePermission(...keys: PermissionKey[]): Promise<SessionUser> {
-  const user = await requireUser();
-  if (user.isAdministrator) return user;
-  for (const key of keys) {
-    if (!user.permissions.has(key)) {
-      throw new ForbiddenError(`You need the "${key}" permission to perform this action.`);
-    }
-  }
-  return user;
-}
+/** Same as `getPermittedUser` but for components that render both states. */
+export const getActiveStoreUser = getPermittedUser;
 
 /**
- * A page-level check that returns the user instead of throwing when the role
- * lacks the permission. Use it where a readable "you do not have access" screen
- * is better than an error: a thrown ForbiddenError from a server component
- * reaches the user as a 500, which reads like the app is broken.
+ * The store context a page should render against: the globally selected store
+ * plus the Store Role held there. `null` means the user has no store access,
+ * which pages translate into a "no store assigned" screen.
  */
-export async function getPermittedUser(...keys: PermissionKey[]): Promise<{ user: SessionUser; allowed: boolean }> {
-  const user = await requireUser();
-  if (user.isAdministrator) return { user, allowed: true };
-  return { user, allowed: keys.every((key) => user.permissions.has(key)) };
+export type ActiveStoreContext = {
+  activeStoreId: string;
+  roleId: string;
+  roleName: string;
+  permissions: ReadonlySet<PermissionKey>;
+};
+
+export function getActiveStoreContext(user: SessionUser): ActiveStoreContext | null {
+  if (!user.activeStoreId) return null;
+  const assignment = user.storeRoles.find((role) => role.storeId === user.activeStoreId);
+  if (!assignment) return null;
+  return {
+    activeStoreId: assignment.storeId,
+    roleId: assignment.roleId,
+    roleName: assignment.roleName,
+    permissions: assignment.permissions,
+  };
 }
 
-export function canAccessStore(user: SessionUser, storeId: string): boolean {
-  if (user.isAdministrator) return true;
-  return user.storeIds.includes(storeId);
+/** Store IDs the user holds at least one Store Role in. */
+export function assignedStoreIds(user: SessionUser): string[] {
+  return user.storeRoles.map((role) => role.storeId);
 }
 
+/** The Store Role held in `storeId`, if any. */
+export function storeRoleFor(user: SessionUser, storeId: string): StoreRoleAssignment | null {
+  return user.storeRoles.find((role) => role.storeId === storeId) ?? null;
+}
+
+export const ACTIVE_STORE_COOKIE_NAME = ACTIVE_STORE_COOKIE;
+
+/** Alias kept for pages that just need "the signed-in user or redirect". */
+export const requireUser = getPermittedUser;
+
+/** Store IDs the user holds at least one Store Role in. */
+export function hasStoreAccess(user: SessionUser, storeId: string): boolean {
+  if (user.isSuperAdmin) return true;
+  return storeRoleFor(user, storeId) !== null;
+}
+
+/** Store access guard for record pages: throws when the store is not reachable. */
 export async function requireStoreAccess(storeId: string, user?: SessionUser): Promise<SessionUser> {
   const current = user ?? (await requireUser());
-  if (!canAccessStore(current, storeId)) {
+  if (!hasStoreAccess(current, storeId)) {
     throw new ForbiddenError('You do not have access to that store.');
   }
   return current;
 }
 
+/** Store access guard that also refuses inactive stores. */
 export async function requireActiveStore(storeId: string, user?: SessionUser): Promise<SessionUser> {
   const current = await requireStoreAccess(storeId, user);
   const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true } });
@@ -157,27 +277,37 @@ export async function requireActiveStore(storeId: string, user?: SessionUser): P
   return current;
 }
 
+export type StoreOption = { id: string; name: string; code: string; isActive: boolean };
+
 /**
- * Resolves which stores the user can see and picks the active store from the
- * `bms_store` cookie, falling back to their primary store. Administrators may
- * select "all stores"; non-administrators are always scoped to one store.
+ * The store selector context: which stores the user may switch to and which one
+ * is selected. The selectable set is exactly the stores the user holds a Store
+ * Role in (every active store for a Super Administrator) — a regular user never
+ * receives an implicit all-stores scope.
  */
+export type StoreContext = {
+  stores: StoreOption[];
+  /** Concrete store id, or `'all'` when the aggregated view is selected. */
+  activeStoreId: string;
+  isAllStores: boolean;
+};
+
 export async function getStoreContext(): Promise<StoreContext> {
-  const user = await requireUser();
-  const requestedStoreId = (await cookies()).get('bms_store')?.value ?? null;
+  const user = await getPermittedUser();
   const stores = await prisma.store.findMany({
-    where: user.isAdministrator ? { isActive: true } : { isActive: true, id: { in: user.storeIds.length ? user.storeIds : ['__none__'] } },
+    where: { isActive: true, ...(user.isSuperAdmin ? {} : { id: { in: assignedStoreIds(user) } }) },
     select: { id: true, name: true, code: true, isActive: true },
     orderBy: { name: 'asc' },
   });
-  const allowed = new Set(stores.map((s) => s.id));
-  const requested = requestedStoreId && requestedStoreId !== 'all' ? requestedStoreId : null;
-  if (requested && allowed.has(requested)) {
-    return { stores, activeStoreId: requested, isAllStores: false };
-  }
-  if (user.isAdministrator) {
+  const allowed = new Set(stores.map((store) => store.id));
+  const requested = (await cookies()).get(ACTIVE_STORE_COOKIE)?.value ?? null;
+  // The aggregated cross-store view is a Super Administrator affordance;
+  // regular users always work against one active store. Pages that aggregate
+  // their permitted stores (Stock, Inventory) do so explicitly per permission.
+  const mayAggregate = user.isSuperAdmin;
+  if (requested === 'all' && mayAggregate) {
     return { stores, activeStoreId: 'all', isAllStores: true };
   }
-  const fallback = (user.primaryStoreId && allowed.has(user.primaryStoreId) ? user.primaryStoreId : stores[0]?.id) ?? '';
-  return { stores, activeStoreId: fallback, isAllStores: false };
+  const resolved = await resolveActiveStore(user, requested && requested !== 'all' ? requested : null);
+  return { stores, activeStoreId: resolved ?? '', isAllStores: false };
 }

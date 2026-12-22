@@ -12,9 +12,11 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { decOrNull } from '@/lib/money';
 import { DEFAULT_VARIANT_LABEL, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
 import type { CreateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { canEditCosts } from '../../domain/policies/cost-visibility.policy';
 import { resolveEffectivePricing } from '@/features/catalogue/domain/pricing';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 export async function createProduct(user: SessionUser, input: CreateProductInput): Promise<{ id: string }> {
   const mayEditCosts = canEditCosts(user);

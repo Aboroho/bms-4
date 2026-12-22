@@ -1,12 +1,16 @@
 import { NextResponse } from 'next/server';
 import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
-import { requirePermission, getStoreContext } from '@/lib/auth/session';
+
 import { defaultReportRange } from '@/lib/dates';
 import { toActionResult } from '@/lib/errors';
 import { reportBySlug } from '@/features/reports/shared';
 import { runReport, type ReportFilters } from '@/features/reports/server';
 import { contentTypeOf, exportBytes, needsBackgroundExport, reportFileName, type ExportFormat } from '@/features/reports/server';
 import { enqueueExport, parseFilters } from '@/features/reports/server';
+import { can } from '@/lib/auth/authorize';
+import { getStoreContext } from '@/lib/auth/session';
+import { requireAnyPermission } from '@/lib/auth/authorize';
+import { REPORT_FAMILY_KEYS } from '@/lib/permissions';
 
 /**
  * Report export (spec 3). Re-checks permissions here because route handlers
@@ -16,8 +20,8 @@ import { enqueueExport, parseFilters } from '@/features/reports/server';
  */
 async function getReportExport(request: Request) {
   try {
-    const user = await requirePermission('reports.view');
-    if (!user.isAdministrator && !user.permissions.has('reports.export')) {
+    const user = await requireAnyPermission(...REPORT_FAMILY_KEYS, 'reports.export');
+    if (!user.isSuperAdmin && !can(user, 'reports.export')) {
       return NextResponse.json({ error: 'You do not have permission to export reports.' }, { status: 403 });
     }
     const url = new URL(request.url);
@@ -28,7 +32,7 @@ async function getReportExport(request: Request) {
     const slug = url.searchParams.get('report') ?? 'sales-by-date';
     const definition = reportBySlug(slug);
     if (!definition) return NextResponse.json({ error: 'Unknown report.' }, { status: 404 });
-    if (definition.needsProfit && !user.isAdministrator && !user.permissions.has('reports.profit')) {
+    if (definition.needsProfit && !user.isSuperAdmin && !can(user, 'reports.profit')) {
       return NextResponse.json({ error: 'Profit and loss figures need the reports.profit permission.' }, { status: 403 });
     }
     const formatParam = url.searchParams.get('format');

@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { Pencil, Phone, MapPin, ShoppingBag } from 'lucide-react';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,7 @@ import { DomainError } from '@/lib/errors';
 import { formatPhone } from '@/lib/validation/phone';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
+import { can, requirePermission } from '@/lib/auth/authorize';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -34,10 +35,10 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     throw error;
   }
   const orders = await getCustomerOrderSummaries(id);
-  const canEdit = user.isAdministrator || user.permissions.has('customers.edit');
-  const canArchive = user.isAdministrator || user.permissions.has('customers.archive');
-  const canRestore = user.isAdministrator || user.permissions.has('customers.restore');
-  const canDelete = user.isAdministrator || user.permissions.has('customers.delete');
+  const canEdit = user.isSuperAdmin || can(user, 'customers.edit');
+  const canArchive = user.isSuperAdmin || can(user, 'customers.archive');
+  const canRestore = user.isSuperAdmin || can(user, 'customers.restore');
+  const canDelete = user.isSuperAdmin || can(user, 'customers.delete');
 
   return (
     <div className="space-y-5">

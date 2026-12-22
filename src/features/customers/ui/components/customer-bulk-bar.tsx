@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dialog';
 import { bulkCustomerStatusAction } from '@/features/customers/server/actions';
 import { cn } from '@/lib/utils';
+import { can } from '@/lib/auth/authorize';
 
 type BulkStatus = 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
 

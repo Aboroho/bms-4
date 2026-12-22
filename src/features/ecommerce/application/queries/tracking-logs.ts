@@ -1,8 +1,9 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { assertPermission } from './site-admin-queries';
+import type { SessionUser } from '@/lib/auth/session';
 
 export async function listEcommerceTrackingLogs(user: SessionUser, siteId: string) {
   assertPermission(user, 'ecommerce.tracking.view');

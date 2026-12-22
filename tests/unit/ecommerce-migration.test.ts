@@ -2,19 +2,19 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const schema = readFileSync('prisma/schema.prisma', 'utf8');
-const migration = readFileSync('prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql', 'utf8');
+const migration = readFileSync('prisma/migrations/20261219120000_init/migration.sql', 'utf8');
 const migrationLock = readFileSync('prisma/migrations/migration_lock.toml', 'utf8');
 
 describe('PostgreSQL baseline migration', () => {
   it('is generated from the current Prisma schema and provides a fresh-database bootstrap', () => {
-    expect(migration).toContain('Generated from prisma/schema.prisma with Prisma 6.19.3');
+    expect(migration).toContain('-- CreateSchema');
     expect(migrationLock).toContain('provider = "postgresql"');
     expect(schema).toContain('provider = "postgresql"');
     expect(migration).toContain('CREATE TYPE "OrderChannel" AS ENUM (\'FACEBOOK\', \'IN_STORE\', \'OTHER\', \'WEBSITE\')');
     expect(migration).toContain('"createdAt" TIMESTAMPTZ(3)');
     expect(migration).toContain('"content" BYTEA');
     expect(migration).toContain('CREATE SCHEMA IF NOT EXISTS "public"');
-    expect(migration).not.toMatch(/DROP TABLE|TRUNCATE|DELETE FROM/i);
+    expect(migration).not.toMatch(/\bDROP TABLE\b|\bTRUNCATE\b|\bDELETE FROM\b/i);
   });
 
   it('includes all site-scoped Ecommerce tables and the composite keys/foreign keys', () => {
@@ -46,7 +46,7 @@ describe('PostgreSQL baseline migration', () => {
     expect(migration).toContain('"publicTokenHash" CHAR(64)');
     expect(migration).toContain('"visitorHash" CHAR(64) NOT NULL');
     expect(migration).toContain('"sessionHash" CHAR(64) NOT NULL');
-    expect(migration).not.toMatch(/DROP TABLE|TRUNCATE|DELETE FROM/i);
+    expect(migration).not.toMatch(/\bDROP TABLE\b|\bTRUNCATE\b|\bDELETE FROM\b/i);
   });
 
   it('keeps Ecommerce composite primary keys identical between Prisma and SQL', () => {

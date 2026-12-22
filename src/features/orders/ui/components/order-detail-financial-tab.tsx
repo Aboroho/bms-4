@@ -6,6 +6,7 @@ import { Separator } from '@/components/ui/separator';
 import { RefundsPanel } from '@/features/returns/ui/components//refunds-panel';
 import { formatMoney } from '@/lib/money';
 import { Row } from './order-detail-tab-row';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Financial summary.

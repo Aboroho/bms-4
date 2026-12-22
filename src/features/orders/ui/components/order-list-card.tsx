@@ -10,6 +10,7 @@ import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
 import { ORDER_STATUS_LABELS, allowedOrderTransitions } from '@/features/orders/domain/status';
 import type { OrderListRow } from '@/features/orders/application/queries/order-list';
+import { can } from '@/lib/auth/authorize';
 
 const ACTION_EFFECTS: Partial<Record<OrderStatus, string>> = {
   CONFIRMED: 'Stock is re-checked and the reservation is kept. The order is now ready to book with a courier.',

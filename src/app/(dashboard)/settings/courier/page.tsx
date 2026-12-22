@@ -1,11 +1,12 @@
 import type { Metadata } from 'next';
-import { requirePermission } from '@/lib/auth/session';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { SectionTabs } from '@/components/shared/section-tabs';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { CourierSettings } from '@/features/courier/ui/components//courier-settings';
 import { DemoSimulator } from '@/features/courier/ui/components//demo-simulator';
 import { CourierWebhookHistory } from '@/features/courier/ui/components//courier-webhook-history';
+import { requireActiveStorePermission, requirePermission } from '@/lib/auth/authorize';
 import {
   canRevealCourierWebhookRaw,
   courierWebhookFilterOptions,
@@ -17,9 +18,10 @@ import {
 export const metadata: Metadata = { title: 'Courier settings' };
 
 export default async function CourierSettingsPage() {
-  const user = await requirePermission('settings.manage');
+  const user = await requirePermission('courier.settings.view');
+  const { storeId } = requireActiveStorePermission(user, 'courier.settings.view');
   const [settings, parcels, history, filterOptions] = await Promise.all([
-    getCourierSettings(user),
+    getCourierSettings(user, storeId),
     demoParcelsAwaitingEvent(),
     listCourierWebhookHistory({
       filters: { provider: null, result: null, authentication: null, eventType: null, query: null },

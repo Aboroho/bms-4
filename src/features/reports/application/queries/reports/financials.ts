@@ -3,17 +3,19 @@ import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { dec, money } from '@/lib/money';
 import { businessDateKey } from '@/lib/dates';
-import type { SessionUser } from '@/lib/auth/session';
+
 import { reportBySlug } from '@/features/reports/domain/report-catalogue';
 import { computeOrderFinancials } from '@/features/financials/shared';
 import type { ReportFilters, ReportRange, ReportResult } from '../../report-engine';
 import { toStr } from './sales';
 import { pct } from './inventory';
 import { orderScope } from './report-scopes';
+import { can } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
 
 /** The profit report uses the same order snapshot calculator as payments and order detail. */
 export async function profitAndLoss(filters: ReportFilters, range: ReportRange, user: SessionUser): Promise<ReportResult> {
-  const allowed = user.isAdministrator || user.permissions.has('reports.profit');
+  const allowed = user.isSuperAdmin || can(user, 'reports.profit');
   if (!allowed) {
     return {
       definition: reportBySlug('profit-and-loss')!,

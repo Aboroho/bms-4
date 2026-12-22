@@ -9,10 +9,12 @@ import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec } from '@/lib/money';
 import { applyMovements, reverseMovements, validateMovements } from '@/features/inventory/server';
 import type { MovementInput } from '@/features/inventory/shared';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { pendingOf } from '../../domain/purchase-rules';
 import { lockPurchaseRow } from './update-purchase';
 import { PURCHASE_MOVEMENT_SELECT, reversalInput, type PurchaseMovement } from './receipt-corrections-shared';
+import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
 /**
  * Replaces the active items on one receipt. Existing item costs remain historical;
@@ -24,7 +26,7 @@ export async function recordExtraReceived(
   user: SessionUser,
   input: { purchaseId: string; lines: Array<{ purchaseLineId: string; quantity: number }>; reason: string; idempotencyKey?: string | null },
 ): Promise<{ total: number }> {
-  if (!user.isAdministrator && !user.permissions.has('purchases.extra_received')) {
+  if (!user.isSuperAdmin && !can(user, 'purchases.extra_received')) {
     throw new ForbiddenError('You need the "purchases.extra_received" permission.');
   }
   if (input.reason.trim().length < 5 || input.reason.trim().length > 500) {
@@ -49,7 +51,7 @@ export async function recordExtraReceived(
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
-    if (!canAccessStore(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
     if (purchase.status === 'CANCELLED') throw new DomainError('This purchase was cancelled.', 'INVALID_STATUS');
 
     const requested = input.lines.filter((line) => line.quantity !== 0);

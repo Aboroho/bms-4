@@ -12,8 +12,11 @@ import { hasCourierCapability, resolveCourierForOrder } from '@/integrations/cou
 import { trackWithCourier } from '@/integrations/courier/service';
 import { type CourierProviderStatus } from '@/integrations/courier/types';
 import { toCourierStatus } from '@/integrations/courier/status-map';
-import { canAccessStore, type SessionUser } from '@/lib/auth/session';
+
 import { jsonInput, requireCourierPermission } from './book-consignment';
+import { hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
+import { can } from '@/lib/auth/authorize';
 
 /**
  * Pulls the latest status from the courier and applies it. Returns what happened so
@@ -39,7 +42,8 @@ export async function syncCourierStatus(
     },
   });
   if (!order) throw new NotFoundError('Order');
-  if (!canAccessStore(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  requireResourceStorePermission(user, order.storeId, 'courier.status.sync');
   assertOrderNotCancelledExchange(order);
   if (!order.consignment) throw new DomainError('This order has no consignment to sync.', 'NO_CONSIGNMENT');
   if (order.consignment.provider === 'manual') {

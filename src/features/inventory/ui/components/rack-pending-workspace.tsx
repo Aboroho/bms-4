@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { generateIdempotencyKey } from '@/lib/utils';
 import { applyRackInAction, applyRackOutAction } from '@/features/inventory/server/rack.actions';
 import type { PendingRackRow, RackOption } from '@/features/inventory/application/queries/rack-queries';
+import { can } from '@/lib/auth/authorize';
 
 const selectClass = 'min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm';
 

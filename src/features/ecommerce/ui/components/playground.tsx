@@ -10,6 +10,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { generateIdempotencyKey } from '@/lib/utils';
 import { getEcommercePlaygroundRoutes } from '@/features/ecommerce/domain/playground-catalog';
 import { SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
+import { can } from '@/lib/auth/authorize';
 
 /** API playground: route browser and request console. */
 const PLAYGROUND_ROUTES = getEcommercePlaygroundRoutes();
