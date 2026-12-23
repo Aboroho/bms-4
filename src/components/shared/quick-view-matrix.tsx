@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { cn } from '@/lib/utils';
 
 export type QuickViewAxis = { attributeId: string; name: string; values: Array<{ id: string; value: string }> };
 
@@ -25,10 +26,10 @@ export type QuickViewBucket<T extends QuickViewVariantLike> = {
  *
  * The axis with fewer distinct values becomes the horizontal columns so a wide
  * table stays readable; a combination that has no variant is rendered as an
- * empty cell rather than an invented product or a zero quantity. Each table
- * keeps its header row, its first column and the top-left intersection pinned
- * inside a bounded scroll container, so a wide matrix is always read with its
- * labels attached.
+ * empty cell rather than an invented product or a zero quantity. Every cell is
+ * bordered and padded, and the header row, first column and top-left corner
+ * stay pinned inside a bounded scroll container, so a wide matrix is always
+ * read with its labels attached and its columns aligned.
  */
 export function QuickViewMatrix<T extends QuickViewVariantLike>({
   axes,
@@ -59,16 +60,29 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
     );
   };
 
-  const cellStack = (variant: T) => (
-    <div className="space-y-0.5 text-center text-xs">
-      {buckets.map((bucket) => (
-        <div key={bucket.key} className="whitespace-nowrap">
-          <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{bucket.label} </span>
-          {bucket.render(variant)}
-        </div>
-      ))}
-    </div>
-  );
+  const empty = <span className="text-muted-foreground">—</span>;
+
+  // One bucket per cell means the cell holds just the quantity — the label
+  // lives in the column header instead of repeating in every cell.
+  const cellValue = (variant: T | null) => {
+    if (!variant) return empty;
+    return buckets.length === 1 ? (
+      <span className="inline-block text-xs">{buckets[0]!.render(variant)}</span>
+    ) : (
+      <div className="space-y-0.5 text-center text-xs">
+        {buckets.map((bucket) => (
+          <div key={bucket.key} className="whitespace-nowrap">
+            <span className="text-[10px] uppercase tracking-wide text-muted-foreground">{bucket.label} </span>
+            {bucket.render(variant)}
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const cornerCell = 'sticky left-0 top-0 z-30 border-b border-r border-border bg-card px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground';
+  const headerCell = 'sticky top-0 z-20 border-b border-r border-border bg-card px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground';
+  const rowHeaderCell = 'sticky left-0 z-10 border-b border-r border-border bg-card px-3 py-2 text-left font-medium';
 
   if (visibleAxes.length === 0) {
     const variant = variants[0];
@@ -79,9 +93,9 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
           <span className="font-mono">{variant.sku}</span>
           {variant.label ? <span> · {variant.label}</span> : null}
         </p>
-        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <dl className={cn('grid gap-3', buckets.length === 1 ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4')}>
           {buckets.map((bucket) => (
-            <div key={bucket.key} className="rounded-md border p-2">
+            <div key={bucket.key} className="rounded-md border border-border p-2">
               <dt className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{bucket.label}</dt>
               <dd className="text-sm font-medium">{bucket.render(variant)}</dd>
             </div>
@@ -94,18 +108,15 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
   if (visibleAxes.length === 1) {
     const axis = visibleAxes[0]!;
     return (
-      <div className="max-h-[min(65dvh,34rem)] overflow-x-auto overflow-y-auto rounded-md border">
-        <table className="w-full min-w-[26rem] border-separate border-spacing-0 text-sm">
+      <div className="max-h-[min(65dvh,34rem)] overflow-x-auto overflow-y-auto rounded-md border border-border">
+        <table className="w-full min-w-[26rem] border-separate border-spacing-0 border-t border-l border-border text-sm">
           <thead>
             <tr>
-              <th className="sticky left-0 top-0 z-30 border-b border-border/60 bg-card py-2 pr-3 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">
+              <th scope="col" className={cornerCell}>
                 {axis.name}
               </th>
               {buckets.map((bucket) => (
-                <th
-                  key={bucket.key}
-                  className="sticky top-0 z-20 border-b border-border/60 bg-card py-2 pr-3 text-right text-xs font-medium uppercase tracking-wide text-muted-foreground"
-                >
+                <th key={bucket.key} scope="col" className={cn(headerCell, 'text-right')}>
                   {bucket.label}
                 </th>
               ))}
@@ -116,12 +127,12 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
               const variant = findVariant([value.id]);
               return (
                 <tr key={value.id}>
-                  <th scope="row" className="sticky left-0 z-10 border-b border-border/60 bg-card py-2 pr-3 text-left font-medium">
+                  <th scope="row" className={rowHeaderCell}>
                     {value.value}
                   </th>
                   {buckets.map((bucket) => (
-                    <td key={bucket.key} className="border-b border-border/60 py-2 pr-3 text-right">
-                      {variant ? bucket.render(variant) : <span className="text-muted-foreground">—</span>}
+                    <td key={bucket.key} className="border-b border-r border-border px-3 py-2 text-right">
+                      {variant ? bucket.render(variant) : empty}
                     </td>
                   ))}
                 </tr>
@@ -137,18 +148,15 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
     visibleAxes[0]!.values.length >= visibleAxes[1]!.values.length ? [visibleAxes[0]!, visibleAxes[1]!] : [visibleAxes[1]!, visibleAxes[0]!];
 
   return (
-    <div className="max-h-[min(65dvh,34rem)] overflow-x-auto overflow-y-auto rounded-md border">
-      <table className="w-full min-w-[30rem] border-separate border-spacing-0 text-sm">
+    <div className="max-h-[min(65dvh,34rem)] overflow-x-auto overflow-y-auto rounded-md border border-border">
+      <table className="w-full min-w-[30rem] border-separate border-spacing-0 border-t border-l border-border text-sm">
         <thead>
           <tr>
-            <th className="sticky left-0 top-0 z-30 border-b border-border/60 bg-card py-2 pr-3 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground">
+            <th scope="col" className={cornerCell}>
               {vertical.name} / {horizontal.name}
             </th>
             {horizontal.values.map((value) => (
-              <th
-                key={value.id}
-                className="sticky top-0 z-20 border-b border-border/60 bg-card py-2 pl-3 text-center text-xs font-medium uppercase tracking-wide text-muted-foreground"
-              >
+              <th key={value.id} scope="col" className={cn(headerCell, 'text-center')}>
                 {value.value}
               </th>
             ))}
@@ -157,14 +165,14 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
         <tbody>
           {vertical.values.map((rowValue) => (
             <tr key={rowValue.id}>
-              <th scope="row" className="sticky left-0 z-10 border-b border-border/60 bg-card py-2 pr-3 text-left font-medium">
+              <th scope="row" className={rowHeaderCell}>
                 {rowValue.value}
               </th>
               {horizontal.values.map((columnValue) => {
                 const variant = findVariant([rowValue.id, columnValue.id]);
                 return (
-                  <td key={columnValue.id} className="border-b border-border/60 py-1.5 pl-3 align-top">
-                    {variant ? cellStack(variant) : <span className="block text-center text-muted-foreground">—</span>}
+                  <td key={columnValue.id} className="border-b border-r border-border px-3 py-2 text-center align-middle">
+                    {cellValue(variant)}
                   </td>
                 );
               })}

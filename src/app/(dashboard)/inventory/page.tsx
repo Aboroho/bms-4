@@ -8,10 +8,11 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { InventoryProductList } from '@/features/inventory/ui/components/inventory-product-list';
 import { availableClass } from '@/features/inventory/ui/stock-classes';
 import { getInventoryFilterOptions } from '@/features/catalogue/server';
-import { getInventoryOverview, getInventorySummary, type VariantAttributeFilter } from '@/features/inventory/server';
+import { getInventorySummary, type VariantAttributeFilter } from '@/features/inventory/server';
+import { getStockVisibilityPage } from '@/features/stock/server';
+import { StockProductList } from '@/features/stock/ui/components/stock-product-list';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import { can, inventoryViewStoreIds, requireAggregatePermission } from '@/lib/auth/authorize';
@@ -49,11 +50,12 @@ function parseAttrFilters(raw: string[]): VariantAttributeFilter[] {
 /**
  * Inventory overview and products list.
  *
- * Two tabs: Summary (default) and Products/Variants, both scoped to the stores
- * the user holds `inventory.view` in — never the active store and never an
- * unauthorized store id from the URL. The Summary is a full-scope aggregate
- * (independent of pagination and product filters); the Products tab carries
- * the product filters and is the only tab that loads the list and its options.
+ * Two tabs: Summary (default) and Products/Variants. The Summary is scoped to
+ * the stores the user holds `inventory.view` in — never the active store and
+ * never an unauthorized store id from the URL — and is a full-scope aggregate
+ * (independent of pagination and product filters). The Products tab is exactly
+ * the Stock-page product list and read model, narrowed to the selected store
+ * when one is picked. It is the only tab that loads the list and its options.
  * Adjustments and transfers have their own pages and navigation entries; this
  * page is read-only.
  */
@@ -88,7 +90,6 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const storeName = storeId ? (permittedStores.find((store) => store.id === storeId)?.name ?? 'Store') : 'All stores';
 
   const showCosts = user.isSuperAdmin || can(user, 'costs.view');
-  const canViewMovements = user.isSuperAdmin || can(user, 'inventory.movements.view');
 
   const searchBase = { q, categoryId, brandId, stockStatus, store: storeFilterValue, attr: attrRaw };
   const makeHref = (nextPage: number) => {
@@ -124,18 +125,17 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     tab === 'products'
       ? Promise.all([
           getInventoryFilterOptions(),
-          getInventoryOverview({
-            storeId,
-            stores: permittedStores.map(({ id, name }) => ({ id, name })),
-            storeTotalLabel: user.isSuperAdmin ? 'Business-wide total' : 'Visible-store total',
+          // The Products/Variants tab is exactly the Stock-page read model and
+          // list: same rows, store scoping, permissions, quantities and actions.
+          getStockVisibilityPage(user, {
             q,
             categoryId,
             brandId,
+            storeId,
             stockStatus,
             variantAttributeFilters,
             page,
             pageSize: PAGE_SIZE,
-            includeValue: showCosts,
           }),
         ])
       : null;
@@ -330,7 +330,7 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             />
           ) : products ? (
             <>
-              <InventoryProductList rows={products[1].rows} showCosts={showCosts} canViewMovements={canViewMovements} />
+              <StockProductList rows={products[1].rows} />
               <Pagination page={page} pageSize={PAGE_SIZE} total={products[1].total} makeHref={makeHref} />
             </>
           ) : null}

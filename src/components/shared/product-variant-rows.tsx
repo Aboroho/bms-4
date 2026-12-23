@@ -61,7 +61,7 @@ export function VariantRowCard({
   actions?: React.ReactNode;
 }) {
   return (
-    <li className="rounded-lg border bg-card p-3">
+    <li className="rounded-lg border bg-card p-3 transition-colors hover:bg-muted/50">
       <div className="flex items-start gap-2.5">
         <PreviewableImage
           src={imageUrl}
@@ -118,7 +118,7 @@ export function ProductRowCard({
   children?: React.ReactNode;
 }) {
   return (
-    <li className="overflow-hidden rounded-xl border bg-card">
+    <li className={cn('overflow-hidden rounded-xl border transition-colors', expanded ? 'bg-muted/30' : 'bg-card')}>
       <div className="flex items-start gap-3 p-3">
         <PreviewableImage
           src={imageUrl}

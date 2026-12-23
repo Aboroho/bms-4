@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Info, Layers, X } from 'lucide-react';
+import { Layers, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ExpandToggle, ProductRowCard, VariantRowCard, type RowBucketCell } from '@/components/shared/product-variant-rows';
 import { formatMoney } from '@/lib/money';
@@ -180,13 +180,6 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
               <Layers className="size-3" /> Stores
             </Button>
           );
-          const infoButton = (className: string) => (
-            <Button asChild size="sm" variant="ghost" className={className} aria-label="Product info">
-              <Link href={detailHref}>
-                <Info className="size-3.5" />
-              </Link>
-            </Button>
-          );
 
           return (
             <ProductRowCard
@@ -194,8 +187,9 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
               imageUrl={product.imageUrl}
               imageAlt={`${product.baseSku} image`}
               identity={
-                // The SKU is the product's identity on this page; it opens the
-                // product info separately from the image preview.
+                // The SKU is the product's identity on this page and opens
+                // Product Detail; the image previews separately and never
+                // navigates.
                 <Link
                   href={detailHref}
                   className="block max-w-full font-mono text-sm font-semibold text-foreground underline-offset-4 hover:underline"
@@ -215,7 +209,6 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
                 <>
                   {product.axes.length <= 2 ? quickViewButton('h-7 px-2 text-xs') : null}
                   {storesButton('h-7 px-2 text-xs')}
-                  {infoButton('h-7 px-2 text-xs')}
                   <ExpandToggle
                     open={isOpen}
                     expandedId={expandedId}
@@ -229,18 +222,13 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
                 <>
                   {product.axes.length <= 2 ? quickViewButton('h-8 px-2.5 text-xs') : null}
                   {storesButton('h-8 px-2.5 text-xs')}
-                  <Button asChild size="sm" variant="ghost" className="h-8 px-2.5 text-xs" aria-label="Product info">
-                    <Link href={detailHref}>
-                      <Info className="size-3.5" /> Info
-                    </Link>
-                  </Button>
                   <ExpandToggle
                     open={isOpen}
                     expandedId={expandedId}
                     label="Show variant list"
                     openLabel="Hide variant list"
                     onToggle={() => toggleExpanded(product.productId)}
-                    className="ml-auto h-8"
+                    className="h-8"
                   />
                 </>
               }

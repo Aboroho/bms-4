@@ -431,9 +431,10 @@ describe('responsive layout', () => {
   });
 
   it('renders the inventory and variant tables as cards on small screens', () => {
-    // The Inventory products list is the shared card row structure at every
-    // width, so phones never meet a nine-column table.
-    expect(read('src/features/inventory/ui/components/inventory-product-list.tsx')).toContain('ProductRowCard');
+    // The Inventory Products tab reuses the Stock-page card rows at every
+    // width, so phones never meet a bucket table.
+    expect(read('src/features/stock/ui/components/stock-product-list.tsx')).toContain('ProductRowCard');
+    expect(read('src/app/(dashboard)/inventory/page.tsx')).toContain('StockProductList');
     expect(read('src/features/catalogue/ui/components//variant-matrix.tsx')).toContain('md:hidden');
   });
 

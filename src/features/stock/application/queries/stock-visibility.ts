@@ -13,6 +13,11 @@ import type {
 } from '../../shared';
 import { prisma } from '@/lib/db';
 import { resolveStoreScopes, type StoreScopes } from '@/lib/auth/store-scopes';
+import {
+  productIdsMatchingStatus,
+  type StockStatus,
+  type VariantAttributeFilter,
+} from '@/features/inventory/server';
 import type { SessionUser } from '@/lib/auth/session';
 
 
@@ -26,10 +31,9 @@ import type { SessionUser } from '@/lib/auth/session';
  *   order scope   = the user's order-creation stores
  *   visible scope = the deduplicated union of order-creation + stock-visibility
  *
- * Every bucket is reported as `order (visible)`. `IN_AIR` is business-wide, so
- * it is read once without a store filter and reported identically in both
- * scopes — summing it per scope would make the same global figure change just
- * because a user can see a different number of stores.
+ * Every bucket is reported as `order (visible)`. In air and Lost in air are
+ * store-owned like every other real bucket (inventory policy §1): they belong
+ * to the store that ordered the stock and are folded per scope exactly once.
  *
  * Balances for a page of products are read in two queries (one for the store
  * scopes, one for the business-wide In Air figure); nothing is fetched per
@@ -246,7 +250,24 @@ export type StockScopeLabels = {
 
 export async function getStockVisibilityPage(
   user: SessionUser,
-  params: { q?: string; categoryId?: string; brandId?: string; page: number; pageSize?: number },
+  params: {
+    q?: string;
+    categoryId?: string;
+    brandId?: string;
+    /**
+     * Narrow both scopes to one store (the Inventory page's selector). Callers
+     * validate the id against the user's permitted stores first; at query level
+     * an id outside a scope simply empties that scope, so a URL can never widen
+     * the read.
+     */
+    storeId?: string | null;
+    /** Normal | Low | Out | Negative — worst-variant status over the visible scope. */
+    stockStatus?: string;
+    /** OR within one attribute, AND across attributes. Applies to variants. */
+    variantAttributeFilters?: VariantAttributeFilter[];
+    page: number;
+    pageSize?: number;
+  },
 ): Promise<{
   rows: StockProductRow[];
   total: number;
@@ -255,7 +276,14 @@ export async function getStockVisibilityPage(
   scopes: StoreScopes;
   scopeLabels: StockScopeLabels;
 }> {
-  const scopes = await resolveStoreScopes(user);
+  const resolved = await resolveStoreScopes(user);
+  const scopes: StoreScopes = params.storeId
+    ? {
+        orderStoreIds: resolved.orderStoreIds.filter((id) => id === params.storeId),
+        stockViewStoreIds: resolved.stockViewStoreIds.filter((id) => id === params.storeId),
+        visibleStoreIds: resolved.visibleStoreIds.filter((id) => id === params.storeId),
+      }
+    : resolved;
   const pageSize = Math.min(Math.max(params.pageSize ?? STOCK_PAGE_SIZE, 1), 50);
 
   const itemFilters: Prisma.StockItemWhereInput[] = [];
@@ -279,11 +307,36 @@ export async function getStockVisibilityPage(
       },
     });
   }
+  const attributeGroups = (params.variantAttributeFilters ?? []).filter((group) => group.valueIds.length > 0);
+  if (attributeGroups.length > 0) {
+    itemFilters.push({
+      variant: {
+        is: {
+          AND: attributeGroups.map((group) => ({
+            attributes: { some: { attributeValueId: { in: group.valueIds } } },
+          })),
+        },
+      },
+    });
+  }
 
   const where: Prisma.ProductWhereInput = {
     archivedAt: null,
     stockItems: { some: itemFilters.length ? { AND: itemFilters } : {} },
   };
+
+  // The status filter is applied BEFORE pagination: the matching product set
+  // is folded in SQL from the candidates' worst variant status over the
+  // visible scope, so `total` always equals the filtered set.
+  const statusFilter = params.stockStatus && params.stockStatus !== 'ALL' ? (params.stockStatus as StockStatus) : null;
+  if (statusFilter) {
+    const candidates = await prisma.stockItem.findMany({
+      where: { isActive: true, ...(itemFilters.length ? { AND: itemFilters } : {}) },
+      select: { id: true },
+    });
+    const matchingIds = await productIdsMatchingStatus(candidates.map((item) => item.id), scopes.visibleStoreIds, statusFilter);
+    where.id = { in: matchingIds };
+  }
 
   const [products, total] = await Promise.all([
     prisma.product.findMany({
@@ -291,7 +344,15 @@ export async function getStockVisibilityPage(
       orderBy: { title: 'asc' },
       skip: (Math.max(params.page, 1) - 1) * pageSize,
       take: pageSize,
-      select: STOCK_SELECT,
+      select: {
+        ...STOCK_SELECT,
+        // Variant-level filters (attribute values, a SKU hit) apply to the
+        // variants shown, not only to which products match.
+        stockItems: {
+          ...STOCK_SELECT.stockItems,
+          where: { isActive: true, ...(itemFilters.length ? { AND: itemFilters } : {}) },
+        },
+      },
     }),
     prisma.product.count({ where }),
   ]);

@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { InventoryProductList } from '@/features/inventory/ui/components/inventory-product-list';
 import { MobileProductCard } from '@/features/inventory/ui/components//mobile-product-card';
 import type { ProductStockRow } from '@/features/inventory/server';
 
@@ -28,23 +27,31 @@ const row: ProductStockRow = {
   variants: [],
 };
 
-function inventory(showCosts: boolean) {
-  return <InventoryProductList rows={[row]} showCosts={showCosts} canViewMovements={false} />;
+function card(showCosts: boolean) {
+  return (
+    <MobileProductCard
+      row={row}
+      showCosts={showCosts}
+      showInTransit
+      canAdjust={false}
+      canTransfer={false}
+      canViewMovements={false}
+    />
+  );
 }
 
 afterEach(() => cleanup());
 
 describe('inventory cost visibility', () => {
   it('does not render stock value when the user cannot view costs', () => {
-    render(inventory(false));
+    render(card(false));
     expect(screen.queryByText('৳12,345.00')).not.toBeInTheDocument();
     expect(screen.queryByText('Stock value')).not.toBeInTheDocument();
   });
 
   it('shows stock value when costs are permitted', () => {
-    render(inventory(true));
+    render(card(true));
     expect(screen.getAllByText('৳12,345.00').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Stock value').length).toBeGreaterThan(0);
   });
 });
 

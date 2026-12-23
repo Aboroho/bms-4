@@ -291,6 +291,83 @@ describe('Stock page read model', () => {
     expect(row.figures.available).toEqual({ order: 0, visible: 10 });
   });
 
+  it('narrows both scopes to the selected store and never widens beyond the visible scope', async () => {
+    const user = await scopedUser([storeA], [storeB]);
+    // Selecting a store folds each scope to just that store.
+    const atStoreA = await getStockVisibilityPage(user, { page: 1, storeId: storeA });
+    expect(atStoreA.rows[0]!.figures.available).toEqual({ order: 10, visible: 10 });
+    const atStoreB = await getStockVisibilityPage(user, { page: 1, storeId: storeB });
+    expect(atStoreB.rows[0]!.figures.available).toEqual({ order: 0, visible: 5 });
+    // A store outside the visible scope contributes to neither figure.
+    const atStoreC = await getStockVisibilityPage(user, { page: 1, storeId: storeC });
+    expect(atStoreC.rows[0]!.figures.available).toEqual({ order: 0, visible: 0 });
+    // The unfiltered page keeps the full permission-derived scope.
+    const all = await getStockVisibilityPage(user, { page: 1 });
+    expect(all.rows[0]!.figures.available).toEqual({ order: 10, visible: 15 });
+  });
+
+  it('filters by stock status before paginating', async () => {
+    const okItem = (await itemIdsOf(await makeProduct('AAA ok stock')))[0]!;
+    const lowItem = (await itemIdsOf(await makeProduct('BBB low stock')))[0]!;
+    const outItem = (await itemIdsOf(await makeProduct('CCC out stock')))[0]!;
+    await setBalance(storeA, okItem, 'AVAILABLE', 50);
+    await setBalance(storeA, lowItem, 'AVAILABLE', 2);
+    await setBalance(storeA, outItem, 'AVAILABLE', 0);
+
+    const user = await scopedUser([storeA], []);
+    // Titles force the ordering A, B, C — with pageSize 1 the low product is
+    // NOT on the unfiltered first page, so a post-pagination filter would miss.
+    const lows = await getStockVisibilityPage(user, { page: 1, pageSize: 1, stockStatus: 'LOW' });
+    expect(lows.total).toBe(1);
+    expect(lows.rows.map((row) => row.title)).toEqual(['BBB low stock']);
+    const outs = await getStockVisibilityPage(user, { page: 1, pageSize: 1, stockStatus: 'OUT' });
+    expect(outs.total).toBe(1);
+    expect(outs.rows.map((row) => row.title)).toEqual(['CCC out stock']);
+  });
+
+  it('applies variant attribute filters to the variants shown', async () => {
+    const category = await createCategory(prisma);
+    const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy']);
+    const { id: productId } = await createProduct(admin, {
+      title: unique('Matrix shoe'),
+      baseSku: unique('MTX').toUpperCase(),
+      productType: 'VARIANT',
+      categoryId: category.id,
+      brandId: null,
+      description: null,
+      sellingPrice: '1000.00',
+      discountPrice: null,
+      lowStockThreshold: null,
+      isFeatured: false,
+      primaryImage: null,
+      images: [],
+      seoTitle: null,
+      seoDescription: null,
+      attributeIds: [colour.id],
+      variants: [
+        { sku: unique('MTX-BLK').toUpperCase(), label: null, attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '600.00', isActive: true },
+        { sku: unique('MTX-NVY').toUpperCase(), label: null, attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '1000.00', cost: '600.00', isActive: true },
+      ],
+    });
+    for (const item of await itemIdsOf(productId)) await setBalance(storeA, item, 'AVAILABLE', 5);
+
+    const user = await scopedUser([storeA], []);
+    // The filter narrows the variants listed, not only the product match.
+    const navyOnly = await getStockVisibilityPage(user, {
+      page: 1,
+      variantAttributeFilters: [{ attributeId: colour.id, valueIds: [colour.values[1]!.id] }],
+    });
+    const navyRow = navyOnly.rows.find((entry) => entry.productId === productId)!;
+    expect(navyRow.variants).toHaveLength(1);
+    expect(navyRow.variants[0]!.attributeValueIds).toEqual([colour.values[1]!.id]);
+    // OR within one attribute keeps both shades.
+    const both = await getStockVisibilityPage(user, {
+      page: 1,
+      variantAttributeFilters: [{ attributeId: colour.id, valueIds: colour.values.map((value) => value.id) }],
+    });
+    expect(both.rows.find((entry) => entry.productId === productId)!.variants).toHaveLength(2);
+  });
+
   it('adds variant figures up to the base product row', async () => {
     const productId = await makeProduct(unique('Two variants'), 2);
     const [first, second] = await itemIdsOf(productId);

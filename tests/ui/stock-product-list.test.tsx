@@ -248,4 +248,55 @@ describe('stock product list', () => {
     expect(within(dialog).getByText(/only stores you are assigned to/i)).toBeInTheDocument();
     expect(screen.queryByText('Order creation')).not.toBeInTheDocument();
   });
+
+  it('shows only the Available quantity in quick view', async () => {
+    const user = userEvent.setup();
+    render(<StockProductList rows={[twoAxisProduct]} />);
+    await user.click(screen.getAllByRole('button', { name: /quick view/i })[0]!);
+    const dialog = await screen.findByRole('dialog');
+    // Available is the only quantity the matrix lists …
+    expect(dialog.textContent).toContain('Available');
+    // … every other inventory bucket stays out of it.
+    for (const bucket of ['Booked', 'In Air', 'Incoming transit']) {
+      expect(within(dialog).queryByText(bucket)).not.toBeInTheDocument();
+    }
+    // Cells hold one figure each (the two-scope notation), not a bucket stack.
+    const cells = within(dialog).getAllByRole('cell').map((cell) => cell.textContent ?? '');
+    expect(cells.filter((text) => /\d+\s*\(\d+\)/.test(text)).length).toBe(4);
+    expect(cells.every((text) => !/Available|Booked/i.test(text))).toBe(true);
+  });
+
+  it('routes the SKU to product detail and carries no Info button', () => {
+    render(<StockProductList rows={[twoAxisProduct]} />);
+    const skuLink = screen.getByRole('link', { name: 'SHOE-001' });
+    expect(skuLink).toHaveAttribute('href', '/products/p-two');
+    expect(screen.queryByRole('button', { name: /product info/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /info/i })).not.toBeInTheDocument();
+  });
+
+  it('places the expand control beside the Stores button and nowhere else', () => {
+    render(<StockProductList rows={[twoAxisProduct]} />);
+    const names = screen.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent ?? '');
+    const storesAt = names.findIndex((name) => /stores/i.test(name));
+    const expandAt = names.findIndex((name) => /^variants/i.test(name));
+    expect(storesAt).toBeGreaterThan(-1);
+    expect(expandAt).toBe(storesAt + 1);
+  });
+
+  it('marks the expanded card and hovers variant rows with distinct backgrounds', async () => {
+    const user = userEvent.setup();
+    render(<StockProductList rows={[twoAxisProduct]} />);
+    const card = () => screen.getAllByRole('listitem')[0]!;
+    expect(card().className).toContain('bg-card');
+    expect(card().className).not.toContain('bg-muted/30');
+    await expandFirst(user);
+    // Slightly muted while open, so the expanded card reads differently.
+    expect(card().className).toContain('bg-muted/30');
+    // Variant rows answer the pointer with their own background.
+    const variantRows = screen.getAllByRole('listitem').slice(1);
+    expect(variantRows.length).toBeGreaterThan(0);
+    for (const row of variantRows) {
+      expect(row.className).toContain('hover:bg-muted/50');
+    }
+  });
 });

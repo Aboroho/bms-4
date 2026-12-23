@@ -239,9 +239,10 @@ export async function getInventorySummary(
  * Status is derived from the Available balance summed over `storeIds` (the
  * selected store scope) compared with the effective low-stock threshold, so
  * the answer agrees with the row figures. The fold happens in SQL: the caller
- * passes only item ids and no catalogue rows are held in memory.
+ * passes only item ids and no catalogue rows are held in memory. Shared with
+ * the Stock-page read model so both surfaces filter status identically.
  */
-async function productIdsMatchingStatus(
+export async function productIdsMatchingStatus(
   itemIds: string[],
   storeIds: string[],
   status: StockStatus,

@@ -292,8 +292,13 @@ async function main() {
   check('inventory summary loads no product rows', !inventory.includes('Quick view'));
   check('inventory page has no adjustment or transfer shortcuts', !/Adjust inventory|Create transfer/i.test(inventory));
   const inventoryProducts = await html('/inventory?tab=products', { jar: 'admin' });
-  check('inventory products tab shows a stock-value column', inventoryProducts.includes('Stock value'));
-  check('inventory products tab keeps quick-view and stores actions', inventoryProducts.includes('Quick view') && inventoryProducts.includes('Stores'));
+  // The Products tab renders the exact Stock-page list: scoped figures with
+  // Quick view / Stores / expand actions, no cost column, no extra shortcuts.
+  check(
+    'inventory products tab shows the shared stock list',
+    inventoryProducts.includes('Quick view') && inventoryProducts.includes('Stores') && inventoryProducts.includes('aria-label="Variants"'),
+  );
+  check('inventory products tab shows no cost figures', !inventoryProducts.includes('Stock value'));
 
   const profile = await html('/profile', { jar: 'admin' });
   check('profile names permissions in words', profile.includes('View orders') || profile.includes('Administrators can use every feature'));

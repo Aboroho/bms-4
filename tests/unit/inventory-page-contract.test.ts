@@ -23,8 +23,18 @@ describe('inventory page contract', () => {
     expect(page).toContain('const summaryPromise = getInventorySummary(scopedStores, showCosts);');
     // … but the list and its options sit behind the products-tab guard.
     expect(page).toMatch(/const productsPromise =\s*tab === 'products'\s*\? Promise\.all\(\[/);
-    expect(page).toContain('getInventoryOverview({');
+    expect(page).toContain('getStockVisibilityPage(user, {');
     expect(page).toContain('getInventoryFilterOptions()');
+  });
+
+  it('reuses the Stock-page product list and read model on the Products tab', () => {
+    // One product-card implementation: the Inventory tab must not carry its own
+    // list version (data, scoping, permissions, quantities, actions and
+    // expansion behaviour all follow the Stock page).
+    const page = read(INVENTORY_PAGE);
+    expect(page).toContain("import { StockProductList } from '@/features/stock/ui/components/stock-product-list';");
+    expect(page).toContain('getStockVisibilityPage');
+    expect(page).not.toContain('InventoryProductList');
   });
 
   it('scopes both tabs to inventory.view stores and ignores unauthorized store ids', () => {
@@ -69,7 +79,7 @@ describe('inventory page contract', () => {
   it('offers no adjustment, transfer, or FAB shortcuts on the inventory surface', () => {
     const sources = [
       INVENTORY_PAGE,
-      'src/features/inventory/ui/components/inventory-product-list.tsx',
+      'src/features/stock/ui/components/stock-product-list.tsx',
       'src/components/shared/product-variant-rows.tsx',
     ]
       .map(read)
@@ -79,6 +89,28 @@ describe('inventory page contract', () => {
     expect(sources).not.toContain('/stock/transfer');
     expect(sources).not.toMatch(/Create (a )?transfer/i);
     expect(sources).not.toMatch(/Adjust inventory/i);
+  });
+
+  it('keeps one action row per card: Quick view, Stores, expand — no Info button', () => {
+    const list = read('src/features/stock/ui/components/stock-product-list.tsx');
+    expect(list).not.toContain('Product info');
+    expect(list).not.toContain('Info className');
+    // The SKU link is the way into Product Detail.
+    expect(list).toContain('href={detailHref}');
+    // The expand control sits right beside the Stores button in the action group.
+    const desktop = list.slice(list.indexOf('desktopActions={'));
+    expect(desktop.indexOf('storesButton(')).toBeGreaterThan(-1);
+    expect(desktop.indexOf('<ExpandToggle')).toBeGreaterThan(desktop.indexOf('storesButton('));
+    expect(desktop.indexOf('<ExpandToggle') - desktop.indexOf('storesButton(')).toBeLessThan(400);
+  });
+
+  it('shows only the Available quantity in Quick view', () => {
+    const dialog = read('src/features/stock/ui/components/quick-view-dialog.tsx');
+    expect(dialog).toContain('AVAILABLE_BUCKET');
+    expect(dialog).toContain("'available'");
+    // No other inventory bucket is rendered in the matrix.
+    expect(dialog).not.toContain('STOCK_BUCKETS');
+    expect(dialog).not.toMatch(/Booked|In Air|Incoming/i);
   });
 
   it('takes stock emphasis classes from the plain module, not a client one', () => {

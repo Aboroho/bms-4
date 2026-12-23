@@ -2,22 +2,25 @@
 
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { QuickViewMatrix, type QuickViewBucket } from '@/components/shared/quick-view-matrix';
-import { STOCK_BUCKETS, type StockProductRow, type StockVariantRow } from '@/features/stock/shared';
+import type { StockProductRow, StockVariantRow } from '@/features/stock/shared';
 import { MatrixValue } from './stock-figure';
 
 type StockMatrixVariant = StockVariantRow & { key: string };
 
-const BUCKETS: Array<QuickViewBucket<StockMatrixVariant>> = STOCK_BUCKETS.map((bucket) => ({
-  key: bucket.key,
-  label: bucket.label,
-  render: (variant) => <MatrixValue value={variant.figures[bucket.key]} emphasis={bucket.key === 'available'} />,
-}));
+/** Quick view lists only the sellable figure — the other buckets live on rows and in the Stores breakdown. */
+const AVAILABLE_BUCKET: Array<QuickViewBucket<StockMatrixVariant>> = [
+  {
+    key: 'available',
+    label: 'Available',
+    render: (variant) => <MatrixValue value={variant.figures.available} emphasis />,
+  },
+];
 
 /**
  * Read-only stock matrix for a base product with at most two attribute
- * dimensions. Each cell lists the buckets as `order scope (visible scope)`;
- * an empty cell has no variant for that combination. Store-wise detail stays
- * in the separate Stores breakdown dialog.
+ * dimensions. Each cell shows the Available quantity as `order scope (visible
+ * scope)`; an empty cell has no variant for that combination. Store-wise
+ * detail stays in the separate Stores breakdown dialog.
  */
 export function QuickViewDialog({
   product,
@@ -42,12 +45,17 @@ export function QuickViewDialog({
       footer={null}
     >
       {product ? (
-        <QuickViewMatrix
-          axes={product.axes}
-          variants={product.variants.map((variant) => ({ ...variant, key: variant.stockItemId }))}
-          buckets={BUCKETS}
-          hiddenValueIds={hiddenValueIds}
-        />
+        <div className="space-y-2">
+          <QuickViewMatrix
+            axes={product.axes}
+            variants={product.variants.map((variant) => ({ ...variant, key: variant.stockItemId }))}
+            buckets={AVAILABLE_BUCKET}
+            hiddenValueIds={hiddenValueIds}
+          />
+          <p className="text-xs text-muted-foreground">
+            Available shown as order scope (visible scope). Store-wise detail lives in the Stores breakdown.
+          </p>
+        </div>
       ) : null}
     </ResponsiveDialog>
   );
