@@ -32,7 +32,7 @@ export type EcommerceOrderCreateContext = {
   requestHash?: string | null;
   externalOrderId?: string | null;
   isTest?: boolean;
-  paymentMethod?: 'COD' | 'BKASH';
+  paymentMethod?: 'COD' | 'BKASH' | 'SSLCOMMERZ';
   paymentStatus?: 'UNPAID' | 'PENDING';
 };
 

@@ -200,6 +200,7 @@ export type PermissionKey =
   | 'store.settings.view'
   | 'store.settings.manage'
   | 'store.delivery.manage'
+  | 'store.payments.manage'
   // Payments and finance
   | 'payments.view'
   | 'payments.record'
@@ -440,6 +441,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'store.settings.view', label: 'View store settings', description: 'Read store configuration.', group: 'Store settings', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
   { key: 'store.settings.manage', label: 'Manage store settings', description: 'Change store configuration.', group: 'Store settings', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('store.settings.view')) },
   { key: 'store.delivery.manage', label: 'Manage delivery charges', description: 'Change store delivery-charge groups, districts and rates.', group: 'Store settings', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('store.settings.view')) },
+  { key: 'store.payments.manage', label: 'Manage store payment methods', description: 'Enable or disable COD, bKash and SSLCommerz for a store and manage its encrypted gateway credentials.', group: 'Store settings', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('store.settings.view')) },
 
   { key: 'payments.view', label: 'View payments', description: 'Read courier payments for the store.', group: 'Payments', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
   { key: 'payments.record', label: 'Record payments', description: 'Enter a courier payment reference by hand.', group: 'Payments', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('payments.view')) },

@@ -15,11 +15,19 @@ export async function getPublicEcommerceConfig(context: EcommerceApiContext) {
     async () => {
       const config = requireSiteConfig(context);
       return {
-        site: { name: context.site.name, slug: context.site.slug },
+        site: {
+          name: context.site.name,
+          slug: context.site.slug,
+          logoUrl: context.site.logoUrl ?? null,
+          contactEmail: context.site.contactEmail ?? null,
+          contactPhone: context.site.contactPhone ?? null,
+        },
+        seo: { title: context.site.seoTitle ?? null, description: context.site.seoDescription ?? null },
         currency: config.currency,
         codEnabled: config.codEnabled,
         guestCheckoutEnabled: config.guestCheckoutEnabled,
         allowLowStockOrders: config.allowLowStockOrders,
+        preorderMessage: config.preorderMessage,
         orderStoreConfigured: Boolean(findConfiguredOrderStore(config.orderStoreId, inventoryStores(context))),
         /// Delivery charges are owned by the connected store, not by this site.
         deliveryChargeSource: 'STORE' as const,

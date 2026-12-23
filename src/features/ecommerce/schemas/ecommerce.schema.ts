@@ -31,6 +31,12 @@ export const updateEcommerceSiteSchema = z.object({
   codEnabled: z.boolean().optional(),
   guestCheckoutEnabled: z.boolean().optional(),
   catalogMode: z.enum(['ALL_ACTIVE', 'SELECTED']).optional(),
+  preorderMessage: z.string().trim().min(10).max(500).optional(),
+  logoUrl: z.union([z.string().trim().max(1000), z.literal(''), z.null()]).optional(),
+  contactEmail: z.union([z.string().trim().email().max(191), z.literal(''), z.null()]).optional(),
+  contactPhone: z.union([z.string().trim().max(30), z.literal(''), z.null()]).optional(),
+  seoTitle: z.union([z.string().trim().max(200), z.literal(''), z.null()]).optional(),
+  seoDescription: z.union([z.string().trim().max(500), z.literal(''), z.null()]).optional(),
   metaFeedEnabled: z.boolean().optional(),
   metaFeedTitle: optionalText(150).optional(),
   metaFeedDescription: optionalText(500).optional(),
@@ -118,6 +124,13 @@ export const ecommerceBkashCheckoutSchema = ecommercePlaceOrderFields.extend({
   paymentMethod: z.literal('BKASH').default('BKASH'),
   returnUrl: z.string().trim().url().max(500),
 }).strict().superRefine((input, ctx) => validateDeliveryLocation(input, ctx));
+
+export const ecommerceSslcommerzCheckoutSchema = ecommercePlaceOrderFields.extend({
+  paymentMethod: z.literal('SSLCOMMERZ').default('SSLCOMMERZ'),
+  returnUrl: z.string().trim().url().max(500).optional(),
+}).strict().superRefine((input, ctx) => validateDeliveryLocation(input, ctx));
+
+export type EcommerceSslcommerzCheckoutInput = z.infer<typeof ecommerceSslcommerzCheckoutSchema>;
 
 export const ecommercePaymentSettingsSchema = z.object({
   siteId: z.string().min(1),
@@ -301,11 +314,134 @@ export const ecommerceTrackingSettingsSchema = z.object({
 export const ecommercePathIdSchema = z.string().min(1).max(60);
 export const ecommerceIdempotencyKeySchema = idempotencyKey;
 
+// ---- Ecommerce platform expansion (reviews, wishlist, password reset, pages, banners)
+
+export const ecommerceReviewSubmitSchema = z.object({
+  rating: z.number().int().min(1).max(5),
+  title: z.string().trim().max(200).optional(),
+  body: z.string().trim().min(3).max(2000),
+  authorName: z.string().trim().min(2).max(150).optional(),
+}).strict();
+
+export const ecommerceReviewQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  pageSize: z.coerce.number().int().min(1).max(50).default(10),
+}).strict();
+
+export const ecommerceRatingSummariesSchema = z.object({
+  productIds: z.array(z.string().min(1).max(60)).min(1).max(100),
+}).strict();
+
+export const ecommerceWishlistItemSchema = z.object({
+  productId: z.string().min(1).max(60),
+}).strict();
+
+export const ecommerceWishlistMergeSchema = z.object({
+  guestToken: z.string().trim().min(20).max(200),
+}).strict();
+
+export const ecommercePasswordResetRequestSchema = z.object({
+  email: z.string().trim().email().max(191).transform((value) => value.toLowerCase()),
+  resetPath: z.string().trim().max(200).regex(/^\/[A-Za-z0-9/_-]*$/, 'Use a site-relative path.').optional(),
+}).strict();
+
+export const ecommercePasswordResetConfirmSchema = z.object({
+  token: z.string().trim().min(20).max(200),
+  password: z.string().min(10).max(128),
+}).strict();
+
+export const ecommercePageUpsertSchema = z.object({
+  siteId: z.string().min(1),
+  pageId: z.string().min(1).optional(),
+  slug: z.string().trim().min(1).max(160),
+  title: z.string().trim().min(2).max(200),
+  content: z.string().min(1).max(200_000),
+  seoTitle: z.union([z.string().trim().max(200), z.literal(''), z.null()]).optional(),
+  seoDescription: z.union([z.string().trim().max(500), z.literal(''), z.null()]).optional(),
+  isPublished: z.boolean().optional(),
+}).strict();
+
+export const ecommercePagePublishSchema = z.object({
+  siteId: z.string().min(1),
+  pageId: z.string().min(1),
+  isPublished: z.boolean(),
+}).strict();
+
+export const ecommercePageDeleteSchema = z.object({
+  siteId: z.string().min(1),
+  pageId: z.string().min(1),
+}).strict();
+
+export const ecommerceBannerUpsertSchema = z.object({
+  siteId: z.string().min(1),
+  bannerId: z.string().min(1).optional(),
+  title: z.union([z.string().trim().max(200), z.literal(''), z.null()]).optional(),
+  description: z.union([z.string().trim().max(500), z.literal(''), z.null()]).optional(),
+  imageUrl: z.string().trim().min(1).max(1000),
+  mobileImageUrl: z.union([z.string().trim().max(1000), z.literal(''), z.null()]).optional(),
+  altText: z.string().trim().min(2).max(200),
+  ctaText: z.union([z.string().trim().max(80), z.literal(''), z.null()]).optional(),
+  ctaUrl: z.union([z.string().trim().max(1000), z.literal(''), z.null()]).optional(),
+  placement: z.string().trim().min(1).max(60),
+  sortOrder: z.number().int().min(0).max(10000),
+  isActive: z.boolean(),
+  startsAt: z.union([z.string().datetime({ offset: true }), z.string().datetime(), z.literal(''), z.null()]).optional(),
+  endsAt: z.union([z.string().datetime({ offset: true }), z.string().datetime(), z.literal(''), z.null()]).optional(),
+}).strict();
+
+export const ecommerceBannerStateSchema = z.object({
+  siteId: z.string().min(1),
+  bannerId: z.string().min(1),
+  isActive: z.boolean(),
+}).strict();
+
+export const ecommerceBannerDeleteSchema = z.object({
+  siteId: z.string().min(1),
+  bannerId: z.string().min(1),
+}).strict();
+
+export const ecommerceReviewModerationSchema = z.object({
+  siteId: z.string().min(1),
+  reviewId: z.string().min(1),
+  status: z.enum(['APPROVED', 'REJECTED']),
+  rejectionReason: z.string().trim().max(300).optional(),
+}).strict();
+
+export const ecommerceReviewAdminQuerySchema = z.object({
+  siteId: z.string().min(1),
+  status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).optional(),
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+}).strict();
+
+export const ecommerceStorePaymentSettingsSchema = z.object({
+  storeId: z.string().min(1),
+  codEnabled: z.boolean(),
+  environment: z.enum(['SANDBOX', 'PRODUCTION']),
+  bkash: z.object({
+    enabled: z.boolean(),
+    appKey: z.string().trim().max(500).optional(),
+    appSecret: z.string().max(2000).optional(),
+    username: z.string().trim().max(500).optional(),
+    password: z.string().max(2000).optional(),
+    clearCredentials: z.boolean().optional(),
+  }).strict(),
+  sslcommerz: z.object({
+    enabled: z.boolean(),
+    storeId: z.string().trim().max(500).optional(),
+    storePassword: z.string().max(2000).optional(),
+    clearCredentials: z.boolean().optional(),
+  }).strict(),
+}).strict();
+
+export type EcommerceReviewSubmitInput = z.infer<typeof ecommerceReviewSubmitSchema>;
+export type EcommerceStorePaymentSettingsInput = z.infer<typeof ecommerceStorePaymentSettingsSchema>;
+
 export type CreateEcommerceSiteInput = z.infer<typeof createEcommerceSiteSchema>;
 export type UpdateEcommerceSiteInput = z.infer<typeof updateEcommerceSiteSchema>;
 export type EcommerceCartQuoteInput = z.infer<typeof ecommerceCartQuoteSchema>;
 export type EcommercePlaceOrderInput = z.infer<typeof ecommercePlaceOrderSchema>;
 export type EcommerceBkashCheckoutInput = z.infer<typeof ecommerceBkashCheckoutSchema>;
+export type EcommerceSslcommerzCheckoutInput2 = z.infer<typeof ecommerceSslcommerzCheckoutSchema>;
 export type EcommercePaymentSettingsInput = z.infer<typeof ecommercePaymentSettingsSchema>;
 export type EcommerceRegisterInput = z.infer<typeof ecommerceRegisterSchema>;
 export type EcommerceTrackingEventInput = z.infer<typeof ecommerceTrackingEventSchema>;

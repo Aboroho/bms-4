@@ -19,9 +19,16 @@ export class BkashProviderError extends Error {
   }
 }
 
+/**
+ * Which stored credentials a bKash operation uses. A plain string is the
+ * site id (legacy site-level configuration); `{ storeId }` selects the
+ * store-scoped configuration owned by a store. Resolved server-side by
+ * `resolveBkashConfigRefForSite` — never from a request.
+ */
+export type BkashConfigRef = string | { storeId: string };
+
 type BkashConfig = Pick<
   EcommercePaymentConfig,
-  | 'siteId'
   | 'bkashEnabled'
   | 'bkashEnvironment'
   | 'bkashAppKeyEncrypted'
@@ -34,7 +41,7 @@ type BkashConfig = Pick<
   | 'bkashRefreshTokenExpiresAt'
   | 'bkashTokenLeaseToken'
   | 'bkashTokenLeaseExpiresAt'
->;
+> & { siteId?: string; storeId?: string };
 
 type TokenResponse = {
   statusCode?: string;
@@ -74,11 +81,11 @@ function apiBase(environment: EcommercePaymentConfig['bkashEnvironment']): strin
     : 'https://tokenized.sandbox.bka.sh/v2/tokenized-checkout';
 }
 
-function clearTokenLease(siteId: string, leaseToken: string) {
-  return prisma.ecommercePaymentConfig.updateMany({
-    where: { siteId, bkashTokenLeaseToken: leaseToken },
-    data: { bkashTokenLeaseToken: null, bkashTokenLeaseExpiresAt: null },
-  });
+function clearTokenLease(ref: BkashConfigRef, leaseToken: string) {
+  const data = { bkashTokenLeaseToken: null, bkashTokenLeaseExpiresAt: null };
+  return typeof ref === 'string'
+    ? prisma.ecommercePaymentConfig.updateMany({ where: { siteId: ref, bkashTokenLeaseToken: leaseToken }, data })
+    : prisma.storePaymentConfig.updateMany({ where: { storeId: ref.storeId, bkashTokenLeaseToken: leaseToken }, data });
 }
 
 function decryptRequired(value: string | null, name: string): string {
@@ -162,35 +169,38 @@ async function requestToken(config: BkashConfig, refreshToken?: string): Promise
   }
 }
 
-async function freshConfig(siteId: string): Promise<BkashConfig> {
-  const config = await prisma.ecommercePaymentConfig.findUnique({ where: { siteId } });
+async function freshConfig(ref: BkashConfigRef): Promise<BkashConfig> {
+  if (typeof ref === 'string') {
+    const config = await prisma.ecommercePaymentConfig.findUnique({ where: { siteId: ref } });
+    if (!config || !bkashCredentialsConfigured(config)) throw new BkashProviderError('Complete all four bKash credentials before using the integration.');
+    return config;
+  }
+  const config = await prisma.storePaymentConfig.findUnique({ where: { storeId: ref.storeId } });
   if (!config || !bkashCredentialsConfigured(config)) throw new BkashProviderError('Complete all four bKash credentials before using the integration.');
-  return config;
+  return { ...config, bkashEnvironment: config.environment, storeId: ref.storeId };
 }
 
-async function acquireToken(siteId: string, waitCount = 0, forceRefresh = false): Promise<{ config: BkashConfig; accessToken: string }> {
-  const current = await freshConfig(siteId);
+async function acquireToken(ref: BkashConfigRef, waitCount = 0, forceRefresh = false): Promise<{ config: BkashConfig; accessToken: string }> {
+  const current = await freshConfig(ref);
   const now = Date.now();
   if (!forceRefresh && current.bkashAccessTokenEncrypted && current.bkashAccessTokenExpiresAt && current.bkashAccessTokenExpiresAt.getTime() > now + TOKEN_EARLY_REFRESH_MS) {
     return { config: current, accessToken: decryptRequired(current.bkashAccessTokenEncrypted, 'access token') };
   }
 
   const leaseToken = randomUUID();
-  const locked = await prisma.ecommercePaymentConfig.updateMany({
-    where: {
-      siteId,
-      OR: [{ bkashTokenLeaseExpiresAt: null }, { bkashTokenLeaseExpiresAt: { lte: new Date() } }],
-    },
-    data: { bkashTokenLeaseToken: leaseToken, bkashTokenLeaseExpiresAt: new Date(now + TOKEN_LEASE_MS) },
-  });
+  const leaseWhere = { OR: [{ bkashTokenLeaseExpiresAt: null }, { bkashTokenLeaseExpiresAt: { lte: new Date() } }] };
+  const leaseData = { bkashTokenLeaseToken: leaseToken, bkashTokenLeaseExpiresAt: new Date(now + TOKEN_LEASE_MS) };
+  const locked = typeof ref === 'string'
+    ? await prisma.ecommercePaymentConfig.updateMany({ where: { siteId: ref, ...leaseWhere }, data: leaseData })
+    : await prisma.storePaymentConfig.updateMany({ where: { storeId: ref.storeId, ...leaseWhere }, data: leaseData });
   if (!locked.count) {
     if (waitCount >= 20) throw new BkashProviderError('bKash authorization is being refreshed. Retry shortly.');
     await new Promise((resolve) => setTimeout(resolve, 200));
-    return acquireToken(siteId, waitCount + 1, forceRefresh);
+    return acquireToken(ref, waitCount + 1, forceRefresh);
   }
 
   try {
-    const latest = await freshConfig(siteId);
+    const latest = await freshConfig(ref);
     const latestNow = Date.now();
     if (!forceRefresh && latest.bkashAccessTokenEncrypted && latest.bkashAccessTokenExpiresAt && latest.bkashAccessTokenExpiresAt.getTime() > latestNow + TOKEN_EARLY_REFRESH_MS) {
       return { config: latest, accessToken: decryptRequired(latest.bkashAccessTokenEncrypted, 'access token') };
@@ -199,24 +209,24 @@ async function acquireToken(siteId: string, waitCount = 0, forceRefresh = false)
       ? decryptRequired(latest.bkashRefreshTokenEncrypted, 'refresh token')
       : undefined;
     const issued = await requestToken(latest, refreshToken);
-    const saved = await prisma.ecommercePaymentConfig.updateMany({
-      where: { siteId, bkashTokenLeaseToken: leaseToken },
-      data: {
-        bkashAccessTokenEncrypted: encryptEcommerceSecret(issued.accessToken),
-        bkashRefreshTokenEncrypted: encryptEcommerceSecret(issued.refreshToken),
-        bkashAccessTokenExpiresAt: issued.expiresAt,
-        bkashRefreshTokenExpiresAt: issued.refreshExpiresAt,
-        bkashTokenLeaseToken: null,
-        bkashTokenLeaseExpiresAt: null,
-      },
-    });
+    const tokenData = {
+      bkashAccessTokenEncrypted: encryptEcommerceSecret(issued.accessToken),
+      bkashRefreshTokenEncrypted: encryptEcommerceSecret(issued.refreshToken),
+      bkashAccessTokenExpiresAt: issued.expiresAt,
+      bkashRefreshTokenExpiresAt: issued.refreshExpiresAt,
+      bkashTokenLeaseToken: null,
+      bkashTokenLeaseExpiresAt: null,
+    };
+    const saved = typeof ref === 'string'
+      ? await prisma.ecommercePaymentConfig.updateMany({ where: { siteId: ref, bkashTokenLeaseToken: leaseToken }, data: tokenData })
+      : await prisma.storePaymentConfig.updateMany({ where: { storeId: ref.storeId, bkashTokenLeaseToken: leaseToken }, data: tokenData });
     if (saved.count !== 1) throw new BkashProviderError('bKash authorization state changed while refreshing. Retry shortly.');
     return { config: latest, accessToken: issued.accessToken };
   } catch (error) {
-    await clearTokenLease(siteId, leaseToken).catch(() => undefined);
+    await clearTokenLease(ref, leaseToken).catch(() => undefined);
     throw error;
   } finally {
-    await clearTokenLease(siteId, leaseToken).catch(() => undefined);
+    await clearTokenLease(ref, leaseToken).catch(() => undefined);
   }
 }
 
@@ -247,19 +257,20 @@ async function paymentRequest(config: BkashConfig, accessToken: string, path: st
   }
 }
 
-export async function testBkashCredentials(siteId: string) {
-  await acquireToken(siteId, 0, true);
+export async function testBkashCredentials(ref: BkashConfigRef) {
+  await acquireToken(ref, 0, true);
   return { authenticated: true, test: true, paymentCreated: false, message: 'bKash credentials verified with a token grant or refresh. No payment was created or charged.' };
 }
 
 export async function createBkashProviderPayment(input: {
   siteId: string;
+  configRef?: BkashConfigRef;
   payerReference: string;
   callbackURL: string;
   amount: string;
   merchantInvoiceNumber: string;
 }) {
-  const { config, accessToken } = await acquireToken(input.siteId);
+  const { config, accessToken } = await acquireToken(input.configRef ?? input.siteId);
   return paymentRequest(config, accessToken, 'payment/create', {
     payerReference: input.payerReference,
     callbackURL: input.callbackURL,
@@ -270,13 +281,13 @@ export async function createBkashProviderPayment(input: {
   });
 }
 
-export async function executeBkashProviderPayment(siteId: string, paymentId: string) {
-  const { config, accessToken } = await acquireToken(siteId);
+export async function executeBkashProviderPayment(siteId: string, paymentId: string, configRef?: BkashConfigRef) {
+  const { config, accessToken } = await acquireToken(configRef ?? siteId);
   return paymentRequest(config, accessToken, 'payment/execute', { paymentId });
 }
 
-export async function queryBkashProviderPayment(siteId: string, paymentId: string) {
-  const { config, accessToken } = await acquireToken(siteId);
+export async function queryBkashProviderPayment(siteId: string, paymentId: string, configRef?: BkashConfigRef) {
+  const { config, accessToken } = await acquireToken(configRef ?? siteId);
   return paymentRequest(config, accessToken, 'query/payment', { paymentId });
 }
 

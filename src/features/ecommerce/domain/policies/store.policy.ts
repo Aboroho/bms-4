@@ -1,3 +1,5 @@
+import { customerOrderStatus } from './customer-status';
+
 export type StoreAvailabilityBalance = {
   storeId: string | null;
   bucket: string;
@@ -43,7 +45,7 @@ export function isAggregateStockSufficient(
 
 /** Internal order workflow status is translated before any customer response. */
 export function storefrontOrderStatus(status: string): string {
-  return status === 'PRE_ORDER' ? 'PROCESSING' : status;
+  return customerOrderStatus(status);
 }
 
 /** Order-store selection is an internal site policy, never a request parameter. */

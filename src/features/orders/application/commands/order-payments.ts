@@ -56,7 +56,7 @@ export async function recalculateOrderTotals(tx: Tx, orderId: string): Promise<v
 
 export async function recordEcommerceOnlinePayment(
   user: SessionUser | null,
-  input: { siteId: string; orderId: string; amount: string; provider: 'BKASH'; transactionId: string },
+  input: { siteId: string; orderId: string; amount: string; provider: 'BKASH' | 'SSLCOMMERZ'; transactionId: string },
   transaction?: Tx,
 ): Promise<void> {
   const sourceKey = `ecommerce:${input.siteId}:${input.transactionId}`.slice(0, 120);
@@ -89,7 +89,7 @@ export async function recordEcommerceOnlinePayment(
       orderId: order.id,
       amount: paid,
       source: 'ONLINE',
-      paymentMethod: 'BKASH',
+      paymentMethod: input.provider === 'BKASH' ? 'BKASH' : 'OTHER',
       sourceKey,
       externalRef: input.transactionId,
       metadata: { provider: input.provider, siteId: input.siteId, transactionId: input.transactionId },

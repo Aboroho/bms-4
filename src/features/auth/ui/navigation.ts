@@ -77,6 +77,7 @@ export const NAV_GROUPS: NavGroup[] = [
     label: 'Ecommerce',
     items: [
       { label: 'Storefront sites', href: '/ecommerce', icon: 'ShoppingBag', permission: 'ecommerce.view', exact: true },
+      { label: 'Ecommerce CMS', href: '/cms', icon: 'LayoutTemplate', permission: 'ecommerce.view' },
       { label: 'API documentation', href: '/ecommerce/docs', icon: 'FileText', permission: 'ecommerce.view' },
     ],
   },

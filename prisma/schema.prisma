@@ -31,6 +31,7 @@ enum EcommerceCatalogMode {
 enum EcommercePaymentMethod {
   COD
   BKASH
+  SSLCOMMERZ
 }
 
 enum EcommercePaymentEnvironment {
@@ -52,6 +53,14 @@ enum EcommercePaymentStatus {
 
 enum EcommercePaymentProvider {
   BKASH
+  SSLCOMMERZ
+}
+
+/// Moderation lifecycle of a product review. Only APPROVED reviews are public.
+enum EcommerceReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
 }
 
 enum StoreType {
@@ -504,6 +513,9 @@ model Store {
   readyParcelBatches      ReadyParcelBatch[]
   ecommerceSiteStores     EcommerceSiteStore[]
   ecommerceOrderForSites  EcommerceSiteConfig[]         @relation("EcommerceOrderStore")
+  /// Store-scoped checkout payment configuration (COD / bKash / SSLCommerz).
+  /// An Ecommerce site uses the config of its order-creation store.
+  ecommercePaymentConfig  StorePaymentConfig?
   deliveryChargeGroups    StoreDeliveryChargeGroup[]
   deliveryChargeDistricts StoreDeliveryChargeDistrict[]
   courierAccounts         CourierAccount[]
@@ -608,6 +620,12 @@ model EcommerceSite {
   slug               String                       @unique @db.VarChar(100)
   publicBaseUrl      String?                      @db.VarChar(500)
   isActive           Boolean                      @default(true)
+  /// Site identity shown by the storefront and CMS (all optional, additive).
+  logoUrl            String?                      @db.VarChar(1000)
+  contactEmail       String?                      @db.VarChar(191)
+  contactPhone       String?                      @db.VarChar(30)
+  seoTitle           String?                      @db.VarChar(200)
+  seoDescription     String?                      @db.VarChar(500)
   configuration      EcommerceSiteConfig?
   stores             EcommerceSiteStore[]
   products           EcommerceSiteProduct[]
@@ -623,6 +641,10 @@ model EcommerceSite {
   paymentConfig      EcommercePaymentConfig?
   analyticsConfig    EcommerceAnalyticsConfig?
   visitorSessions    EcommerceVisitorSession[]
+  pages              EcommercePage[]
+  banners            EcommerceBanner[]
+  reviews            EcommerceProductReview[]
+  wishlists          EcommerceWishlist[]
   createdAt          DateTime                     @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime                     @updatedAt @db.Timestamptz(3)
 
@@ -642,6 +664,9 @@ model EcommerceSiteConfig {
   codEnabled            Boolean              @default(true)
   guestCheckoutEnabled  Boolean              @default(true)
   catalogMode           EcommerceCatalogMode @default(ALL_ACTIVE)
+  /// Customer-facing message shown when an order (or line) is a Pre-order.
+  /// Editable in the CMS dashboard; safe default provided.
+  preorderMessage      String               @default("This item is available for pre-order. We will confirm your order and expected delivery time shortly.") @db.VarChar(500)
   metaFeedEnabled       Boolean              @default(false)
   metaFeedTitle         String?              @db.VarChar(150)
   metaFeedDescription   String?              @db.VarChar(500)
@@ -718,6 +743,9 @@ model EcommerceCustomerAccount {
   sessions     EcommerceCustomerSession[]
   orders       EcommerceOrder[]
   carts        EcommerceCart[]
+  reviews      EcommerceProductReview[]
+  wishlists    EcommerceWishlist[]
+  resetTokens  EcommercePasswordResetToken[]
   createdAt    DateTime                   @default(now()) @db.Timestamptz(3)
   updatedAt    DateTime                   @updatedAt @db.Timestamptz(3)
 
@@ -987,6 +1015,178 @@ model EcommerceVisitorSession {
   @@index([siteId, firstSeenAt])
 }
 
+/// Store-scoped checkout payment configuration. The STORE owns its payment
+/// gateways (like delivery pricing); an Ecommerce site reads the config of
+/// its order-creation store. Credentials are AES-256-GCM encrypted via the
+/// shared ecommerce secret utility and never reach a browser.
+model StorePaymentConfig {
+  storeId                 String                      @id
+  store                   Store                       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  codEnabled              Boolean                     @default(true)
+  bkashEnabled            Boolean                     @default(false)
+  sslcommerzEnabled       Boolean                     @default(false)
+  environment             EcommercePaymentEnvironment @default(SANDBOX)
+  bkashAppKeyEncrypted    String?                     @db.Text
+  bkashAppSecretEncrypted String?                     @db.Text
+  bkashUsernameEncrypted  String?                     @db.Text
+  bkashPasswordEncrypted  String?                     @db.Text
+  bkashAccessTokenEncrypted  String?                  @db.Text
+  bkashRefreshTokenEncrypted String?                  @db.Text
+  bkashAccessTokenExpiresAt  DateTime?                @db.Timestamptz(3)
+  bkashRefreshTokenExpiresAt DateTime?                @db.Timestamptz(3)
+  bkashTokenLeaseToken       String?                  @db.VarChar(60)
+  bkashTokenLeaseExpiresAt   DateTime?                @db.Timestamptz(3)
+  sslczStoreIdEncrypted   String?                     @db.Text
+  sslczStorePassEncrypted String?                     @db.Text
+  version                 Int                         @default(0)
+  updatedById             String?                     @db.VarChar(60)
+  updatedByName           String?                     @db.VarChar(150)
+  createdAt               DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime                    @updatedAt @db.Timestamptz(3)
+}
+
+/// A site-specific static CMS page (About, Privacy, Terms, …). Slug is unique
+/// per site; only published pages are ever returned by public APIs and content
+/// is sanitized on write.
+model EcommercePage {
+  id             String        @id @default(cuid())
+  siteId         String
+  site           EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  slug           String        @db.VarChar(160)
+  title          String        @db.VarChar(200)
+  /// Sanitized HTML — scripts/executable content are stripped before storage.
+  content        String        @db.Text
+  seoTitle       String?       @db.VarChar(200)
+  seoDescription String?       @db.VarChar(500)
+  isPublished    Boolean       @default(false)
+  publishedAt    DateTime?     @db.Timestamptz(3)
+  createdByName  String?       @db.VarChar(150)
+  updatedByName  String?       @db.VarChar(150)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@unique([siteId, slug])
+  @@index([siteId, isPublished])
+}
+
+/// A site-scoped storefront banner. Only active banners inside their optional
+/// schedule window are returned publicly; destination URLs are validated.
+model EcommerceBanner {
+  id              String        @id @default(cuid())
+  siteId          String
+  site            EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  title           String?       @db.VarChar(200)
+  description     String?       @db.VarChar(500)
+  imageUrl        String        @db.VarChar(1000)
+  mobileImageUrl  String?       @db.VarChar(1000)
+  altText         String        @db.VarChar(200)
+  ctaText         String?       @db.VarChar(80)
+  ctaUrl          String?       @db.VarChar(1000)
+  /// Free-form placement slot the storefront renders (e.g. "hero", "strip").
+  placement       String        @default("hero") @db.VarChar(60)
+  sortOrder       Int           @default(0)
+  isActive        Boolean       @default(true)
+  startsAt        DateTime?     @db.Timestamptz(3)
+  endsAt          DateTime?     @db.Timestamptz(3)
+  createdByName   String?       @db.VarChar(150)
+  updatedByName   String?       @db.VarChar(150)
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+
+  @@index([siteId, placement, isActive, sortOrder])
+}
+
+/// A customer product review for one site. Moderated (pending → approved /
+/// rejected); only approved reviews are public and counted in ratings.
+/// verifiedPurchase is derived server-side from delivered order lines.
+model EcommerceProductReview {
+  id                String                     @id @default(cuid())
+  siteId            String
+  site              EcommerceSite              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  productId         String
+  product           Product                    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  customerAccountId String?
+  customerAccount   EcommerceCustomerAccount? @relation(fields: [customerAccountId], references: [id], onDelete: SetNull)
+  orderId           String?
+  order             Order?                     @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  rating            Int
+  title             String?                    @db.VarChar(200)
+  /// Plain text (HTML stripped); rendered as text by storefronts.
+  body              String                     @db.VarChar(2000)
+  authorName        String                     @db.VarChar(150)
+  verifiedPurchase  Boolean                    @default(false)
+  status            EcommerceReviewStatus      @default(PENDING)
+  moderatedByName   String?                    @db.VarChar(150)
+  moderatedAt       DateTime?                  @db.Timestamptz(3)
+  rejectionReason   String?                    @db.VarChar(300)
+  createdAt         DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime                   @updatedAt @db.Timestamptz(3)
+
+  /// One review per customer account per product per site (abuse prevention).
+  @@unique([siteId, productId, customerAccountId])
+  @@index([siteId, productId, status])
+  @@index([siteId, status, createdAt])
+}
+
+/// A site-scoped wishlist owned either by an authenticated customer account
+/// or by an opaque guest token (only its SHA-256 hash is stored).
+model EcommerceWishlist {
+  id                String                    @id @default(cuid())
+  siteId            String
+  site              EcommerceSite             @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  customerAccountId String?
+  customerAccount   EcommerceCustomerAccount? @relation(fields: [customerAccountId], references: [id], onDelete: Cascade)
+  /// SHA-256 of the opaque guest wishlist token; never the token itself.
+  guestTokenHash    String?                   @unique @db.Char(64)
+  expiresAt         DateTime?                 @db.Timestamptz(3)
+  items             EcommerceWishlistItem[]
+  createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime                  @updatedAt @db.Timestamptz(3)
+
+  @@unique([siteId, customerAccountId])
+  @@index([siteId, expiresAt])
+}
+
+model EcommerceWishlistItem {
+  id         String            @id @default(cuid())
+  wishlistId String
+  wishlist   EcommerceWishlist @relation(fields: [wishlistId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdAt  DateTime          @default(now()) @db.Timestamptz(3)
+
+  @@unique([wishlistId, productId])
+  @@index([productId])
+}
+
+/// Single-use, hashed, short-lived password-reset token for a storefront
+/// customer account. The raw token only ever exists in the reset email.
+model EcommercePasswordResetToken {
+  id        String                   @id @default(cuid())
+  siteId    String
+  accountId String
+  account   EcommerceCustomerAccount @relation(fields: [accountId, siteId], references: [id, siteId], onDelete: Cascade)
+  tokenHash String                   @unique @db.Char(64)
+  expiresAt DateTime                 @db.Timestamptz(3)
+  usedAt    DateTime?                @db.Timestamptz(3)
+  createdAt DateTime                 @default(now()) @db.Timestamptz(3)
+
+  @@index([siteId, accountId, expiresAt])
+}
+
+/// Fixed-window rate limiting for public ecommerce endpoints (login, password
+/// reset, reviews, wishlist mutations, checkout, guest tracking). DB-backed so
+/// limits hold across processes without Redis.
+model EcommerceRateLimitCounter {
+  key         String   @db.VarChar(200)
+  windowStart DateTime @db.Timestamptz(3)
+  count       Int      @default(0)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  @@id([key, windowStart])
+  @@index([windowStart])
+}
+
 // ---------------------------------------------------------------------------
 // Catalogue
 // ---------------------------------------------------------------------------
@@ -1093,6 +1293,8 @@ model Product {
   images                 ProductImage[]
   variants               ProductVariant[]
   stockItems             StockItem[]
+  ecommerceReviews       EcommerceProductReview[]
+  ecommerceWishlistItems EcommerceWishlistItem[]
   attributes             ProductAttribute[]
   metadata               Json?
   version                Int                    @default(0)
@@ -1895,6 +2097,7 @@ model Order {
   ecommerceTrackingEvents    EcommerceTrackingEvent[]
   communicationConversations CommunicationConversation[]
   communicationMessages      CommunicationMessage[]
+  ecommerceReviews           EcommerceProductReview[]
 
   createdById    String?
   createdByName  String?   @db.VarChar(150)

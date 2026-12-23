@@ -53,6 +53,11 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
     if (input.name !== undefined) siteData.name = input.name;
     if (input.publicBaseUrl !== undefined) siteData.publicBaseUrl = input.publicBaseUrl;
     if (input.isActive !== undefined) siteData.isActive = input.isActive;
+    if (input.logoUrl !== undefined) siteData.logoUrl = input.logoUrl || null;
+    if (input.contactEmail !== undefined) siteData.contactEmail = input.contactEmail ? input.contactEmail.toLowerCase() : null;
+    if (input.contactPhone !== undefined) siteData.contactPhone = input.contactPhone || null;
+    if (input.seoTitle !== undefined) siteData.seoTitle = input.seoTitle || null;
+    if (input.seoDescription !== undefined) siteData.seoDescription = input.seoDescription || null;
     if (Object.keys(siteData).length) await tx.ecommerceSite.update({ where: { id: input.siteId }, data: siteData });
 
     const configData: Prisma.EcommerceSiteConfigUncheckedUpdateInput = {};
@@ -63,6 +68,7 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
     if (input.codEnabled !== undefined) { configData.codEnabled = input.codEnabled; createData.codEnabled = input.codEnabled; }
     if (input.guestCheckoutEnabled !== undefined) { configData.guestCheckoutEnabled = input.guestCheckoutEnabled; createData.guestCheckoutEnabled = input.guestCheckoutEnabled; }
     if (input.catalogMode !== undefined) { configData.catalogMode = input.catalogMode; createData.catalogMode = input.catalogMode; }
+    if (input.preorderMessage !== undefined) { configData.preorderMessage = input.preorderMessage; createData.preorderMessage = input.preorderMessage; }
     if (input.metaFeedEnabled !== undefined) { configData.metaFeedEnabled = input.metaFeedEnabled; createData.metaFeedEnabled = input.metaFeedEnabled; }
     if (input.metaFeedTitle !== undefined) { configData.metaFeedTitle = input.metaFeedTitle; createData.metaFeedTitle = input.metaFeedTitle; }
     if (input.metaFeedDescription !== undefined) { configData.metaFeedDescription = input.metaFeedDescription; createData.metaFeedDescription = input.metaFeedDescription; }
@@ -88,6 +94,14 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
         beforeData: { allowLowStockOrders: existing.configuration?.allowLowStockOrders ?? true },
         afterData: { allowLowStockOrders: input.allowLowStockOrders },
         reason: 'Low-aggregate-stock policy changes apply to future orders only.',
+      });
+    }
+    if (input.preorderMessage !== undefined && input.preorderMessage !== (existing.configuration?.preorderMessage ?? null)) {
+      await recordActivity(tx, user, {
+        module: 'ecommerce', action: 'PREORDER_MESSAGE_UPDATE', entityType: 'EcommerceSite', entityId: input.siteId,
+        beforeData: { preorderMessageConfigured: Boolean(existing.configuration?.preorderMessage) },
+        afterData: { preorderMessageConfigured: Boolean(input.preorderMessage) },
+        reason: 'Customer-facing pre-order message edited from the CMS dashboard.',
       });
     }
     return { siteId: input.siteId, updated: true };

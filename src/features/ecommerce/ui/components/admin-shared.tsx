@@ -27,6 +27,11 @@ export type SiteDetail = {
   slug: string;
   publicBaseUrl: string | null;
   isActive: boolean;
+  logoUrl?: string | null;
+  contactEmail?: string | null;
+  contactPhone?: string | null;
+  seoTitle?: string | null;
+  seoDescription?: string | null;
   configuration: null | {
     orderStoreId: string | null;
     allowLowStockOrders: boolean;
@@ -34,6 +39,7 @@ export type SiteDetail = {
     codEnabled: boolean;
     guestCheckoutEnabled: boolean;
     catalogMode: 'ALL_ACTIVE' | 'SELECTED';
+    preorderMessage?: string;
     metaFeedEnabled: boolean;
     metaFeedTitle: string | null;
     metaFeedDescription: string | null;

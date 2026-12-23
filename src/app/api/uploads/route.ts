@@ -12,7 +12,7 @@ const MAX_BYTES = Number(process.env.MAX_UPLOAD_BYTES ?? 5 * 1024 * 1024);
  */
 async function postUpload(request: Request) {
   try {
-    await requireAnyPermission('products.create', 'products.media.manage');
+    await requireAnyPermission('products.create', 'products.media.manage', 'ecommerce.manage');
   } catch {
     return NextResponse.json({ error: 'You do not have permission to upload images.' }, { status: 403 });
   }

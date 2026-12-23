@@ -8,11 +8,13 @@ import { ApiRequestError } from '@/lib/api/http';
 import { normalizePhone } from '@/lib/validation/phone';
 import { createCustomer } from '@/features/customers/server';
 import { sha256, type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
+import { enforceEcommerceRateLimit, ECOMMERCE_RATE_LIMITS } from '@/features/ecommerce/infrastructure/rate-limit';
 import type { EcommerceRegisterInput } from '@/features/ecommerce/schemas/ecommerce.schema';
 import type { EcommerceCustomerIdentity } from './cart';
 import { apiActor } from '../workflows/place-order';
 
 export async function registerEcommerceCustomer(context: EcommerceApiContext, input: EcommerceRegisterInput) {
+  await enforceEcommerceRateLimit(ECOMMERCE_RATE_LIMITS.register, `${context.siteId}:${sha256(input.email).slice(0, 32)}`);
   const existing = await prisma.ecommerceCustomerAccount.findFirst({ where: { siteId: context.siteId, OR: [{ email: input.email }, { phone: input.phone }] }, select: { id: true } });
   if (existing) throw new ConflictError('An account with that email or phone already exists for this storefront.');
   const passwordHash = await hashPassword(input.password);
@@ -39,6 +41,9 @@ export async function registerEcommerceCustomer(context: EcommerceApiContext, in
 export async function loginEcommerceCustomer(context: EcommerceApiContext, input: { login: string; password: string }) {
   const login = input.login.trim();
   const normalizedPhone = normalizePhone(login) ?? login.replace(/[\s()-]/g, '');
+  // Rate limited per site + login identifier (hashed, never logged) to blunt
+  // credential stuffing without revealing whether the account exists.
+  await enforceEcommerceRateLimit(ECOMMERCE_RATE_LIMITS.login, `${context.siteId}:${sha256(login.toLowerCase()).slice(0, 32)}`);
   const account = await prisma.ecommerceCustomerAccount.findFirst({
     where: { siteId: context.siteId, isActive: true, OR: [{ email: login.toLowerCase() }, { phone: normalizedPhone }] },
     select: { id: true, siteId: true, customerId: true, email: true, phone: true, passwordHash: true, customer: { select: { name: true, altPhone: true, addresses: { select: { id: true, label: true, addressLine: true, district: true, upazila: true, postCode: true, isDefault: true }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }] } } } },

@@ -11,27 +11,31 @@ import { isAggregateStockSufficient, storefrontOrderStatus } from '@/features/ec
 import { priceOrder } from '@/features/orders/shared';
 import { createOrder, type EcommerceOrderCreateContext } from '@/features/orders/server';
 import { sha256, type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
-import type { EcommerceBkashCheckoutInput, EcommercePlaceOrderInput } from '@/features/ecommerce/schemas/ecommerce.schema';
+import type { EcommerceBkashCheckoutInput, EcommercePlaceOrderInput, EcommerceSslcommerzCheckoutInput } from '@/features/ecommerce/schemas/ecommerce.schema';
 import { stableEcommercePurchaseEventId } from '../../domain/purchase-event';
 import { getAggregatedAvailability, requireSiteConfig } from '../queries/public-catalogue';
 import type { EcommerceCustomerIdentity } from '../commands/cart';
 import { getPurchasableItems, resolveEcommerceCoupon } from '../queries/public-offers';
 import { connectedOrderStore, storeDeliveryQuoteForSite } from '../queries/site-delivery';
+import { isCodEnabledForSite } from '../store-payments';
 import type { SessionUser } from '@/lib/auth/session';
 
 export async function placeEcommerceOrder(
   context: EcommerceApiContext,
-  input: EcommercePlaceOrderInput | Omit<EcommerceBkashCheckoutInput, 'returnUrl'>,
+  input: EcommercePlaceOrderInput | Omit<EcommerceBkashCheckoutInput, 'returnUrl'> | Omit<EcommerceSslcommerzCheckoutInput, 'returnUrl'>,
   idempotencyKey: string,
   customer?: EcommerceCustomerIdentity | null,
-  options: { allowPendingBkash?: boolean; deferPurchaseTracking?: boolean } = {},
+  options: { allowPendingBkash?: boolean; allowPendingGateway?: boolean; deferPurchaseTracking?: boolean } = {},
 ) {
   const paymentMethod = input.paymentMethod ?? 'COD';
   if (paymentMethod === 'BKASH' && !options.allowPendingBkash) {
     throw new ValidationError('Use POST /payments/bkash to start a bKash checkout.');
   }
-  if (paymentMethod === 'BKASH' && context.isTest) {
-    throw new ValidationError('bKash payments cannot be started with a temporary test credential.');
+  if (paymentMethod === 'SSLCOMMERZ' && !options.allowPendingGateway) {
+    throw new ValidationError('Use POST /payments/sslcommerz to start an SSLCommerz checkout.');
+  }
+  if ((paymentMethod === 'BKASH' || paymentMethod === 'SSLCOMMERZ') && context.isTest) {
+    throw new ValidationError('Online payments cannot be started with a temporary test credential.');
   }
   const normalizedInput = {
     ...input,
@@ -51,18 +55,36 @@ export async function placeEcommerceOrder(
       });
       if (!order) throw new NotFoundError('Order');
       const replayCurrency = context.site.configuration?.currency ?? 'BDT';
-      return formatOrderFromTransaction(order, replayCurrency, input.purchaseEventId ?? stableEcommercePurchaseEventId(order.id));
+      return formatOrderFromTransaction(order, replayCurrency, input.purchaseEventId ?? stableEcommercePurchaseEventId(order.id), 'COD', 'UNPAID', context.site.configuration?.preorderMessage ?? null);
     }
 
     const config = requireSiteConfig(context);
-    if (paymentMethod === 'COD' && !config.codEnabled) throw new ValidationError('Cash on delivery is not enabled for this storefront.');
+    if (paymentMethod === 'COD' && !(await isCodEnabledForSite(context))) throw new ValidationError('Cash on delivery is not enabled for this storefront.');
     if (!customer && !config.guestCheckoutEnabled) throw new ValidationError('Sign in to a customer account before checking out.');
     const binding = connectedOrderStore(context);
-    const actor = apiActor(context.site, [binding.storeId], customer?.accountId, customer?.name);
+    // Least-privilege order/stock roles on every ASSOCIATED store of this site —
+    // the order is still created in the order-creation store, but the existing
+    // createOrder workflow must see associated-store Available stock to raise
+    // the existing "Store transfer requested" label in the short-here-coverable-
+    // elsewhere case. No store outside this site's associations is ever visible.
+    const associatedStoreIds = [...new Set([binding.storeId, ...context.site.stores.filter((entry) => entry.store.isActive).map((entry) => entry.storeId)])];
+    const actor = apiActor(context.site, associatedStoreIds, customer?.accountId, customer?.name);
 
     await tx.ecommerceIdempotencyRecord.create({ data: { siteId: context.siteId, key: idempotencyKey, requestHash } });
     const purchased = await getPurchasableItems(tx, context, input.items);
-    const aggregateAvailability = await getAggregatedAvailability(tx, context, purchased.map((item) => item.stockItemId));
+    /*
+     * §3 concurrency safety: the aggregate sufficiency check runs INSIDE this
+     * transaction with the associated stores' Available balance rows locked
+     * (SELECT … FOR UPDATE), so two simultaneous checkouts serialize on the
+     * same stock and can never both pass the check against the same units.
+     */
+    const associatedIds = context.site.stores.filter((entry) => entry.store.isActive).map((entry) => entry.storeId);
+    const lockStoreIds = associatedIds.length ? associatedIds : [binding.storeId];
+    const lockItemIds = purchased.map((item) => item.stockItemId);
+    if (lockItemIds.length && lockStoreIds.length) {
+      await tx.$queryRaw`SELECT "id" FROM "InventoryBalance" WHERE "stockItemId" IN (${Prisma.join(lockItemIds)}) AND "storeId" IN (${Prisma.join(lockStoreIds)}) AND "bucket" = 'AVAILABLE' FOR UPDATE`;
+    }
+    const aggregateAvailability = await getAggregatedAvailability(tx, context, lockItemIds);
     if (!config.allowLowStockOrders && !isAggregateStockSufficient(purchased, aggregateAvailability)) {
       throw new ValidationError('One or more items do not have enough aggregate Available stock for this storefront.', {
         items: ['Low-aggregate-stock orders are disabled for this site'],
@@ -113,7 +135,7 @@ export async function placeEcommerceOrder(
       externalOrderId: input.externalOrderId ?? null,
       isTest: context.isTest,
       paymentMethod,
-      paymentStatus: paymentMethod === 'BKASH' ? 'PENDING' : 'UNPAID',
+      paymentStatus: paymentMethod === 'COD' ? 'UNPAID' : 'PENDING',
     };
     const created = await createOrder(actor, createInput, tx, ecommerceContext);
     if (coupon) await consumeEcommerceCoupon(tx, context, coupon);
@@ -122,7 +144,7 @@ export async function placeEcommerceOrder(
       select: { id: true, code: true, status: true, courierStatus: true, collectable: { select: { amount: true } }, deliveryCharge: true, createdAt: true, lines: { select: { id: true, productTitle: true, variantLabel: true, sku: true, quantity: true, unitPrice: true, lineTotal: true, status: true }, orderBy: { position: 'asc' } }, consignment: { select: { provider: true, trackingCode: true, trackingUrl: true } }, ecommerceOrder: { select: { paymentMethod: true, paymentStatus: true } } },
     });
     await tx.ecommerceIdempotencyRecord.update({ where: { siteId_key: { siteId: context.siteId, key: idempotencyKey } }, data: { orderId: created.id } });
-    return formatOrderFromTransaction(order, config.currency, input.purchaseEventId ?? stableEcommercePurchaseEventId(order.id));
+    return formatOrderFromTransaction(order, config.currency, input.purchaseEventId ?? stableEcommercePurchaseEventId(order.id), 'COD', 'UNPAID', config.preorderMessage ?? null);
   });
 
   let result: Awaited<ReturnType<typeof createOrReplay>>;
@@ -206,6 +228,11 @@ function scopedOrderIdempotencyKey(siteId: string, clientKey: string): string {
   return `ec_${sha256(`${siteId}\0${clientKey}`).slice(0, 60)}`;
 }
 
+export function preorderMessageFor(configuration: { preorderMessage?: string | null } | null | undefined): string {
+  return configuration?.preorderMessage?.trim()
+    || 'This item is available for pre-order. We will confirm your order and expected delivery time shortly.';
+}
+
 export function publicOrderShape(order: {
   id: string;
   code: string;
@@ -218,11 +245,14 @@ export function publicOrderShape(order: {
   ecommerceOrder?: { paymentMethod: string; paymentStatus: string } | null;
   lines: Array<{ id: string; productTitle: string; variantLabel: string | null; sku: string; quantity: number; unitPrice: Prisma.Decimal | string | number; lineTotal: Prisma.Decimal | string | number; status?: string }>;
   consignment?: { provider: string; trackingCode: string | null; trackingUrl: string | null } | null;
-}) {
+}, options?: { preorderMessage?: string | null }) {
   return {
     id: order.id,
     code: order.code,
     status: publicOrderStatus(order.status),
+    ...(order.status === 'PRE_ORDER' || order.lines.some((line) => line.status === 'PRE_ORDER')
+      ? { preorderMessage: preorderMessageFor({ preorderMessage: options?.preorderMessage ?? null }) }
+      : {}),
     courierStatus: order.courierStatus,
     paymentMethod: order.ecommerceOrder?.paymentMethod ?? 'COD',
     paymentStatus: order.ecommerceOrder?.paymentStatus ?? 'UNPAID',
@@ -298,6 +328,6 @@ function formatOrderFromTransaction(order: {
   lines: Array<{ id: string; productTitle: string; variantLabel: string | null; sku: string; quantity: number; unitPrice: Prisma.Decimal; lineTotal: Prisma.Decimal; status: string }>;
   consignment: { provider: string; trackingCode: string | null; trackingUrl: string | null } | null;
   ecommerceOrder?: { paymentMethod: string; paymentStatus: string } | null;
-}, currency: string, purchaseEventId: string, paymentMethod: 'COD' | 'BKASH' = 'COD', paymentStatus: 'UNPAID' | 'PENDING' = 'UNPAID') {
-  return { ...publicOrderShape({ ...order, ecommerceOrder: order.ecommerceOrder ?? { paymentMethod, paymentStatus } }), currency, purchaseEventId };
+}, currency: string, purchaseEventId: string, paymentMethod: 'COD' | 'BKASH' | 'SSLCOMMERZ' = 'COD', paymentStatus: 'UNPAID' | 'PENDING' = 'UNPAID', preorderMessage?: string | null) {
+  return { ...publicOrderShape({ ...order, ecommerceOrder: order.ecommerceOrder ?? { paymentMethod, paymentStatus } }, { preorderMessage: preorderMessage ?? null }), currency, purchaseEventId };
 }

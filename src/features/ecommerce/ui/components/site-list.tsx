@@ -70,7 +70,7 @@ export function EcommerceSiteList({ sites, canManage, query, status, page, pageC
         <p className="mt-3 text-xs text-muted-foreground" aria-live="polite">{total} site(s) · page {page} of {Math.max(pageCount, 1)}</p>
       </SectionCard>
       {sites.length ? sites.map((site) => <div key={site.id} className="flex flex-wrap items-start justify-between gap-3 rounded-xl border bg-card p-4 transition hover:border-primary/50 hover:shadow-sm">
-        <Link href={`/ecommerce/${site.id}`} className="min-w-0 flex-1">
+        <Link href={`/cms/${site.id}`} className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h2 className="font-semibold">{site.name}</h2><Badge variant={site.isActive ? 'default' : 'secondary'}>{site.isActive ? 'Active' : 'Inactive'}</Badge></div><p className="mt-1 text-sm text-muted-foreground">/{site.slug}{site.publicBaseUrl ? ` · ${site.publicBaseUrl}` : ''}</p></div>
             <span className="text-xs text-muted-foreground">{site.catalogMode === 'SELECTED' ? 'Selected catalogue' : 'All active products'} · COD {site.codEnabled ? 'on' : 'off'}</span>

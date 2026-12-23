@@ -7,12 +7,14 @@ import { ApiRequestError, apiFailure, apiSuccess, statusForApiCode } from '@/lib
 import { isUniqueConstraintError } from '@/lib/db-utils';
 import { authenticateEcommerceFeedRequest, authenticateEcommercePublicTrackingRequest, authenticateEcommerceRequest, requireEcommerceScope, type EcommerceApiContext } from '@/features/ecommerce/server';
 import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/shared';
-import { ecommerceAddressSchema, ecommerceBkashCheckoutSchema, ecommercePaymentStatusSchema, ecommerceVisitorHeartbeatSchema, ecommerceCartMergeSchema, ecommerceCartPatchSchema, ecommerceCartQuoteSchema, ecommerceCouponValidateSchema, ecommerceCustomerPasswordSchema, ecommerceGuestTrackingSchema, ecommerceInventoryBulkSchema, ecommerceInventoryQuerySchema, ecommerceLoginSchema, ecommerceOrderQuerySchema, ecommercePathIdSchema, ecommercePlaceOrderSchema, ecommerceProfilePatchSchema, ecommerceRegisterSchema, ecommerceTrackingBatchSchema, ecommerceTrackingEventSchema } from '@/features/ecommerce/shared';
+import { ecommerceAddressSchema, ecommerceBkashCheckoutSchema, ecommercePaymentStatusSchema, ecommerceSslcommerzCheckoutSchema, ecommerceVisitorHeartbeatSchema, ecommerceCartMergeSchema, ecommerceCartPatchSchema, ecommerceCartQuoteSchema, ecommerceCouponValidateSchema, ecommerceCustomerPasswordSchema, ecommerceGuestTrackingSchema, ecommerceInventoryBulkSchema, ecommerceInventoryQuerySchema, ecommerceLoginSchema, ecommerceOrderQuerySchema, ecommercePasswordResetConfirmSchema, ecommercePasswordResetRequestSchema, ecommercePathIdSchema, ecommercePlaceOrderSchema, ecommerceProfilePatchSchema, ecommerceRatingSummariesSchema, ecommerceRegisterSchema, ecommerceReviewQuerySchema, ecommerceReviewSubmitSchema, ecommerceTrackingBatchSchema, ecommerceTrackingEventSchema, ecommerceWishlistItemSchema, ecommerceWishlistMergeSchema } from '@/features/ecommerce/shared';
 import { DISTRICTS, DIVISIONS, upazilasOf } from '@/lib/geo/bd-locations';
 import { addEcommerceCustomerAddress, buildMetaCommerceFeed, cancelEcommerceCustomerOrder, changeEcommerceCustomerPassword, createEcommerceCart, deleteEcommerceCart, deleteEcommerceCustomerAddress, getEcommerceCart, getEcommerceCustomerIdentity, getEcommerceCustomerOrder, getEcommerceCustomerOrderTracking, getEcommerceGuestOrderTracking, getEcommerceCustomerProfile, getEcommerceShippingQuote, getPublicEcommerceConfig, getPublicEcommerceInventory, getPublicEcommerceInventoryBulk, getPublicEcommerceProduct, getPublicEcommerceRelatedProducts, getPublicEcommerceSearchSuggestions, listPublicEcommerceBrands, listPublicEcommerceCategories, listPublicEcommerceCoupons, listEcommerceCustomerOrders, listPublicEcommerceProducts, loginEcommerceCustomer, logoutEcommerceCustomer, mergeEcommerceCart, placeEcommerceOrder, quoteEcommerceCart, registerEcommerceCustomer, updateEcommerceCart, updateEcommerceCustomerProfile, validateEcommerceCart, validatePublicEcommerceCoupon } from '@/features/ecommerce/server';
 import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/server';
 import { assertEcommerceStorefrontOrigin, connectedStoreRateCard, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/server';
 import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/server';
+import { completeEcommerceSslcommerzCallback, getEcommerceSslcommerzPaymentStatus, handleEcommerceSslcommerzIpn, startEcommerceSslcommerzCheckout } from '@/features/ecommerce/server';
+import { confirmEcommercePasswordReset, requestEcommercePasswordReset, submitEcommerceReview, getEcommerceReviewEligibility, listEcommerceProductReviews, getEcommerceRatingSummaries, getEcommerceWishlist, addEcommerceWishlistItem, removeEcommerceWishlistItem, mergeEcommerceGuestWishlist, listEcommerceActiveBanners, listEcommercePublishedPages, getEcommercePublishedPage } from '@/features/ecommerce/server';
 import { recordRuntimeOperation } from '@/lib/db-query-profiler';
 import { can } from '@/lib/auth/authorize';
 
@@ -20,6 +22,7 @@ const MAX_JSON_BYTES = 1_048_576;
 const PROFILED_API_SECTIONS = new Set([
   'health', 'site', 'config', 'locations', 'catalog', 'inventory', 'carts', 'customers',
   'orders', 'checkout', 'coupons', 'tracking', 'feeds', 'openapi', 'other',
+  'payments', 'shipping', 'reviews', 'wishlist', 'pages', 'banners',
 ]);
 const PROFILED_HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']);
 
@@ -472,6 +475,130 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
     return apiSuccess(await storeEcommerceTrackingEvents(context, events), 202);
   }
 
+  // ------------------------------------------------ SSLCommerz payments (§10)
+
+  if (path.length === 2 && path[0] === 'payments' && path[1] === 'sslcommerz' && method === 'POST') {
+    requireWrite(context);
+    const input = ecommerceSslcommerzCheckoutSchema.parse(await body());
+    const key = request.headers.get('idempotency-key')?.trim();
+    if (!key || key.length < 8 || key.length > 120) throw new ApiRequestError(400, 'IDEMPOTENCY_KEY_REQUIRED', 'Send an Idempotency-Key header (8–120 characters).');
+    if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+    const customer = await getEcommerceCustomerIdentity(context, request, false);
+    return apiSuccess(await startEcommerceSslcommerzCheckout(context, request.url, input, key, customer), 201);
+  }
+
+  if (path.length === 3 && path[0] === 'payments' && path[1] === 'sslcommerz' && path[2] === 'status' && method === 'POST') {
+    requireRead(context);
+    return apiSuccess(await getEcommerceSslcommerzPaymentStatus(context, ecommercePaymentStatusSchema.parse(await body())));
+  }
+
+  // ---------------------------------------------------- reviews & ratings (§5)
+
+  if (path.length === 3 && path[0] === 'catalog' && path[1] === 'ratings' && method === 'POST') {
+    requireRead(context);
+    const input = ecommerceRatingSummariesSchema.parse(await body());
+    return apiSuccess({ summaries: await getEcommerceRatingSummaries(context, input.productIds) });
+  }
+
+  if (path.length === 4 && path[0] === 'catalog' && path[1] === 'products' && path[3] === 'reviews') {
+    const productId = ecommercePathIdSchema.parse(path[2]);
+    if (method === 'GET') {
+      requireRead(context);
+      const query = ecommerceReviewQuerySchema.parse({ page: url.searchParams.get('page') ?? undefined, pageSize: url.searchParams.get('pageSize') ?? undefined });
+      return apiSuccess(await listEcommerceProductReviews(context, productId, query));
+    }
+    if (method === 'POST') {
+      requireWrite(context);
+      if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+      const identity = await getEcommerceCustomerIdentity(context, request, false);
+      const input = ecommerceReviewSubmitSchema.parse(await body());
+      return apiSuccess(await submitEcommerceReview(context, { productId, ...input }, identity), 201);
+    }
+  }
+
+  if (path.length === 4 && path[0] === 'catalog' && path[1] === 'products' && path[3] === 'reviews' && method === 'GET') {
+    // handled above; kept for clarity
+  }
+
+  if (path.length === 4 && path[0] === 'reviews' && path[1] === 'eligibility' && method === 'GET') {
+    requireRead(context);
+    if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+    const productId = ecommercePathIdSchema.parse(path[2]);
+    const identity = await getEcommerceCustomerIdentity(context, request, false);
+    return apiSuccess(await getEcommerceReviewEligibility(context, productId, identity));
+  }
+
+  // ------------------------------------------------------------- wishlist (§6)
+
+  const wishlistToken = request.headers.get('x-ecommerce-wishlist-token')?.trim() || null;
+
+  if (path.length === 1 && path[0] === 'wishlist' && method === 'GET') {
+    requireRead(context);
+    if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+    const identity = await getEcommerceCustomerIdentity(context, request, false);
+    return apiSuccess(await getEcommerceWishlist(context, identity, wishlistToken));
+  }
+
+  if (path.length === 2 && path[0] === 'wishlist' && path[1] === 'items' && method === 'POST') {
+    requireWrite(context);
+    if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+    const identity = await getEcommerceCustomerIdentity(context, request, false);
+    const input = ecommerceWishlistItemSchema.parse(await body());
+    return apiSuccess(await addEcommerceWishlistItem(context, identity, wishlistToken, input.productId), 201);
+  }
+
+  if (path.length === 3 && path[0] === 'wishlist' && path[1] === 'items' && method === 'DELETE') {
+    requireWrite(context);
+    if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
+    const identity = await getEcommerceCustomerIdentity(context, request, false);
+    const productId = ecommercePathIdSchema.parse(path[2]);
+    return apiSuccess(await removeEcommerceWishlistItem(context, identity, wishlistToken, productId));
+  }
+
+  if (path.length === 2 && path[0] === 'wishlist' && path[1] === 'merge' && method === 'POST') {
+    requireWrite(context);
+    requireCustomer(context);
+    const identity = await getEcommerceCustomerIdentity(context, request);
+    const input = ecommerceWishlistMergeSchema.parse(await body());
+    return apiSuccess(await mergeEcommerceGuestWishlist(context, identity!, input.guestToken));
+  }
+
+  // -------------------------------------------------- password reset (§7)
+
+  if (path.length === 3 && path[0] === 'customers' && path[1] === 'password-reset' && path[2] === 'request' && method === 'POST') {
+    requireCustomer(context);
+    requireWrite(context);
+    const input = ecommercePasswordResetRequestSchema.parse(await body());
+    return apiSuccess(await requestEcommercePasswordReset(context, input), 202);
+  }
+
+  if (path.length === 3 && path[0] === 'customers' && path[1] === 'password-reset' && path[2] === 'confirm' && method === 'POST') {
+    requireCustomer(context);
+    requireWrite(context);
+    const input = ecommercePasswordResetConfirmSchema.parse(await body());
+    return apiSuccess(await confirmEcommercePasswordReset(context, input));
+  }
+
+  // ------------------------------------------- static pages & banners (§8/§9)
+
+  if (path.length === 1 && path[0] === 'pages' && method === 'GET') {
+    requireRead(context);
+    return apiEtagSuccess(request, { pages: await listEcommercePublishedPages(context) });
+  }
+
+  if (path.length === 2 && path[0] === 'pages' && method === 'GET') {
+    requireRead(context);
+    const slug = path[1];
+    if (!/^[a-z0-9-]{1,160}$/.test(slug)) throw new ApiRequestError(422, 'VALIDATION', 'Invalid page slug.');
+    return apiEtagSuccess(request, { page: await getEcommercePublishedPage(context, slug) });
+  }
+
+  if (path.length === 1 && path[0] === 'banners' && method === 'GET') {
+    requireRead(context);
+    const placement = queryString(url.searchParams.get('placement'), 60);
+    return apiEtagSuccess(request, await listEcommerceActiveBanners(context, placement));
+  }
+
   if (path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && method === 'GET') {
     requireRead(context);
     const feed = await buildMetaCommerceFeed(context);
@@ -499,6 +626,13 @@ export async function handleEcommerceApiRequest(request: Request, path: string[]
       const method = request.method.toUpperCase();
       const isBkashCallback = path.length === 3 && path[0] === 'payments' && path[1] === 'bkash' && path[2] === 'callback' && method === 'GET';
       if (isBkashCallback) return await completeEcommerceBkashCallback(request);
+      // SSLCommerz redirects the customer (GET/POST) and calls the IPN
+      // server-to-server (POST form). Both are unauthenticated; the callback
+      // state hash plus server-side validation with the provider is the guard.
+      const isSslcommerzCallback = path.length === 3 && path[0] === 'payments' && path[1] === 'sslcommerz' && path[2] === 'callback' && (method === 'GET' || method === 'POST');
+      if (isSslcommerzCallback) return await completeEcommerceSslcommerzCallback(request);
+      const isSslcommerzIpn = path.length === 3 && path[0] === 'payments' && path[1] === 'sslcommerz' && path[2] === 'ipn' && method === 'POST';
+      if (isSslcommerzIpn) return await handleEcommerceSslcommerzIpn(request);
 
       const isMetaFeed = path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && method === 'GET';
       const isPublicTrackingRequest = request.headers.has('x-ecommerce-public-tracking-key') && method === 'POST' && (

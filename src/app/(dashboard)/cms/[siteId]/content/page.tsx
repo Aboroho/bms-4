@@ -1,0 +1,36 @@
+import type { Metadata } from 'next';
+import { CmsBannersManager, type AdminBannerRow } from '@/features/ecommerce/ui/cms/banners-manager';
+import { CmsPagesManager, type AdminPageRow } from '@/features/ecommerce/ui/cms/pages-manager';
+import { getEcommerceSiteAdmin, listEcommerceBannersAdmin, listEcommercePagesAdmin } from '@/features/ecommerce/server';
+import { can, requirePermission } from '@/lib/auth/authorize';
+
+export const metadata: Metadata = { title: 'Ecommerce CMS · Pages & banners' };
+
+type PageContext = { params: Promise<{ siteId: string }> };
+
+/** Static CMS pages and banners for this site (§8/§9). */
+export default async function CmsContentPage({ params }: PageContext) {
+  const user = await requirePermission('ecommerce.view');
+  const { siteId } = await params;
+  const canManage = user.isSuperAdmin || can(user, 'ecommerce.manage');
+  const [site, pages, banners] = await Promise.all([
+    getEcommerceSiteAdmin(user, siteId),
+    listEcommercePagesAdmin(user, siteId),
+    listEcommerceBannersAdmin(user, siteId),
+  ]);
+  const pageRows: AdminPageRow[] = pages.map((page) => ({
+    id: page.id, slug: page.slug, title: page.title, content: page.content,
+    seoTitle: page.seoTitle, seoDescription: page.seoDescription,
+    isPublished: page.isPublished, publishedAt: page.publishedAt, updatedAt: page.updatedAt,
+  }));
+  const bannerRows: AdminBannerRow[] = banners.map((banner) => ({
+    id: banner.id, title: banner.title, description: banner.description, imageUrl: banner.imageUrl,
+    mobileImageUrl: banner.mobileImageUrl, altText: banner.altText, ctaText: banner.ctaText,
+    ctaUrl: banner.ctaUrl, placement: banner.placement, sortOrder: banner.sortOrder,
+    isActive: banner.isActive, startsAt: banner.startsAt, endsAt: banner.endsAt,
+  }));
+  return <div className="space-y-5">
+    <CmsPagesManager siteId={site.id} pages={pageRows} canManage={canManage} />
+    <CmsBannersManager siteId={site.id} banners={bannerRows} canManage={canManage} />
+  </div>;
+}

@@ -31,7 +31,7 @@ describe('Ecommerce store policy', () => {
     expect(isAggregateStockSufficient([{ stockItemId: 'missing', quantity: 1 }], availability)).toBe(false);
   });
 
-  it('selects only the configured active associated order store and hides Pre-order publicly', () => {
+  it('selects only the configured active associated order store and maps statuses for customers', () => {
     const stores = [
       { storeId: 'inactive', store: { isActive: false } },
       { storeId: 'bound', store: { isActive: true } },
@@ -39,7 +39,20 @@ describe('Ecommerce store policy', () => {
     expect(findConfiguredOrderStore('bound', stores)).toBe(stores[1]);
     expect(findConfiguredOrderStore('inactive', stores)).toBeNull();
     expect(findConfiguredOrderStore(null, stores)).toBeNull();
-    expect(storefrontOrderStatus('PRE_ORDER')).toBe('PROCESSING');
+    // Customer-facing mapping (§4): internal statuses never leak, Pre-order is
+    // shown as Pre-order, and the store-transfer case (On hold) reads as normal
+    // processing to customers.
+    expect(storefrontOrderStatus('PRE_ORDER')).toBe('PRE_ORDER');
+    expect(storefrontOrderStatus('ON_HOLD')).toBe('PROCESSING');
+    expect(storefrontOrderStatus('PENDING')).toBe('PROCESSING');
     expect(storefrontOrderStatus('CONFIRMED')).toBe('CONFIRMED');
+    expect(storefrontOrderStatus('READY_TO_DISPATCH')).toBe('PREPARING_SHIPMENT');
+    expect(storefrontOrderStatus('DISPATCHED')).toBe('SHIPPED');
+    expect(storefrontOrderStatus('DELIVERED')).toBe('DELIVERED');
+    expect(storefrontOrderStatus('RETURN_PROCESSING')).toBe('RETURN_PROCESSING');
+    expect(storefrontOrderStatus('RETURNED')).toBe('RETURNED');
+    expect(storefrontOrderStatus('EXCHANGE_PROCESSING')).toBe('EXCHANGE_PROCESSING');
+    expect(storefrontOrderStatus('EXCHANGED')).toBe('EXCHANGED');
+    expect(storefrontOrderStatus('CANCELLED')).toBe('CANCELLED');
   });
 });

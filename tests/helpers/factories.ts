@@ -19,9 +19,14 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
   // Parcel membership also references orders, while packaged orders reference
   // their batch, so its child rows and back-reference are cleared first below.
   const tables = [
-    'EcommerceCustomerSession', 'EcommerceCart', 'EcommerceOrder',
+    'EcommerceCustomerSession', 'EcommerceCart', 'EcommerceProductReview',
+    // EcommercePayment references EcommerceOrder with ON DELETE RESTRICT.
+    'EcommercePayment', 'EcommerceOrder',
     'EcommerceTrackingLog', 'EcommerceTrackingEvent', 'EcommerceIdempotencyRecord',
-    'EcommerceSiteConfig', 'EcommerceTrackingConfig', 'EcommerceApiCredential', 'EcommerceCoupon',
+    'EcommercePaymentConfig', 'EcommerceBkashTokenBudget',
+    'EcommercePasswordResetToken', 'EcommerceWishlistItem', 'EcommerceWishlist',
+    'EcommerceRateLimitCounter', 'EcommercePage', 'EcommerceBanner',
+    'EcommerceSiteConfig', 'EcommerceTrackingConfig', 'EcommerceAnalyticsConfig', 'EcommerceVisitorSession', 'EcommerceApiCredential', 'EcommerceCoupon',
     'EcommerceSiteProduct', 'EcommerceSiteStore', 'EcommerceCustomerAccount', 'EcommerceSite',
     // PaymentBatchOrder snapshots reference orders and stores; charge/collection
     // records are append-only financial evidence and must be cleared with them.
@@ -40,7 +45,7 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     // Per-store role assignments and print settings reference both User/Store,
     // so they go before their parents.
     'UserStoreRole', 'StorePrintDocumentSetting',
-    'StoreDeliveryChargeDistrict', 'StoreDeliveryChargeGroup', 'Store',
+    'StoreDeliveryChargeDistrict', 'StoreDeliveryChargeGroup', 'StorePaymentConfig', 'Store',
     'BarcodeSequence', 'IdempotencyKey', 'DocumentSequence', 'ReportExport', 'ActivityLog', 'AppSetting',
     'Employee', 'Session', 'Account', 'Verification', 'User', 'RolePermission', 'Permission', 'Role',
   ];

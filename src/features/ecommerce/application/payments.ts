@@ -19,6 +19,8 @@ import {
   type BkashPaymentResponse,
 } from '@/features/ecommerce/infrastructure/bkash';
 import { decryptEcommerceSecret, encryptEcommerceSecret, sha256 } from '@/features/ecommerce/infrastructure/credentials';
+import { resolveBkashConfigRefForSite, resolveEffectivePaymentConfig } from '@/features/ecommerce/application/store-payments';
+import type { BkashConfigRef } from '@/features/ecommerce/infrastructure/bkash';
 
 import { recordActivity } from '@/lib/activity';
 import { getEcommercePaymentProviderAdapter } from '@/features/ecommerce/infrastructure/payment-provider';
@@ -194,7 +196,10 @@ async function saveVerifiedPayment(payment: PaymentSummary, response: BkashPayme
 
 async function queryProvider(payment: PaymentSummary): Promise<BkashPaymentResponse | null> {
   if (!payment.providerPaymentId) return null;
-  try { return await bkashProvider().queryPayment(payment.siteId, payment.providerPaymentId); }
+  try {
+    const configRef = await resolveBkashConfigRefForSite(payment.siteId);
+    return await bkashProvider().queryPayment(payment.siteId, payment.providerPaymentId, configRef);
+  }
   catch { return null; }
 }
 
@@ -208,10 +213,14 @@ export async function startEcommerceBkashCheckout(
   if (context.isTest) throw new ValidationError('bKash checkout is unavailable for temporary playground credentials.');
   const { returnUrl, ...orderInput } = input;
   const { origin: returnOrigin, path: returnPath } = safeReturnUrl(returnUrl, context);
-  const paymentConfig = await prisma.ecommercePaymentConfig.findUnique({ where: { siteId: context.siteId } });
-  if (!paymentConfig?.bkashEnabled || !bkashCredentialsConfigured(paymentConfig)) {
+  // Store-scoped payment resolution: the site uses its order-creation store's
+  // payment configuration, with the preserved legacy site config as fallback.
+  const effective = await resolveEffectivePaymentConfig(context);
+  if (!effective.bkash.enabled) {
     throw new ValidationError('bKash checkout is not enabled and fully configured for this storefront.');
   }
+  const bkashEnvironment = effective.bkash.environment;
+  const configRef: BkashConfigRef = effective.bkash.source === 'STORE' && effective.sourceStore ? { storeId: effective.sourceStore.id } : context.siteId;
   const callbackOrigin = getCallbackOrigin(requestUrl);
   const order = await placeEcommerceOrder(context, orderInput, idempotencyKey, customer, { allowPendingBkash: true, deferPurchaseTracking: true });
 
@@ -280,6 +289,7 @@ export async function startEcommerceBkashCheckout(
   try {
     const provider = await bkashProvider().createPayment({
       siteId: context.siteId,
+      configRef,
       payerReference: customer?.phone ?? input.customerPhone,
       callbackURL: callbackURL.toString(),
       amount: String(order.customerCollectable),
@@ -288,7 +298,7 @@ export async function startEcommerceBkashCheckout(
     const paymentId = providerPaymentId(provider);
     const redirectUrl = provider.bkashURL ?? provider.bKashURL;
     if (
-      !paymentId || !redirectUrl || !isValidBkashRedirectUrl(redirectUrl, paymentConfig.bkashEnvironment) ||
+      !paymentId || !redirectUrl || !isValidBkashRedirectUrl(redirectUrl, bkashEnvironment) ||
       !provider.signature || !responseMatchesPayment({
         providerPaymentId: paymentId,
         merchantInvoiceNumber: invoice,
@@ -347,7 +357,10 @@ export async function completeEcommerceBkashCallback(request: Request): Promise<
 
   let verified: BkashPaymentResponse | null = null;
   if (callbackStatus === 'success') {
-    try { verified = await bkashProvider().executePayment(payment.siteId, paymentIdFromProvider); }
+    try {
+      const configRef = await resolveBkashConfigRefForSite(payment.siteId);
+      verified = await bkashProvider().executePayment(payment.siteId, paymentIdFromProvider, configRef);
+    }
     catch { verified = null; }
     if (!successfulResultMatchesPayment(summary, verified ?? {})) verified = await queryProvider(summary);
   } else if (callbackStatus === 'failure' || callbackStatus === 'cancel') {
@@ -411,12 +424,13 @@ export async function getEcommerceBkashPaymentStatus(
 }
 
 export async function listEcommercePaymentMethods(context: EcommerceApiContext) {
-  const paymentConfig = await prisma.ecommercePaymentConfig.findUnique({ where: { siteId: context.siteId } });
-  const methods: Array<{ id: 'COD' | 'BKASH'; name: string; enabled: true }> = [];
-  if (context.site.configuration?.codEnabled) methods.push({ id: 'COD', name: 'Cash on delivery', enabled: true });
-  if (paymentConfig?.bkashEnabled && bkashCredentialsConfigured(paymentConfig)) {
-    methods.push({ id: 'BKASH', name: 'bKash', enabled: true });
-  }
+  // Store-scoped (§10): methods come from the order-creation store's payment
+  // configuration (legacy site config preserved as documented fallback).
+  const effective = await resolveEffectivePaymentConfig(context);
+  const methods: Array<{ id: 'COD' | 'BKASH' | 'SSLCOMMERZ'; name: string; enabled: true }> = [];
+  if (effective.codEnabled) methods.push({ id: 'COD', name: 'Cash on delivery', enabled: true });
+  if (effective.bkash.enabled) methods.push({ id: 'BKASH', name: 'bKash', enabled: true });
+  if (effective.sslcommerz.enabled) methods.push({ id: 'SSLCOMMERZ', name: 'SSLCommerz (cards & mobile banking)', enabled: true });
   return { currency: 'BDT', methods };
 }
 
