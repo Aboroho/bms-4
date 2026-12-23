@@ -230,13 +230,28 @@ export async function countActiveProducts(): Promise<number> {
 }
 
 /**
- * Category/brand options for the inventory screens: active categories, and
- * every brand (stock may still reference a brand that was since deactivated).
+ * Category/brand/attribute options for the inventory screens: active
+ * categories, every brand (stock may still reference a brand that was since
+ * deactivated), and active attributes with their active values (the
+ * Products/Variants tab filters variants by attribute value).
  */
 export async function getInventoryFilterOptions() {
-  const [categories, brands] = await Promise.all([
+  const [categories, brands, attributes] = await Promise.all([
     prisma.category.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } }),
     prisma.brand.findMany({ orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+    prisma.attribute.findMany({
+      where: { isActive: true },
+      orderBy: [{ position: 'asc' }, { name: 'asc' }],
+      select: {
+        id: true,
+        name: true,
+        values: {
+          where: { isActive: true },
+          orderBy: { position: 'asc' },
+          select: { id: true, value: true },
+        },
+      },
+    }),
   ]);
-  return { categories, brands };
+  return { categories, brands, attributes: attributes.filter((attribute) => attribute.values.length > 0) };
 }

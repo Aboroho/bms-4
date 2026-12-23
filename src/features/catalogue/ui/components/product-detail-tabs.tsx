@@ -16,9 +16,11 @@ export type DetailTab = { id: string; label: string; content: React.ReactNode };
  * From `sm` up they are ordinary tabs. Only the active panel is rendered, so a
  * long inventory ledger does not sit hidden in the DOM.
  */
-export function ProductDetailTabs({ tabs }: { tabs: DetailTab[] }) {
+export function ProductDetailTabs({ tabs, defaultTab }: { tabs: DetailTab[]; defaultTab?: string }) {
   const isMobile = useIsMobile();
-  const [active, setActive] = React.useState(tabs[0]?.id ?? '');
+  const [active, setActive] = React.useState(
+    defaultTab && tabs.some((tab) => tab.id === defaultTab) ? defaultTab : tabs[0]?.id ?? '',
+  );
 
   if (tabs.length === 0) return null;
 

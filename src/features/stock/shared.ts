@@ -1,5 +1,5 @@
 
-import { can } from '@/lib/auth/authorize';/**
+/**
  * Client-safe shapes for the Stock page (`/stock`).
  *
  * Kept out of the query module so UI components can import the types without
@@ -53,8 +53,10 @@ export type StockStoreBreakdownRow = {
   scope: 'ORDER' | 'STOCK_VIEW' | 'BOTH';
   available: number;
   booked: number;
-  /** This store's own in-air figure. The business-wide total is reported separately. */
+  /** This store's own in-air figure — In air is store-owned like every other bucket. */
   inAir: number;
+  /** This store's own lost-in-air figure. */
+  lostInAir: number;
   incomingTransit: number;
 };
 
@@ -63,8 +65,6 @@ export type StockStoreBreakdown = {
   stockItemId: string;
   sku: string;
   rows: StockStoreBreakdownRow[];
-  /** Business-wide In Air for this item — not the sum of the rows above. */
-  inAirBusinessWide: number;
 };
 
 /** The four buckets shown on the Stock page, in display order. */

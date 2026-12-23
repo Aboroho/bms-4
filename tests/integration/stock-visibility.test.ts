@@ -307,15 +307,19 @@ describe('Stock page read model', () => {
     expect(row.figures.available.order).toBe(10);
   });
 
-  it('reads In Air business-wide and keeps incoming transit store-scoped', async () => {
-    // In Air sits at a store the user cannot see at all: it must still count.
+  it('scopes In air to each scope\'s stores like incoming transit', async () => {
+    // In air belongs to the store that ordered the stock (policy §1): a store
+    // outside the user's scopes contributes to neither figure.
     await setBalance(storeC, stockItemId, 'IN_AIR', 7);
+    await setBalance(storeA, stockItemId, 'IN_AIR', 2);
+    await setBalance(storeB, stockItemId, 'IN_AIR', 5);
     await setBalance(storeA, stockItemId, 'INCOMING_TRANSIT', 2);
 
     const user = await scopedUser([storeA], [storeB]);
     const page = await getStockVisibilityPage(user, { page: 1 });
     const row = page.rows.find((entry) => entry.productId)!;
-    expect(row.figures.inAir).toEqual({ order: 7, visible: 7 });
+    // Order scope counts only store A; visible scope counts A + B once each.
+    expect(row.figures.inAir).toEqual({ order: 2, visible: 7 });
     expect(row.figures.incomingTransit).toEqual({ order: 2, visible: 2 });
     // Available never absorbs either transit bucket.
     expect(row.figures.available).toEqual({ order: 10, visible: 15 });
@@ -331,6 +335,7 @@ describe('Stock page read model', () => {
 
   it('limits the store breakdown to the authorized stores and labels each store once', async () => {
     await setBalance(storeA, stockItemId, 'IN_AIR', 4);
+    await setBalance(storeA, stockItemId, 'LOST_IN_AIR', 1);
     await setBalance(storeA, stockItemId, 'INCOMING_TRANSIT', 2);
     const user = await scopedUser([storeA], [storeB]);
     const breakdown = await getStockStoreBreakdown(user, { stockItemIds: [stockItemId] });
@@ -339,8 +344,10 @@ describe('Stock page read model', () => {
     expect(breakdown!.rows.map((row) => row.storeId).sort()).toEqual([storeA, storeB].sort());
     expect(breakdown!.rows.find((row) => row.storeId === storeA)!.scope).toBe('BOTH');
     expect(breakdown!.rows.find((row) => row.storeId === storeB)!.scope).toBe('STOCK_VIEW');
-    // In Air is reported once for the whole business, outside the per-store rows.
-    expect(breakdown!.inAirBusinessWide).toBe(4);
+    // In air and Lost in air are per-store rows, never a hidden business-wide aggregate.
+    expect(breakdown!.rows.find((row) => row.storeId === storeA)!.inAir).toBe(4);
+    expect(breakdown!.rows.find((row) => row.storeId === storeA)!.lostInAir).toBe(1);
+    expect(breakdown!.rows.find((row) => row.storeId === storeB)!.inAir).toBe(0);
     expect(breakdown!.rows.every((row) => row.storeId !== storeC)).toBe(true);
   });
 

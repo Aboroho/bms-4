@@ -1,3 +1,6 @@
+import { cn } from '@/lib/utils';
+import { scopedAvailableClass } from '@/features/inventory/ui/stock-classes';
+import { BucketCellsGrid, type RowBucketCell } from '@/components/shared/product-variant-rows';
 import { STOCK_BUCKETS, type StockBucketFigures, type ScopedQuantity } from '@/features/stock/shared';
 
 /**
@@ -14,6 +17,24 @@ export function ScopedQuantityText({ value }: { value: ScopedQuantity }) {
   );
 }
 
+/** The sellable figure carries the green/bold emphasis everywhere it shows. */
+export function AvailableScopedQuantityText({ value }: { value: ScopedQuantity }) {
+  return (
+    <span className={cn('tabular-nums', scopedAvailableClass(value))} title="Order scope (visible scope)">
+      {value.order} <span className="text-muted-foreground font-normal">({value.visible})</span>
+    </span>
+  );
+}
+
+/** The Stock page's four buckets as shared row cells, in display order. */
+export function stockBucketCells(figures: StockBucketFigures): RowBucketCell[] {
+  return STOCK_BUCKETS.map((bucket) => ({
+    key: bucket.key,
+    label: bucket.label,
+    value: bucket.key === 'available' ? <AvailableScopedQuantityText value={figures.available} /> : <ScopedQuantityText value={figures[bucket.key]} />,
+  }));
+}
+
 export function StockBucketGrid({
   figures,
   columns = 2,
@@ -24,29 +45,16 @@ export function StockBucketGrid({
   columns?: 2 | 4;
   showLabels?: boolean;
 }) {
-  const grid = columns === 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2';
-  return (
-    <dl className={`grid ${grid} gap-x-3 gap-y-1.5`}>
-      {STOCK_BUCKETS.map((bucket) => (
-        <div key={bucket.key} className="min-w-0">
-          {showLabels ? (
-            <dt className="truncate text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{bucket.label}</dt>
-          ) : null}
-          <dd className="truncate text-sm font-medium">
-            <ScopedQuantityText value={figures[bucket.key]} />
-          </dd>
-        </div>
-      ))}
-    </dl>
-  );
+  const cells = stockBucketCells(figures);
+  return <BucketCellsGrid cells={showLabels ? cells : cells.map((cell) => ({ ...cell, label: '' }))} columns={columns} />;
 }
 
 /** One bucket value as `order (visible)`, used inside the quick-view matrix. */
-export function MatrixValue({ value }: { value: ScopedQuantity }) {
-  if (value.order === 0 && value.visible === 0) return <span className="text-muted-foreground">0 (0)</span>;
+export function MatrixValue({ value, emphasis = false }: { value: ScopedQuantity; emphasis?: boolean }) {
+  const tone = emphasis ? scopedAvailableClass(value) : value.order === 0 && value.visible === 0 ? 'text-muted-foreground' : undefined;
   return (
-    <span className="tabular-nums">
-      {value.order} <span className="text-muted-foreground">({value.visible})</span>
+    <span className={cn('tabular-nums', tone)}>
+      {value.order} <span className="text-muted-foreground font-normal">({value.visible})</span>
     </span>
   );
 }

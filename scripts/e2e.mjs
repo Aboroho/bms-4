@@ -279,8 +279,21 @@ async function main() {
   check('order list renders no raw permission keys', !/>[a-z]+\.[a-z_]+</.test(ordersList));
 
   const inventory = await html('/inventory', { jar: 'admin' });
-  check('inventory has a sticky table header', inventory.includes('sticky top-0'));
-  check('inventory shows a stock-value column', inventory.includes('Stock value'));
+  // The default tab is the permission-scoped Summary: every workflow bucket is
+  // a visible card (no accordion), plus On hand and — with cost permission —
+  // the stock-value card.
+  check(
+    'inventory summary names all nine workflow buckets',
+    ['Available', 'Booked', 'Incoming transit', 'Outgoing transit', 'Damaged', 'Complete', 'Lost', 'In air', 'Lost in air'].every((label) =>
+      inventory.includes(label),
+    ),
+  );
+  check('inventory summary shows the on-hand and stock-value cards', inventory.includes('On-hand units') && inventory.includes('Inventory value'));
+  check('inventory summary loads no product rows', !inventory.includes('Quick view'));
+  check('inventory page has no adjustment or transfer shortcuts', !/Adjust inventory|Create transfer/i.test(inventory));
+  const inventoryProducts = await html('/inventory?tab=products', { jar: 'admin' });
+  check('inventory products tab shows a stock-value column', inventoryProducts.includes('Stock value'));
+  check('inventory products tab keeps quick-view and stores actions', inventoryProducts.includes('Quick view') && inventoryProducts.includes('Stores'));
 
   const profile = await html('/profile', { jar: 'admin' });
   check('profile names permissions in words', profile.includes('View orders') || profile.includes('Administrators can use every feature'));

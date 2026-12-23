@@ -35,14 +35,26 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   return { title: title ?? 'Product' };
 }
 
-export default async function ProductDetailPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ProductDetailPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
   const { id } = await params;
-  const { user, context, storeId, showCosts, canViewMovements, product, balances, scopedBalances, movements, totalStock, estimatedValue } =
+  const query = await searchParams;
+  const variantParam = (Array.isArray(query.variant) ? query.variant[0] : query.variant) ?? '';
+  const { user, showCosts, canViewMovements, stockStores, product, balances, scopedBalances, movements, totalStock, estimatedValue } =
     await loadProductDetailPage(id);
   const options = await getCatalogueOptions();
   const attributeImages = attributeImageMap(product.attributes);
   const mayEditCosts = canEditCosts(user);
   const canEdit = user.isSuperAdmin || canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
+
+  // `?variant=<stockItemId>` preserves variant context when arriving from a
+  // variant row: the Variants tab opens with that variant highlighted.
+  const focusedStockItemId = product.stockItems.some((item) => item.id === variantParam) ? variantParam : null;
 
   const stockFor = (stockItemId: string) =>
     scopedBalances.filter((balance) => balance.stockItemId === stockItemId).reduce((sum, balance) => sum + balance.onHand, 0);
@@ -122,7 +134,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
           <Field label="Base price" value={formatMoney(product.sellingPrice)} />
           <Field label="Discount" value={product.discountPrice ? formatMoney(product.discountPrice) : 'None'} />
           <Field label="Low-stock threshold" value={productThreshold === null ? 'No warning' : `${productThreshold} units`} />
-          <Field label="Stock on hand" value={`${totalStock} ${storeId ? 'in this store' : 'across stores'}`} />
+          <Field label="Stock on hand" value={`${totalStock} ${stockStores.length === 1 ? 'in this store' : 'across permitted stores'}`} />
           <Field label="Unit of measure" value={product.unitOfMeasure ?? '—'} />
           <Field label="Preferred supplier" value={product.preferredSupplier?.name ?? '—'} />
           <Field label="Supplier SKU" value={product.supplierSku ?? '—'} />
@@ -184,6 +196,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
             showCosts={showCosts}
             canEdit={canEdit}
             canEditCosts={mayEditCosts}
+            focusStockItemId={focusedStockItemId}
           />
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card p-4">
@@ -213,8 +226,12 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
           <CardTitle className="text-base">Balances</CardTitle>
         </CardHeader>
         <CardContent>
-          {context.stores.length === 0 ? (
-            <EmptyState icon={Package} title="No visible stores" description="Ask an administrator to assign an active store to your account." />
+          {stockStores.length === 0 ? (
+            <EmptyState
+              icon={Package}
+              title="Stock balances are not visible"
+              description="You need the View Stock Page permission in at least one store to read stock balances here."
+            />
           ) : (
             <>
               <div className="space-y-2 md:hidden">
@@ -573,6 +590,7 @@ export default async function ProductDetailPage({ params }: { params: Promise<{ 
       />
 
       <ProductDetailTabs
+        defaultTab={focusedStockItemId ? 'variants' : undefined}
         tabs={[
           { id: 'overview', label: 'Overview', content: overview },
           { id: 'variants', label: `Variants & pricing (${Math.max(variants.length, 1)})`, content: variantsTab },

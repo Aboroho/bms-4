@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
-import { InventoryTable } from '@/features/inventory/ui/components//inventory-table';
+import { InventoryProductList } from '@/features/inventory/ui/components/inventory-product-list';
 import { MobileProductCard } from '@/features/inventory/ui/components//mobile-product-card';
 import type { ProductStockRow } from '@/features/inventory/server';
 
@@ -15,23 +15,21 @@ const row: ProductStockRow = {
   available: 7,
   damaged: 0,
   inTransit: 0,
+  incomingTransit: 0,
+  outgoingTransit: 0,
+  complete: 0,
+  lost: 0,
+  inAir: 0,
+  lostInAir: 0,
   status: 'NORMAL',
   statusCounts: { NEGATIVE: 0, OUT: 0, LOW: 0, NORMAL: 1 },
   stockValue: 12345,
+  axes: [],
   variants: [],
 };
 
 function inventory(showCosts: boolean) {
-  return (
-    <InventoryTable
-      rows={[row]}
-      showCosts={showCosts}
-      showInTransit={false}
-      canAdjust={false}
-      canTransfer={false}
-      canViewMovements={false}
-    />
-  );
+  return <InventoryProductList rows={[row]} showCosts={showCosts} canViewMovements={false} />;
 }
 
 afterEach(() => cleanup());
@@ -45,8 +43,8 @@ describe('inventory cost visibility', () => {
 
   it('shows stock value when costs are permitted', () => {
     render(inventory(true));
-    expect(screen.getAllByText('৳12,345.00')).toHaveLength(2);
-    expect(screen.getByText('Stock value')).toBeInTheDocument();
+    expect(screen.getAllByText('৳12,345.00').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Stock value').length).toBeGreaterThan(0);
   });
 });
 
@@ -58,6 +56,7 @@ describe('inventory bucket drill-down', () => {
       sku: 'BAG-1-BLK',
       variantLabel: null,
       attributes: ['Black'],
+      attributeValueIds: ['v-black'],
       onHand: 3,
       booked: 1,
       available: 2,

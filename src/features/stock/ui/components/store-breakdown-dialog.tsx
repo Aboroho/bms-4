@@ -5,7 +5,9 @@ import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
 import { stockStoreBreakdownAction } from '@/features/stock/server/stock.actions';
+import { availableClass } from '@/features/inventory/ui/components/inventory-indicators';
 import type { StockStoreBreakdown } from '@/features/stock/shared';
+import { cn } from '@/lib/utils';
 import { Boxes } from 'lucide-react';
 
 export type BreakdownTarget = {
@@ -30,8 +32,8 @@ const SCOPE_VARIANT: Record<'ORDER' | 'STOCK_VIEW' | 'BOTH', 'outline' | 'info' 
 /**
  * Read-only store-wise breakdown. A dialog on desktop and a bottom sheet on a
  * phone, both supplied by the shared ResponsiveDialog. Stores appear once even
- * when they belong to both assignments, and In Air is reported business-wide
- * outside the per-store rows because it is not store-owned on this page.
+ * when they belong to both assignments, and every bucket — including In air
+ * and Lost in air — is reported against the store that owns it.
  */
 export function StoreBreakdownDialog({
   target,
@@ -93,6 +95,7 @@ export function StoreBreakdownDialog({
                   <th className="py-2 pr-3 text-right font-medium">Available</th>
                   <th className="py-2 pr-3 text-right font-medium">Booked</th>
                   <th className="py-2 pr-3 text-right font-medium">In Air</th>
+                  <th className="py-2 pr-3 text-right font-medium">Lost in air</th>
                   <th className="py-2 text-right font-medium">Incoming transit</th>
                 </tr>
               </thead>
@@ -105,23 +108,16 @@ export function StoreBreakdownDialog({
                         {SCOPE_LABEL[row.scope]}
                       </Badge>
                     </td>
-                    <td className="py-2 pr-3 text-right tabular-nums">{row.available}</td>
+                    <td className={cn('py-2 pr-3 text-right tabular-nums', availableClass(row.available))}>{row.available}</td>
                     <td className="py-2 pr-3 text-right tabular-nums">{row.booked}</td>
                     <td className="py-2 pr-3 text-right tabular-nums">{row.inAir}</td>
+                    <td className="py-2 pr-3 text-right tabular-nums">{row.lostInAir}</td>
                     <td className="py-2 text-right tabular-nums">{row.incomingTransit}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          {/*
-            In Air is business-wide, so it is shown once here instead of being
-            repeated against every store row.
-          */}
-          <p className="rounded-md border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-            In Air (business-wide): <span className="font-medium tabular-nums text-foreground">{data.inAirBusinessWide}</span>
-            {' — '}the total across the whole business, not a per-store figure.
-          </p>
         </div>
       )}
     </ResponsiveDialog>

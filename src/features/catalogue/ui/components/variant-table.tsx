@@ -42,16 +42,28 @@ export function VariantTable({
   showCosts,
   canEdit,
   canEditCosts,
+  focusStockItemId,
 }: {
   productId: string;
   variants: VariantRow[];
   showCosts: boolean;
   canEdit: boolean;
   canEditCosts: boolean;
+  /** Variant context preserved from elsewhere (e.g. a stock variant row). */
+  focusStockItemId?: string | null;
 }) {
   const [selected, setSelected] = React.useState<string[]>([]);
   const selectable = variants.filter((variant) => variant.isActive).map((variant) => variant.id);
   const allSelected = selectable.length > 0 && selectable.every((id) => selected.includes(id));
+  const focusVariantId = variants.find((variant) => variant.stockItemId === focusStockItemId)?.id ?? null;
+
+  React.useEffect(() => {
+    if (!focusVariantId) return;
+    const row = document.getElementById(`variant-row-${focusVariantId}`);
+    const card = document.getElementById(`variant-card-${focusVariantId}`);
+    const target = row && row.getClientRects().length > 0 ? row : card ?? row;
+    target?.scrollIntoView({ block: 'center' });
+  }, [focusVariantId]);
 
   const toggle = (id: string, checked: boolean) =>
     setSelected((current) => (checked ? [...new Set([...current, id])] : current.filter((entry) => entry !== id)));
@@ -91,7 +103,11 @@ export function VariantTable({
           </TableHeader>
           <TableBody>
             {variants.map((variant) => (
-              <TableRow key={variant.id}>
+              <TableRow
+                key={variant.id}
+                id={`variant-row-${variant.id}`}
+                className={focusVariantId === variant.id ? 'bg-primary/5 outline outline-1 outline-primary/30' : undefined}
+              >
                 <TableCell>
                   <Checkbox
                     checked={selected.includes(variant.id)}
@@ -165,7 +181,11 @@ export function VariantTable({
       {/* Phone: one card per variant, with the same facts and the same actions. */}
       <div className="space-y-2 md:hidden">
         {variants.map((variant) => (
-          <div key={variant.id} className="rounded-lg border bg-card p-3">
+          <div
+            key={variant.id}
+            id={`variant-card-${variant.id}`}
+            className={focusVariantId === variant.id ? 'rounded-lg border border-primary/40 bg-primary/5 p-3' : 'rounded-lg border bg-card p-3'}
+          >
             <div className="flex items-start justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 {variant.imageUrl ? (

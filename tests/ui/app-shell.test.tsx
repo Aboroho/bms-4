@@ -52,6 +52,7 @@ const groups: NavGroup[] = [
     items: [
       { label: 'Overview', href: '/overview', icon: 'LayoutDashboard', permission: 'orders.view' },
       { label: 'Orders', href: '/orders', icon: 'ShoppingBag', permission: 'orders.view' },
+      { label: 'Stock', href: '/stock', icon: 'PackageSearch', permission: 'inventory.stock.view' },
       { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view' },
       { label: 'Products', href: '/products', icon: 'Package', permission: 'products.view' },
     ],
@@ -142,6 +143,15 @@ describe('mobile app navigation', () => {
     await userEvent.setup().click(bottomMenu);
     await screen.findByRole('dialog', { name: 'Navigation' });
     expect(topMenu).toHaveAttribute('aria-expanded', 'true');
+  });
+
+  it('routes the Stock quick-nav entry to /stock, not to the Inventory page', () => {
+    renderShell();
+    const quickNav = screen.getByRole('navigation', { name: 'Quick navigation' });
+    const stockLink = within(quickNav).getByRole('link', { name: 'Stock' });
+    expect(stockLink).toHaveAttribute('href', '/stock');
+    // Inventory keeps its own entry under inventory.view; Stock never relabels it.
+    expect(stockLink).not.toHaveAttribute('href', '/inventory');
   });
 
   it('tracks route changes, closes the open drawer, and updates the selected quick link', async () => {

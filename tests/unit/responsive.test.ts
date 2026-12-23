@@ -431,7 +431,9 @@ describe('responsive layout', () => {
   });
 
   it('renders the inventory and variant tables as cards on small screens', () => {
-    expect(read('src/features/inventory/ui/components//inventory-table.tsx')).toContain('MobileProductCard');
+    // The Inventory products list is the shared card row structure at every
+    // width, so phones never meet a nine-column table.
+    expect(read('src/features/inventory/ui/components/inventory-product-list.tsx')).toContain('ProductRowCard');
     expect(read('src/features/catalogue/ui/components//variant-matrix.tsx')).toContain('md:hidden');
   });
 

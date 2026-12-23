@@ -14,7 +14,6 @@ import { StoreSelect, Topbar } from "@/components/layout/topbar";
 import type { NavGroup } from "@/features/auth/ui/navigation";
 import { setActiveStoreAction } from "@/features/auth/server/store.actions";
 import { toast } from "sonner";
-import { can } from '@/lib/auth/authorize';
 
 export type ShellUser = {
   name: string;
@@ -201,8 +200,9 @@ export function AppShell({
 const BOTTOM_NAV_PRIORITY = [
   { href: '/overview', label: 'Home' },
   { href: '/orders', label: 'Orders' },
-  { href: '/inventory', label: 'Stock' },
+  { href: '/stock', label: 'Stock' },
   { href: '/products', label: 'Products' },
+  { href: '/inventory', label: 'Inventory' },
   { href: '/purchases', label: 'Buying' },
   { href: '/customers', label: 'People' },
   { href: '/courier-payment', label: 'Payments' },

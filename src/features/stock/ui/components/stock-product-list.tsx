@@ -1,15 +1,16 @@
 'use client';
 
 import * as React from 'react';
-import { ChevronDown, Layers, LayoutGrid, X } from 'lucide-react';
+import Link from 'next/link';
+import { Info, Layers, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { ExpandToggle, ProductRowCard, VariantRowCard, type RowBucketCell } from '@/components/shared/product-variant-rows';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import type { StockAxis, StockProductRow, StockVariantRow } from '@/features/stock/shared';
-import { StockBucketGrid } from './stock-figure';
+import { stockBucketCells } from './stock-figure';
 import { StoreBreakdownDialog, type BreakdownTarget } from './store-breakdown-dialog';
 import { QuickViewDialog } from './quick-view-dialog';
-import { can } from '@/lib/auth/authorize';
 
 type Selections = Record<string, string[]>;
 
@@ -23,6 +24,13 @@ function matchesSelections(variant: StockVariantRow, selections: Selections): bo
 
 function toggleValue(current: string[], valueId: string): string[] {
   return current.includes(valueId) ? current.filter((id) => id !== valueId) : [...current, valueId];
+}
+
+/** Human-readable attribute values for one variant, in catalogue order. */
+export function attributeLabelsFor(axes: StockAxis[], attributeValueIds: string[]): string[] {
+  return axes.flatMap((axis) =>
+    axis.values.filter((value) => attributeValueIds.includes(value.id)).map((value) => value.value),
+  );
 }
 
 function AttributeFilters({
@@ -83,27 +91,24 @@ function AttributeFilters({
 
 function VariantRow({
   variant,
-  productTitle,
+  product,
   onBreakdown,
 }: {
   variant: StockVariantRow;
-  productTitle: string;
+  product: StockProductRow;
   onBreakdown: (target: BreakdownTarget) => void;
 }) {
+  const cells: RowBucketCell[] = stockBucketCells(variant.figures);
   return (
-    <li className="rounded-lg border bg-card p-3">
-      <div className="flex items-start gap-2.5">
-        {variant.imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img loading="lazy" decoding="async" src={variant.imageUrl} alt="" className="size-9 shrink-0 rounded-md border object-cover" />
-        ) : null}
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-medium">
-            {variant.label ?? productTitle}
-            <span className="ml-1.5 font-mono text-xs font-normal text-muted-foreground">{variant.sku}</span>
-          </p>
-          <p className="text-xs text-muted-foreground">{formatMoney(variant.price)}</p>
-        </div>
+    <VariantRowCard
+      imageUrl={variant.imageUrl}
+      imageAlt={`${variant.sku} image`}
+      detailHref={`/products/${product.productId}?variant=${variant.stockItemId}`}
+      attributeLabels={attributeLabelsFor(product.axes, variant.attributeValueIds)}
+      sku={variant.sku}
+      meta={<span>{formatMoney(variant.price)}</span>}
+      cells={cells}
+      actions={
         <Button
           size="sm"
           variant="outline"
@@ -112,11 +117,8 @@ function VariantRow({
         >
           <Layers className="size-3" /> Stores
         </Button>
-      </div>
-      <div className="mt-2 border-t pt-2">
-        <StockBucketGrid figures={variant.figures} columns={4} />
-      </div>
-    </li>
+      }
+    />
   );
 }
 
@@ -147,6 +149,11 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
     return hidden;
   };
 
+  const toggleExpanded = (productId: string) =>
+    setExpanded((current) =>
+      current.includes(productId) ? current.filter((id) => id !== productId) : [...current, productId],
+    );
+
   return (
     <>
       <ul className="space-y-2">
@@ -155,105 +162,117 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
           const productSelections = selections[product.productId] ?? {};
           const visibleVariants = product.variants.filter((variant) => matchesSelections(variant, productSelections));
           const hasFilter = Object.values(productSelections).some((ids) => ids.length > 0);
+          const detailHref = `/products/${product.productId}`;
+          const expandedId = `stock-variants-${product.productId}`;
+
+          const quickViewButton = (className: string) => (
+            <Button size="sm" variant="outline" className={className} onClick={() => setQuickView(product)}>
+              Quick view
+            </Button>
+          );
+          const storesButton = (className: string) => (
+            <Button
+              size="sm"
+              variant="outline"
+              className={className}
+              onClick={() => setBreakdown({ productId: product.productId, title: product.title })}
+            >
+              <Layers className="size-3" /> Stores
+            </Button>
+          );
+          const infoButton = (className: string) => (
+            <Button asChild size="sm" variant="ghost" className={className} aria-label="Product info">
+              <Link href={detailHref}>
+                <Info className="size-3.5" />
+              </Link>
+            </Button>
+          );
 
           return (
-            <li key={product.productId} className="overflow-hidden rounded-xl border bg-card">
-              <div className="flex items-start gap-3 p-3">
-                {product.imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    loading="lazy"
-                    decoding="async"
-                    src={product.imageUrl}
-                    alt=""
-                    className="size-11 shrink-0 rounded-md border object-cover"
+            <ProductRowCard
+              key={product.productId}
+              imageUrl={product.imageUrl}
+              imageAlt={`${product.baseSku} image`}
+              identity={
+                // The SKU is the product's identity on this page; it opens the
+                // product info separately from the image preview.
+                <Link
+                  href={detailHref}
+                  className="block max-w-full font-mono text-sm font-semibold text-foreground underline-offset-4 hover:underline"
+                >
+                  {product.baseSku}
+                </Link>
+              }
+              meta={
+                <p className="truncate text-xs text-muted-foreground">
+                  {product.priceRange
+                    ? `${formatMoney(product.priceRange.min)} – ${formatMoney(product.priceRange.max)}`
+                    : formatMoney(product.price)}
+                </p>
+              }
+              cells={stockBucketCells(product.figures)}
+              desktopActions={
+                <>
+                  {product.axes.length <= 2 ? quickViewButton('h-7 px-2 text-xs') : null}
+                  {storesButton('h-7 px-2 text-xs')}
+                  {infoButton('h-7 px-2 text-xs')}
+                  <ExpandToggle
+                    open={isOpen}
+                    expandedId={expandedId}
+                    label="Variants"
+                    openLabel="Hide variants"
+                    onToggle={() => toggleExpanded(product.productId)}
                   />
-                ) : (
-                  <span className="flex size-11 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
-                    <LayoutGrid className="size-4" aria-hidden />
-                  </span>
-                )}
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
-                    <div className="min-w-0">
-                      <p className="truncate text-sm font-medium">{product.title}</p>
-                      <p className="truncate text-xs text-muted-foreground">
-                        <span className="font-mono">{product.baseSku}</span>
-                        <span className="mx-1.5">·</span>
-                        {product.priceRange
-                          ? `${formatMoney(product.priceRange.min)} – ${formatMoney(product.priceRange.max)}`
-                          : formatMoney(product.price)}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1">
-                      {product.axes.length <= 2 ? (
-                        <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => setQuickView(product)}>
-                          Quick view
-                        </Button>
-                      ) : null}
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 px-2 text-xs"
-                        onClick={() => setBreakdown({ productId: product.productId, title: product.title })}
-                      >
-                        <Layers className="size-3" /> Stores
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="h-7 px-2 text-xs"
-                        aria-expanded={isOpen}
-                        aria-controls={`stock-variants-${product.productId}`}
-                        onClick={() =>
-                          setExpanded((current) =>
-                            current.includes(product.productId)
-                              ? current.filter((id) => id !== product.productId)
-                              : [...current, product.productId],
-                          )
-                        }
-                      >
-                        {isOpen ? 'Hide' : 'Variants'}
-                        <ChevronDown className={cn('size-3.5 transition-transform', isOpen && 'rotate-180')} />
-                      </Button>
-                    </div>
-                  </div>
-                  <div className="mt-2 border-t pt-2">
-                    <StockBucketGrid figures={product.figures} columns={4} />
-                  </div>
-                </div>
-              </div>
-
-              {isOpen ? (
-                <div id={`stock-variants-${product.productId}`} className="space-y-3 border-t bg-muted/20 p-3">
-                  <AttributeFilters
-                    axes={product.axes}
-                    selections={productSelections}
-                    onChange={(next) => setSelections((current) => ({ ...current, [product.productId]: next }))}
+                </>
+              }
+              mobileActions={
+                <>
+                  {product.axes.length <= 2 ? quickViewButton('h-8 px-2.5 text-xs') : null}
+                  {storesButton('h-8 px-2.5 text-xs')}
+                  <Button asChild size="sm" variant="ghost" className="h-8 px-2.5 text-xs" aria-label="Product info">
+                    <Link href={detailHref}>
+                      <Info className="size-3.5" /> Info
+                    </Link>
+                  </Button>
+                  <ExpandToggle
+                    open={isOpen}
+                    expandedId={expandedId}
+                    label="Show variant list"
+                    openLabel="Hide variant list"
+                    onToggle={() => toggleExpanded(product.productId)}
+                    className="ml-auto h-8"
                   />
-                  {hasFilter ? (
-                    <p className="text-xs text-muted-foreground">
-                      Showing {visibleVariants.length} of {product.variants.length} variants.
-                    </p>
-                  ) : null}
-                  <ul className="space-y-2">
-                    {visibleVariants.map((variant) => (
-                      <VariantRow
-                        key={variant.stockItemId}
-                        variant={variant}
-                        productTitle={product.title}
-                        onBreakdown={setBreakdown}
-                      />
-                    ))}
-                  </ul>
-                  {visibleVariants.length === 0 ? (
-                    <p className="rounded-md border bg-card px-3 py-2 text-xs text-muted-foreground">
-                      No variant matches this combination.
-                    </p>
-                  ) : null}
-                </div>
+                </>
+              }
+              expanded={isOpen}
+              expandedId={expandedId}
+            >
+              <AttributeFilters
+                axes={product.axes}
+                selections={productSelections}
+                onChange={(next) => setSelections((current) => ({ ...current, [product.productId]: next }))}
+              />
+              {hasFilter ? (
+                <p className="text-xs text-muted-foreground">
+                  Showing {visibleVariants.length} of {product.variants.length} variants.
+                </p>
               ) : null}
-            </li>
+              <ul className="space-y-2">
+                {visibleVariants.map((variant) => (
+                  <VariantRow
+                    key={variant.stockItemId}
+                    variant={variant}
+                    product={product}
+                    onBreakdown={setBreakdown}
+                  />
+                ))}
+              </ul>
+              {visibleVariants.length === 0 ? (
+                <p className="rounded-md border bg-card px-3 py-2 text-xs text-muted-foreground">
+                  No variant matches this combination.
+                </p>
+              ) : null}
+            </ProductRowCard>
           );
         })}
       </ul>

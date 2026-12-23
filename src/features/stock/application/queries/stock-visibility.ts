@@ -13,7 +13,6 @@ import type {
 } from '../../shared';
 import { prisma } from '@/lib/db';
 import { resolveStoreScopes, type StoreScopes } from '@/lib/auth/store-scopes';
-import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 
 
@@ -52,8 +51,6 @@ export type {
 
 type BalanceRow = { stockItemId: string; storeId: string | null; bucket: string; quantity: number };
 
-const SCOPED_BUCKETS = ['AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT'] as const;
-
 function emptyFigures(): StockBucketFigures {
   return {
     available: { order: 0, visible: 0 },
@@ -66,6 +63,14 @@ function emptyFigures(): StockBucketFigures {
 function priceOf(candidate: { discountPrice: Prisma.Decimal | null; sellingPrice: Prisma.Decimal | null }, fallback: Prisma.Decimal): string {
   return (candidate.discountPrice ?? candidate.sellingPrice ?? fallback).toString();
 }
+
+/**
+ * Buckets read per store and folded into both scopes. In air and Lost in air
+ * are store-owned like every other real bucket (inventory policy §1): they
+ * belong to the store that ordered the stock, so they are summed across the
+ * stores of each scope exactly once and never read business-wide.
+ */
+const SCOPED_BUCKETS = ['AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT', 'IN_AIR', 'LOST_IN_AIR'] as const;
 
 const STOCK_SELECT = {
   id: true,
@@ -125,7 +130,6 @@ type StockProductRowSource = Prisma.ProductGetPayload<{ select: typeof STOCK_SEL
 /** Groups balance rows per stock item and folds them into both scopes. */
 function buildFigureIndex(
   balances: BalanceRow[],
-  inAir: BalanceRow[],
   scopes: StoreScopes,
 ): Map<string, StockBucketFigures> {
   const orderStores = new Set(scopes.orderStoreIds);
@@ -151,18 +155,12 @@ function buildFigureIndex(
           ? figures.booked
           : row.bucket === 'INCOMING_TRANSIT'
             ? figures.incomingTransit
-            : null;
+            : row.bucket === 'IN_AIR'
+              ? figures.inAir
+              : null;
     if (!target) continue;
     if (orderStores.has(row.storeId)) target.order += row.quantity;
     if (visibleStores.has(row.storeId)) target.visible += row.quantity;
-  }
-
-  // In Air is business-wide: one global figure, reported identically in both
-  // scopes so it never inflates with the number of stores a user can see.
-  for (const row of inAir) {
-    const figures = figuresFor(row.stockItemId);
-    figures.inAir.order += row.quantity;
-    figures.inAir.visible += row.quantity;
   }
 
   return index;
@@ -301,18 +299,11 @@ export async function getStockVisibilityPage(
   const stockItemIds = products.flatMap((product) => product.stockItems.map((item) => item.id));
   let figures = new Map<string, StockBucketFigures>();
   if (stockItemIds.length > 0 && scopes.visibleStoreIds.length > 0) {
-    const [storeBalances, inAirBalances] = await Promise.all([
-      prisma.inventoryBalance.findMany({
-        where: { stockItemId: { in: stockItemIds }, storeId: { in: scopes.visibleStoreIds }, bucket: { in: [...SCOPED_BUCKETS] } },
-        select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
-      }),
-      // No store filter: In Air is read business-wide, once.
-      prisma.inventoryBalance.findMany({
-        where: { stockItemId: { in: stockItemIds }, bucket: 'IN_AIR' },
-        select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
-      }),
-    ]);
-    figures = buildFigureIndex(storeBalances, inAirBalances, scopes);
+    const storeBalances = await prisma.inventoryBalance.findMany({
+      where: { stockItemId: { in: stockItemIds }, storeId: { in: scopes.visibleStoreIds }, bucket: { in: [...SCOPED_BUCKETS] } },
+      select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+    });
+    figures = buildFigureIndex(storeBalances, scopes);
   }
 
   const rows = products
@@ -368,16 +359,10 @@ export async function getStockStoreBreakdown(
   const primary = items[0]!;
   const sku = items.length === 1 ? primary.sku : `${primary.sku} +${items.length - 1} more`;
 
-  const [storeBalances, inAirBalances] = await Promise.all([
-    prisma.inventoryBalance.findMany({
-      where: { stockItemId: { in: items.map((item) => item.id) }, storeId: { in: scopes.visibleStoreIds }, bucket: { in: [...SCOPED_BUCKETS] } },
-      select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
-    }),
-    prisma.inventoryBalance.findMany({
-      where: { stockItemId: { in: items.map((item) => item.id) }, bucket: 'IN_AIR' },
-      select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
-    }),
-  ]);
+  const storeBalances = await prisma.inventoryBalance.findMany({
+    where: { stockItemId: { in: items.map((item) => item.id) }, storeId: { in: scopes.visibleStoreIds }, bucket: { in: [...SCOPED_BUCKETS] } },
+    select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+  });
 
   const stores = scopes.visibleStoreIds.length
     ? await prisma.store.findMany({
@@ -387,8 +372,8 @@ export async function getStockStoreBreakdown(
       })
     : [];
 
-  const byStore = new Map<string, { available: number; booked: number; inAir: number; incomingTransit: number }>();
-  for (const store of stores) byStore.set(store.id, { available: 0, booked: 0, inAir: 0, incomingTransit: 0 });
+  const byStore = new Map<string, { available: number; booked: number; inAir: number; lostInAir: number; incomingTransit: number }>();
+  for (const store of stores) byStore.set(store.id, { available: 0, booked: 0, inAir: 0, lostInAir: 0, incomingTransit: 0 });
   for (const row of storeBalances) {
     if (!row.storeId) continue;
     const entry = byStore.get(row.storeId);
@@ -397,6 +382,7 @@ export async function getStockStoreBreakdown(
     if (row.bucket === 'BOOKED') entry.booked += row.quantity;
     if (row.bucket === 'INCOMING_TRANSIT') entry.incomingTransit += row.quantity;
     if (row.bucket === 'IN_AIR') entry.inAir += row.quantity;
+    if (row.bucket === 'LOST_IN_AIR') entry.lostInAir += row.quantity;
   }
   // No store rows at all still deserves a readable "nothing here" answer rather
   // than an error: a brand-new product has a SKU before it has balances.
@@ -411,9 +397,7 @@ export async function getStockStoreBreakdown(
     };
   });
 
-  const inAirBusinessWide = inAirBalances.reduce((total, row) => total + row.quantity, 0);
-
-  return { stockItemId: primary.id, sku, rows, inAirBusinessWide };
+  return { stockItemId: primary.id, sku, rows };
 }
 
 /** Active stock item ids behind a base product, used for a product-level breakdown. */

@@ -6,13 +6,13 @@ import { getProductDetail, type ProductDetail, type Actor } from './product-deta
 import { costVisible } from '../../domain/policies/cost-visibility.policy';
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { getProductLedgerMovements } from '@/features/inventory/server';
+import { prisma } from '@/lib/db';
 import { DomainError } from '@/lib/errors';
 import { notFound } from 'next/navigation';
-import { can, requirePermission } from '@/lib/auth/authorize';
-import { getStoreContext } from '@/lib/auth/session';
-import { type SessionUser, type StoreContext } from '@/lib/auth/session';
+import { getStoresWithPermission, requirePermission } from '@/lib/auth/authorize';
+import { type SessionUser } from '@/lib/auth/session';
 
-/** One store's figures for one stock item, plus the business-wide total rows. */
+/** One store's figures for one stock item, plus the scoped total rows. */
 export type StockBalanceRow = {
   stockItemId: string;
   storeId: string;
@@ -32,10 +32,10 @@ export type ProductLedgerMovement = Awaited<ReturnType<typeof getProductLedgerMo
 
 export type ProductDetailPageData = {
   user: SessionUser;
-  context: StoreContext;
-  storeId: string | null;
   showCosts: boolean;
   canViewMovements: boolean;
+  /** Stores whose stock balances may be shown (inventory.stock.view per store). */
+  stockStores: Array<{ id: string; name: string }>;
   product: ProductDetail;
   balances: StockBalanceRow[];
   scopedBalances: StockBalanceRow[];
@@ -61,12 +61,24 @@ const ZERO: BucketTotals = { onHand: 0, booked: 0, available: 0, damaged: 0, inc
  * Read model for the product detail route: product projection, per-store
  * availability with totals, the recent ledger excerpt and the valuation
  * estimate. Route components render it; they never query the database.
+ *
+ * Stock balances are permission-scoped per store (`inventory.stock.view`) and
+ * movements per store (`inventory.movements.view`); neither follows the
+ * active-store selection, so the view never switches stores as a side effect
+ * of the global store selector. Product information stays visible with plain
+ * `products.view`, and cost figures follow `costs.view`.
  */
 export async function loadProductDetailPage(id: string): Promise<ProductDetailPageData> {
   const user = await requirePermission('products.view');
-  const context = await getStoreContext();
+  return buildProductDetailPage(user, id);
+}
+
+/** The permission-scoped body of {@link loadProductDetailPage}, testable with a caller-supplied user. */
+export async function buildProductDetailPage(user: SessionUser, id: string): Promise<ProductDetailPageData> {
   const showCosts = costVisible(user);
-  const canViewMovements = user.isSuperAdmin || can(user, 'inventory.movements.view');
+  const stockStoreIds = getStoresWithPermission(user, 'inventory.stock.view');
+  const movementStoreIds = getStoresWithPermission(user, 'inventory.movements.view');
+  const canViewMovements = movementStoreIds.length > 0;
 
   let product: ProductDetail;
   try {
@@ -76,14 +88,17 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
     throw error;
   }
 
-  const storeId = context.isAllStores ? null : context.activeStoreId;
   const stockItemIds = product.stockItems.map((item) => item.id);
+  const storeRows = await prismaStoreNames(stockStoreIds);
+  const stockStores = stockStoreIds
+    .map((storeId) => storeRows.get(storeId))
+    .filter((store): store is { id: string; name: string } => Boolean(store));
 
   // One batched read for every visible store instead of one query per store.
-  const availability = await getAvailabilityForStores(context.stores.map((store) => store.id), stockItemIds);
+  const availability = await getAvailabilityForStores(stockStoreIds, stockItemIds);
 
   const balances: StockBalanceRow[] = product.stockItems.flatMap((item) => {
-    const storeRows: StockBalanceRow[] = context.stores.map((store) => {
+    const storeBalanceRows: StockBalanceRow[] = stockStores.map((store) => {
       const balance = availability.get(store.id, item.id);
       return {
         stockItemId: item.id,
@@ -100,7 +115,7 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
         isBusinessWideTotal: false,
       };
     });
-    const total = storeRows.reduce<BucketTotals>(
+    const total = storeBalanceRows.reduce<BucketTotals>(
       (sum, balance) => ({
         onHand: sum.onHand + balance.onHand,
         booked: sum.booked + balance.booked,
@@ -114,7 +129,7 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
       { ...ZERO },
     );
     return [
-      ...storeRows,
+      ...storeBalanceRows,
       {
         stockItemId: item.id,
         storeId: `total:${item.id}`,
@@ -125,12 +140,12 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
     ];
   });
 
-  const scopedBalances = balances.filter((balance) => !balance.isBusinessWideTotal && (!storeId || balance.storeId === storeId));
+  const scopedBalances = balances.filter((balance) => !balance.isBusinessWideTotal);
 
   const movements = canViewMovements
     ? await getProductLedgerMovements({
         stockItemIds,
-        storeIds: context.stores.map((store) => store.id),
+        storeIds: movementStoreIds,
         take: 30,
       })
     : [];
@@ -150,10 +165,9 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
 
   return {
     user,
-    context,
-    storeId,
     showCosts,
     canViewMovements,
+    stockStores,
     product,
     balances,
     scopedBalances,
@@ -161,4 +175,9 @@ export async function loadProductDetailPage(id: string): Promise<ProductDetailPa
     totalStock,
     estimatedValue,
   };
+}
+
+async function prismaStoreNames(storeIds: string[]): Promise<Map<string, { id: string; name: string }>> {
+  const rows = await prisma.store.findMany({ where: { id: { in: storeIds } }, select: { id: true, name: true } });
+  return new Map(rows.map((row) => [row.id, row]));
 }

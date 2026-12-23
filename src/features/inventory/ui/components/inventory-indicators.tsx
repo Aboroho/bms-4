@@ -7,7 +7,9 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { formatMoney } from '@/lib/money';
 import type { StockStatus, StoreStock, VariantStock } from '@/features/inventory/application/queries/stock-list';
-import { can } from '@/lib/auth/authorize';
+import { availableClass, scopedAvailableClass } from '../stock-classes';
+
+export { availableClass, scopedAvailableClass };
 
 /** Shared inventory indicators: status labels, stock figures, per-store buckets. */
 export const STATUS_LABEL: Record<StockStatus, string> = {
@@ -41,13 +43,6 @@ export function StockIndicator({
       {STATUS_LABEL[status]}
     </Badge>
   );
-}
-
-/** Colours available stock the same way the indicator reads. */
-export function availableClass(available: number) {
-  if (available < 0) return "text-destructive font-semibold";
-  if (available === 0) return "text-warning-foreground font-medium";
-  return "text-success font-medium";
 }
 
 export type StoreBuckets = Pick<

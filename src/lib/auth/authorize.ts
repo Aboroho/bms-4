@@ -315,6 +315,36 @@ export function inventoryViewStoreIds(user: PermissionSubject): string[] {
 }
 
 /**
+ * Aggregate-read page guard (spec 11): every listed STORE key must be held in
+ * at least one authorized store. Use it for pages that aggregate exactly the
+ * stores permitted for that key (Stock, Inventory) — their reachability must
+ * not depend on which store happens to be the active one. The data itself is
+ * still scoped per store through `getStoresWithPermission` and friends; this
+ * guard only decides whether the page opens at all.
+ */
+export function assertAggregatePermission(user: SessionUser, ...keys: PermissionKey[]): SessionUser {
+  for (const key of keys) assertScope(key, 'STORE');
+  const missing = keys.filter((key) => getStoresWithPermission(user, key).length === 0);
+  if (missing.length > 0) {
+    void recordPermissionDenied(user, {
+      module: 'authorization',
+      action: 'REQUIRE_AGGREGATE_PERMISSION',
+      entityType: 'Session',
+      entityId: user.id,
+      required: missing,
+    }).catch(() => undefined);
+    throw new ForbiddenError(`You do not have permission to ${describe(missing)} in any store.`);
+  }
+  return user;
+}
+
+/** Page guard counterpart of {@link assertAggregatePermission}: loads the session first. */
+export async function requireAggregatePermission(...keys: PermissionKey[]): Promise<SessionUser> {
+  const user = await getPermittedUser();
+  return assertAggregatePermission(user, ...keys);
+}
+
+/**
  * Guards ordered exactly as spec 13 requires: the callback receives the user
  * after authentication and (when given) after the target store was resolved.
  */

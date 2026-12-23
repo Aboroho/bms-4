@@ -118,7 +118,8 @@ function visibleSkus(): string[] {
 describe('stock product list', () => {
   it('renders a compact base row with the effective price and four buckets', () => {
     render(<StockProductList rows={[twoAxisProduct]} />);
-    expect(screen.getByText('Canvas Shoe')).toBeInTheDocument();
+    // The SKU is the primary identifier; the product title is not repeated on rows.
+    expect(screen.queryByText('Canvas Shoe')).not.toBeInTheDocument();
     expect(screen.getByText('SHOE-001')).toBeInTheDocument();
     expect(screen.getAllByText(/৳\s?1,000|1,000\.00/).length).toBeGreaterThan(0);
     for (const bucket of ['Available', 'Booked', 'In Air', 'Incoming transit']) {

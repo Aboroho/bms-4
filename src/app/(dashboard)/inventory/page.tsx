@@ -1,29 +1,28 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Boxes, ChevronDown, Package } from 'lucide-react';
+import { Boxes, Package, SlidersHorizontal } from 'lucide-react';
 
 import { PageHeader } from '@/components/shared/page-header';
-import { MobileCreateFab } from '@/components/shared/mobile-create-fab';
 import { ResponsiveFilters, FilterField } from '@/components/shared/responsive-filters';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { Pagination } from '@/components/shared/pagination';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
-import { InventoryTable } from '@/features/inventory/ui/components//inventory-table';
+import { InventoryProductList } from '@/features/inventory/ui/components/inventory-product-list';
+import { availableClass } from '@/features/inventory/ui/stock-classes';
 import { getInventoryFilterOptions } from '@/features/catalogue/server';
-import { getInventoryOverview } from '@/features/inventory/server';
+import { getInventoryOverview, getInventorySummary, type VariantAttributeFilter } from '@/features/inventory/server';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
-import { can, requirePermission } from '@/lib/auth/authorize';
-import { assignedStoreIds } from '@/lib/auth/session';
+import { can, inventoryViewStoreIds, requireAggregatePermission } from '@/lib/auth/authorize';
 import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Inventory' };
 
 const PAGE_SIZE = 30;
 
-/** Quick filters for the stock-status column (policy §5.1). */
-const QUICK_FILTERS = [
+/** Stock-status filter options (policy §5.1). */
+const STATUS_FILTERS = [
   { value: 'ALL', label: 'All' },
   { value: 'LOW', label: 'Low stock' },
   { value: 'OUT', label: 'Out of stock' },
@@ -31,265 +30,318 @@ const QUICK_FILTERS = [
   { value: 'NEGATIVE', label: 'Negative stock' },
 ] as const;
 
+const LEGACY_TAB_VALUES = new Set(['ALL', 'LOW', 'OUT', 'NORMAL', 'NEGATIVE']);
+
+type Tab = 'summary' | 'products';
+
+function parseAttrFilters(raw: string[]): VariantAttributeFilter[] {
+  const groups = new Map<string, Set<string>>();
+  for (const entry of raw) {
+    const [attributeId, valueId] = entry.split(':');
+    if (!attributeId || !valueId) continue;
+    const values = groups.get(attributeId) ?? new Set<string>();
+    values.add(valueId);
+    groups.set(attributeId, values);
+  }
+  return [...groups.entries()].map(([attributeId, valueIds]) => ({ attributeId, valueIds: [...valueIds] }));
+}
+
+/**
+ * Inventory overview and products list.
+ *
+ * Two tabs: Summary (default) and Products/Variants, both scoped to the stores
+ * the user holds `inventory.view` in — never the active store and never an
+ * unauthorized store id from the URL. The Summary is a full-scope aggregate
+ * (independent of pagination and product filters); the Products tab carries
+ * the product filters and is the only tab that loads the list and its options.
+ * Adjustments and transfers have their own pages and navigation entries; this
+ * page is read-only.
+ */
 export default async function InventoryPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const user = await requirePermission('inventory.view');
+  const user = await requireAggregatePermission('inventory.view');
   const context = await getStoreContext();
+  const permittedIds = new Set(inventoryViewStoreIds(user));
+  const permittedStores = context.stores.filter((store) => permittedIds.has(store.id));
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
+
+  const rawTab = first('tab');
+  const legacyStatus = LEGACY_TAB_VALUES.has(rawTab) ? rawTab : '';
+  const tab: Tab = rawTab === 'products' || legacyStatus ? 'products' : 'summary';
+
   const q = first('q');
-  const tab = (first('tab') || 'ALL') as (typeof QUICK_FILTERS)[number]['value'];
-  const filterStatus = first('stockStatus');
   const categoryId = first('categoryId');
   const brandId = first('brandId');
-  const storeId = first('store');
+  const stockStatus = first('stockStatus') || legacyStatus || 'ALL';
   const page = Math.max(1, Number(first('page') || 1));
+  const attrRaw = (Array.isArray(params.attr) ? params.attr : params.attr ? [params.attr] : []).filter(
+    (entry): entry is string => typeof entry === 'string',
+  );
+  const variantAttributeFilters = parseAttrFilters(attrRaw);
 
-  // Administrators may select the consolidated view. Other staff are always
-  // scoped to one permitted store, even if a URL is edited to request "all".
-  const requestedStoreId = storeId && storeId !== 'all' ? storeId : null;
-  const requestedStoreIsVisible = requestedStoreId && context.stores.some((store) => store.id === requestedStoreId);
-  const scopedStoreId = requestedStoreIsVisible
-    ? requestedStoreId
-    : context.isAllStores
-      ? null
-      : context.activeStoreId || null;
-  const storeFilterValue = scopedStoreId ?? 'all';
-  // Keep every store the user is authorized to see in the variant breakdown,
-  // even when the headline totals are filtered to one store. This exposes
-  // zeros consistently without revealing stores outside the user's access.
-  const inventoryStores = context.stores;
+  // The store filter lists only permission-authorized stores; an unauthorized
+  // id in the URL is ignored and the full permitted scope applies.
+  const requestedStore = first('store');
+  const storeId = requestedStore && requestedStore !== 'all' && permittedIds.has(requestedStore) ? requestedStore : null;
+  const storeFilterValue = storeId ?? 'all';
+  const scopedStores = storeId ? permittedStores.filter((store) => store.id === storeId) : permittedStores;
+  const storeName = storeId ? (permittedStores.find((store) => store.id === storeId)?.name ?? 'Store') : 'All stores';
+
   const showCosts = user.isSuperAdmin || can(user, 'costs.view');
-  const canAdjust = user.isSuperAdmin || can(user, 'inventory.adjust');
-  const canTransfer = user.isSuperAdmin || can(user, 'transfers.create');
   const canViewMovements = user.isSuperAdmin || can(user, 'inventory.movements.view');
 
-  const stockStatus = tab === 'ALL' ? filterStatus || 'ALL' : tab;
-
-  // Independent reads: filter options and inventory overview do not depend on each other.
-  const [{ categories, brands }, { rows, total, summary }] = await Promise.all([
-    getInventoryFilterOptions(),
-    getInventoryOverview({
-      storeId: scopedStoreId,
-      stores: inventoryStores.map(({ id, name }) => ({ id, name })),
-      storeTotalLabel: user.isSuperAdmin ? 'Business-wide total' : 'Visible-store total',
-      q,
-      categoryId,
-      brandId,
-      stockStatus,
-      page,
-      pageSize: PAGE_SIZE,
-      includeValue: showCosts,
-    }),
-  ]);
-
-  const visibleRows = rows;
-
+  const searchBase = { q, categoryId, brandId, stockStatus, store: storeFilterValue, attr: attrRaw };
   const makeHref = (nextPage: number) => {
     const search = new URLSearchParams();
-    for (const [key, value] of Object.entries({ q, tab, stockStatus: filterStatus, categoryId, brandId, store: storeFilterValue })) {
-      if (value && value !== 'ALL' && value !== 'all') search.set(key, value);
+    for (const [key, value] of Object.entries(searchBase)) {
+      if (Array.isArray(value)) {
+        for (const entry of value) search.append(key, entry);
+      } else if (value && value !== 'ALL' && value !== 'all') {
+        search.set(key, value);
+      }
     }
+    if (tab === 'products') search.set('tab', 'products');
     search.set('page', String(nextPage));
     return `/inventory?${search.toString()}`;
   };
+  const tabHref = (nextTab: Tab) => {
+    const search = new URLSearchParams();
+    for (const [key, value] of Object.entries(searchBase)) {
+      if (Array.isArray(value)) {
+        for (const entry of value) search.append(key, entry);
+      } else if (value && value !== 'ALL' && value !== 'all') {
+        search.set(key, value);
+      }
+    }
+    if (nextTab === 'products') search.set('tab', 'products');
+    return `/inventory?${search.toString()}`;
+  };
 
-  const storeName = scopedStoreId ? (context.stores.find((store) => store.id === scopedStoreId)?.name ?? 'Store') : 'All stores';
-  const activeFilterCount = [tab !== 'ALL' ? tab : '', categoryId, brandId, filterStatus && filterStatus !== 'ALL' ? filterStatus : '', storeFilterValue !== 'all' && context.isAllStores ? storeFilterValue : ''].filter(Boolean).length;
+  // Summary: always fetched (it is cheap aggregation); the product list and
+  // its filter options load ONLY on the Products/Variants tab.
+  const summaryPromise = getInventorySummary(scopedStores, showCosts);
+  const productsPromise =
+    tab === 'products'
+      ? Promise.all([
+          getInventoryFilterOptions(),
+          getInventoryOverview({
+            storeId,
+            stores: permittedStores.map(({ id, name }) => ({ id, name })),
+            storeTotalLabel: user.isSuperAdmin ? 'Business-wide total' : 'Visible-store total',
+            q,
+            categoryId,
+            brandId,
+            stockStatus,
+            variantAttributeFilters,
+            page,
+            pageSize: PAGE_SIZE,
+            includeValue: showCosts,
+          }),
+        ])
+      : null;
+  const summary = await summaryPromise;
+  const products = await productsPromise;
 
-  const summaryCards: Array<{ label: string; value: number; hint?: string }> = [
-    { label: 'On-hand units', value: summary.onHand },
-    { label: 'Booked units', value: summary.booked },
-    { label: 'Available units', value: summary.available },
-    { label: 'Low-stock variants', value: summary.lowStockVariants },
-    { label: 'Out-of-stock variants', value: summary.outOfStockVariants },
-    { label: 'Damaged', value: summary.damaged },
-    { label: 'In air', value: summary.inAir },
+  const summaryCards: Array<{ label: string; value: number; copy: string; emphasize?: boolean; money?: boolean }> = [
+    { label: 'Available', value: summary.available, copy: 'Sellable units physically available at the selected stores.', emphasize: true },
+    { label: 'Booked', value: summary.booked, copy: 'Units reserved by orders that have not shipped yet.' },
+    { label: 'Incoming transit', value: summary.incomingTransit, copy: 'Return or exchange units expected at a receiving store.' },
+    { label: 'Outgoing transit', value: summary.outgoingTransit, copy: 'Units that left store custody for courier handoff or delivery.' },
+    { label: 'Damaged', value: summary.damaged, copy: 'Non-saleable damaged units.' },
+    { label: 'Complete', value: summary.complete, copy: 'Units that completed sale or handover.' },
+    { label: 'Lost', value: summary.lost, copy: 'Units written off after dispatch or adjustment.' },
+    { label: 'In air', value: summary.inAir, copy: 'Ordered from supplier, not yet received.' },
+    { label: 'Lost in air', value: summary.lostInAir, copy: 'Purchase remainder closed as not received or lost.' },
+    { label: 'On-hand units', value: summary.onHand, copy: 'Available + Booked: every unit physically held.' },
+    { label: 'Low-stock variants', value: summary.lowStockVariants, copy: 'Available above zero and at or below the threshold.' },
+    { label: 'Out-of-stock variants', value: summary.outOfStockVariants, copy: 'Available at zero or negative.' },
   ];
   if (showCosts) {
     summaryCards.push({
       label: 'Inventory value',
       value: summary.inventoryValue,
-      hint: 'Variant cost × units held by the business (On hand, Damaged, Incoming and Outgoing transit).',
+      copy: 'Variant cost × units held (On hand, Damaged, Incoming and Outgoing transit).',
+      money: true,
     });
   }
 
-  const renderSummaryCard = (card: { label: string; value: number | string; hint?: string }, keyPrefix: string) => (
-    <div key={`${keyPrefix}-${card.label}`} className="min-w-0 rounded-xl border bg-card p-3" title={card.hint}>
-      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
-      {/*
-        Eight summary cards share one row from lg up, so a long money value
-        (৳1,234,567.00) is wider than its own card. It used to push the whole
-        document sideways instead of wrapping inside the card.
-      */}
-      <p className="mt-1 break-words text-lg font-semibold tabular-nums sm:text-xl">
-        {card.label === 'Inventory value' ? formatMoney(card.value) : card.value}
-      </p>
-    </div>
-  );
+  const activeFilterCount = [
+    categoryId,
+    brandId,
+    stockStatus !== 'ALL' ? stockStatus : '',
+    storeId ?? '',
+    ...attrRaw,
+  ].filter(Boolean).length;
 
   return (
     <div className="space-y-4">
       <PageHeader
         title="Inventory"
-        description={`${scopedStoreId ? storeName : 'All stores'} — Available is what you can sell. On hand also counts units already reserved for orders; damaged and in-transit stock is never sellable.`}
+        description={`${storeName} — bucket totals and the product list for the stores you hold inventory view permission in.`}
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Inventory' }]}
-        actions={
-          <>
-            <Button asChild variant="outline" size="sm">
-              <Link href="/inventory/adjustments">Adjustments</Link>
-            </Button>
-            {canAdjust ? (
-              <Button asChild size="sm" className="hidden md:inline-flex">
-                <Link href="/inventory/adjustments#new-adjustment">Adjust Inventory</Link>
-              </Button>
-            ) : null}
-            {canTransfer ? (
-              <Button asChild variant="outline" size="sm" className="hidden md:inline-flex">
-                <Link href="/transfers/new">Create Transfer</Link>
-              </Button>
-            ) : null}
-          </>
-        }
       />
 
-      {/* Four figures answer "what can I sell?"; the rest are one tap away on a phone. */}
-      <div className="grid grid-cols-2 gap-2 sm:hidden">
-        {summaryCards.slice(0, 4).map((card) => renderSummaryCard(card, 'mobile'))}
-      </div>
-      <details className="rounded-xl border bg-card sm:hidden">
-        <summary className="flex min-h-11 cursor-pointer items-center justify-between px-3 py-2 text-sm font-medium">
-          More stock figures
-          <ChevronDown className="size-4 text-muted-foreground" aria-hidden />
-        </summary>
-        <div className="grid grid-cols-2 gap-2 border-t p-2">
-          {summaryCards.slice(4).map((card) => renderSummaryCard(card, 'mobile-extra'))}
-        </div>
-      </details>
-      <div className="hidden gap-2 sm:grid sm:grid-cols-4 lg:grid-cols-8">
-        {summaryCards.map((card) => renderSummaryCard(card, 'desktop'))}
-      </div>
-      <div className="scrollbar-thin -mx-1 hidden gap-1 overflow-x-auto px-1 pb-1 md:flex">
-        {QUICK_FILTERS.map((filter) => {
-          const active = tab === filter.value;
-          const search = new URLSearchParams();
-          for (const [key, value] of Object.entries({ q, stockStatus: filterStatus, categoryId, brandId, store: storeFilterValue })) {
-            if (value && value !== 'ALL' && value !== 'all') search.set(key, value);
-          }
-          if (filter.value !== 'ALL') search.set('tab', filter.value);
-          return (
-            <Button key={filter.value} asChild size="sm" variant={active ? 'default' : 'ghost'}>
-              <Link href={`/inventory?${search.toString()}`} aria-current={active ? 'page' : undefined}>{filter.label}</Link>
-            </Button>
-          );
-        })}
+      {/* Tab state lives in the URL so it survives refresh, pagination and filters. */}
+      <div role="tablist" aria-label="Inventory views" className="flex flex-wrap gap-1">
+        <Button asChild size="sm" variant={tab === 'summary' ? 'default' : 'ghost'} role="tab" aria-selected={tab === 'summary'}>
+          <Link href={tabHref('summary')} aria-current={tab === 'summary' ? 'page' : undefined}>Summary</Link>
+        </Button>
+        <Button asChild size="sm" variant={tab === 'products' ? 'default' : 'ghost'} role="tab" aria-selected={tab === 'products'}>
+          <Link href={tabHref('products')} aria-current={tab === 'products' ? 'page' : undefined}>Products / Variants</Link>
+        </Button>
       </div>
 
-      <ResponsiveFilters defaultHeight={0.68}
-        action="/inventory"
-        activeCount={activeFilterCount}
-        clearHref="/inventory"
-        title="Filter inventory"
-        description="Narrow inventory by store, category, brand, or stock status."
-        search={
-          <form method="get" action="/inventory" className="flex w-full items-center gap-2">
-            {tab !== 'ALL' ? <input type="hidden" name="tab" value={tab} /> : null}
-            {storeFilterValue !== 'all' ? <input type="hidden" name="store" value={storeFilterValue} /> : null}
-            {categoryId ? <input type="hidden" name="categoryId" value={categoryId} /> : null}
-            {brandId ? <input type="hidden" name="brandId" value={brandId} /> : null}
-            {filterStatus && filterStatus !== 'ALL' ? <input type="hidden" name="stockStatus" value={filterStatus} /> : null}
-            <div className="relative min-w-0 flex-1">
-              <label htmlFor="q" className="sr-only">Search inventory</label>
-              <input id="q" name="q" defaultValue={q} placeholder="Product or SKU" className={`${filterInputClass()} w-full`} />
-            </div>
-            <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
-          </form>
-        }
-      >
+      {/* The store scope applies to both tabs and only lists permitted stores. */}
+      <form method="get" action="/inventory" className="flex w-full items-center gap-2 rounded-xl border border-border/80 bg-card/95 p-2">
+        {tab === 'products' ? <input type="hidden" name="tab" value="products" /> : null}
         {q ? <input type="hidden" name="q" value={q} /> : null}
-        <FilterField label="Quick stock view">
-          <select id="tab" name="tab" defaultValue={tab} className={`${filterInputClass()} w-full`}>
-            {QUICK_FILTERS.map((filter) => <option key={filter.value} value={filter.value}>{filter.label}</option>)}
-          </select>
-        </FilterField>
-        <FilterField label="Store">
-          <select id="store" name="store" defaultValue={storeFilterValue} className={`${filterInputClass()} w-full`}>
-            {context.isAllStores ? <option value="all">All stores</option> : null}
-            {context.stores
-              .filter((store) => user.isSuperAdmin || assignedStoreIds(user).includes(store.id))
-              .map((store) => (
-                <option key={store.id} value={store.id}>{store.name}</option>
-              ))}
-          </select>
-        </FilterField>
-        <FilterField label="Category">
-          <select id="categoryId" name="categoryId" defaultValue={categoryId} className={`${filterInputClass()} w-full`}>
-            <option value="">All categories</option>
-            {categories.map((category) => (
-              <option key={category.id} value={category.id}>{category.name}</option>
-            ))}
-          </select>
-        </FilterField>
-        <FilterField label="Brand">
-          <select id="brandId" name="brandId" defaultValue={brandId} className={`${filterInputClass()} w-full`}>
-            <option value="">All brands</option>
-            {brands.map((brand) => (
-              <option key={brand.id} value={brand.id}>{brand.name}</option>
-            ))}
-          </select>
-        </FilterField>
-        <FilterField label="Stock status">
-          <select id="stockStatus" name="stockStatus" defaultValue={filterStatus || 'ALL'} className={`${filterInputClass()} w-full`}>
-            <option value="ALL">All statuses</option>
-            <option value="NORMAL">Available</option>
-            <option value="LOW">Low</option>
-            <option value="OUT">Out of stock</option>
-            <option value="NEGATIVE">Negative</option>
-          </select>
-        </FilterField>
-      </ResponsiveFilters>
+        {categoryId ? <input type="hidden" name="categoryId" value={categoryId} /> : null}
+        {brandId ? <input type="hidden" name="brandId" value={brandId} /> : null}
+        {stockStatus !== 'ALL' ? <input type="hidden" name="stockStatus" value={stockStatus} /> : null}
+        {attrRaw.map((entry) => (
+          <input key={entry} type="hidden" name="attr" value={entry} />
+        ))}
+        <label htmlFor="store-scope" className="flex shrink-0 items-center gap-1.5 text-xs font-medium text-muted-foreground">
+          <SlidersHorizontal className="size-3.5" aria-hidden /> Store
+        </label>
+        <select id="store-scope" name="store" defaultValue={storeFilterValue} className={`${filterInputClass()} min-w-0 flex-1`}>
+          <option value="all">All permitted stores</option>
+          {permittedStores.map((store) => (
+            <option key={store.id} value={store.id}>{store.name}</option>
+          ))}
+        </select>
+        <Button type="submit" size="sm" variant="secondary" className="shrink-0">Apply</Button>
+      </form>
 
-      {visibleRows.length === 0 ? (
-        <EmptyState
-          icon={Boxes}
-          title={total === 0 ? 'No inventory items' : 'Nothing matches these filters'}
-          description={
-            total === 0
-              ? 'Active products appear here with zero stock and update as purchases, transfers and adjustments are recorded.'
-              : 'Try a different store, category or stock status.'
-          }
-          action={
-            total === 0 ? (
-              <Button asChild size="sm" variant="outline">
-                <Link href="/purchases/new">Record a purchase</Link>
-              </Button>
-            ) : undefined
-          }
-        />
+      {tab === 'summary' ? (
+        <>
+          {/* Every card stays visible at every width: a hidden figure is a
+              figure nobody acts on. */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">
+            {summaryCards.map((card) => (
+              <div key={card.label} className="min-w-0 rounded-xl border bg-card p-3">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
+                <p className="text-xs text-muted-foreground">{card.copy}</p>
+                <p
+                  className={cn(
+                    'mt-1.5 break-words text-lg font-semibold tabular-nums sm:text-xl',
+                    card.emphasize ? availableClass(card.value) : null,
+                  )}
+                >
+                  {card.money ? formatMoney(card.value) : card.value}
+                </p>
+              </div>
+            ))}
+          </div>
+          <p className="text-xs text-muted-foreground">
+            <Package className="mr-1 inline size-3" />
+            On hand is Available + Booked, never a ledger bucket of its own. Null has no balance and is never counted. Every bucket,
+            including In air and Lost in air, belongs to the stores selected above.
+          </p>
+        </>
       ) : (
         <>
-          <InventoryTable
-            rows={visibleRows}
-            showCosts={showCosts}
-            showInTransit={!scopedStoreId}
-            canAdjust={canAdjust}
-            canTransfer={canTransfer}
-            canViewMovements={canViewMovements}
-          />
-          <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />
+          <ResponsiveFilters
+            defaultHeight={0.68}
+            action="/inventory"
+            activeCount={activeFilterCount}
+            clearHref={`/inventory?tab=products${storeId ? `&store=${encodeURIComponent(storeId)}` : ''}`}
+            title="Filter inventory"
+            description="Narrow the product list by category, brand, stock status or variant attributes."
+            search={
+              <form method="get" action="/inventory" className="flex w-full items-center gap-2">
+                <input type="hidden" name="tab" value="products" />
+                {storeFilterValue !== 'all' ? <input type="hidden" name="store" value={storeFilterValue} /> : null}
+                {categoryId ? <input type="hidden" name="categoryId" value={categoryId} /> : null}
+                {brandId ? <input type="hidden" name="brandId" value={brandId} /> : null}
+                {stockStatus !== 'ALL' ? <input type="hidden" name="stockStatus" value={stockStatus} /> : null}
+                {attrRaw.map((entry) => (
+                  <input key={entry} type="hidden" name="attr" value={entry} />
+                ))}
+                <div className="relative min-w-0 flex-1">
+                  <label htmlFor="q" className="sr-only">Search inventory</label>
+                  <input id="q" name="q" defaultValue={q} placeholder="Product or SKU" className={`${filterInputClass()} w-full`} />
+                </div>
+                <Button type="submit" size="sm" variant="secondary" className="shrink-0">Search</Button>
+              </form>
+            }
+          >
+            {q ? <input type="hidden" name="q" value={q} /> : null}
+            <input type="hidden" name="tab" value="products" />
+            <input type="hidden" name="store" value={storeFilterValue} />
+            <FilterField label="Category">
+              <select id="categoryId" name="categoryId" defaultValue={categoryId} className={`${filterInputClass()} w-full`}>
+                <option value="">All categories</option>
+                {products?.[0].categories.map((category) => (
+                  <option key={category.id} value={category.id}>{category.name}</option>
+                ))}
+              </select>
+            </FilterField>
+            <FilterField label="Brand">
+              <select id="brandId" name="brandId" defaultValue={brandId} className={`${filterInputClass()} w-full`}>
+                <option value="">All brands</option>
+                {products?.[0].brands.map((brand) => (
+                  <option key={brand.id} value={brand.id}>{brand.name}</option>
+                ))}
+              </select>
+            </FilterField>
+            <FilterField label="Stock status">
+              <select id="stockStatus" name="stockStatus" defaultValue={stockStatus} className={`${filterInputClass()} w-full`}>
+                {STATUS_FILTERS.map((filter) => (
+                  <option key={filter.value} value={filter.value}>{filter.label}</option>
+                ))}
+              </select>
+            </FilterField>
+            {products?.[0].attributes.map((attribute) => (
+              <FilterField key={attribute.id} label={attribute.name}>
+                <div className="flex flex-wrap gap-1.5">
+                  {attribute.values.map((value) => {
+                    const entry = `${attribute.id}:${value.id}`;
+                    return (
+                      <label
+                        key={value.id}
+                        className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs"
+                      >
+                        <input
+                          type="checkbox"
+                          name="attr"
+                          value={entry}
+                          defaultChecked={attrRaw.includes(entry)}
+                          className="size-3.5 accent-primary"
+                        />
+                        {value.value}
+                      </label>
+                    );
+                  })}
+                </div>
+              </FilterField>
+            ))}
+          </ResponsiveFilters>
+
+          {products && products[1].rows.length === 0 ? (
+            <EmptyState
+              icon={Boxes}
+              title={products[1].total === 0 ? 'No inventory items' : 'Nothing matches these filters'}
+              description={
+                products[1].total === 0
+                  ? 'Active products appear here with zero stock and update as purchases, transfers and adjustments are recorded.'
+                  : 'Try a different store, category, brand or stock status.'
+              }
+            />
+          ) : products ? (
+            <>
+              <InventoryProductList rows={products[1].rows} showCosts={showCosts} canViewMovements={canViewMovements} />
+              <Pagination page={page} pageSize={PAGE_SIZE} total={products[1].total} makeHref={makeHref} />
+            </>
+          ) : null}
+
+          <p className="text-xs text-muted-foreground">
+            <Package className="mr-1 inline size-3" />
+            Low stock means the Available balance is above zero and at or below the variant&apos;s threshold. Normal movements cannot make a
+            real bucket negative; a negative figure signals legacy or inconsistent data and should be reconciled.
+          </p>
         </>
       )}
-
-      <p className={cn('text-xs text-muted-foreground')}>
-        <Package className="mr-1 inline size-3" />
-        Low stock means the Available balance is above zero and at or below the variant&apos;s threshold. Normal movements cannot make a real bucket negative; a negative figure signals legacy or inconsistent data and should be reconciled.
-      </p>
-      <MobileCreateFab
-        label="Create inventory record"
-        items={[
-          ...(canAdjust ? [{ href: '/inventory/adjustments#new-adjustment', label: 'Adjust inventory' }] : []),
-          ...(canTransfer ? [{ href: '/transfers/new', label: 'Create transfer' }] : []),
-        ]}
-      />
     </div>
   );
 }
