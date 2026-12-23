@@ -27,6 +27,38 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+/**
+ * Shared selection state exactly as the list owns it: the checkboxes are
+ * controlled from the same state the bar reads and writes.
+ */
+function BulkBarHarness({
+  checkboxes,
+  ...bar
+}: Omit<React.ComponentProps<typeof OrderBulkBar>, 'selected' | 'onSelectedChange'> & {
+  checkboxes: Array<{ id: string; label: string }>;
+}) {
+  const [selected, setSelected] = React.useState<string[]>([]);
+  return (
+    <>
+      {checkboxes.map((box) => (
+        <input
+          key={box.id}
+          type="checkbox"
+          value={box.id}
+          aria-label={box.label}
+          checked={selected.includes(box.id)}
+          onChange={(event) =>
+            setSelected((current) =>
+              event.target.checked ? [...current, box.id] : current.filter((id) => id !== box.id),
+            )
+          }
+        />
+      ))}
+      <OrderBulkBar {...bar} selected={selected} onSelectedChange={setSelected} />
+    </>
+  );
+}
+
 describe('order bulk bar', () => {
   it('keeps the administrator override available when a selection has no permitted normal target', async () => {
     const user = userEvent.setup();
@@ -44,20 +76,18 @@ describe('order bulk bar', () => {
     });
 
     render(
-      <>
-        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
-        <OrderBulkBar
-          orderIds={['order-1']}
-          currentStatuses={{ 'order-1': 'DELIVERED' }}
-          orderCodes={{ 'order-1': 'ORD-001' }}
-          demoCourierActive={false}
-          canBookCourier={false}
-          canChangeStatus
-          canOverride
-          allowedTargets={[]}
-          activeStatusLabel="Delivered"
-        />
-      </>,
+      <BulkBarHarness
+        checkboxes={[{ id: 'order-1', label: 'Select ORD-001' }]}
+        orderIds={['order-1']}
+        currentStatuses={{ 'order-1': 'DELIVERED' }}
+        orderCodes={{ 'order-1': 'ORD-001' }}
+        demoCourierActive={false}
+        canBookCourier={false}
+        canChangeStatus
+        canOverride
+        allowedTargets={[]}
+        activeStatusLabel="Delivered"
+      />,
     );
 
     await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
@@ -95,20 +125,18 @@ describe('order bulk bar', () => {
     });
 
     render(
-      <>
-        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
-        <OrderBulkBar
-          orderIds={['order-1']}
-          currentStatuses={{ 'order-1': 'CONFIRMED' }}
-          orderCodes={{ 'order-1': 'ORD-001' }}
-          demoCourierActive
-          canBookCourier
-          canChangeStatus={false}
-          canOverride={false}
-          allowedTargets={[]}
-          activeStatusLabel="Confirmed"
-        />
-      </>,
+      <BulkBarHarness
+        checkboxes={[{ id: 'order-1', label: 'Select ORD-001' }]}
+        orderIds={['order-1']}
+        currentStatuses={{ 'order-1': 'CONFIRMED' }}
+        orderCodes={{ 'order-1': 'ORD-001' }}
+        demoCourierActive
+        canBookCourier
+        canChangeStatus={false}
+        canOverride={false}
+        allowedTargets={[]}
+        activeStatusLabel="Confirmed"
+      />,
     );
 
     await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
@@ -132,20 +160,18 @@ describe('order bulk bar', () => {
 
   it('keeps every bulk action visible but disabled, with its reason, when nothing is selected', () => {
     render(
-      <>
-        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
-        <OrderBulkBar
-          orderIds={['order-1']}
-          currentStatuses={{ 'order-1': 'PENDING' }}
-          orderCodes={{ 'order-1': 'ORD-001' }}
-          demoCourierActive={false}
-          canBookCourier
-          canChangeStatus
-          canOverride={false}
-          allowedTargets={['CONFIRMED']}
-          activeStatusLabel="All statuses"
-        />
-      </>,
+      <BulkBarHarness
+        checkboxes={[{ id: 'order-1', label: 'Select ORD-001' }]}
+        orderIds={['order-1']}
+        currentStatuses={{ 'order-1': 'PENDING' }}
+        orderCodes={{ 'order-1': 'ORD-001' }}
+        demoCourierActive={false}
+        canBookCourier
+        canChangeStatus
+        canOverride={false}
+        allowedTargets={['CONFIRMED']}
+        activeStatusLabel="All statuses"
+      />,
     );
 
     expect(screen.getByRole('button', { name: /Change Status/ })).toBeDisabled();
@@ -158,21 +184,21 @@ describe('order bulk bar', () => {
   it('disables Send to Courier when one selected order is not courier-eligible, and says why', async () => {
     const user = userEvent.setup();
     render(
-      <>
-        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
-        <input type="checkbox" data-bulk-form="orders-bulk" value="order-2" aria-label="Select ORD-002" />
-        <OrderBulkBar
-          orderIds={['order-1', 'order-2']}
-          currentStatuses={{ 'order-1': 'CONFIRMED', 'order-2': 'PENDING' }}
-          orderCodes={{ 'order-1': 'ORD-001', 'order-2': 'ORD-002' }}
-          demoCourierActive={false}
-          canBookCourier
-          canChangeStatus
-          canOverride={false}
-          allowedTargets={['CONFIRMED', 'ON_HOLD']}
-          activeStatusLabel="All statuses"
-        />
-      </>,
+      <BulkBarHarness
+        checkboxes={[
+          { id: 'order-1', label: 'Select ORD-001' },
+          { id: 'order-2', label: 'Select ORD-002' },
+        ]}
+        orderIds={['order-1', 'order-2']}
+        currentStatuses={{ 'order-1': 'CONFIRMED', 'order-2': 'PENDING' }}
+        orderCodes={{ 'order-1': 'ORD-001', 'order-2': 'ORD-002' }}
+        demoCourierActive={false}
+        canBookCourier
+        canChangeStatus
+        canOverride={false}
+        allowedTargets={['CONFIRMED', 'ON_HOLD']}
+        activeStatusLabel="All statuses"
+      />,
     );
 
     await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
@@ -185,20 +211,18 @@ describe('order bulk bar', () => {
   it('disables Change Status when the selection has no permitted common target', async () => {
     const user = userEvent.setup();
     render(
-      <>
-        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
-        <OrderBulkBar
-          orderIds={['order-1']}
-          currentStatuses={{ 'order-1': 'PENDING' }}
-          orderCodes={{ 'order-1': 'ORD-001' }}
-          demoCourierActive={false}
-          canBookCourier={false}
-          canChangeStatus
-          canOverride={false}
-          allowedTargets={[]}
-          activeStatusLabel="Pending"
-        />
-      </>,
+      <BulkBarHarness
+        checkboxes={[{ id: 'order-1', label: 'Select ORD-001' }]}
+        orderIds={['order-1']}
+        currentStatuses={{ 'order-1': 'PENDING' }}
+        orderCodes={{ 'order-1': 'ORD-001' }}
+        demoCourierActive={false}
+        canBookCourier={false}
+        canChangeStatus
+        canOverride={false}
+        allowedTargets={[]}
+        activeStatusLabel="Pending"
+      />,
     );
 
     await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
@@ -209,25 +233,54 @@ describe('order bulk bar', () => {
 
   it('renders the Confirmed-filter sweep in the same bar as the other bulk actions', () => {
     render(
-      <>
-        <input type="checkbox" data-bulk-form="orders-bulk" value="order-1" aria-label="Select ORD-001" />
-        <OrderBulkBar
-          orderIds={['order-1']}
-          currentStatuses={{ 'order-1': 'CONFIRMED' }}
-          orderCodes={{ 'order-1': 'ORD-001' }}
-          demoCourierActive={false}
-          canBookCourier
-          canChangeStatus
-          canOverride={false}
-          allowedTargets={['ON_HOLD']}
-          activeStatusLabel="Confirmed"
-          sendAll={<button type="button">Send all to courier (3)</button>}
-        />
-      </>,
+      <BulkBarHarness
+        checkboxes={[{ id: 'order-1', label: 'Select ORD-001' }]}
+        orderIds={['order-1']}
+        currentStatuses={{ 'order-1': 'CONFIRMED' }}
+        orderCodes={{ 'order-1': 'ORD-001' }}
+        demoCourierActive={false}
+        canBookCourier
+        canChangeStatus
+        canOverride={false}
+        allowedTargets={['ON_HOLD']}
+        activeStatusLabel="Confirmed"
+        sendAll={<button type="button">Send all to courier (3)</button>}
+      />,
     );
 
     expect(screen.getByRole('button', { name: 'Send all to courier (3)' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Change Status/ })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Send to Courier/ })).toBeInTheDocument();
+  });
+
+  it('select-all and clear act on the shared selection state', async () => {
+    const user = userEvent.setup();
+    render(
+      <BulkBarHarness
+        checkboxes={[
+          { id: 'order-1', label: 'Select ORD-001' },
+          { id: 'order-2', label: 'Select ORD-002' },
+        ]}
+        orderIds={['order-1', 'order-2']}
+        currentStatuses={{ 'order-1': 'PENDING', 'order-2': 'PENDING' }}
+        orderCodes={{ 'order-1': 'ORD-001', 'order-2': 'ORD-002' }}
+        demoCourierActive={false}
+        canBookCourier={false}
+        canChangeStatus
+        canOverride={false}
+        allowedTargets={['CONFIRMED']}
+        activeStatusLabel="All statuses"
+      />,
+    );
+
+    await user.click(screen.getByRole('checkbox', { name: 'Select every selectable order on this page' }));
+    await waitFor(() => expect(screen.getByText('2 selected')).toBeInTheDocument());
+    // The controlled checkboxes follow the same state.
+    expect(screen.getByRole('checkbox', { name: 'Select ORD-001' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select ORD-002' })).toBeChecked();
+
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    await waitFor(() => expect(screen.getByText('Select orders on this page')).toBeInTheDocument());
+    expect(screen.getByRole('checkbox', { name: 'Select ORD-001' })).not.toBeChecked();
   });
 });

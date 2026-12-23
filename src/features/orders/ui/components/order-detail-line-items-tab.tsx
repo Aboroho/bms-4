@@ -57,6 +57,7 @@ export function OrderDetailLineItemsTab({
                 const effectiveUnit = line.quantity > 0 ? dec(line.lineTotal).div(line.quantity) : dec(line.unitPrice);
                 return (
                   <div key={line.id} className="rounded-xl border bg-background p-3 shadow-sm sm:p-4">
+                    {/* (a) Product info: image beside SKU, variant, and line status. */}
                     <div className="flex gap-3 sm:gap-4">
                       {line.imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
@@ -71,27 +72,27 @@ export function OrderDetailLineItemsTab({
                           <div className="min-w-0">
                             <p className="break-all font-mono text-sm font-semibold text-foreground">{line.sku}</p>
                             {line.variantLabel ? <p className="mt-0.5 break-words text-xs text-muted-foreground">{line.variantLabel}</p> : null}
+                            {line.splitFromPosition ? <p className="mt-1 text-xs text-muted-foreground">Split from line {line.splitFromPosition}</p> : null}
                           </div>
                           <StatusBadge status={line.status} />
                         </div>
-
-                        <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3">
-                          <div>
-                            <dt className="text-xs uppercase tracking-wide text-muted-foreground">Unit price (after line discount)</dt>
-                            <dd className="mt-0.5 font-medium tabular-nums text-foreground">{formatMoney(effectiveUnit)}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-xs uppercase tracking-wide text-muted-foreground">Quantity</dt>
-                            <dd className="mt-0.5 font-medium tabular-nums text-foreground">{line.quantity}</dd>
-                          </div>
-                          <div>
-                            <dt className="text-xs uppercase tracking-wide text-muted-foreground">Total (after line discount)</dt>
-                            <dd className="mt-0.5 font-medium tabular-nums text-foreground">{formatMoney(line.lineTotal)}</dd>
-                          </div>
-                        </dl>
-                        {line.splitFromPosition ? <p className="mt-2 text-xs text-muted-foreground">Split from line {line.splitFromPosition}</p> : null}
                       </div>
                     </div>
+                    {/* (b) Values: one full-width row of three even columns. */}
+                    <dl className="mt-3 grid grid-cols-3 gap-x-3 gap-y-2 border-t border-dashed border-border/70 pt-3">
+                      <div className="min-w-0">
+                        <dt className="break-words text-xs uppercase tracking-wide text-muted-foreground">Unit price</dt>
+                        <dd className="mt-0.5 whitespace-nowrap font-medium tabular-nums text-foreground">{formatMoney(effectiveUnit)}</dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="break-words text-xs uppercase tracking-wide text-muted-foreground">Quantity</dt>
+                        <dd className="mt-0.5 whitespace-nowrap font-medium tabular-nums text-foreground">{line.quantity}</dd>
+                      </div>
+                      <div className="min-w-0">
+                        <dt className="break-words text-xs uppercase tracking-wide text-muted-foreground">Total</dt>
+                        <dd className="mt-0.5 whitespace-nowrap font-medium tabular-nums text-foreground">{formatMoney(line.lineTotal)}</dd>
+                      </div>
+                    </dl>
                   </div>
                 );
               })}
@@ -104,7 +105,6 @@ export function OrderDetailLineItemsTab({
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">Exchange relationship</CardTitle>
-                <p className="text-xs text-muted-foreground">Linked exchange transactions. Items selected for exchange and counterpart items are shown separately.</p>
               </CardHeader>
               <CardContent className="space-y-4">
                 {exchangeRelationshipBlocks.map((block) => (

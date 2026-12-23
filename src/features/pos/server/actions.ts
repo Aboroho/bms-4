@@ -9,7 +9,12 @@ import {
 import { NotFoundError } from '@/lib/errors';
 
 import { buildOrderInvoiceViewModel } from '@/features/pos/application/queries/invoice';
-import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/application/queries/courier-invoice';
+import {
+  countReadyToDispatchPrintable,
+  listReadyToDispatchPrintableIds,
+  loadCourierInvoicePrintRows,
+  searchCourierInvoiceOrders,
+} from '@/features/pos/application/queries/courier-invoice';
 import { getPrintDocumentSettings } from '@/features/pos/application/queries';
 import { resetPrintingDocumentSettings, savePrintingDocumentSettings } from '@/features/pos/application/commands';
 import { scanBarcode } from '@/features/pos/application/queries/barcode';
@@ -85,23 +90,57 @@ export const getOrderInvoiceAction = storeAction({ permissions: ['orders.view', 
 
 const courierInvoiceSearchSchema = z.object({
   query: z.string().trim().max(120).default(''),
-  storeId: z.string().trim().max(191).default(''),
+  // One concrete store per search: there is deliberately no All Stores option,
+  // so a job can never begin across stores.
+  storeId: z.string().trim().min(1).max(191),
   page: z.coerce.number().int().min(1).max(10_000).default(1),
 });
 
 export const searchCourierInvoiceOrdersAction = storeAction({ permissions: ['orders.view', 'invoices.print'], schema: courierInvoiceSearchSchema, module: 'orders', action: 'COURIER_INVOICE_SEARCH', entityType: 'Order' },
-  async ({ input, user }) => searchCourierInvoiceOrders(user, { ...input, storeId: input.storeId || null }),
+  async ({ input, user }) => searchCourierInvoiceOrders(user, { ...input, storeId: input.storeId }),
 );
 
 const courierInvoicePrintBatchSchema = z.object({
   orderIds: z.array(z.string().trim().min(1).max(191)).min(1).max(25),
+  // The store scope is re-validated on the server per batch: an order from any
+  // other store is rejected even when the user has access to both stores.
+  storeId: z.string().trim().min(1).max(191),
 });
 
 export const loadCourierInvoicePrintBatchAction = storeAction({ permissions: ['orders.view', 'invoices.print'], schema: courierInvoicePrintBatchSchema, module: 'orders', action: 'COURIER_INVOICE_BULK_PRINT', entityType: 'Order' },
   async ({ input, user }) => {
     const courierLabel = await getPrintDocumentSettings('courier-label');
-    return loadCourierInvoicePrintRows(input.orderIds, user, courierLabel.brandName);
+    return loadCourierInvoicePrintRows(input.orderIds, user, courierLabel.brandName, input.storeId);
   },
+);
+
+const printAllStoreSchema = z.object({ storeId: z.string().trim().min(1).max(191) });
+
+/**
+ * Print all: eligibility bookkeeping for the selected store. The counts are
+ * computed server-side from the READY_TO_DISPATCH queue — the client's page,
+ * filters, and card selection never feed this workflow.
+ */
+export const printAllReadyToDispatchSummaryAction = storeAction({ permissions: ['orders.view', 'invoices.print'], schema: printAllStoreSchema, module: 'orders', action: 'COURIER_LABEL_PRINT_ALL_SUMMARY', entityType: 'Order' },
+  async ({ input, user }) => countReadyToDispatchPrintable(user, input.storeId),
+);
+
+const printAllIdPageSchema = printAllStoreSchema.extend({
+  cursor: z.object({ createdAt: z.string().min(1), id: z.string().min(1) }).nullish(),
+  limit: z.coerce.number().int().min(1).max(500).optional(),
+});
+
+/**
+ * One deterministic page of the complete Print-all eligible set. Selection is
+ * entirely server-side (store access, exact READY_TO_DISPATCH, non-cancelled
+ * order, active non-cancelled consignment, non-empty consignment ID); the
+ * client only walks the cursor so bounded batches stay bounded.
+ */
+export const listPrintAllReadyToDispatchIdsAction = storeAction({ permissions: ['orders.view', 'invoices.print'], schema: printAllIdPageSchema, module: 'orders', action: 'COURIER_LABEL_PRINT_ALL_IDS', entityType: 'Order' },
+  async ({ input, user }) => listReadyToDispatchPrintableIds(user, input.storeId, {
+    cursor: input.cursor ? { createdAt: new Date(input.cursor.createdAt), id: input.cursor.id } : undefined,
+    limit: input.limit,
+  }),
 );
 
 const priceTagSearchSchema = z.object({

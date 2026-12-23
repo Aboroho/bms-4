@@ -15,10 +15,13 @@ type OrderListCardDesktopUIProps = {
   details: ReactNode;
   expanded: boolean;
   onToggle: () => void;
+  /** Bulk selection is shared React state — the checkbox is fully controlled. */
+  selected: boolean;
+  onSelectedChange: (checked: boolean) => void;
 };
 
 /** Four aligned information columns for wide order-list cards. */
-export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: OrderListCardDesktopUIProps) {
+export function OrderListCardDesktopUI({ data, details, expanded, onToggle, selected, onSelectedChange }: OrderListCardDesktopUIProps) {
   const detailsId = `order-details-${data.id}`;
   const toggleId = `order-details-toggle-${data.id}`;
 
@@ -149,9 +152,10 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle }: Or
               <label className="hidden size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border bg-background transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-ring md:flex" title={`Select ${data.code}`}>
                 <input
                   type="checkbox"
-                  data-bulk-form="orders-bulk"
                   value={data.id}
                   aria-label={`Select ${data.code}`}
+                  checked={selected}
+                  onChange={(event) => onSelectedChange(event.target.checked)}
                   className="size-4 rounded border-input accent-primary"
                 />
               </label>

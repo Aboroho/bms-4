@@ -13,8 +13,8 @@ import { cn } from '@/lib/utils';
 import { listOrders, orderStatusCountsFor, prepareOrderListScope, type OrderListRow } from '@/features/orders/server';
 import { INTERNAL_STATUS_LABELS, permissionForTransition } from '@/features/orders/shared';
 import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/shared';
-import { OrderBulkBar } from '@/features/orders/ui/components//order-bulk-bar';
-import { OrderCardGrid, type OrderCardGridItem } from '@/features/orders/ui/components//order-card-grid';
+import { type OrderCardGridItem } from '@/features/orders/ui/components//order-card-grid';
+import { OrderListSelectionSurface } from '@/features/orders/ui/components//order-list-selection-surface';
 import { OrderExpandedRow } from '@/features/orders/ui/components//order-expanded-row';
 import { OrderFilters } from '@/features/orders/ui/components//order-filters';
 import { isCalendarDate } from '@/features/orders/shared';
@@ -23,8 +23,10 @@ import { rowTargets } from '@/features/orders/ui/components//order-list-card';
 import { SendAllToCourier } from '@/features/orders/ui/components//send-all-to-courier';
 import { StatusChips } from '@/features/orders/ui/components//status-chips';
 import { courierConfigurationSummary } from '@/integrations/courier';
-import { getPrintDocumentSettings } from '@/features/pos/server';
+import { countReadyToDispatchPrintable, getPrintDocumentSettings } from '@/features/pos/server';
+import { printAllVisible } from '@/features/pos/domain/courier-label-print-all';
 import { CourierInvoiceBulkPrintDialog } from '@/features/pos/ui/components//courier-invoice-bulk-print-dialog';
+import { PrintAllReadyToDispatch } from '@/features/pos/ui/components//print-all-ready-to-dispatch';
 import { can, requirePermission } from '@/lib/auth/authorize';
 import { getStoreContext } from '@/lib/auth/session';
 
@@ -225,6 +227,28 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     !lineStatus && !courier && !settlement && !preorderAvailability && !flag && !channel && !customerName && !phone &&
     !paymentStatus && !product && !isExchange && !from && !to && !holdByDate && !holdEnd;
 
+  // "Print all" sweeps every eligible READY_TO_DISPATCH order of one store —
+  // never the current page or the card selection, never across stores. Its
+  // counts are computed server-side only when the strict visibility rule holds.
+  const printAllStoreId = context.isAllStores ? null : context.activeStoreId;
+  const showPrintAll = printAllVisible({
+    statusFilters: statuses,
+    isAllStores: context.isAllStores,
+    hasPrintPermission: canPrintInvoices,
+  });
+  const printAllCounts =
+    showPrintAll && printAllStoreId && courierLabelSettings
+      ? await countReadyToDispatchPrintable(user, printAllStoreId)
+      : null;
+  const printAllNode = printAllCounts && printAllStoreId && courierLabelSettings ? (
+    <PrintAllReadyToDispatch
+      storeId={printAllStoreId}
+      settings={courierLabelSettings}
+      eligibleCount={printAllCounts.eligible}
+      excludedCount={printAllCounts.excluded}
+    />
+  ) : undefined;
+
   const emptyAction = hasActiveFilters ? (
     <Button asChild size="sm" variant="outline">
       <Link href="/orders">Clear filters</Link>
@@ -249,10 +273,15 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
               <span className="truncate">{storeLabel}</span>
             </Badge>
           </div>
-          <p className="hidden text-xs text-muted-foreground sm:block">Order and courier statuses are tracked independently.</p>
         </div>
         <div className="hidden shrink-0 items-center gap-2 md:flex">
-          {canPrintInvoices && courierLabelSettings ? <CourierInvoiceBulkPrintDialog stores={context.stores} settings={courierLabelSettings} /> : null}
+          {canPrintInvoices && courierLabelSettings ? (
+            <CourierInvoiceBulkPrintDialog
+              stores={context.stores}
+              settings={courierLabelSettings}
+              defaultStoreId={context.isAllStores ? null : context.activeStoreId}
+            />
+          ) : null}
           {canCreate ? (
             <Button asChild size="sm" className="h-9 gap-1.5 px-3">
               <Link href="/orders/new">
@@ -317,33 +346,35 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         }}
       />
 
-      {canSelectOrders && selectableOrderIds.length > 0 ? (
-        // Always rendered, at every width: the bar used to be `hidden md:block`,
-        // so phones never showed the bulk actions at all.
-        <div className="rounded-xl border bg-card px-3 py-3 shadow-sm shadow-foreground/[0.025]">
-          <OrderBulkBar
-            orderIds={selectableOrderIds}
-            currentStatuses={currentStatuses}
-            orderCodes={orderCodes}
-            demoCourierActive={demoCourierActive}
-            canBookCourier={canBookCourier}
-            canChangeStatus={canChangeStatus}
-            canOverride={canOverride}
-            allowedTargets={allowedTargets}
-            activeStatusLabel={activeStatusLabel}
-            sendAll={
-              canSendAllVisibleConfirmed ? (
-                <SendAllToCourier
-                  count={totalsByStatus.CONFIRMED}
-                  filterQ={q || undefined}
-                  district={district || undefined}
-                  demoCourierActive={demoCourierActive}
-                />
-              ) : undefined
-            }
-          />
-        </div>
-      ) : null}
+      {/*
+        Bulk-action area: the bar is always rendered at every width (it used to
+        be `hidden md:block`, so phones never showed the bulk actions at all),
+        and selection is shared React state spanning the bar and the cards.
+      */}
+      <OrderListSelectionSurface
+        orderIds={selectableOrderIds}
+        currentStatuses={currentStatuses}
+        orderCodes={orderCodes}
+        demoCourierActive={demoCourierActive}
+        canBookCourier={canBookCourier}
+        canChangeStatus={canChangeStatus}
+        canOverride={canOverride}
+        allowedTargets={allowedTargets}
+        activeStatusLabel={activeStatusLabel}
+        sendAll={
+          canSendAllVisibleConfirmed ? (
+            <SendAllToCourier
+              count={totalsByStatus.CONFIRMED}
+              filterQ={q || undefined}
+              district={district || undefined}
+              demoCourierActive={demoCourierActive}
+            />
+          ) : undefined
+        }
+        printAll={printAllNode}
+        items={orderCards}
+        gridLabel={`Orders, ${rows.length} displayed`}
+      />
 
       {rows.length === 0 ? (
         <EmptyState
@@ -353,12 +384,9 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           action={emptyAction}
         />
       ) : (
-        <>
-          <OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />
-          <div className="rounded-xl border bg-card px-3 py-3">
-            <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={pageHref} />
-          </div>
-        </>
+        <div className="rounded-xl border bg-card px-3 py-3">
+          <Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={pageHref} />
+        </div>
       )}
       <MobileCreateFab label="Create order" items={canCreate ? [{ href: '/orders/new', label: 'Create order' }] : []} />
     </div>

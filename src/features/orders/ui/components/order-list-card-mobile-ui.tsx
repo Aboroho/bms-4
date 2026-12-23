@@ -10,13 +10,15 @@ import { cn } from '@/lib/utils';
 import { OrderRowActions } from '@/features/orders/ui/components//order-row-actions';
 import { OrderLabelBadges } from '@/features/orders/ui/components//order-label-badges';
 import type { OrderListCardData } from '@/features/orders/ui/view-models/order-list-card-data';
-import { can } from '@/lib/auth/authorize';
 
 type OrderListCardMobileUIProps = {
   data: OrderListCardData;
   details: ReactNode;
   expanded: boolean;
   onToggle: () => void;
+  /** Bulk selection is shared React state — the checkbox is fully controlled. */
+  selected: boolean;
+  onSelectedChange: (checked: boolean) => void;
 };
 
 /**
@@ -35,7 +37,7 @@ type OrderListCardMobileUIProps = {
  * ones that are not needed to recognise the order sit below the disclosure so
  * the summary stays scannable. Secondary data is disclosed, never dropped.
  */
-export function OrderListCardMobileUI({ data, details, expanded, onToggle }: OrderListCardMobileUIProps) {
+export function OrderListCardMobileUI({ data, details, expanded, onToggle, selected, onSelectedChange }: OrderListCardMobileUIProps) {
   const detailsId = `order-details-${data.id}`;
   const toggleId = `order-details-toggle-${data.id}`;
   const courierReference = data.consignmentId ?? data.trackingCode;
@@ -157,9 +159,10 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
             <label className="mb-2 hidden min-h-11 cursor-pointer items-center gap-2 text-sm md:flex" title={`Select ${data.code}`}>
               <input
                 type="checkbox"
-                data-bulk-form="orders-bulk"
                 value={data.id}
                 aria-label={`Select ${data.code}`}
+                checked={selected}
+                onChange={(event) => onSelectedChange(event.target.checked)}
                 className="size-4 rounded border-input accent-primary"
               />
               <span className="text-muted-foreground">Select this order</span>

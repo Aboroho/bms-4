@@ -15,7 +15,6 @@ import { bulkCourierBookingAction, bulkOrderStatusAction, previewBulkStatusActio
 import { allowedOrderTransitions, isManualOrderStatus, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import type { OrderStatus } from '@prisma/client';
 import type { BulkPreview, BulkResult } from '@/features/orders/application/commands/order-bulk';
-import { can } from '@/lib/auth/authorize';
 
 const BULK_WORKFLOW_ONLY_TARGETS = new Set<OrderStatus>([
   'READY_TO_DISPATCH', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURN_PROCESSING', 'RETURNED',
@@ -42,6 +41,8 @@ export function OrderBulkBar({
   allowedTargets,
   activeStatusLabel,
   sendAll,
+  selected,
+  onSelectedChange,
 }: {
   orderIds: string[];
   /** Status of every selectable order, so the target list is never empty before a preview. */
@@ -59,9 +60,14 @@ export function OrderBulkBar({
   activeStatusLabel: string;
   /** Confirmed-filter sweep rendered alongside the other bulk actions. */
   sendAll?: React.ReactNode;
+  /**
+   * Shared selection state, owned by the list's client surface (not the DOM):
+   * the card checkboxes and this bar read and write the same list of ids.
+   */
+  selected: string[];
+  onSelectedChange: (ids: string[]) => void;
 }) {
   const router = useRouter();
-  const [selected, setSelected] = React.useState<string[]>([]);
   const [booking, setBooking] = React.useState(false);
   const [bookingDialogOpen, setBookingDialogOpen] = React.useState(false);
   const [bookingOrderIds, setBookingOrderIds] = React.useState<string[]>([]);
@@ -78,25 +84,6 @@ export function OrderBulkBar({
   const [showBlocked, setShowBlocked] = React.useState(false);
   const [showFailed, setShowFailed] = React.useState(false);
 
-  const formId = 'orders-bulk';
-  const idSignature = orderIds.join('|');
-
-  // Selection is owned by the DOM checkboxes so the table stays server-rendered.
-  React.useEffect(() => {
-    const sync = () => {
-      const boxes = document.querySelectorAll<HTMLInputElement>(`input[data-bulk-form="${formId}"]`);
-      setSelected(
-        Array.from(boxes)
-          .filter((box) => box.checked)
-          .map((box) => box.value),
-      );
-    };
-    const boxes = document.querySelectorAll<HTMLInputElement>(`input[data-bulk-form="${formId}"]`);
-    boxes.forEach((box) => box.addEventListener('change', sync));
-    sync();
-    return () => boxes.forEach((box) => box.removeEventListener('change', sync));
-  }, [idSignature]);
-
   /*
    * Only a confirmed order can go to a courier: the parcel has to exist before it
    * can be booked. Selecting anything else used to fail per order after the fact;
@@ -105,19 +92,14 @@ export function OrderBulkBar({
   const confirmedSelected = selected.filter((id) => currentStatuses[id] === 'CONFIRMED');
   const bookableSelected = confirmedSelected.length;
   const allSelected = orderIds.length > 0 && selected.length === orderIds.length;
+  // Select-all and clear act on the shared selection state, which flows back
+  // down to the controlled card checkboxes — no DOM writes anywhere.
   const toggleAll = () => {
-    const boxes = document.querySelectorAll<HTMLInputElement>(`input[data-bulk-form="${formId}"]`);
-    boxes.forEach((box) => {
-      box.checked = !allSelected;
-    });
-    setSelected(allSelected ? [] : orderIds);
+    onSelectedChange(allSelected ? [] : orderIds);
   };
 
   const clearSelection = () => {
-    document.querySelectorAll<HTMLInputElement>(`input[data-bulk-form="${formId}"]`).forEach((box) => {
-      box.checked = false;
-    });
-    setSelected([]);
+    onSelectedChange([]);
   };
 
   const runPreview = React.useCallback(

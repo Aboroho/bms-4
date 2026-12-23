@@ -20,7 +20,11 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { loadCourierInvoicePrintBatchAction, searchCourierInvoiceOrdersAction } from '@/features/pos/server/actions';
+import { searchCourierInvoiceOrdersAction } from '@/features/pos/server/actions';
+import {
+  loadCourierLabelRows,
+  type CourierLabelLoadFailure,
+} from '@/features/pos/ui/components/printing/courier-label-batch-loader';
 import { COURIER_INVOICE_SELECTION_KEY } from '@/features/pos/domain/courier-invoice-selection';
 import type { CourierInvoiceOrderSummary, CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
@@ -30,53 +34,33 @@ import {
   useCourierLabelPreparation,
 } from '@/features/pos/ui/components/print-documents/courier-label-document';
 import { printDocument } from '@/features/pos/ui/components/printing/print-document';
-import { can } from '@/lib/auth/authorize';
 
 type StoreOption = { id: string; name: string };
 type SearchResponse = Awaited<ReturnType<typeof searchCourierInvoiceOrdersAction>>;
 type SearchData = Extract<SearchResponse, { ok: true }>['data'];
 
-const BATCH_SIZE = 25;
-/** Data batches loaded at once. Results are stored by index, so order holds. */
-const LOAD_CONCURRENCY = 3;
 /**
  * There is deliberately **no maximum selection size**: batching is an internal
  * transport detail, never a user-facing document limit. The job is loaded in
- * batches of `BATCH_SIZE`, prepared in chunks and capped only in the
- * *interactive* preview; the print document always receives every label.
+ * bounded batches, prepared in chunks and capped only in the *interactive*
+ * preview; the print document always receives every label.
  */
 /** The interactive preview is capped; the print document gets every label. */
 const PREVIEW_LABEL_LIMIT = 6;
 const MAX_PREVIEW_LABEL_LIMIT = 24;
 
-type LoadFailure = { id: string; reason: string };
+type LoadFailure = CourierLabelLoadFailure;
 
-/** Runs `task` for indexes `0..count-1` with at most `limit` in flight. */
-async function runPool(count: number, limit: number, task: (index: number) => Promise<void>): Promise<void> {
-  if (count === 0) return;
-  let cursor = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, count) }, async () => {
-      for (;;) {
-        const index = cursor;
-        cursor += 1;
-        if (index >= count) return;
-        await task(index);
-      }
-    }),
-  );
-}
-
-function readSelection(): string[] {
+function readSelection(storeId: string): string[] {
   try {
     const raw = window.sessionStorage.getItem(COURIER_INVOICE_SELECTION_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
-    const candidates = Array.isArray(parsed)
-      ? parsed
-      : parsed && typeof parsed === 'object' && 'ids' in parsed && Array.isArray(parsed.ids)
-        ? parsed.ids
-        : [];
+    if (!parsed || typeof parsed !== 'object' || !('ids' in parsed) || !Array.isArray(parsed.ids)) return [];
+    // A stored selection belongs to the single store it was made under; another
+    // store's ids (or a legacy untagged list) are never restored into this job.
+    if (!('storeId' in parsed) || parsed.storeId !== storeId) return [];
+    const candidates: unknown[] = parsed.ids;
     // No cap: the selection is the user's, complete and in the order chosen.
     return [...new Set(candidates.filter((id): id is string => typeof id === 'string'))];
   } catch {
@@ -92,14 +76,21 @@ function formatDate(iso: string): string {
 export function CourierInvoiceBulkPrintDialog({
   stores,
   settings,
+  defaultStoreId,
 }: {
   stores: StoreOption[];
   settings: CourierLabelSettings;
+  /**
+   * The page's active store context. When absent (an All Stores view) the
+   * dialog opens unselected and the user must explicitly pick one store before
+   * searching or printing — there is deliberately no All Stores print job.
+   */
+  defaultStoreId?: string | null;
 }) {
   const [open, setOpen] = React.useState(false);
   const [page, setPage] = React.useState(1);
   const [query, setQuery] = React.useState('');
-  const [storeId, setStoreId] = React.useState('all');
+  const [storeId, setStoreId] = React.useState(defaultStoreId ?? '');
   const [result, setResult] = React.useState<SearchData | null>(null);
   const [loading, setLoading] = React.useState(false);
   const [searchError, setSearchError] = React.useState('');
@@ -123,9 +114,11 @@ export function CourierInvoiceBulkPrintDialog({
   const codeById = React.useRef<Record<string, string>>({});
   const selectAllRef = React.useRef<HTMLInputElement>(null);
   const mobileSelectAllRef = React.useRef<HTMLInputElement>(null);
+  /** The store this job was opened for; only its own saved selection is restored. */
+  const initialStoreIdRef = React.useRef(defaultStoreId ?? '');
 
   React.useEffect(() => {
-    const savedSelection = readSelection();
+    const savedSelection = readSelection(initialStoreIdRef.current);
     selectionRef.current = savedSelection;
     setSelection(savedSelection);
     setSelectionStorageReady(true);
@@ -135,14 +128,21 @@ export function CourierInvoiceBulkPrintDialog({
     if (!selectionStorageReady) return;
     try {
       if (selection.length === 0) window.sessionStorage.removeItem(COURIER_INVOICE_SELECTION_KEY);
-      else window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(selection));
+      // Tagged with the store so a later session can never mix stores in one job.
+      else window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify({ storeId, ids: selection }));
     } catch {
       // Selection remains active in the current dialog even if browser storage is unavailable.
     }
-  }, [selection, selectionStorageReady]);
+  }, [selection, selectionStorageReady, storeId]);
 
   React.useEffect(() => {
     if (!open || previewing) return;
+    if (!storeId) {
+      // One concrete store is required before anything is searched or printed.
+      setResult(null);
+      setLoading(false);
+      return;
+    }
     const requestId = ++searchRequest.current;
     setLoading(true);
     setSearchError('');
@@ -151,7 +151,7 @@ export function CourierInvoiceBulkPrintDialog({
       try {
         const response = await searchCourierInvoiceOrdersAction({
           query,
-          storeId: storeId === 'all' ? '' : storeId,
+          storeId,
           page,
         });
         if (requestId !== searchRequest.current) return;
@@ -233,6 +233,31 @@ export function CourierInvoiceBulkPrintDialog({
     setSelection(next);
   }, [visibleRows]);
 
+  /**
+   * Changing stores starts a new, single-store job: selected orders, cached
+   * preview rows, failed-order state and preparation data never carry over
+   * across stores, so one print job can only ever contain one store.
+   */
+  const changeStore = React.useCallback((nextStoreId: string) => {
+    searchRequest.current++;
+    batchRequest.current++;
+    setStoreId(nextStoreId);
+    setPage(1);
+    selectionRef.current = [];
+    setSelection([]);
+    setSelectionNotice('');
+    setResult(null);
+    setSearchError('');
+    setPreviewing(false);
+    setPreviewRows([]);
+    setLoadedOrders(0);
+    setLoadedBatches(0);
+    setTotalBatches(0);
+    setLoadFailures([]);
+    setPreviewLimit(PREVIEW_LABEL_LIMIT);
+    setPrepAttempt(0);
+  }, []);
+
   const closeDialog = React.useCallback(() => {
     searchRequest.current++;
     batchRequest.current++;
@@ -245,84 +270,19 @@ export function CourierInvoiceBulkPrintDialog({
     setPreviewLimit(PREVIEW_LABEL_LIMIT);
   }, []);
 
-  /**
-   * Loads `ids` in bounded-concurrency batches. A failed batch is isolated
-   * order by order so the *specific* documents that failed can be named, and
-   * the pass never drops an id: whatever is missing comes back as a failure.
-   */
+  /** Bounded batch loading with per-order failure isolation; shared with Print all. */
   const loadRows = React.useCallback(
-    async (ids: string[], requestId: number): Promise<{ rows: Map<string, CourierInvoicePrintRow>; failures: LoadFailure[] }> => {
-      const rows = new Map<string, CourierInvoicePrintRow>();
-      const failures: LoadFailure[] = [];
-      const position = new Map(ids.map((id, index) => [id, index]));
-      const batches: string[][] = [];
-      for (let offset = 0; offset < ids.length; offset += BATCH_SIZE) {
-        batches.push(ids.slice(offset, offset + BATCH_SIZE));
-      }
-      setTotalBatches(batches.length);
-      const failedBatches: { batch: string[]; reason: string }[] = [];
-
-      // Bounded concurrency: independent batches load in parallel and are
-      // stored by id, so the printed order always follows the selection.
-      await runPool(batches.length, LOAD_CONCURRENCY, async (index) => {
-        if (batchRequest.current !== requestId) return;
-        const batch = batches[index]!;
-        try {
-          const response = await loadCourierInvoicePrintBatchAction({ orderIds: batch });
-          if (batchRequest.current !== requestId) return;
-          if (!response.ok) {
-            failedBatches.push({ batch, reason: response.error || 'One or more selected orders could not be loaded.' });
-            return;
-          }
-          for (const row of response.data) rows.set(row.id, row);
-          setLoadedBatches((current) => current + 1);
-          setLoadedOrders(rows.size);
-        } catch {
-          if (batchRequest.current !== requestId) return;
-          failedBatches.push({ batch, reason: 'Could not load the selected courier labels. Please try again.' });
-        }
-      });
-      if (batchRequest.current !== requestId) return { rows, failures };
-
-      if (failedBatches.length > 0) {
-        if (failedBatches.length === batches.length && batches.length > 1) {
-          // Every batch failed: per-order retries would only add traffic to an
-          // already failing service. Report once for the whole selection.
-          const reason = failedBatches[0]!.reason;
-          for (const id of ids) if (!rows.has(id)) failures.push({ id, reason });
-        } else {
-          // Isolate: ask for the failed orders one by one so the affected
-          // documents are identified instead of failing the whole job blindly.
-          const pending = failedBatches
-            .flatMap((entry) => entry.batch)
-            .filter((id) => !rows.has(id))
-            .sort((a, b) => (position.get(a) ?? 0) - (position.get(b) ?? 0));
-          await runPool(pending.length, LOAD_CONCURRENCY, async (index) => {
-            const id = pending[index]!;
-            if (batchRequest.current !== requestId) return;
-            try {
-              const response = await loadCourierInvoicePrintBatchAction({ orderIds: [id] });
-              if (batchRequest.current !== requestId) return;
-              const row = response.ok ? response.data[0] : undefined;
-              if (row) rows.set(id, row);
-              else failures.push({ id, reason: (!response.ok && response.error) || 'This order could not be loaded.' });
-            } catch {
-              failures.push({ id, reason: 'This order could not be loaded.' });
-            }
-          });
-        }
-      }
-
-      // Defensive completeness check: a selection is never silently truncated.
-      for (const id of ids) {
-        if (!rows.has(id) && !failures.some((failure) => failure.id === id)) {
-          failures.push({ id, reason: 'The server did not return this order.' });
-        }
-      }
-      failures.sort((a, b) => (position.get(a.id) ?? 0) - (position.get(b.id) ?? 0));
-      return { rows, failures };
-    },
-    [],
+    (ids: string[], requestId: number) =>
+      loadCourierLabelRows(ids, {
+        storeId,
+        isCancelled: () => batchRequest.current !== requestId,
+        onBatches: (loaded, total) => {
+          setTotalBatches(total);
+          setLoadedBatches(loaded);
+        },
+        onProgress: (loadedRows) => setLoadedOrders(loadedRows),
+      }),
+    [storeId],
   );
 
   const continueToPreview = React.useCallback(async () => {
@@ -468,10 +428,9 @@ export function CourierInvoiceBulkPrintDialog({
                     </button>
                   ) : null}
                 </label>
-                <Select value={storeId} onValueChange={(value) => { setStoreId(value); setPage(1); }}>
-                  <SelectTrigger aria-label="Filter by store"><SelectValue placeholder="All accessible stores" /></SelectTrigger>
+                <Select value={storeId} onValueChange={changeStore}>
+                  <SelectTrigger aria-label="Filter by store"><SelectValue placeholder="Select one store" /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="all">All accessible stores</SelectItem>
                     {stores.map((store) => <SelectItem key={store.id} value={store.id}>{store.name}</SelectItem>)}
                   </SelectContent>
                 </Select>
@@ -503,7 +462,7 @@ export function CourierInvoiceBulkPrintDialog({
                       <tr><td colSpan={6} className="px-3 py-10 text-center text-muted-foreground"><LoaderCircle className="mx-auto mb-2 size-5 animate-spin" />Loading orders…</td></tr>
                     ) : null}
                     {!loading && visibleRows.length === 0 ? (
-                      <tr><td colSpan={6} className="px-3 py-10 text-center text-muted-foreground">{searchError || 'No eligible ready-to-dispatch orders found.'}</td></tr>
+                      <tr><td colSpan={6} className="px-3 py-10 text-center text-muted-foreground">{searchError || (storeId ? 'No eligible ready-to-dispatch orders found.' : 'Select one store to search and print courier labels.')}</td></tr>
                     ) : null}
                     {!loading ? visibleRows.map((row) => {
                       const checked = selection.includes(row.id);
@@ -554,7 +513,7 @@ export function CourierInvoiceBulkPrintDialog({
                   <div className="rounded-md border px-3 py-8 text-center text-sm text-muted-foreground"><LoaderCircle className="mx-auto mb-2 size-5 animate-spin" />Loading orders…</div>
                 ) : null}
                 {!loading && visibleRows.length === 0 ? (
-                  <div className="rounded-md border px-3 py-8 text-center text-sm text-muted-foreground">{searchError || 'No eligible ready-to-dispatch orders found.'}</div>
+                  <div className="rounded-md border px-3 py-8 text-center text-sm text-muted-foreground">{searchError || (storeId ? 'No eligible ready-to-dispatch orders found.' : 'Select one store to search and print courier labels.')}</div>
                 ) : null}
                 {!loading ? visibleRows.map((row) => {
                   const checked = selection.includes(row.id);
@@ -600,7 +559,7 @@ export function CourierInvoiceBulkPrintDialog({
 
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={closeDialog}>Cancel</Button>
-                <Button type="button" disabled={selection.length === 0 || loading} onClick={continueToPreview}>
+                <Button type="button" disabled={selection.length === 0 || loading || !storeId} onClick={continueToPreview}>
                   <Check className="size-4" /> Continue with {selection.length} order{selection.length === 1 ? '' : 's'}
                 </Button>
               </DialogFooter>

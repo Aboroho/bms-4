@@ -200,11 +200,22 @@ export async function searchCourierInvoiceOrders(
   };
 }
 
-async function loadPrintableOrders(orderIds: string[], user: SessionUser): Promise<LabelOrder[]> {
+/**
+ * Loads one courier-label batch inside a single store.
+ *
+ * `storeId` is an authorization boundary, not a preference: the batch is
+ * rejected as a whole unless every order belongs to that store (and the caller
+ * has access to it), so a multi-store account can never print a job that mixes
+ * stores even when each order is individually accessible.
+ */
+async function loadPrintableOrders(orderIds: string[], user: SessionUser, storeId: string): Promise<LabelOrder[]> {
   if (orderIds.length === 0 || orderIds.length > 25 || new Set(orderIds).size !== orderIds.length) {
     throw new ValidationError('Load between 1 and 25 unique orders per courier-label batch.');
   }
-  const storeCondition = accessibleStoreWhere(user, null);
+  if (!storeId) {
+    throw new ValidationError('Select one store for the courier-label batch.');
+  }
+  const storeCondition = accessibleStoreWhere(user, storeId);
   const rows = await prisma.order.findMany({
     where: {
       AND: [
@@ -218,7 +229,7 @@ async function loadPrintableOrders(orderIds: string[], user: SessionUser): Promi
     select: LABEL_ORDER_SELECT,
   });
   if (rows.length !== orderIds.length) {
-    throw new DomainError('One or more selected orders are no longer eligible for courier-label printing. Return to the selection and refresh the list.', 'COURIER_LABEL_ORDERS_CHANGED');
+    throw new DomainError('One or more selected orders are no longer eligible for courier-label printing or belong to a different store. Return to the selection and refresh the list.', 'COURIER_LABEL_ORDERS_CHANGED');
   }
   const byId = new Map(rows.map((order) => [order.id, order]));
   return orderIds.map((id) => byId.get(id)!).filter(Boolean);
@@ -228,9 +239,79 @@ export async function loadCourierInvoicePrintRows(
   orderIds: string[],
   user: SessionUser,
   brandName: string,
+  storeId: string,
 ): Promise<CourierInvoicePrintRow[]> {
-  const orders = await loadPrintableOrders(orderIds, user);
+  const orders = await loadPrintableOrders(orderIds, user, storeId);
   return orders.map((order) => toPrintRow(order, brandName));
+}
+
+/** Deterministic cursor for the Print-all sweep (`createdAt asc, id asc`). */
+export type PrintAllCursor = { createdAt: Date; id: string };
+
+/**
+ * Print-all eligibility bookkeeping for one store: every READY_TO_DISPATCH
+ * order with an active saved consignment ID is eligible; the rest of the
+ * READY_TO_DISPATCH queue is excluded (counted, never printed).
+ */
+export async function countReadyToDispatchPrintable(
+  user: SessionUser,
+  storeId: string,
+): Promise<{ eligible: number; excluded: number }> {
+  const storeCondition = accessibleStoreWhere(user, storeId);
+  const scope: Prisma.OrderWhereInput = {
+    AND: [
+      { status: 'READY_TO_DISPATCH' },
+      { cancelledAt: null },
+      ...(storeCondition ? [storeCondition] : []),
+    ],
+  };
+  const [total, eligible] = await Promise.all([
+    prisma.order.count({ where: scope }),
+    prisma.order.count({ where: { AND: [scope, printableConsignmentWhere()] } }),
+  ]);
+  return { eligible, excluded: Math.max(0, total - eligible) };
+}
+
+/**
+ * One deterministic page of the complete Print-all eligible set. Callers walk
+ * the cursor to exhaustion; the order of ids is stable (`createdAt asc, id
+ * asc`) no matter how the batches are loaded concurrently, and `limit` bounds
+ * each request so large queues never load into memory at once.
+ */
+export async function listReadyToDispatchPrintableIds(
+  user: SessionUser,
+  storeId: string,
+  options: { cursor?: PrintAllCursor; limit?: number } = {},
+): Promise<{ ids: string[]; nextCursor: PrintAllCursor | null }> {
+  const limit = Math.min(Math.max(Math.trunc(options.limit ?? 200), 1), 500);
+  const storeCondition = accessibleStoreWhere(user, storeId);
+  const cursor = options.cursor;
+  const rows = await prisma.order.findMany({
+    where: {
+      AND: [
+        { status: 'READY_TO_DISPATCH' },
+        { cancelledAt: null },
+        printableConsignmentWhere(),
+        ...(storeCondition ? [storeCondition] : []),
+        ...(cursor
+          ? [{
+              OR: [
+                { createdAt: { gt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { gt: cursor.id } },
+              ],
+            } satisfies Prisma.OrderWhereInput]
+          : []),
+      ],
+    },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, createdAt: true },
+    take: limit,
+  });
+  const last = rows.at(-1);
+  return {
+    ids: rows.map((row) => row.id),
+    nextCursor: rows.length === limit && last ? { createdAt: last.createdAt, id: last.id } : null,
+  };
 }
 
 export async function loadSingleCourierInvoicePrintRow(

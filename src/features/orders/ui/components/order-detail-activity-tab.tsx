@@ -53,7 +53,6 @@ export function OrderDetailActivityTab({
           <Card>
             <CardHeader className="pb-3">
               <CardTitle className="text-base">Activity history</CardTitle>
-              <p className="text-xs text-muted-foreground">Status changes, delivery events, and audited actions in readable form.</p>
             </CardHeader>
             <CardContent className="space-y-2">
               {relatedActivity.length === 0 ? (

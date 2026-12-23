@@ -63,6 +63,7 @@ function renderDialog() {
     <CourierInvoiceBulkPrintDialog
       stores={[{ id: 'store-1', name: 'Main Store' }]}
       settings={DEFAULT_PRINTING_SETTINGS.courierLabel}
+      defaultStoreId="store-1"
     />,
   );
 }
@@ -86,7 +87,7 @@ afterEach(() => cleanup());
 describe('bulk courier printing', () => {
   it('loads every selected order once, keeps the selection order, and prints all labels', async () => {
     const user = userEvent.setup();
-    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(['order-1', 'order-2']));
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify({ storeId: 'store-1', ids: ['order-1', 'order-2'] }));
     loadCourierInvoicePrintBatchAction.mockResolvedValue({
       ok: true,
       data: [printRow('order-1'), printRow('order-2')],
@@ -102,7 +103,7 @@ describe('bulk courier printing', () => {
 
     // One batch request for both orders, in the order they were selected.
     await waitFor(() => expect(loadCourierInvoicePrintBatchAction).toHaveBeenCalledTimes(1));
-    expect(loadCourierInvoicePrintBatchAction).toHaveBeenCalledWith({ orderIds: ['order-1', 'order-2'] });
+    expect(loadCourierInvoicePrintBatchAction).toHaveBeenCalledWith({ orderIds: ['order-1', 'order-2'], storeId: 'store-1' });
 
     const printButton = screen.getByRole('button', { name: /Print 2 labels/ });
     await waitFor(() => expect(printButton).toBeEnabled());
@@ -123,7 +124,7 @@ describe('bulk courier printing', () => {
   it('splits a large job into ordered batches and only prints when every label is ready', async () => {
     const user = userEvent.setup();
     const ids = Array.from({ length: 60 }, (_, index) => `order-${index + 1}`);
-    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(ids));
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify({ storeId: 'store-1', ids }));
 
     // The second and third batches resolve before the first one, which must not
     // reorder the printed labels.
@@ -168,7 +169,7 @@ describe('bulk courier printing', () => {
   it('names the failed order, keeps the selection and prints after a successful retry', async () => {
     const user = userEvent.setup();
     const ids = ['order-1', 'order-2', 'order-3'];
-    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(ids));
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify({ storeId: 'store-1', ids }));
     loadCourierInvoicePrintBatchAction.mockImplementation(async (input: { orderIds: string[] }) => {
       if (input.orderIds.includes('order-2')) {
         // The batch fails, and so does the per-order isolation request that
@@ -214,7 +215,7 @@ describe('bulk courier printing', () => {
 
   it('blocks printing while a barcode cannot be prepared and recovers on retry', async () => {
     const user = userEvent.setup();
-    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(['order-1']));
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify({ storeId: 'store-1', ids: ['order-1'] }));
     loadCourierInvoicePrintBatchAction.mockResolvedValue({ ok: true, data: [printRow('order-1')] });
 
     barcodeState.fail = true;
@@ -245,7 +246,7 @@ describe('bulk courier printing', () => {
   it('bulk prints 105 orders in selection order with no truncation', async () => {
     const user = userEvent.setup();
     const ids = Array.from({ length: 105 }, (_, index) => `order-${String(index + 1).padStart(3, '0')}`);
-    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(ids));
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify({ storeId: 'store-1', ids }));
 
     // Realistic variety: long addresses, many line items (continuation pages),
     // barcodes on every label.
@@ -306,7 +307,7 @@ describe('bulk courier printing', () => {
 
   it('shows long recipient data without blocking the print once preparation completes', async () => {
     const user = userEvent.setup();
-    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify(['order-9']));
+    window.sessionStorage.setItem(COURIER_INVOICE_SELECTION_KEY, JSON.stringify({ storeId: 'store-1', ids: ['order-9'] }));
     const longRow = {
       ...printRow('order-9'),
       customerName: 'Mohammad Abdur Rahman Chowdhury Talukder Ahmed Siddique',

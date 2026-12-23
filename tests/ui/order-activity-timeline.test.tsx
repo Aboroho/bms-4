@@ -82,4 +82,36 @@ describe('order activity timeline', () => {
     expect(screen.getByText(/No status change has been recorded/)).toBeInTheDocument();
     expect(screen.queryByRole('list')).not.toBeInTheDocument();
   });
+
+  it('keeps the whole status transition on one never-wrapping line, separate from the tag row', () => {
+    render(<OrderActivityTimeline entries={[entries[1]!]} />);
+
+    const row = within(screen.getByRole('list')).getByRole('listitem');
+    // The transition reads as one unit on one visual line: nowrap inside its
+    // own contained overflow, never wrapping between the badges and the arrow.
+    const transition = row.querySelector('[data-activity-transition-row]') as HTMLElement;
+    expect(transition).toBeTruthy();
+    expect(transition.className).toContain('whitespace-nowrap');
+    expect(transition.className).toContain('w-max');
+    const overflowContainer = transition.parentElement as HTMLElement;
+    expect(overflowContainer.className).toContain('overflow-x-auto');
+    expect(row.getAttribute('data-activity-transition')).toBe('Confirmed → Ready to dispatch');
+
+    // Tag row and transition row are separate elements; the transition never
+    // shares a wrapping flex with the tag chip or metadata.
+    const tagRow = row.firstElementChild as HTMLElement;
+    expect(tagRow.textContent).toContain('Order');
+    expect(tagRow.querySelector('svg')).toBeNull();
+    expect(transition.parentElement).not.toBe(tagRow);
+
+    // Supporting information (source/time and reason) is kept.
+    expect(row.textContent).toContain('Rahim');
+    expect(row.textContent).toContain('Packed and handed over');
+  });
+
+  it('no longer carries the removed helper prose', () => {
+    render(<OrderActivityTimeline entries={entries} />);
+    expect(screen.queryByText(/Order status changes and courier updates/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Quantity outcomes stay in Return/)).not.toBeInTheDocument();
+  });
 });

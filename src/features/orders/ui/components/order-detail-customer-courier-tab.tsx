@@ -33,7 +33,6 @@ export function OrderDetailCustomerCourierTab({
             <CardHeader className="flex-row flex-wrap items-start justify-between gap-3 space-y-0">
               <div>
                 <CardTitle className="text-base">Customer &amp; delivery details</CardTitle>
-                <p className="mt-1 text-xs text-muted-foreground">Customer contact and delivery information for this order.</p>
               </div>
               <OrderCustomerEditor
                 orderId={order.id}

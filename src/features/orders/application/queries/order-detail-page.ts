@@ -1,6 +1,5 @@
 import 'server-only';
 
-import type { OrderLineStatus } from '@prisma/client';
 import { notFound } from 'next/navigation';
 
 import { prisma } from '@/lib/db';
@@ -15,7 +14,7 @@ import { computeOrderFinancials, outstandingAfterCollections } from '@/features/
 import { fromPrismaOrderLabelType } from '@/features/orders/server';
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
 import { getCatalogueOptions } from '@/features/catalogue/server';
-import { POST_DISPATCH_ORDER_STATUSES, RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
+import { RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import { can, canAny, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
 import type { PermissionKey } from '@/lib/permissions';
@@ -247,24 +246,12 @@ export async function loadOrderDetailPage(id: string) {
       }
     }
 
-    if (!events.some((event) => event.toStatus === 'DISPATCHED')) {
-      const dispatched = order.statusHistory.find((event) => event.toStatus === 'DISPATCHED' && event.scope === 'ORDER');
-      const firstOutcomeAt = events.reduce<Date | null>((first, event) => !first || event.createdAt < first ? event.createdAt : first, null);
-      events.push({
-        id: `dispatched:${line.id}`,
-        fromStatus: null,
-        toStatus: 'DISPATCHED',
-        scope: 'LINE',
-        orderLineId: line.id,
-        quantity: line.quantity,
-        reason: dispatched?.reason ?? 'Order dispatched',
-        note: dispatched?.note ?? null,
-        actorName: dispatched?.actorName ?? null,
-        createdAt: dispatched?.createdAt ?? order.dispatchedAt ?? firstOutcomeAt ?? line.createdAt,
-        isSystem: dispatched?.isSystem ?? true,
-      });
-    }
-
+    /*
+     * A line's dispatch history is only ever the transitions actually recorded
+     * against it (or inherited from a split parent). Order-level dispatch is not
+     * proof that any particular line shipped — a line whose own history has no
+     * Dispatched event was never dispatched and must not display one.
+     */
     return [...new Map(events.map((event) => [event.id, event])).values()]
       // Newest first, with the id as a stable tiebreak so two events recorded
       // inside the same transaction never swap places between renders.
@@ -282,22 +269,19 @@ export async function loadOrderDetailPage(id: string) {
   };
 
   /*
-   * Dispatch is recorded on the order, not on each line, so the return/delivery
-   * panel treats the lines of a dispatched parcel as shipped-but-unsettled. A
-   * directly recorded courier return is final only after receipt and inspection
-   * are confirmed in the action dialog and the service posts the stock movement.
+   * Order status is not line status. Only a genuinely Dispatched line (its own
+   * recorded transition) may take delivery/return outcomes — a Pending,
+   * Confirmed or Ready line of a dispatched order stays listed under its real
+   * status and gets no actions that require physical dispatch. A directly
+   * recorded courier return is final only after receipt and inspection are
+   * confirmed in the action dialog and the service posts the stock movement.
    */
-  const undeliveredLineStatuses: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'READY_TO_DISPATCH'];
-  // Any order that has been dispatched still carries at least one parcel fact
-  // that the lines have not settled (a header of DISPATCHED, MIXED, PD processing…).
-  const orderIsDispatched = POST_DISPATCH_ORDER_STATUSES.includes(order.status);
   const lineOutcomeAllocations = order.lines
-    .filter((line) => returnDeliveryStatuses.has(line.status) || (orderIsDispatched && undeliveredLineStatuses.includes(line.status)))
+    .filter((line) => returnDeliveryStatuses.has(line.status))
     .map((line) => {
-      const status = (orderIsDispatched && undeliveredLineStatuses.includes(line.status) ? 'DISPATCHED' : line.status) as ReturnDeliveryStatus;
+      const status = line.status as ReturnDeliveryStatus;
       const quantity = line.quantity;
       const availableByTarget: Partial<Record<ReturnDeliveryStatus, number>> = {};
-      void undeliveredLineStatuses;
 
       // Return receipt is one step now: an entry is either still expected
       // (RETURN_PROCESSING) or already received into stock. There is no

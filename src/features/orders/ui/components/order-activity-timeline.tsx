@@ -26,15 +26,17 @@ export type ActivityTimelineEntry = {
  * status moves, `COURIER` rows are the courier's own status updates. Nothing is
  * synthesised — a row with no previous status simply shows the new one, and the
  * current status of the order is never restated as an event.
+ *
+ * Each entry keeps its tag row and its status-transition row visually separate.
+ * The transition (`Confirmed → Ready to dispatch`) is one atomic unit on one
+ * visual line: it never wraps between its elements, and on narrow screens its
+ * row contains its own overflow instead of scrolling the page sideways.
  */
 export function OrderActivityTimeline({ entries }: { entries: ActivityTimelineEntry[] }) {
   return (
     <Card>
       <CardHeader className="pb-3">
         <CardTitle className="text-base">Activity timeline</CardTitle>
-        <p className="text-xs text-muted-foreground">
-          Order status changes and courier updates, newest first. Quantity outcomes stay in Return &amp; delivery.
-        </p>
       </CardHeader>
       <CardContent>
         {entries.length === 0 ? (
@@ -47,20 +49,31 @@ export function OrderActivityTimeline({ entries }: { entries: ActivityTimelineEn
               <li
                 key={entry.id}
                 data-activity-kind={entry.kind}
-                className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/30 px-2.5 py-2 text-xs sm:flex-row sm:items-start sm:justify-between sm:gap-3"
+                data-activity-transition={`${entry.fromLabel ?? entry.fromStatus ?? ''} → ${entry.toLabel}`}
+                className="min-w-0 space-y-1.5 rounded-md bg-muted/30 px-2.5 py-2 text-xs"
               >
-                <div className="min-w-0 space-y-1">
-                  <p className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant="outline" className="rounded-full px-2 py-0.5 text-[10px] uppercase tracking-wide">
-                      {entry.kind === 'courier' ? 'Courier' : 'Order'}
-                    </Badge>
-                    {entry.fromStatus ? <StatusBadge status={entry.fromStatus} label={entry.fromLabel ?? entry.fromStatus} /> : null}
-                    {entry.fromStatus ? <ArrowRight className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : null}
+                {/* Tag row: the event kind beside its supporting metadata. */}
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  <Badge variant="outline" className="rounded-full px-2 py-0.5 text-[10px] uppercase tracking-wide">
+                    {entry.kind === 'courier' ? 'Courier' : 'Order'}
+                  </Badge>
+                  <p className="min-w-0 break-words text-muted-foreground">
+                    {entry.source} · {formatDateTime(entry.createdAt)}
+                  </p>
+                </div>
+                {/* Transition row: one atomic, never-interleaved unit. */}
+                <div className="max-w-full overflow-x-auto">
+                  <p data-activity-transition-row className="flex w-max items-center gap-1.5 whitespace-nowrap">
+                    {entry.fromStatus ? (
+                      <>
+                        <StatusBadge status={entry.fromStatus} label={entry.fromLabel ?? entry.fromStatus} />
+                        <ArrowRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                      </>
+                    ) : null}
                     <StatusBadge status={entry.toStatus} label={entry.toLabel} />
                   </p>
-                  {entry.reason ? <p className="break-words text-muted-foreground">Reason: {entry.reason}</p> : null}
                 </div>
-                <p className="shrink-0 text-left text-muted-foreground sm:text-right">{entry.source} · {formatDateTime(entry.createdAt)}</p>
+                {entry.reason ? <p className="break-words text-muted-foreground">Reason: {entry.reason}</p> : null}
               </li>
             ))}
           </ol>

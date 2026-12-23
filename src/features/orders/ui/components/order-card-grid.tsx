@@ -17,18 +17,29 @@ const DESKTOP_CARD_QUERY = '(min-width: 768px)';
 /**
  * Owns responsive selection and the single-open-card state. The UI variants
  * receive their data, expansion state, and toggle callback as plain props.
+ *
+ * Bulk selection is *not* owned here: the shared selection state is passed
+ * through to each card, so swapping the responsive variant re-renders the same
+ * controlled checkbox instead of detaching it from a DOM listener.
  */
 export function OrderCardGrid({
   items,
   className,
   label = 'Order results',
+  selectedIds,
+  onToggleSelect,
 }: {
   items: OrderCardGridItem[];
   className?: string;
   label?: string;
+  /** Ids currently selected for bulk actions, in selection order. */
+  selectedIds?: string[];
+  /** Reports a card checkbox change to the shared selection state. */
+  onToggleSelect?: (id: string, checked: boolean) => void;
 }) {
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const [isDesktop, setIsDesktop] = React.useState(false);
+  const selectedSet = React.useMemo(() => new Set(selectedIds ?? []), [selectedIds]);
 
   React.useEffect(() => {
     // From tablet width up the card splits into two columns and earns its fourth
@@ -44,8 +55,15 @@ export function OrderCardGrid({
     <section aria-label={label} className={cn('w-full min-w-0 space-y-3', className)}>
       {items.map((item) => {
         const expanded = expandedId === item.id;
-        const onToggle = () => setExpandedId((current) => current === item.id ? null : item.id);
-        const props = { data: item.data, details: item.details, expanded, onToggle };
+        const onToggle = () => setExpandedId((current) => (current === item.id ? null : item.id));
+        const props = {
+          data: item.data,
+          details: item.details,
+          expanded,
+          onToggle,
+          selected: selectedSet.has(item.id),
+          onSelectedChange: (checked: boolean) => onToggleSelect?.(item.id, checked),
+        };
 
         return isDesktop
           ? <OrderListCardDesktopUI key={item.id} {...props} />

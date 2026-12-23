@@ -243,8 +243,12 @@ describe('responsive layout', () => {
     expect(page).toContain('left.createdAt.getTime() - right.createdAt.getTime()');
 
     const lineItems = page.split('<TabsContent value="line-items"')[1]?.split('</TabsContent>')[0] ?? '';
-    expect(lineItems).toContain('Unit price (after line discount)');
-    expect(lineItems).toContain('Total (after line discount)');
+    expect(lineItems).toContain('>Unit price<');
+    expect(lineItems).toContain('>Quantity<');
+    expect(lineItems).toContain('>Total<');
+    // The values are one full-width row of three even columns, not a
+    // cramped second column beside the product info.
+    expect(lineItems).toContain('grid-cols-3');
     // The line status is presented exactly once per line item (spec 7.1).
     expect(lineItems).not.toContain('Line status');
     expect((lineItems.match(/<StatusBadge status=\{line\.status\}/g) ?? [])).toHaveLength(1);
@@ -296,7 +300,12 @@ describe('responsive layout', () => {
     const mobileUi = read('src/features/orders/ui/components//order-list-card-mobile-ui.tsx');
     const desktopUi = read('src/features/orders/ui/components//order-list-card-desktop-ui.tsx');
     const expanded = read('src/features/orders/ui/components//order-expanded-row.tsx');
-    expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
+    // The page renders the card grid through the shared selection surface, which
+    // owns the selection state and passes it to both the grid and the bar.
+    expect(page).toContain('<OrderListSelectionSurface');
+    expect(page).toContain('gridLabel={`Orders, ${rows.length} displayed`}');
+    expect(read('src/features/orders/ui/components//order-list-selection-surface.tsx'))
+      .toContain('<OrderCardGrid label={gridLabel} items={items} selectedIds={selected} onToggleSelect={toggleSelect} />');
     expect(page).not.toContain('OrderExpandedRowMobile');
     expect(page).not.toContain('<DataTable');
     expect(grid).toContain('expandedId');
@@ -335,7 +344,9 @@ describe('responsive layout', () => {
     const ui = `${mobileUi}\n${desktopUi}\n${expanded}`;
     expect(grid).toContain('w-full min-w-0 space-y-3');
     expect(grid).toContain("'(min-width: 768px)'");
-    expect(page).toContain('<OrderCardGrid label={`Orders, ${rows.length} displayed`} items={orderCards} />');
+    // Same grid through the shared selection surface (selection spans the bar).
+    expect(page).toContain('<OrderListSelectionSurface');
+    expect(page).toContain('gridLabel={`Orders, ${rows.length} displayed`}');
     expect(page).toContain('buildOrderListCardData(row, canSelectOrders, targetsForRow(row))');
     expect(mobileUi).toContain('data-order-list-card-ui="mobile"');
     expect(desktopUi).toContain('data-order-list-card-ui="desktop"');
@@ -441,7 +452,8 @@ describe('responsive layout', () => {
   it('gives the order line tables a mobile editor rather than a sideways scroll', () => {
     expect(read('src/features/orders/ui/components//order-line-table.tsx')).toContain('md:hidden');
     // Order detail renders line items as responsive cards (no horizontal-scroll split table).
-    expect(readOrderDetailPage()).toContain('Unit price (after line discount)');
+    expect(readOrderDetailPage()).toContain('Unit price');
+    expect(readOrderDetailPage()).toContain('grid-cols-3');
   });
 
   it('keeps mobile row navigation separate from return-cell links', () => {

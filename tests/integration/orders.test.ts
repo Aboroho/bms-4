@@ -588,10 +588,10 @@ describe('Ready Parcel dispatch handoff', () => {
 
     const labelSearch = await searchCourierInvoiceOrders(clerk, { query: packaged.code, storeId, page: 1 });
     expect(labelSearch.rows.map((row) => row.id)).toContain(orderId);
-    expect((await loadCourierInvoicePrintRows([orderId], clerk, 'BMS'))[0]).toMatchObject({ id: orderId, status: 'PACKAGED' });
+    expect((await loadCourierInvoicePrintRows([orderId], clerk, 'BMS', storeId))[0]).toMatchObject({ id: orderId, status: 'PACKAGED' });
     await withTransaction((tx) => setCourierStatusFromProvider(tx, orderId, 'CANCELLED', { note: 'Carrier cancelled', actorName: 'test' }));
     expect((await searchCourierInvoiceOrders(clerk, { query: packaged.code, storeId, page: 1 })).rows).toHaveLength(0);
-    await expect(loadCourierInvoicePrintRows([orderId], clerk, 'BMS')).rejects.toMatchObject({ code: 'COURIER_LABEL_ORDERS_CHANGED' });
+    await expect(loadCourierInvoicePrintRows([orderId], clerk, 'BMS', storeId)).rejects.toMatchObject({ code: 'COURIER_LABEL_ORDERS_CHANGED' });
     await withTransaction((tx) => setCourierStatusFromProvider(tx, orderId, 'BOOKED', { note: 'Replacement booking recorded', actorName: 'test' }));
 
     await expect(cancelConsignment(clerk, { orderId, reason: 'Carrier changed pickup' }))
