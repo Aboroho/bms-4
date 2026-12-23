@@ -24,6 +24,8 @@ import { storeAction } from '@/lib/action-guard';
 function refreshDeliverySurfaces(storeId: string) {
   revalidatePath('/settings/delivery');
   revalidatePath(`/settings/delivery/${storeId}`);
+  revalidatePath('/order/delivery_charge');
+  revalidatePath(`/order/delivery_charge/${storeId}`);
   revalidatePath('/orders/new');
   revalidatePath('/ecommerce');
   revalidatePath('/ecommerce/docs');

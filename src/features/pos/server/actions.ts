@@ -40,6 +40,7 @@ export const savePrintSettingsAction = storeAction({
     revalidatePath('/settings/printing');
     revalidatePath('/settings/invoice');
     revalidatePath('/settings/price-tags');
+    revalidatePath('/catalogue/price-tags/setting');
     revalidatePath('/print/orders/[id]/invoice');
     revalidatePath('/print/orders/[id]/courier-label');
     revalidatePath('/orders');
@@ -58,6 +59,7 @@ export const resetPrintSettingsAction = storeAction({
   async ({ input, user }) => {
     const result = await resetPrintingDocumentSettings(user, input.document);
     revalidatePath('/settings/printing');
+    revalidatePath('/catalogue/price-tags/setting');
     revalidatePath('/print/orders/[id]/invoice');
     revalidatePath('/print/orders/[id]/courier-label');
     revalidatePath('/price-tags');

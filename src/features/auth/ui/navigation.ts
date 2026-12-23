@@ -35,13 +35,14 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Create Order', href: '/orders/new', icon: 'PlusCircle', permission: 'orders.create', requiresOrderStore: true },
       { label: 'Orders', href: '/orders', icon: 'ShoppingBag', permission: 'orders.view', exact: true },
       { label: 'Returns', href: '/returns', icon: 'RotateCcw', permission: 'returns.view' },
+      { label: 'Delivery charges', href: '/order/delivery_charge', icon: 'Truck', permission: 'store.settings.view' },
     ],
   },
   {
     label: 'Catalog',
     items: [
       { label: 'Products', href: '/products', icon: 'Package', permission: 'products.view', exact: true },
-      { label: 'Catalogue Settings', href: '/settings/catalog', icon: 'Tags', permission: ['catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage'], exact: true },
+      { label: 'Catalogue Settings', href: '/catalogue/setting', icon: 'Tags', permission: ['catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage'], exact: true },
       { label: 'Price Tags', href: '/price-tags', icon: 'Printer', permission: 'price_tags.print' },
       { label: 'Stock', href: '/stock', icon: 'PackageSearch', permission: 'inventory.stock.view', exact: true, aggregateRead: true },
       { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view', exact: true, aggregateRead: true },

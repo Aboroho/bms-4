@@ -1,46 +1,9 @@
-import type { Metadata } from 'next';
-import { notFound } from 'next/navigation';
-
-import { PageHeader } from '@/components/shared/page-header';
-import { SectionTabs } from '@/components/shared/section-tabs';
-import { getStoreDeliverySettings } from '@/features/store-delivery/server';
-import { StoreDeliveryEditor } from '@/features/store-delivery/ui/components/store-delivery-editor';
-import { requirePermission } from '@/lib/auth/authorize';
-
-export const metadata: Metadata = { title: 'Store delivery charges' };
+import { redirect } from 'next/navigation';
 
 type PageContext = { params: Promise<{ storeId: string }> };
 
-export default async function StoreDeliverySettingsPage({ params }: PageContext) {
-  await requirePermission('store.settings.view');
+/** The delivery-charge editor moved under the Orders navigation group. */
+export default async function StoreDeliverySettingsRedirectPage({ params }: PageContext) {
   const { storeId } = await params;
-  const settings = await getStoreDeliverySettings(storeId);
-  if (!settings) notFound();
-
-  return (
-    <div className="space-y-5">
-      <PageHeader
-        title={`${settings.storeName} · Delivery charges`}
-        description="The default charge plus any district groups. Higher priority wins; districts without a group use the default."
-        breadcrumbs={[
-          { label: 'Administration' },
-          { label: 'Delivery charges', href: '/settings/delivery' },
-          { label: settings.storeName },
-        ]}
-      />
-      <SectionTabs
-        label="Settings sections"
-        items={[
-          { href: '/settings/general', label: 'General' },
-          { href: '/settings/delivery', label: 'Delivery' },
-          { href: '/settings/catalog', label: 'Catalogue' },
-          { href: '/settings/courier', label: 'Courier' },
-          { href: '/settings/printing', label: 'Printing' },
-          { href: '/admin/users', label: 'Users' },
-          { href: '/admin/roles', label: 'Roles' },
-        ]}
-      />
-      <StoreDeliveryEditor settings={settings} />
-    </div>
-  );
+  redirect(`/order/delivery_charge/${storeId}`);
 }

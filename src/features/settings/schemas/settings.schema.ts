@@ -52,6 +52,12 @@ export const attributeValueSchema = z.object({
   value: z.string().trim().min(1, 'Enter a value').max(100),
 });
 
+/** Rename one attribute value in place (unique within its attribute). */
+export const renameAttributeValueSchema = z.object({
+  id: z.string().min(1),
+  value: z.string().trim().min(1, 'Enter a value').max(100),
+});
+
 export const toggleActiveSchema = z.object({
   id: z.string().min(1),
   isActive: z.boolean(),

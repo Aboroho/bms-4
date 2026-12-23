@@ -34,8 +34,8 @@ export default async function PrintingSettingsPage({
         label="Settings sections"
         items={[
           { href: '/settings/general', label: 'General' },
-          { href: '/settings/delivery', label: 'Delivery' },
-          { href: '/settings/catalog', label: 'Catalogue' },
+          { href: '/order/delivery_charge', label: 'Delivery' },
+          { href: '/catalogue/setting', label: 'Catalogue' },
           { href: '/settings/courier', label: 'Courier' },
           { href: '/settings/printing', label: 'Printing' },
           { href: '/admin/users', label: 'Users' },

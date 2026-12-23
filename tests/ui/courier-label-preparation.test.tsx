@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import * as React from 'react';
 import {
+  CourierLabelItemsTable,
   CourierLabelSheet,
   createTextMeasure,
   prepareCourierLabel,
@@ -25,9 +26,10 @@ function row(overrides: Partial<CourierInvoicePrintRow> = {}): CourierInvoicePri
     courierName: 'Steadfast',
     consignmentId: 'CN-123456789',
     codAmount: '1000.00',
+    bookedAt: '2026-12-18T04:30:00.000Z',
     items: [
-      { sku: 'SHOE-RED-42', quantity: 2 },
-      { sku: 'BAG-BLK-01', quantity: 1 },
+      { sku: 'SHOE-RED-42', quantity: 2, unitPrice: '900.00', lineTotal: '1800.00' },
+      { sku: 'BAG-BLK-01', quantity: 1, unitPrice: '500.00', lineTotal: '500.00' },
     ],
     ...overrides,
   };
@@ -62,6 +64,8 @@ describe('courier label preparation', () => {
     const items = Array.from({ length: 40 }, (_, index) => ({
       sku: `LONG-SKU-${String(index + 1).padStart(3, '0')}-ABCDEFGHIJ`,
       quantity: index + 1,
+      unitPrice: '600.00',
+      lineTotal: `${(index + 1) * 600}.00`,
     }));
     const prepared = prepareCourierLabel(
       row({
@@ -85,6 +89,8 @@ describe('courier label preparation', () => {
     const items = Array.from({ length: 40 }, (_, index) => ({
       sku: `LONG-SKU-${String(index + 1).padStart(3, '0')}-ABCDEFGHIJ`,
       quantity: index + 1,
+      unitPrice: '600.00',
+      lineTotal: `${(index + 1) * 600}.00`,
     }));
     const prepared = prepareCourierLabel(row({ items }), courier, createTextMeasure());
 
@@ -108,6 +114,69 @@ describe('courier label preparation', () => {
 
     const pages = screen.getAllByTestId('courier-label-page');
     expect(pages.map((page) => page.getAttribute('data-order-id'))).toEqual(['a', 'b']);
+  });
+
+  it('shows the courier booking date and the print-generation date beneath the order number', () => {
+    const prepared = prepareCourierLabel(row(), courier, createTextMeasure());
+    render(<CourierLabelSheet labels={[prepared]} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
+
+    const bookedAt = document.querySelector('[data-print-field="bookedAt"]');
+    const printedAt = document.querySelector('[data-print-field="printedAt"]');
+    expect(bookedAt?.textContent).toContain('Booked 18 Dec 2026');
+    expect(printedAt?.textContent).toContain('Printed 19 Dec 2026');
+    // The dates sit beneath the order number, not elsewhere on the label.
+    const dates = document.querySelector('[data-print-field="dates"]');
+    const orderCode = document.querySelector('[data-print-field="orderCode"]');
+    expect(dates?.previousElementSibling).toBe(orderCode);
+    // A booking date that is missing (legacy consignment) still shows the print date.
+    cleanup();
+    const legacy = prepareCourierLabel(row({ bookedAt: null }), courier, createTextMeasure());
+    render(<CourierLabelSheet labels={[legacy]} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
+    expect(document.querySelector('[data-print-field="bookedAt"]')).toBeNull();
+    expect(document.querySelector('[data-print-field="printedAt"]')?.textContent).toContain('Printed 19 Dec 2026');
+  });
+
+  it('prints every item on its own row under SKU | PRICE | QTY | TOTAL PRICE with whole-integer money', () => {
+    render(
+      <CourierLabelItemsTable
+        items={[
+          { sku: 'SHOE-RED-42', quantity: 2, unitPrice: '900.00', lineTotal: '1800.00' },
+          { sku: 'BAG-BLK-01', quantity: 1, unitPrice: '499.60', lineTotal: '499.60' },
+        ]}
+      />,
+    );
+    const header = screen.getAllByRole('columnheader').map((cell) => cell.textContent);
+    expect(header).toEqual(['SKU', 'PRICE', 'QTY', 'TOTAL PRICE']);
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toBe('SHOE-RED-4290021,800');
+    // Fractional stored amounts round half-up for display only.
+    expect(rows[1]!.textContent).toBe('BAG-BLK-015001500');
+  });
+
+  it('renders COD as a whole integer on the label', () => {
+    const prepared = prepareCourierLabel(row({ codAmount: '1250.50' }), courier, createTextMeasure());
+    render(<CourierLabelSheet labels={[prepared]} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
+    const cod = document.querySelector('[data-print-field="cod"]');
+    expect(cod?.textContent).toContain('৳ 1,251');
+    expect(cod?.textContent).not.toContain('.50');
+  });
+
+  it('prepares the identical layout for a single label and for the same order inside a bulk job', () => {
+    const single = prepareCourierLabel(row(), courier, createTextMeasure());
+    const bulk = [prepareCourierLabel(row({ id: 'other', code: 'ORD-OTHER', consignmentId: 'CN-OTHER' }), courier, createTextMeasure()), single];
+    // The bulk flow renders the same prepared objects through the same sheet:
+    // identical input + settings must produce byte-identical layout output.
+    const singleAgain = prepareCourierLabel(row(), courier, createTextMeasure());
+    expect(singleAgain.pages).toEqual(single.pages);
+    expect(singleAgain.barcode).toEqual(single.barcode);
+    expect(bulk[1]).toBe(single);
+    render(<CourierLabelSheet labels={[single]} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
+    const singleHtml = document.querySelector('[data-testid="courier-label-page"]')!.innerHTML;
+    cleanup();
+    render(<CourierLabelSheet labels={bulk} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
+    const bulkPages = screen.getAllByTestId('courier-label-page');
+    expect(bulkPages[1]!.innerHTML).toBe(singleHtml);
   });
 
   it('is not ready until every label in the job has been prepared', async () => {

@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import type { CourierSampleData, CourierSampleOrder } from './sample-data';
-import { courierSampleItem } from './sample-data';
+import { courierSampleItem, courierSampleLineTotal } from './sample-data';
 
 const fieldClass = 'h-8 text-xs';
 
@@ -46,6 +46,7 @@ export function SampleCourierEditor({
           courierName: 'Steadfast',
           consignmentId: `SF-${Math.floor(10_000_000 + Math.random() * 89_999_999)}`,
           codAmount: '1000.00',
+          bookedAt: new Date().toISOString(),
           items: [courierSampleItem()],
         },
       ],
@@ -95,6 +96,11 @@ export function SampleCourierEditor({
                 <MiniField label="Courier name" value={order.courierName} onChange={(value) => setOrder(order.id, { courierName: value })} />
                 <MiniField label="Consignment ID" value={order.consignmentId} onChange={(value) => setOrder(order.id, { consignmentId: value })} />
                 <MiniField label="COD amount" value={order.codAmount} onChange={(value) => setOrder(order.id, { codAmount: value })} />
+                <MiniField
+                  label="Booking date (ISO)"
+                  value={order.bookedAt ?? ''}
+                  onChange={(value) => setOrder(order.id, { bookedAt: value.trim() ? value : null })}
+                />
                 <div className="sm:col-span-2">
                   <MiniField label="Address" value={order.customerAddress} onChange={(value) => setOrder(order.id, { customerAddress: value })} />
                 </div>
@@ -103,7 +109,7 @@ export function SampleCourierEditor({
               <div className="space-y-2 rounded-lg border bg-muted/20 p-3">
                 <p className="text-xs font-medium">Sample items ({order.items.length})</p>
                 {order.items.map((item, itemIndex) => (
-                  <div key={`${order.id}-item-${itemIndex}`} className="grid grid-cols-[1fr_70px_32px] items-end gap-2">
+                  <div key={`${order.id}-item-${itemIndex}`} className="grid grid-cols-[1fr_70px_90px_32px] items-end gap-2">
                     <MiniField
                       label={`SKU ${itemIndex + 1}`}
                       value={item.sku}
@@ -119,7 +125,26 @@ export function SampleCourierEditor({
                       onChange={(value) =>
                         setOrder(order.id, {
                           items: order.items.map((entry, entryIndex) =>
-                            entryIndex === itemIndex ? { ...entry, quantity: Math.max(1, Number(value) || 1) } : entry,
+                            entryIndex === itemIndex
+                              ? {
+                                  ...entry,
+                                  quantity: Math.max(1, Number(value) || 1),
+                                  lineTotal: courierSampleLineTotal(entry.unitPrice, Math.max(1, Number(value) || 1)),
+                                }
+                              : entry,
+                          ),
+                        })
+                      }
+                    />
+                    <MiniField
+                      label="Unit price"
+                      value={item.unitPrice}
+                      onChange={(value) =>
+                        setOrder(order.id, {
+                          items: order.items.map((entry, entryIndex) =>
+                            entryIndex === itemIndex
+                              ? { ...entry, unitPrice: value, lineTotal: courierSampleLineTotal(value, entry.quantity) }
+                              : entry,
                           ),
                         })
                       }

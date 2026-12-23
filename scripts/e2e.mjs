@@ -110,7 +110,7 @@ const ADMIN_PAGES = [
   ['/admin/roles', 'Roles'],
   ['/admin/employees', 'Employees'],
   ['/settings/general', 'General settings'],
-  ['/settings/catalog', 'Catalogue'],
+  ['/catalogue/setting', 'Catalogue settings'],
   ['/settings/courier', 'Courier'],
 ];
 

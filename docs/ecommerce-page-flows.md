@@ -17,7 +17,7 @@ All routes live under the authenticated BMS dashboard:
 | `/ecommerce/[siteId]/analytics` | Site-scoped order/payment/visitor reports. | `ecommerce.analytics.view`. |
 | `/ecommerce/attribution` | Correct eligible Ecommerce order-to-site attribution with a reason and audit record. | `ecommerce.attribution.correct` (admin-only). |
 | `/ecommerce/docs` | API reference rendered from OpenAPI. | `ecommerce.view`. |
-| `/settings/delivery` and `/settings/delivery/[storeId]` | Store-owned delivery charges: default rate, district groups, priority reordering and an effective-rate preview for every Bangladesh district. | `settings.manage`. |
+| `/order/delivery_charge` and `/order/delivery_charge/[storeId]` (formerly `/settings/delivery`, now redirecting) | Store-owned delivery charges: default rate, district groups, priority reordering and an effective-rate preview for every Bangladesh district. | `store.settings.view`. |
 
 The Store Manager seed includes `ecommerce.analytics.view`; attribution correction and API playground remain admin-only.
 
@@ -25,7 +25,7 @@ The Store Manager seed includes `ecommerce.analytics.view`; attribution correcti
 
 1. Create a site and set its HTTPS public storefront URL.
 2. Associate active BMS stores, choose one active associated order store, and publish products via `ALL_ACTIVE` or selected overrides.
-3. Configure the order store's delivery charges at `/settings/delivery/[storeId]` (default charge plus priority-ordered district groups) and set the site's COD/guest-checkout policy. The storefront inherits those rates; there is no per-site delivery configuration.
+3. Configure the order store's delivery charges at `/order/delivery_charge/[storeId]` (default charge plus priority-ordered district groups) and set the site's COD/guest-checkout policy. The storefront inherits those rates; there is no per-site delivery configuration.
 4. Issue a scoped site API key for the storefront integration. Keep live keys in the storefront server environment, not browser JavaScript.
 5. If using bKash, configure sandbox credentials first, enable only after all four credentials are present, and validate credentials with the non-charging token test. The test consumes the shared token-call budget.
 6. Configure server-side tracking providers as needed. Rotate/copy the publishable browser tracking key once, and wire it only into the consent-aware storefront client.

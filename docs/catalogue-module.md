@@ -109,7 +109,7 @@ with `description = shortDescription ?? description`.
   Content & media, Ecommerce, Activity. Variants render as a table from `md` up
   and as cards on phones; the table keeps identifiers on one line and carries the
   price source under the variant name so every column fits its card.
-- `/settings/catalog` — attribute/value management, image support per attribute.
+- `/catalogue/setting` (formerly `/settings/catalog`, now redirecting) — Categories / Brands / Attributes tabs: an expandable category tree with cycle-safe moves, brand management, and attribute/value management with image support per attribute. Attribute values delete only when no product variant is built from them; automatically propagated product option links are removed together with the value.
 
 Verified on a production build in a real browser at 320, 390, 768 and 1280 px:
 zero horizontal overflow, no text below 12 px, no error boundary on any catalogue

@@ -51,9 +51,10 @@ function printRow(id: string): CourierInvoicePrintRow {
     courierName: 'Steadfast',
     consignmentId: `CN-${id}`,
     codAmount: '1000.00',
+    bookedAt: '2026-12-18T04:30:00.000Z',
     items: [
-      { sku: 'SHOE-RED-42', quantity: 2 },
-      { sku: 'BAG-BLK-01', quantity: 1 },
+      { sku: 'SHOE-RED-42', quantity: 2, unitPrice: '900.00', lineTotal: '1800.00' },
+      { sku: 'BAG-BLK-01', quantity: 1, unitPrice: '500.00', lineTotal: '500.00' },
     ],
   };
 }
@@ -260,7 +261,7 @@ describe('bulk courier printing', () => {
             : printRow(id).customerAddress,
         items:
           index % 13 === 0
-            ? Array.from({ length: 30 }, (_, item) => ({ sku: `SKU-${item + 1}-ABCDEFGHIJ`, quantity: item + 1 }))
+            ? Array.from({ length: 30 }, (_, item) => ({ sku: `SKU-${item + 1}-ABCDEFGHIJ`, quantity: item + 1, unitPrice: '600.00', lineTotal: `${(item + 1) * 600}.00` }))
             : printRow(id).items,
       })),
     }));
@@ -313,7 +314,7 @@ describe('bulk courier printing', () => {
       customerName: 'Mohammad Abdur Rahman Chowdhury Talukder Ahmed Siddique',
       customerAddress:
         'Flat 9-B, Rahman Tower, Holding 147/2, Ward 12, Sutrapur Bazar Road, Near Govt. High School, Bogura Sadar, Rajshahi Division, Bangladesh',
-      items: Array.from({ length: 18 }, (_, index) => ({ sku: `LONG-SKU-${index + 1}-ABCDEFGHIJ`, quantity: index + 1 })),
+      items: Array.from({ length: 18 }, (_, index) => ({ sku: `LONG-SKU-${index + 1}-ABCDEFGHIJ`, quantity: index + 1, unitPrice: '600.00', lineTotal: `${(index + 1) * 600}.00` })),
     };
     loadCourierInvoicePrintBatchAction.mockResolvedValue({ ok: true, data: [longRow] });
 

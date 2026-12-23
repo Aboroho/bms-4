@@ -13,6 +13,7 @@ import {
   categorySchema,
   deleteTaxonomySchema,
   generalSettingsSchema,
+  renameAttributeValueSchema,
   renameTaxonomySchema,
   toggleActiveSchema,
 } from '@/features/settings/schemas/settings.schema';
@@ -26,6 +27,7 @@ import {
   deleteBrand,
   deleteCategory,
   renameAttribute,
+  renameAttributeValue,
   renameBrand,
   renameCategory,
   restoreAttributeValue,
@@ -41,6 +43,7 @@ import {
 
 const refreshCatalogue = () => {
   revalidatePath('/settings/catalog');
+  revalidatePath('/catalogue/setting');
   revalidatePath('/catalog');
   revalidatePath('/products/new');
   revalidatePath('/products');
@@ -73,6 +76,7 @@ export const saveGeneralSettingsAction = globalAction({ permissions: ['business.
     revalidatePath('/settings/general');
     revalidatePath('/overview');
     revalidatePath('/settings/catalog');
+    revalidatePath('/catalogue/setting');
     return { saved: true };
   },
 );
@@ -211,6 +215,14 @@ export const deleteAttributeAction = globalAction({ permissions: ['catalog.attri
 export const restoreAttributeValueAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: toggleActiveSchema.pick({ id: true }), module: 'settings', action: 'RESTORE', entityType: 'AttributeValue' },
   async ({ input, user }) => {
     const result = await restoreAttributeValue(user, input);
+    refreshCatalogue();
+    return result;
+  },
+);
+
+export const renameAttributeValueAction = globalAction({ permissions: ['catalog.attributes.manage'], schema: renameAttributeValueSchema, module: 'settings', action: 'RENAME', entityType: 'AttributeValue' },
+  async ({ input, user }) => {
+    const result = await renameAttributeValue(user, input);
     refreshCatalogue();
     return result;
   },

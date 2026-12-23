@@ -31,12 +31,15 @@ const LABEL_ORDER_SELECT = {
       provider: true,
       consignmentId: true,
       codAmount: true,
+      submittedAt: true,
       cancelledAt: true,
     },
   },
   lines: {
     orderBy: [{ position: 'asc' }, { id: 'asc' }],
-    select: { sku: true, quantity: true },
+    // The historical selling prices stored on the order line — never the
+    // current product or variant price.
+    select: { sku: true, quantity: true, unitPrice: true, lineTotal: true },
   },
 } satisfies Prisma.OrderSelect;
 
@@ -54,6 +57,8 @@ export type CourierInvoicePrintRow = {
   courierName: string;
   consignmentId: string;
   codAmount: string;
+  /** Courier booking date (`consignment.submittedAt`), ISO string or null. */
+  bookedAt: string | null;
   items: CourierLabelItem[];
 };
 
@@ -104,7 +109,13 @@ function toPrintRow(order: LabelOrder, brandName: string): CourierInvoicePrintRo
     courierName: courierName(consignment.provider),
     consignmentId,
     codAmount: consignment.codAmount.toFixed(2),
-    items: order.lines.map((line) => ({ sku: line.sku, quantity: line.quantity })),
+    bookedAt: consignment.submittedAt ? consignment.submittedAt.toISOString() : null,
+    items: order.lines.map((line) => ({
+      sku: line.sku,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice.toFixed(2),
+      lineTotal: line.lineTotal.toFixed(2),
+    })),
   };
 }
 

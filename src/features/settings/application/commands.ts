@@ -536,6 +536,21 @@ export async function deleteAttribute(user: SessionUser, input: { id: string; co
 }
 
 /** Deletes one unused attribute value; values in use are hidden, not removed. */
+/**
+ * Permanently deletes an attribute value under the reference rule.
+ *
+ * Deletion is blocked only when an actual product variant references the value
+ * through `ProductVariantAttribute` — those variants would lose a dimension
+ * they are built from. The automatically propagated `ProductAttributeValue`
+ * option links (the "offered on this product" rows every add/restore pushes
+ * out) never block a delete: they are removed together with the value inside
+ * this same transaction. Both reference sets are re-read *inside* the
+ * transaction immediately before the delete, so a link created a moment ago
+ * by another request is still honoured — the page's usage counts are advisory
+ * and the server remains authoritative. Confirmation typing and the
+ * `catalog.attributes.manage` permission (enforced by the action layer) are
+ * unchanged.
+ */
 export async function deleteAttributeValue(user: SessionUser, input: { id: string; confirmName: string }) {
   const result = await prisma.$transaction(async (tx) => {
     const current = await tx.attributeValue.findUnique({
@@ -546,9 +561,13 @@ export async function deleteAttributeValue(user: SessionUser, input: { id: strin
     if (current.value !== input.confirmName) {
       throw new ValidationError('The value does not match. Nothing was deleted.', { confirmName: ['Type the value exactly'] });
     }
-    if (current._count.variants > 0 || current._count.productAttributeValues > 0) {
-      throw new ConflictError('Variants or products still use this value. Hide it instead.');
+    // Re-checked here, inside the transaction: only real variant references block.
+    const variantReferences = await tx.productVariantAttribute.count({ where: { attributeValueId: current.id } });
+    if (variantReferences > 0) {
+      throw new ConflictError(`${variantReferences} product variant(s) are built from this value. Hide it instead.`);
     }
+    // Propagated option links never block: they go with the value, atomically.
+    const removedLinks = await tx.productAttributeValue.deleteMany({ where: { attributeValueId: current.id } });
     await tx.attributeValue.delete({ where: { id: current.id } });
     await recordActivity(tx, user, {
       module: 'settings',
@@ -556,9 +575,44 @@ export async function deleteAttributeValue(user: SessionUser, input: { id: strin
       entityType: 'AttributeValue',
       entityId: current.id,
       entityRef: current.value,
+      beforeData: { value: current.value, removedOptionLinks: removedLinks.count },
     });
     return current;
   });
   await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
   return { id: result.id };
+}
+
+/** Renames an attribute value in place; uniqueness within the attribute holds. */
+export async function renameAttributeValue(user: SessionUser, input: { id: string; value: string }) {
+  const result = await prisma.$transaction(async (tx) => {
+    const current = await tx.attributeValue.findUnique({
+      where: { id: input.id },
+      select: { id: true, value: true, attributeId: true },
+    });
+    if (!current) throw new NotFoundError('Attribute value');
+    if (current.value === input.value) return { id: current.id, value: current.value };
+    const duplicate = await tx.attributeValue.findFirst({
+      where: { attributeId: current.attributeId, value: input.value, id: { not: current.id } },
+      select: { id: true },
+    });
+    if (duplicate) throw new ConflictError('That value already exists on this attribute.', { value: 'Duplicate' });
+    const updated = await tx.attributeValue.update({
+      where: { id: current.id },
+      data: { value: input.value, slug: slugify(input.value) || undefined },
+      select: { id: true, value: true },
+    });
+    await recordActivity(tx, user, {
+      module: 'settings',
+      action: 'ATTRIBUTE_VALUE_RENAMED',
+      entityType: 'AttributeValue',
+      entityId: current.id,
+      entityRef: updated.value,
+      beforeData: { value: current.value },
+      afterData: { value: updated.value },
+    });
+    return updated;
+  });
+  await invalidateCacheDomainsAfterCommit(CACHE_DOMAINS.ecommercePublicCatalogue);
+  return result;
 }

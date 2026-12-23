@@ -11,7 +11,7 @@
 | --- | --- |
 | `pos.invoice_settings` (`invoice-settings.schema.ts`) | One flat object for receipt **and** label **and** A4 invoice. One invalid field reset the whole object to defaults, which silently threw away the other documents' settings. |
 | `pos.price_tag_settings` (`price-tag-settings.schema.ts`) | Separate schema, but the print client ignored `pageOrientation`, `labelsPerColumn` and `labelGapMm`. |
-| `/settings/invoice`, `/settings/price-tags` | Two forms, two save actions, two reset actions, no preview at all. |
+| `/settings/invoice`, `/settings/price-tags` | Two forms, two save actions, two reset actions, no preview at all. (The price-tag settings later moved to `/catalogue/price-tags/setting`, with `/settings/price-tags` redirecting; the courier label gained booking/printing dates and integer money columns.) |
 | `courier-invoice-label.tsx` | Courier geometry hardcoded; label built from `settings` plus fixed millimetres; layout measured in component effects. |
 | `courier-invoice-bulk-print-dialog.tsx` | Printed the **dialog itself** with `window.print()`: `visibility:hidden` on screen content, `break-after: page` per label, 6 labels staged every 80 ms, batch loads strictly sequential (25 orders = 25 round trips), `window.print()` fired on a timer. |
 | `price-tags-client.tsx` | Built a second HTML document by string concatenation, opened it with `window.open`, waited 400 ms, then `win.print()`. Preview and print were two different renderers. |

@@ -33,11 +33,11 @@ Duplicate policy is enforced twice: the application names the owning group when 
 
 ## Store management UI
 
-- `/settings/delivery` lists every store with its default charge, group count and the storefronts that inherit it.
-- `/settings/delivery/[storeId]` edits one store: the default charge, the priority-ordered groups, a searchable multi-district assignment, and a preview of every supported district at the saved rates.
+- `/order/delivery_charge` lists every store with its default charge, group count and the storefronts that inherit it (moved from `/settings/delivery`, which now redirects).
+- `/order/delivery_charge/[storeId]` edits one store: the default charge, the priority-ordered groups, a searchable multi-district assignment, and a preview of every supported district at the saved rates (moved from `/settings/delivery/[storeId]`, which now redirects).
 - Priority changes use labelled **Up/Down** buttons (no drag), so they work from a keyboard, a screen reader and a phone. The same priority can also be typed in the edit dialog.
 - Every write goes through a server command (`create/update/delete/moveStoreDeliveryGroup`, `updateStoreDefaultDeliveryCharge`) inside a transaction, gated by the existing `settings.manage` permission and recorded in `ActivityLog` with before/after snapshots. No new permission was introduced.
-- Saved changes invalidate the `ecommercePublicConfig` cache domain and revalidate `/settings/delivery*`, `/orders/new`, `/ecommerce` and `/ecommerce/docs`.
+- Saved changes invalidate the `ecommercePublicConfig` cache domain and revalidate `/order/delivery_charge*`, `/settings/delivery*` (the redirects), `/orders/new`, `/ecommerce` and `/ecommerce/docs`.
 
 ## Normal order creation
 

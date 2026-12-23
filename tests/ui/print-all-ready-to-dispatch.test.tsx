@@ -38,7 +38,8 @@ function printRow(id: string): CourierInvoicePrintRow {
     courierName: 'Steadfast',
     consignmentId: `CN-${id}`,
     codAmount: '1000.00',
-    items: [{ sku: `SKU-${id}`, quantity: 1 }],
+    bookedAt: '2026-12-18T04:30:00.000Z',
+    items: [{ sku: `SKU-${id}`, quantity: 1, unitPrice: '500.00', lineTotal: '500.00' }],
   };
 }
 

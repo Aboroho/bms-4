@@ -29,6 +29,7 @@ import { COURIER_INVOICE_SELECTION_KEY } from '@/features/pos/domain/courier-inv
 import type { CourierInvoiceOrderSummary, CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
 import { printPageCss } from '@/features/pos/domain/print-documents';
+import { formatWholeTaka } from '@/features/pos/domain/courier-label-layout';
 import {
   CourierLabelSheet,
   useCourierLabelPreparation,
@@ -534,7 +535,7 @@ export function CourierInvoiceBulkPrintDialog({
                       <div className="mt-2 text-sm">{row.customerName}<span className="ml-1 text-xs text-muted-foreground">{row.customerPhone || 'No phone'}</span></div>
                       <div className="mt-1 text-xs text-muted-foreground">Store · {row.storeName}</div>
                       <div className="mt-1 text-xs">{row.courierName}<div className="break-all font-mono text-muted-foreground">{row.consignmentId}</div></div>
-                      <div className="mt-2 flex items-center justify-between border-t pt-2 text-sm"><span className="text-muted-foreground">COD</span><strong>৳ {Number(row.codAmount).toFixed(2)}</strong></div>
+                      <div className="mt-2 flex items-center justify-between border-t pt-2 text-sm"><span className="text-muted-foreground">COD</span><strong>{formatWholeTaka(row.codAmount)}</strong></div>
                     </article>
                   );
                 }) : null}

@@ -1,15 +1,20 @@
 'use client';
 
 import * as React from 'react';
+import { CalendarDays, Printer } from 'lucide-react';
 import type { CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
 import { printFontStack } from '@/features/pos/schemas/printing-settings.schema';
 import {
-  formatCourierLabelItems,
+  COURIER_LABEL_COLUMNS,
+  COURIER_LABEL_COLUMN_WEIGHTS,
+  courierLabelItemCells,
+  formatWholeTaka,
   layoutCourierLabelItems,
   wrappedCourierTextLines,
   type CourierLabelItem,
 } from '@/features/pos/domain/courier-label-layout';
+import { formatDate } from '@/lib/dates';
 import { mmToPx } from '@/features/pos/domain/print-documents';
 import { PrintDocumentRoot } from './document-kit';
 import {
@@ -64,6 +69,16 @@ export function courierLabelGeometry(settings: CourierLabelSettings) {
   };
 }
 
+/** Top spacing before the customer name on the recipient block (mm). */
+export const COURIER_LABEL_CUSTOMER_GAP_MM = 1.2;
+
+/** The combined dates line as plain text — used for fit estimation and tests. */
+export function courierLabelDatesText(order: Pick<CourierInvoicePrintRow, 'bookedAt'>, printedAt: Date): string {
+  const booked = order.bookedAt ? `Booked ${formatDate(order.bookedAt)}` : null;
+  const printed = `Printed ${formatDate(printedAt)}`;
+  return booked ? `${booked} · ${printed}` : printed;
+}
+
 /** Estimated wrapped height of the recipient block, used to flag clipping. */
 function recipientBlockFits(
   order: CourierInvoicePrintRow,
@@ -75,14 +90,21 @@ function recipientBlockFits(
 ): boolean {
   const widthPx = mmToPx(widthMm);
   const pxPt = (pt: number) => (pt * 96) / 72;
+  const dateSize = Math.max(5, settings.fontSizePt - 1);
   const lines = [
     { text: order.code, size: settings.orderFontSizePt },
+    // The booking date and the printing date share one compact line beneath
+    // the order number (it wraps as a unit on narrow labels).
+    { text: courierLabelDatesText(order, new Date()), size: dateSize },
     { text: order.customerName, size: settings.customerFontSizePt },
     { text: order.customerPhone ?? '', size: settings.phoneFontSizePt },
     { text: order.customerAddress, size: settings.addressFontSizePt },
   ];
-  let usedMm = headingMm;
-  if (settings.showBrand) usedMm += ((settings.brandFontSizePt * 96) / 72) * settings.lineHeight;
+  let usedMm = headingMm + COURIER_LABEL_CUSTOMER_GAP_MM;
+  // Points → millimetres: pt × 25.4 / 72. (The previous estimate multiplied
+  // by 96/72 — pixels — and treated the result as millimetres, inflating the
+  // block by ~10 mm and flagging labels that actually fit.)
+  if (settings.showBrand) usedMm += ((settings.brandFontSizePt * 25.4) / 72) * settings.lineHeight;
   for (const line of lines) {
     if (!line.text) continue;
     const count = wrappedCourierTextLines(line.text, widthPx, (value) => measure(value, line.size));
@@ -148,7 +170,15 @@ export function prepareCourierLabel(
 export function courierPreparationKey(orders: readonly CourierInvoicePrintRow[], settings: CourierLabelSettings): string {
   return JSON.stringify({
     settings,
-    orders: orders.map((order) => [order.id, order.consignmentId, order.items.map((item) => [item.sku, item.quantity])]),
+    orders: orders.map((order) => [
+      order.id,
+      order.consignmentId,
+      order.customerName,
+      order.customerAddress,
+      order.codAmount,
+      order.bookedAt,
+      order.items.map((item) => [item.sku, item.quantity, item.unitPrice, item.lineTotal]),
+    ]),
   });
 }
 
@@ -275,18 +305,55 @@ function BarcodeBlock({
   );
 }
 
+/**
+ * The item table: one row per line item under the column headings
+ * `SKU | PRICE | QTY | TOTAL PRICE`. The numeric columns keep fixed shares of
+ * the width and right-align their values, so columns stay aligned whatever
+ * the SKU length; monetary amounts print as whole integers.
+ */
+export function CourierLabelItemsTable({ items }: { items: CourierLabelItem[] }) {
+  const template = `minmax(0, 1fr) ${COURIER_LABEL_COLUMN_WEIGHTS.price}fr ${COURIER_LABEL_COLUMN_WEIGHTS.quantity}fr ${COURIER_LABEL_COLUMN_WEIGHTS.total}fr`;
+  const cell: React.CSSProperties = { minWidth: 0, overflowWrap: 'anywhere' };
+  const numeric: React.CSSProperties = { ...cell, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
+  return (
+    <div role="table" aria-label="Line items" style={{ display: 'flex', flexDirection: 'column', gap: '0.2mm' }}>
+      <div role="row" data-print-field="itemsHeader" style={{ display: 'grid', gridTemplateColumns: template, columnGap: '1.5mm', fontWeight: 700 }}>
+        {COURIER_LABEL_COLUMNS.map((column, columnIndex) => (
+          <span key={column} role="columnheader" style={columnIndex === 0 ? cell : numeric}>
+            {column}
+          </span>
+        ))}
+      </div>
+      {items.map((item, itemIndex) => {
+        const cells = courierLabelItemCells(item);
+        return (
+          <div role="row" key={`${item.sku}-${itemIndex}`} data-print-field="itemRow" data-item-sku={item.sku} style={{ display: 'grid', gridTemplateColumns: template, columnGap: '1.5mm' }}>
+            <span role="cell" style={cell}>{cells.sku}</span>
+            <span role="cell" style={numeric}>{cells.price}</span>
+            <span role="cell" style={numeric}>{cells.quantity}</span>
+            <span role="cell" style={numeric}>{cells.total}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export function CourierLabelPageArtifact({
   label,
   settings: s,
   page,
   index,
   pageCount,
+  printedAt,
 }: {
   label: PreparedCourierLabel;
   settings: CourierLabelSettings;
   page: PreparedCourierLabelPage;
   index: number;
   pageCount: number;
+  /** The actual print-generation date shown beneath the order number. */
+  printedAt?: Date;
 }) {
   const order = label.order;
   const geometry = courierLabelGeometry(s);
@@ -349,8 +416,34 @@ export function CourierLabelPageArtifact({
                 {order.code}
               </div>
             ) : null}
+            <div
+              data-print-field="dates"
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                columnGap: '1.2mm',
+                fontSize: `${Math.max(5, s.fontSizePt - 1)}pt`,
+                lineHeight: 1.15,
+              }}
+            >
+              {order.bookedAt ? (
+                <span data-print-field="bookedAt" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6mm' }}>
+                  <CalendarDays aria-hidden style={{ width: '1em', height: '1em', flex: 'none' }} />
+                  <span>Booked {formatDate(order.bookedAt)}</span>
+                </span>
+              ) : null}
+              {order.bookedAt ? <span aria-hidden>·</span> : null}
+              <span data-print-field="printedAt" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6mm' }}>
+                <Printer aria-hidden style={{ width: '1em', height: '1em', flex: 'none' }} />
+                <span>Printed {formatDate(printedAt ?? new Date())}</span>
+              </span>
+            </div>
             {s.showCustomerName ? (
-              <div data-print-field="customerName" style={{ fontSize: `${s.customerFontSizePt}pt`, fontWeight: Number(s.customerWeight), overflowWrap: 'anywhere' }}>
+              <div
+                data-print-field="customerName"
+                style={{ fontSize: `${s.customerFontSizePt}pt`, fontWeight: Number(s.customerWeight), overflowWrap: 'anywhere', marginTop: `${COURIER_LABEL_CUSTOMER_GAP_MM}mm` }}
+              >
                 {order.customerName}
               </div>
             ) : null}
@@ -401,7 +494,7 @@ export function CourierLabelPageArtifact({
               >
                 <span>{Number(order.codAmount) > 0 ? s.codLabel : ''}</span>
                 <strong style={{ fontSize: `${s.codFontSizePt}pt`, fontWeight: 800, textAlign: 'right', overflowWrap: 'anywhere' }}>
-                  {Number(order.codAmount) > 0 ? `৳ ${Number(order.codAmount).toFixed(2)}` : s.prepaidLabel}
+                  {Number(order.codAmount) > 0 ? formatWholeTaka(order.codAmount) : s.prepaidLabel}
                 </strong>
               </div>
             ) : null}
@@ -433,12 +526,15 @@ export function CourierLabelPageArtifact({
                 minHeight: 0,
                 flex: 1,
                 overflow: 'hidden',
-                overflowWrap: 'anywhere',
                 fontSize: `${page.fontSizePt}pt`,
                 lineHeight: String(s.lineHeight),
               }}
             >
-              {page.items.length === 0 ? 'No line items' : formatCourierLabelItems(page.items)}
+              {page.items.length === 0 ? (
+                'No line items'
+              ) : (
+                <CourierLabelItemsTable items={page.items} />
+              )}
             </div>
           </section>
         ) : null}
@@ -451,10 +547,17 @@ export function CourierLabelPageArtifact({
 export function CourierLabelSheet({
   labels,
   settings,
+  printedAt,
 }: {
   labels: readonly PreparedCourierLabel[];
   settings: CourierLabelSettings;
+  /**
+   * The actual print-generation date. Captured once per sheet so every page
+   * of one print job shows the same printing date; previews pass their own.
+   */
+  printedAt?: Date;
 }) {
+  const generatedAt = React.useMemo(() => printedAt ?? new Date(), [printedAt]);
   return (
     <PrintDocumentRoot
       document="courier-label"
@@ -474,6 +577,7 @@ export function CourierLabelSheet({
               page={page}
               index={index}
               pageCount={label.pages.length}
+              printedAt={generatedAt}
             />
           ))}
         </React.Fragment>

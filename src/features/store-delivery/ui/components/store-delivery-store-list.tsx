@@ -42,7 +42,7 @@ export function StoreDeliveryStoreList({ stores }: { stores: StoreDeliverySettin
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="space-y-1">
                 <CardTitle className="text-base">
-                  <Link href={`/settings/delivery/${store.storeId}`} className="hover:underline">
+                  <Link href={`/order/delivery_charge/${store.storeId}`} className="hover:underline">
                     {store.storeName}
                   </Link>
                 </CardTitle>
@@ -69,7 +69,7 @@ export function StoreDeliveryStoreList({ stores }: { stores: StoreDeliverySettin
                 ? 'Not connected to a storefront.'
                 : `Inherited by ${store.ecommerceSites.map((site) => site.name).join(', ')}.`}
             </p>
-            <Link href={`/settings/delivery/${store.storeId}`} className="text-sm font-medium text-primary hover:underline">
+            <Link href={`/order/delivery_charge/${store.storeId}`} className="text-sm font-medium text-primary hover:underline">
               Manage delivery charges
             </Link>
           </CardContent>

@@ -187,7 +187,7 @@ export function invoiceSampleToViewModel(sample: InvoiceSampleData): OrderInvoic
 // Courier label samples
 // ---------------------------------------------------------------------------
 
-export type CourierSampleItem = { sku: string; quantity: number };
+export type CourierSampleItem = { sku: string; quantity: number; unitPrice: string; lineTotal: string };
 
 export type CourierSampleOrder = {
   id: string;
@@ -198,13 +198,20 @@ export type CourierSampleOrder = {
   courierName: string;
   consignmentId: string;
   codAmount: string;
+  /** Courier booking date shown beneath the order number (ISO), or null. */
+  bookedAt: string | null;
   items: CourierSampleItem[];
 };
 
 export type CourierSampleData = { orders: CourierSampleOrder[] };
 
 export function courierSampleItem(sku = 'SKU-NEW-01'): CourierSampleItem {
-  return { sku, quantity: 1 };
+  return { sku, quantity: 1, unitPrice: '500.00', lineTotal: '500.00' };
+}
+
+/** Sample line total derived from the editable unit price and quantity. */
+export function courierSampleLineTotal(unitPrice: string, quantity: number): string {
+  return money(dec(unitPrice || 0).times(Math.max(1, quantity))).toString();
 }
 
 export const DEFAULT_COURIER_SAMPLE: CourierSampleData = {
@@ -218,9 +225,10 @@ export const DEFAULT_COURIER_SAMPLE: CourierSampleData = {
       courierName: 'Steadfast',
       consignmentId: 'SF-78451236',
       codAmount: '1250.00',
+      bookedAt: '2026-12-18T04:30:00.000Z',
       items: [
-        { sku: 'SHOE-RED-42', quantity: 1 },
-        { sku: 'SOCK-WHT-F', quantity: 2 },
+        { sku: 'SHOE-RED-42', quantity: 1, unitPrice: '900.00', lineTotal: '900.00' },
+        { sku: 'SOCK-WHT-F', quantity: 2, unitPrice: '150.00', lineTotal: '300.00' },
       ],
     },
     {
@@ -232,7 +240,8 @@ export const DEFAULT_COURIER_SAMPLE: CourierSampleData = {
       courierName: 'Pathao Courier',
       consignmentId: 'PTH-2026-00000000123456',
       codAmount: '0.00',
-      items: [{ sku: 'PREPAID-ORDER-ITEM', quantity: 1 }],
+      bookedAt: '2026-12-18T09:15:00.000Z',
+      items: [{ sku: 'PREPAID-ORDER-ITEM', quantity: 1, unitPrice: '2200.00', lineTotal: '2200.00' }],
     },
     {
       id: 'sample-courier-3',
@@ -243,10 +252,13 @@ export const DEFAULT_COURIER_SAMPLE: CourierSampleData = {
       courierName: 'Steadfast',
       consignmentId: 'SF-78451238',
       codAmount: '8420.50',
+      bookedAt: '2026-12-19T05:45:00.000Z',
       // Enough rows to force continuation pages on the default 100 × 50 mm label.
       items: Array.from({ length: 14 }, (_, index) => ({
         sku: `LONG-SKU-${String(index + 1).padStart(3, '0')}-ABCDEFGH`,
         quantity: (index % 3) + 1,
+        unitPrice: '600.00',
+        lineTotal: String(600 * ((index % 3) + 1)) + '.00',
       })),
     },
   ],
@@ -265,6 +277,7 @@ export function courierSampleToPrintRow(order: CourierSampleOrder, brandName: st
     courierName: order.courierName,
     consignmentId: order.consignmentId,
     codAmount: order.codAmount,
+    bookedAt: order.bookedAt,
     items: order.items,
   };
 }
