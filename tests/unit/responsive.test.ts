@@ -449,10 +449,12 @@ describe('responsive layout', () => {
   });
 
   it('renders the inventory and variant tables as cards on small screens', () => {
-    // The Inventory Products tab reuses the Stock-page card rows at every
-    // width, so phones never meet a bucket table.
+    // Both product lists build on the shared card rows at every width, so
+    // phones never meet a bucket table — Stock uses its own list, Inventory
+    // uses the inventory list, and both share the row primitives.
     expect(read('src/features/stock/ui/components/stock-product-list.tsx')).toContain('ProductRowCard');
-    expect(read('src/app/(dashboard)/inventory/page.tsx')).toContain('StockProductList');
+    expect(read('src/features/inventory/ui/components/inventory-product-list.tsx')).toContain('ProductRowCard');
+    expect(read('src/app/(dashboard)/inventory/page.tsx')).toContain('InventoryProductList');
     expect(read('src/features/catalogue/ui/components//variant-matrix.tsx')).toContain('md:hidden');
   });
 

@@ -5,7 +5,8 @@ import type { OrderDraftLine } from '@/features/orders/ui/components//order-line
 import type { PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
 import type { ScannedVariantResult } from '@/features/pos/server';
 import { orderPickerStockScopesAction } from '@/features/orders/server/picker.actions';
-import type { PickerStockScope } from '@/features/orders/application/queries/picker';
+import type { HydratedCartPickerItem, PickerStockScope } from '@/features/orders/application/queries/picker';
+import { mergeCartIntoLines, type CartImportIssue, type CartImportRequest, type CartImportResult } from '@/features/orders/ui/forms/cart-import';
 
 type LineHookDeps = {
   initialLines: OrderDraftLine[];
@@ -212,6 +213,37 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
     return { ok: true as const, tone: 'success' as const, message: `${item.sku} added to order.` };
   };
 
+  /**
+   * Imports hydrated staff-cart items through the SAME line/picker state the
+   * picker and scanner use. Duplicate variants merge into existing lines with
+   * quantities added; edited prices and discounts on existing lines survive.
+   * Store-specific availability rules apply exactly as they do for scanned
+   * items — an in-store line can never exceed the store's stock — and the
+   * server still re-validates everything when the order is submitted.
+   */
+  const importCartLines = (params: {
+    hydrated: HydratedCartPickerItem[];
+    requests: CartImportRequest[];
+    availability: Record<string, PickerStockScope>;
+    inStore: boolean;
+    snapshots?: Record<string, { sku: string; productTitle: string }>;
+  }): CartImportResult => {
+    applyScopes(params.availability);
+    const merged = mergeCartIntoLines({
+      lines,
+      picked,
+      hydrated: params.hydrated,
+      requests: params.requests,
+      availability: params.availability,
+      inStore: params.inStore,
+      snapshots: params.snapshots,
+    });
+    setLines(merged.lines);
+    setPicked(merged.picked);
+    if (merged.addedUnits > 0) setErrors((previous) => ({ ...previous, lines: '' }));
+    return merged;
+  };
+
   // Spec 7.4 F: online orders may exceed stock, but the consequence must be on
   // screen before saving, not discovered afterwards.
   const shortLines = inStore ? [] : lines.filter((line) => Number(line.quantity) > line.available);
@@ -263,6 +295,7 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
     applyPicked,
     applyLines,
     handleScanAdd,
+    importCartLines,
     shortLines,
     shortVisibleLines,
     visibleLoaded,

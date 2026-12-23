@@ -106,8 +106,9 @@ export type StockStoreBreakdown = {
 };
 
 /**
- * The ten figures shown on product and variant rows, in display order. On hand
- * is derived (Available + Booked); NULL is never listed.
+ * The full figure list in display order. On hand is derived (Available +
+ * Booked); NULL is never listed. The Stock page itself shows only
+ * `STOCK_PAGE_BUCKETS`; the inventory surfaces show every bucket here.
  */
 export const STOCK_BUCKETS = [
   { key: 'onHand', label: 'On hand' },
@@ -121,3 +122,29 @@ export const STOCK_BUCKETS = [
   { key: 'inAir', label: 'In air' },
   { key: 'lostInAir', label: 'Lost in air' },
 ] as const satisfies ReadonlyArray<{ key: StockFigureKey; label: string }>;
+
+/**
+ * The exactly four buckets the Stock page — its product list, variant list and
+ * store breakdown — displays, in display order. Incoming transit is strictly
+ * the INCOMING_TRANSIT quantity; it is never combined with Outgoing transit,
+ * and Outgoing transit, Lost in air and the other inventory buckets are not
+ * shown on the Stock page at all.
+ */
+export const STOCK_PAGE_BUCKETS = [
+  { key: 'available', label: 'Available' },
+  { key: 'booked', label: 'Booked' },
+  { key: 'inAir', label: 'In air' },
+  { key: 'incomingTransit', label: 'Incoming transit' },
+] as const satisfies ReadonlyArray<{ key: StockFigureKey; label: string }>;
+
+/** The same four buckets on a store-breakdown row, where figures are plain numbers. */
+export const STOCK_PAGE_BREAKDOWN_FIGURES: ReadonlyArray<{
+  key: string;
+  label: string;
+  value: (row: StockStoreBreakdownRow) => number;
+}> = [
+  { key: 'available', label: 'Available', value: (row) => row.available },
+  { key: 'booked', label: 'Booked', value: (row) => row.booked },
+  { key: 'inAir', label: 'In air', value: (row) => row.inAir },
+  { key: 'incomingTransit', label: 'Incoming transit', value: (row) => row.incomingTransit },
+];

@@ -2,90 +2,34 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Layers, X } from 'lucide-react';
+import { Layers, ShoppingCart } from 'lucide-react';
+import { toast } from 'sonner';
+import { useCart } from '@/features/cart/ui/cart-provider';
 import { Button } from '@/components/ui/button';
 import { ExpandToggle, ProductRowCard, VariantRowCard, type RowBucketCell } from '@/components/shared/product-variant-rows';
+import {
+  VariantAttributeFilters,
+  matchesAttributeSelections,
+  type AttributeSelections,
+} from '@/components/shared/variant-attribute-filters';
 import { formatMoney } from '@/lib/money';
-import { cn } from '@/lib/utils';
 import type { StockAxis, StockProductRow, StockVariantRow } from '@/features/stock/shared';
 import { stockBucketCells } from './stock-figure';
 import { StoreBreakdownDialog, type BreakdownTarget } from './store-breakdown-dialog';
 import { QuickViewDialog } from './quick-view-dialog';
+import { VariantStorePanel } from './variant-store-panel';
 
-type Selections = Record<string, string[]>;
+type Selections = AttributeSelections;
 
 /** OR within one attribute, AND across attributes — never one value per attribute. */
 function matchesSelections(variant: StockVariantRow, selections: Selections): boolean {
-  return Object.values(selections).every((valueIds) => {
-    if (valueIds.length === 0) return true;
-    return valueIds.some((valueId) => variant.attributeValueIds.includes(valueId));
-  });
-}
-
-function toggleValue(current: string[], valueId: string): string[] {
-  return current.includes(valueId) ? current.filter((id) => id !== valueId) : [...current, valueId];
+  return matchesAttributeSelections(variant, selections);
 }
 
 /** Human-readable attribute values for one variant, in catalogue order. */
 export function attributeLabelsFor(axes: StockAxis[], attributeValueIds: string[]): string[] {
   return axes.flatMap((axis) =>
     axis.values.filter((value) => attributeValueIds.includes(value.id)).map((value) => value.value),
-  );
-}
-
-function AttributeFilters({
-  axes,
-  selections,
-  onChange,
-}: {
-  axes: StockAxis[];
-  selections: Selections;
-  onChange: (next: Selections) => void;
-}) {
-  const activeCount = Object.values(selections).reduce((total, ids) => total + ids.length, 0);
-  if (axes.length === 0) return null;
-  return (
-    <div className="space-y-2">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Filter variants</p>
-        {activeCount > 0 ? (
-          <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => onChange({})}>
-            <X className="size-3" /> Clear all
-          </Button>
-        ) : null}
-      </div>
-      <div className="space-y-1.5">
-        {axes.map((axis) => (
-          <div key={axis.attributeId} className="flex flex-wrap items-center gap-1.5">
-            <span className="w-16 shrink-0 text-xs font-medium text-muted-foreground">{axis.name}</span>
-            <div className="flex flex-wrap gap-1">
-              {axis.values.map((value) => {
-                const selected = (selections[axis.attributeId] ?? []).includes(value.id);
-                return (
-                  <button
-                    key={value.id}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() =>
-                      onChange({
-                        ...selections,
-                        [axis.attributeId]: toggleValue(selections[axis.attributeId] ?? [], value.id),
-                      })
-                    }
-                    className={cn(
-                      'rounded-full border px-2.5 py-0.5 text-xs transition-colors',
-                      selected ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-foreground hover:bg-muted',
-                    )}
-                  >
-                    {value.value}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
   );
 }
 
@@ -98,35 +42,78 @@ function VariantRow({
   product: StockProductRow;
   onBreakdown: (target: BreakdownTarget) => void;
 }) {
+  const cart = useCart();
+  const [storesOpen, setStoresOpen] = React.useState(false);
   const cells: RowBucketCell[] = stockBucketCells(variant.figures);
+  const expandedId = `stock-variant-stores-${variant.stockItemId}`;
+  const attributeLabels = attributeLabelsFor(product.axes, variant.attributeValueIds);
   return (
     <VariantRowCard
       imageUrl={variant.imageUrl}
       imageAlt={`${variant.sku} image`}
       detailHref={`/products/${product.productId}?variant=${variant.stockItemId}`}
-      attributeLabels={attributeLabelsFor(product.axes, variant.attributeValueIds)}
+      attributeLabels={attributeLabels}
       sku={variant.sku}
       meta={<span>{formatMoney(variant.price)}</span>}
       cells={cells}
-      cellsColumns={5}
+      cellsColumns={4}
       actions={
-        <Button
-          size="sm"
-          variant="outline"
-          className="h-7 shrink-0 px-2 text-xs"
-          onClick={() => onBreakdown({ stockItemId: variant.stockItemId, title: `${variant.sku}` })}
-        >
-          <Layers className="size-3" /> Stores
-        </Button>
+        <>
+          {/* Collecting a product is frontend-only: no stock is reserved and
+              the cart is not tied to the currently selected store. */}
+          {cart.enabled ? (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 shrink-0 px-2 text-xs"
+              aria-label={`Add ${variant.sku} to cart`}
+              onClick={() => {
+                cart.addItem({
+                  stockItemId: variant.stockItemId,
+                  quantity: 1,
+                  snapshot: {
+                    sku: variant.sku,
+                    productTitle: product.title,
+                    variantLabel: attributeLabels.length > 0 ? attributeLabels.join(' · ') : variant.label,
+                    imageUrl: variant.imageUrl,
+                    unitPrice: formatMoney(variant.price),
+                  },
+                });
+                toast.success(`${variant.sku} added to the cart.`);
+              }}
+            >
+              <ShoppingCart className="size-3" /> Add
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 shrink-0 px-2 text-xs"
+            onClick={() => onBreakdown({ stockItemId: variant.stockItemId, title: `${variant.sku}` })}
+          >
+            <Layers className="size-3" /> Stores
+          </Button>
+        </>
       }
-    />
+      expand={{
+        open: storesOpen,
+        onToggle: () => setStoresOpen((open) => !open),
+        expandedId,
+        label: `Store quantities for ${variant.sku}`,
+        openLabel: `Hide store quantities for ${variant.sku}`,
+      }}
+    >
+      <VariantStorePanel stockItemId={variant.stockItemId} />
+    </VariantRowCard>
   );
 }
 
 /**
  * The Stock page's product list: compact base rows that expand into variants,
  * attribute filters and the two read-only dialogs (store breakdown and quick
- * view). Nothing here can mutate stock — the only server call is the
+ * view). Rows show exactly the four Stock buckets — Available, Booked, In air
+ * and Incoming transit. Quick view is offered for every product, whatever its
+ * attribute count. Nothing here can mutate stock — the only server call is the
  * breakdown read.
  */
 export function StockProductList({ rows }: { rows: StockProductRow[] }) {
@@ -206,10 +193,10 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
                 </p>
               }
               cells={stockBucketCells(product.figures)}
-              cellsColumns={5}
+              cellsColumns={4}
               desktopActions={
                 <>
-                  {product.axes.length <= 2 ? quickViewButton('h-7 px-2 text-xs') : null}
+                  {quickViewButton('h-7 px-2 text-xs')}
                   {storesButton('h-7 px-2 text-xs')}
                   <ExpandToggle
                     open={isOpen}
@@ -222,7 +209,7 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
               }
               mobileActions={
                 <>
-                  {product.axes.length <= 2 ? quickViewButton('h-8 px-2.5 text-xs') : null}
+                  {quickViewButton('h-8 px-2.5 text-xs')}
                   {storesButton('h-8 px-2.5 text-xs')}
                   <ExpandToggle
                     open={isOpen}
@@ -230,14 +217,14 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
                     label="Show variant list"
                     openLabel="Hide variant list"
                     onToggle={() => toggleExpanded(product.productId)}
-                    className="h-8"
+                    className="ml-auto h-8"
                   />
                 </>
               }
               expanded={isOpen}
               expandedId={expandedId}
             >
-              <AttributeFilters
+              <VariantAttributeFilters
                 axes={product.axes}
                 selections={productSelections}
                 onChange={(next) => setSelections((current) => ({ ...current, [product.productId]: next }))}

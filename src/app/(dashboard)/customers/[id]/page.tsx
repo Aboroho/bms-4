@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { Pencil, Phone, MapPin, ShoppingBag } from 'lucide-react';
+import { Pencil, Phone, MapPin, ShoppingBag, ShoppingCart } from 'lucide-react';
 
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
@@ -39,6 +39,9 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
   const canArchive = user.isSuperAdmin || can(user, 'customers.archive');
   const canRestore = user.isSuperAdmin || can(user, 'customers.restore');
   const canDelete = user.isSuperAdmin || can(user, 'customers.delete');
+  // "Create order" only for users who may create orders; the link carries the
+  // opaque customer id — never customer PII in the URL.
+  const canCreateOrder = user.isSuperAdmin || can(user, 'orders.create');
 
   return (
     <div className="space-y-5">
@@ -57,6 +60,13 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
         breadcrumbs={[{ label: 'Customers', href: '/customers' }, { label: customer.name }]}
         actions={
           <div className="flex flex-wrap items-center gap-2">
+            {canCreateOrder ? (
+              <Button asChild size="sm">
+                <Link href={`/orders/new?customerId=${customer.id}`} data-testid="customer-create-order">
+                  <ShoppingCart className="size-4" /> Create order
+                </Link>
+              </Button>
+            ) : null}
             {canEdit ? (
               <Button asChild size="sm">
                 <Link href={`/customers/${customer.id}/edit`}>

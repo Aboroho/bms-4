@@ -1,7 +1,7 @@
 import { cn } from '@/lib/utils';
 import { scopedAvailableClass } from '@/features/inventory/ui/stock-classes';
 import { BucketCellsGrid, type RowBucketCell } from '@/components/shared/product-variant-rows';
-import { STOCK_BUCKETS, stockFigureOf, type StockBucketFigures, type ScopedQuantity } from '@/features/stock/shared';
+import { STOCK_PAGE_BUCKETS, stockFigureOf, type StockBucketFigures, type StockFigureKey, type ScopedQuantity } from '@/features/stock/shared';
 
 /**
  * `order scope (visible scope)` — the notation every quantity on the Stock
@@ -27,12 +27,16 @@ export function AvailableScopedQuantityText({ value }: { value: ScopedQuantity }
 }
 
 /**
- * The ten stock figures as shared row cells, in display order. Every figure —
- * including In air and Lost in air — keeps the `order (visible)` notation, and
- * On hand is derived per scope from Available + Booked.
+ * The Stock page's row cells — by default exactly the four Stock buckets
+ * (Available, Booked, In air, Incoming transit). Every figure keeps the
+ * `order (visible)` notation. Inventory surfaces render their own cells from
+ * the inventory read model instead of calling this.
  */
-export function stockBucketCells(figures: StockBucketFigures): RowBucketCell[] {
-  return STOCK_BUCKETS.map((bucket) => {
+export function stockBucketCells(
+  figures: StockBucketFigures,
+  buckets: ReadonlyArray<{ key: StockFigureKey; label: string }> = STOCK_PAGE_BUCKETS,
+): RowBucketCell[] {
+  return buckets.map((bucket) => {
     const value = stockFigureOf(figures, bucket.key);
     return {
       key: bucket.key,

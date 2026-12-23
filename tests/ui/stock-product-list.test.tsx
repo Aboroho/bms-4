@@ -123,32 +123,24 @@ function visibleSkus(): string[] {
 }
 
 describe('stock product list', () => {
-  it('renders a compact base row with the effective price and ten figures in the required order', () => {
+  it('renders a compact base row with the effective price and exactly the four Stock-page buckets', () => {
     render(<StockProductList rows={[twoAxisProduct]} />);
     // The SKU is the primary identifier; the product title is not repeated on rows.
     expect(screen.queryByText('Canvas Shoe')).not.toBeInTheDocument();
     expect(screen.getByText('SHOE-001')).toBeInTheDocument();
     expect(screen.getAllByText(/৳\s?1,000|1,000\.00/).length).toBeGreaterThan(0);
-    // The ten displayed figures, in exactly the required order, on the base row.
+    // Exactly four figures, in order: Available, Booked, In air, Incoming
+    // transit — Incoming transit alone, never combined with Outgoing transit.
     const baseCard = screen.getAllByRole('listitem')[0]!;
     const labels = Array.from(baseCard.querySelectorAll('dt')).map((dt) => dt.textContent ?? '');
-    expect(labels).toEqual([
-      'On hand',
-      'Available',
-      'Booked',
-      'Incoming transit',
-      'Outgoing transit',
-      'Damaged',
-      'Complete',
-      'Lost',
-      'In air',
-      'Lost in air',
-    ]);
+    expect(labels).toEqual(['Available', 'Booked', 'In air', 'Incoming transit']);
     // The two-scope notation on the base row (the visible figure sits in its
     // own span, so the whole string is matched on the rendered text).
     expect(document.body.textContent).toContain('24 (40)');
-    // On hand is derived per scope from Available + Booked: 24+2 and 40+3.
-    expect(document.body.textContent).toContain('26 (43)');
+    // None of the other inventory buckets appear anywhere on the Stock list.
+    for (const bucket of ['On hand', 'Outgoing transit', 'Damaged', 'Complete', 'Lost in air']) {
+      expect(screen.queryByText(bucket)).not.toBeInTheDocument();
+    }
     // No inline store breakdown under the base row — it is a dialog.
     expect(screen.queryByText('Order creation')).not.toBeInTheDocument();
   });
@@ -207,12 +199,15 @@ describe('stock product list', () => {
     expect(screen.getByText(/Showing 0 of 4 variants/i)).toBeInTheDocument();
   });
 
-  it('offers quick view only up to two attribute dimensions', () => {
+  it('offers quick view for every product regardless of attribute count', () => {
+    // Two axes, three axes, one axis, none — Quick view is never gated on the
+    // number of attribute dimensions; the matrix falls back to a variant list
+    // beyond two axes.
     const { rerender } = render(<StockProductList rows={[twoAxisProduct]} />);
     expect(screen.getAllByRole('button', { name: /quick view/i }).length).toBeGreaterThan(0);
 
     rerender(<StockProductList rows={[threeAxisProduct]} />);
-    expect(screen.queryByRole('button', { name: /quick view/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /quick view/i }).length).toBeGreaterThan(0);
 
     rerender(<StockProductList rows={[oneAxisProduct]} />);
     expect(screen.getAllByRole('button', { name: /quick view/i }).length).toBeGreaterThan(0);
@@ -220,6 +215,20 @@ describe('stock product list', () => {
 
     render(<StockProductList rows={[noAxisProduct]} />);
     expect(screen.getAllByRole('button', { name: /quick view/i }).length).toBeGreaterThan(0);
+  });
+
+  it('falls back to a labelled variant list in quick view beyond two axes, still Available-only', async () => {
+    const user = userEvent.setup();
+    render(<StockProductList rows={[threeAxisProduct]} />);
+    await user.click(screen.getAllByRole('button', { name: /quick view/i })[0]!);
+    const dialog = await screen.findByRole('dialog');
+    // No matrix headers — a plain list of the product's variants instead.
+    expect(within(dialog).getByText('SHOE-BLK-40-CANVAS')).toBeInTheDocument();
+    // Available stays the only quantity shown.
+    expect(dialog.textContent).toContain('Available');
+    for (const bucket of ['Booked', 'Outgoing transit', 'Lost in air', 'On hand']) {
+      expect(within(dialog).queryByText(bucket)).not.toBeInTheDocument();
+    }
   });
 
   it('puts the lower-cardinality attribute in the columns of the quick view', async () => {
@@ -352,7 +361,7 @@ describe('stock product list', () => {
     }
   });
 
-  it('shows ten store-scoped figures and the scope label per store in the breakdown dialog', async () => {
+  it('shows the four Stock-page figures and the scope label per store in the breakdown dialog', async () => {
     vi.mocked(stockStoreBreakdownAction).mockResolvedValueOnce({
       ok: true,
       data: {
@@ -403,26 +412,18 @@ describe('stock product list', () => {
     expect(within(dialog).getByText('Order creation')).toBeInTheDocument();
     expect(within(dialog).getByText('Both')).toBeInTheDocument();
     expect(within(dialog).queryByText('Stock visibility')).not.toBeInTheDocument();
-    // Ten figures per store, in the required display order — including the
-    // store-owned In air and Lost in air values.
+    // Exactly the four Stock-page buckets per store, in the required order —
+    // the other inventory figures stay out of the Stock surface entirely.
     const cards = within(dialog).getAllByRole('listitem');
     expect(cards).toHaveLength(2);
     const labels = Array.from(cards[0]!.querySelectorAll('dt')).map((dt) => dt.textContent ?? '');
-    expect(labels).toEqual([
-      'On hand',
-      'Available',
-      'Booked',
-      'Incoming transit',
-      'Outgoing transit',
-      'Damaged',
-      'Complete',
-      'Lost',
-      'In air',
-      'Lost in air',
-    ]);
-    expect(cards[0]!.textContent).toContain('8');
+    expect(labels).toEqual(['Available', 'Booked', 'In air', 'Incoming transit']);
+    for (const bucket of ['On hand', 'Outgoing transit', 'Damaged', 'Complete', 'Lost', 'Lost in air']) {
+      expect(within(dialog).queryByText(bucket)).not.toBeInTheDocument();
+    }
+    expect(cards[0]!.textContent).toContain('6');
     expect(cards[0]!.textContent).toContain('2');
-    expect(cards[1]!.textContent).toContain('13');
+    expect(cards[1]!.textContent).toContain('10');
     expect(cards[1]!.textContent).toContain('5');
     // The dialog says whose stores these are.
     expect(dialog.textContent).toContain('only stores you are assigned to');

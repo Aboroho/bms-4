@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, ArrowLeft, PackagePlus, Printer, ScanBarcode, ShoppingBag } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, PackagePlus, Printer, ScanBarcode, ShoppingBag, ShoppingCart, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { Input } from '@/components/ui/input';
@@ -94,6 +94,12 @@ export function OrderForm(props: OrderFormProps) {
     setDeliveryOverride,
     restoreCalculatedDelivery,
     canOverrideDeliveryCharge,
+    cartEnabled,
+    cartCount,
+    importCartItems,
+    importingCart,
+    cartImportIssues,
+    removeCartIssue,
   } = useOrderForm(props);
   return (
     /*
@@ -277,7 +283,18 @@ export function OrderForm(props: OrderFormProps) {
         <Card>
           <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-base">Items</CardTitle>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {/*
+                The staff-cart import: available whenever the cart has items,
+                on any new order — the checkout entry (/orders/new?fromCart=1)
+                merely triggers this same action automatically once. Importing
+                never consumes the cart; only a successful order creation does.
+              */}
+              {!isEdit && cartEnabled && cartCount > 0 ? (
+                <Button type="button" size="sm" variant="outline" onClick={() => void importCartItems()} disabled={importingCart} data-testid="add-cart-items">
+                  <ShoppingCart className="size-4" /> {importingCart ? 'Adding cart items…' : `Add cart items (${cartCount})`}
+                </Button>
+              ) : null}
               <Button type="button" size="sm" variant="outline" className="hidden md:inline-flex" onClick={() => setScanOpen(true)} disabled={!storeId}>
                 <ScanBarcode className="size-4" /> Scan product
               </Button>
@@ -287,6 +304,39 @@ export function OrderForm(props: OrderFormProps) {
             </div>
           </CardHeader>
           <CardContent className="space-y-2" id="stage-items">
+            {/*
+              Cart items the server refused (gone, inactive, or out of stock at
+              this store): named individually so staff can remove them from the
+              cart instead of wondering why the import came up short.
+            */}
+            {cartImportIssues.length > 0 ? (
+              <div className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs" role="status" data-testid="cart-import-issues">
+                <p className="flex items-center gap-1.5 font-semibold">
+                  <AlertTriangle className="size-3.5 shrink-0" aria-hidden />
+                  {cartImportIssues.length} cart item{cartImportIssues.length === 1 ? ' was' : 's were'} not added
+                </p>
+                <ul className="mt-1.5 space-y-1.5">
+                  {cartImportIssues.map((issue) => (
+                    <li key={issue.stockItemId} className="flex items-start justify-between gap-2">
+                      <span className="min-w-0">
+                        <span className="font-medium">{issue.productTitle}</span>{' '}
+                        <span className="font-mono">{issue.sku}</span> × {issue.quantity} — {issue.message}
+                      </span>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 shrink-0 px-2 text-xs"
+                        onClick={() => removeCartIssue(issue.stockItemId)}
+                        aria-label={`Remove ${issue.sku} from the cart`}
+                      >
+                        <X className="size-3" /> Remove from cart
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {/*
               The pre-order consequence, stated at the top of the section that
               caused it. The count is derived from the lines every render, so it

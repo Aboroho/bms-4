@@ -1,7 +1,19 @@
 import { z } from 'zod';
 import type { OrderDraftLine } from '@/features/orders/ui/components/order-line-table';
 import type { StoreDeliveryConfig } from '@/features/store-delivery/shared';
+import type { CustomerMatch } from '@/features/customers/server';
 import { can } from '@/lib/auth/authorize';
+
+/**
+ * A customer resolved SERVER-SIDE for a brand-new order (the "Create order"
+ * action on the customer page arrives as `/orders/new?customerId=<id>`).
+ *
+ * It is deliberately a separate prop from `initial`: `initial` activates edit
+ * mode (existing order lines, expectedVersion, restricted edits), which a
+ * customer-prefilled new order must never do. Only an opaque id travels in the
+ * URL — no customer PII.
+ */
+export type CustomerPrefill = CustomerMatch;
 
 export const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
@@ -93,5 +105,12 @@ export type OrderFormProps = {
   deliveryRateCards?: StoreDeliveryConfig[];
   /** Only holders of orders.edit_price may replace the calculated amount. */
   canOverrideDeliveryCharge?: boolean;
+  /** New orders only: resolved server-side from `?customerId=` (see CustomerPrefill). */
+  customerPrefill?: CustomerPrefill;
+  /**
+   * True when the form was entered through the staff-cart checkout
+   * (`/orders/new?fromCart=1`): the cart items are imported once on mount.
+   */
+  importCartOnMount?: boolean;
 };
 

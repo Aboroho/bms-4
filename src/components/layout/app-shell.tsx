@@ -11,11 +11,14 @@ import { SidebarNav } from "@/components/layout/sidebar";
 import { NavIcon } from "@/components/layout/nav-icon";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
+import { CartBottomNavTrigger, CartDrawer } from "@/features/cart/ui/components/cart-drawer";
+import { CartProvider } from "@/features/cart/ui/cart-provider";
 import type { NavGroup } from "@/features/auth/ui/navigation";
 import { setActiveStoreAction } from "@/features/auth/server/store.actions";
 import { toast } from "sonner";
 
 export type ShellUser = {
+  id: string;
   name: string;
   email: string;
   roleName: string;
@@ -32,6 +35,7 @@ export function AppShell({
   activeStoreId,
   businessName,
   notificationsUnread,
+  cartEnabled = false,
   children,
 }: {
   groups: NavGroup[];
@@ -40,6 +44,8 @@ export function AppShell({
   activeStoreId: string;
   businessName: string;
   notificationsUnread: number;
+  /** The staff cart shows only for users with at least one eligible order store. */
+  cartEnabled?: boolean;
   children: React.ReactNode;
 }) {
   const router = useRouter();
@@ -85,7 +91,7 @@ export function AppShell({
   React.useEffect(() => setMobileOpen(false), [pathname]);
 
   return (
-    <>
+    <CartProvider userId={user.id} enabled={cartEnabled}>
       {/* Keyboard users can jump straight past the navigation. */}
       <a
         href="#main-content"
@@ -192,8 +198,9 @@ export function AppShell({
           </main>
         </div>
       </div>
-      <MobileBottomNav groups={groups} pathname={pathname} onMenuClick={() => setMobileOpen((open) => !open)} menuOpen={mobileOpen} />
-    </>
+      <MobileBottomNav groups={groups} pathname={pathname} onMenuClick={() => setMobileOpen((open) => !open)} menuOpen={mobileOpen} cartEnabled={cartEnabled} />
+      <CartDrawer />
+    </CartProvider>
   );
 }
 
@@ -214,11 +221,13 @@ function MobileBottomNav({
   pathname,
   onMenuClick,
   menuOpen,
+  cartEnabled = false,
 }: {
   groups: NavGroup[];
   pathname: string;
   onMenuClick: () => void;
   menuOpen: boolean;
+  cartEnabled?: boolean;
 }) {
   const available = new Map(groups.flatMap((group) => group.items.map((item) => [item.href, item] as const)));
   const items = BOTTOM_NAV_PRIORITY.flatMap((entry) => {
@@ -234,8 +243,8 @@ function MobileBottomNav({
       <div
         className="mx-auto grid w-full gap-1"
         style={{
-          gridTemplateColumns: `repeat(${items.length + 1}, minmax(0, 1fr))`,
-          maxWidth: `${(items.length + 1) * 4.5}rem`,
+          gridTemplateColumns: `repeat(${items.length + 1 + (cartEnabled ? 1 : 0)}, minmax(0, 1fr))`,
+          maxWidth: `${(items.length + 1 + (cartEnabled ? 1 : 0)) * 4.5}rem`,
         }}
       >
         {items.map((item) => {
@@ -255,6 +264,7 @@ function MobileBottomNav({
             </Link>
           );
         })}
+        {cartEnabled ? <CartBottomNavTrigger /> : null}
         <button
           type="button"
           onClick={onMenuClick}

@@ -3,7 +3,11 @@
 import * as React from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
+import { toast } from 'sonner';
 import type { FormStage } from '@/components/shared/form-stages';
+import { useCart } from '@/features/cart/ui/cart-provider';
+import { hydrateOrderCartItemsAction } from '@/features/orders/server/picker.actions';
+import type { CartImportIssue } from '@/features/orders/ui/forms/cart-import';
 import { formatMoney, dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { priceOrder } from '@/features/orders/domain/pricing';
@@ -36,6 +40,8 @@ export function useOrderForm({
   requiresEditReason = false,
   deliveryRateCards = [],
   canOverrideDeliveryCharge = false,
+  customerPrefill,
+  importCartOnMount = false,
 }: OrderFormProps) {
   const isEdit = Boolean(initial);
   // Spec 10.2: the exchange form starts empty — the new items are chosen here.
@@ -95,7 +101,7 @@ export function useOrderForm({
     unlinkCustomer,
     pickCustomer,
     resetCustomer,
-  } = useOrderCustomer({ initial, exchange, setErrors });
+  } = useOrderCustomer({ initial, exchange, customerPrefill, setErrors });
 
   const deliveryRateCard = React.useMemo(
     () => deliveryRateCards.find((card) => card.storeId === storeId) ?? null,
@@ -125,6 +131,7 @@ export function useOrderForm({
     applyPicked,
     applyLines,
     handleScanAdd,
+    importCartLines,
     shortLines,
     shortVisibleLines,
     combinedShort,
@@ -133,6 +140,81 @@ export function useOrderForm({
     stockCheckKey,
     resetLines,
   } = useOrderLineSelection({ initialLines: initial?.lines ?? [], inStore, storeId, setErrors });
+
+  /*
+   * Staff-cart integration. The cart itself is frontend-only (user-scoped
+   * localStorage, see features/cart); here it only ever FEEDS this form's
+   * existing line/picker state. Nothing is consumed at import time — cart
+   * quantities are subtracted only after an order is actually created (the
+   * onOrderCreated callback below), so a cancelled checkout, a failed
+   * submission or plain navigation leaves the cart untouched.
+   */
+  const cart = useCart();
+  const [cartImportIssues, setCartImportIssues] = React.useState<CartImportIssue[]>([]);
+  const [importingCart, setImportingCart] = React.useState(false);
+  const importInFlightRef = React.useRef(false);
+
+  const importCartItems = React.useCallback(async () => {
+    if (importInFlightRef.current || isEdit) return;
+    const items = cart.items;
+    if (!cart.enabled || items.length === 0) {
+      setCartImportIssues([]);
+      return;
+    }
+    importInFlightRef.current = true;
+    setImportingCart(true);
+    try {
+      const requests = items.map((item) => ({ stockItemId: item.stockItemId, quantity: item.quantity }));
+      const snapshots = Object.fromEntries(
+        items.map((item) => [item.stockItemId, { sku: item.snapshot.sku, productTitle: item.snapshot.productTitle }]),
+      );
+      // ONE batched, read-only request for the whole cart — current prices,
+      // titles, images and availability all come from the server here; the
+      // stored snapshots are display-only and never trusted.
+      const result = await hydrateOrderCartItemsAction({ stockItemIds: requests.map((request) => request.stockItemId), storeId });
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      const merged = importCartLines({
+        hydrated: result.data.items,
+        requests,
+        availability: result.data.availability,
+        inStore,
+        snapshots,
+      });
+      setCartImportIssues(merged.issues);
+      if (merged.addedUnits > 0) {
+        toast.success(`${merged.addedUnits} unit${merged.addedUnits === 1 ? '' : 's'} from the cart added to the order.`);
+      }
+      if (merged.issues.length > 0) {
+        toast.warning(`${merged.issues.length} cart item${merged.issues.length === 1 ? '' : 's'} need attention — see the Items card.`);
+      }
+    } finally {
+      importInFlightRef.current = false;
+      setImportingCart(false);
+    }
+  }, [isEdit, cart, storeId, inStore, importCartLines]);
+
+  /** Drops an unavailable cart item from the cart and from the issue list. */
+  const removeCartIssue = React.useCallback(
+    (stockItemId: string) => {
+      cart.removeItem(stockItemId);
+      setCartImportIssues((current) => current.filter((issue) => issue.stockItemId !== stockItemId));
+    },
+    [cart],
+  );
+
+  // Arriving through the checkout (?fromCart=1) imports the cart exactly once,
+  // after the cart has hydrated from localStorage. The ref keeps re-renders and
+  // StrictMode's double effect from importing twice.
+  const autoImportedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!importCartOnMount || isEdit || autoImportedRef.current) return;
+    if (!cart.hydrated) return;
+    autoImportedRef.current = true;
+    if (cart.count > 0) void importCartItems();
+  }, [importCartOnMount, isEdit, cart.hydrated, cart.count, importCartItems]);
 
   const deliveryLocationKey = `${channel}|${storeId}|${customer.district}`;
   const lastDeliveryLocationKey = React.useRef(deliveryLocationKey);
@@ -214,6 +296,9 @@ export function useOrderForm({
     form,
     totals,
     lines,
+    // Consume ONLY after the server confirmed the new order: subtract exactly
+    // the ordered quantities, preserving remainders and items added later.
+    onOrderCreated: (ordered) => cart.consume(ordered),
     resetLines,
     customer,
     resetCustomer,
@@ -390,5 +475,11 @@ export function useOrderForm({
     setDeliveryOverride,
     restoreCalculatedDelivery,
     canOverrideDeliveryCharge,
+    cartEnabled: cart.enabled,
+    cartCount: cart.hydrated ? cart.count : 0,
+    importCartItems,
+    importingCart,
+    cartImportIssues,
+    removeCartIssue,
   };
 }

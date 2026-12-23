@@ -47,6 +47,13 @@ type SubmissionDeps = {
   requiresEditReason: boolean;
   /** True only when the operator deliberately replaced the store's amount. */
   deliveryChargeOverride: boolean;
+  /**
+   * Called ONLY after a new order (or exchange) was successfully created,
+   * with the quantities that actually made it into that order — the hook the
+   * staff cart uses to consume exactly what was sold. Never called for edits,
+   * failed submissions, imports or navigation.
+   */
+  onOrderCreated?: (ordered: Array<{ stockItemId: string; quantity: number }>) => void;
 };
 
 /**
@@ -58,6 +65,7 @@ export function useOrderSubmission({
   form,
   totals,
   lines,
+  onOrderCreated,
   resetLines,
   customer,
   resetCustomer,
@@ -316,6 +324,11 @@ export function useOrderSubmission({
         router.refresh();
         return;
       }
+
+      // The order now exists: consume exactly the quantities it included from
+      // the staff cart, preserving unused quantities and items added since the
+      // import. A failed submission never reaches this branch.
+      onOrderCreated?.(shared.lines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })));
 
       // Create returns `id`; the exchange action returns `orderId` for the same thing.
       const payload = (result as { data: { id?: string; orderId?: string; code: string } }).data;

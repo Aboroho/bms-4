@@ -46,7 +46,7 @@ export default async function StockPage({ searchParams }: { searchParams: Promis
     <div className="space-y-4">
       <PageHeader
         title="Stock"
-        description="Read-only stock across the stores you are assigned to. No adjustments, transfers or costs live on this page."
+        description="Read-only stock across the stores you are assigned to: Available, Booked, In air and Incoming transit — exactly these four figures. No adjustments, transfers or costs live on this page."
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Stock' }]}
       />
 

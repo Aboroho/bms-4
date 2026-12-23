@@ -2,8 +2,18 @@
 
 
 import { ok, toActionResult, type ActionResult } from '@/lib/errors';
-import { listOrderPickerProducts, orderPickerProduct, pickerAvailability, pickerStockScopes, type PickerProduct, type PickerStockScope } from '@/features/orders/application/queries/picker';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import {
+  hydrateOrderCartItems,
+  listOrderPickerProducts,
+  orderPickerProduct,
+  pickerAvailability,
+  pickerStockScopes,
+  CART_HYDRATION_LIMIT,
+  type HydratedCartPickerItem,
+  type PickerProduct,
+  type PickerStockScope,
+} from '@/features/orders/application/queries/picker';
+import { can, requireAggregatePermission, requirePermission } from '@/lib/auth/authorize';
 
 /** Paginated base-product search for the order picker (spec 7.4 C). */
 export async function searchOrderProductsAction(
@@ -72,6 +82,37 @@ export async function orderPickerStockScopesAction(
       : [];
     const storeId = typeof payload.storeId === 'string' && payload.storeId ? payload.storeId : null;
     return ok(await pickerStockScopes(user, ids, storeId));
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/**
+ * Batched, read-only hydration of staff-cart items for the order form.
+ *
+ * One request for the whole cart — never one per item. Guarded in aggregate
+ * scope (`orders.create` + `products.view` held in at least one store) because
+ * the cart is deliberately not bound to the currently selected store; the
+ * optional `storeId` is still validated against the caller's order-creation
+ * stores by `pickerStockScopes` before any availability is reported. Stored
+ * cart prices are ignored: every returned figure is current, and availability
+ * here is a report only — order creation re-validates stock on the server.
+ */
+export async function hydrateOrderCartItemsAction(
+  input: unknown,
+): Promise<ActionResult<{ items: HydratedCartPickerItem[]; availability: Record<string, PickerStockScope> }>> {
+  try {
+    const user = await requireAggregatePermission('orders.create');
+    await requireAggregatePermission('products.view');
+    const payload = (input ?? {}) as { stockItemIds?: unknown; storeId?: unknown };
+    const ids = Array.isArray(payload.stockItemIds)
+      ? payload.stockItemIds.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, CART_HYDRATION_LIMIT)
+      : [];
+    const storeId = typeof payload.storeId === 'string' && payload.storeId ? payload.storeId : null;
+    const items = await hydrateOrderCartItems(ids);
+    const okIds = items.filter((item) => item.status === 'OK').map((item) => item.stockItemId);
+    const availability = okIds.length > 0 ? await pickerStockScopes(user, okIds, storeId) : {};
+    return ok({ items, availability });
   } catch (error) {
     return toActionResult(error);
   }

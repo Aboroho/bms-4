@@ -144,6 +144,34 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
     );
   }
 
+  /*
+   * More than two attribute dimensions cannot fold into a readable grid, so
+   * every variant renders as its own list row — attribute labels, SKU and the
+   * bucket quantities — instead of quick view being unavailable at all.
+   */
+  if (visibleAxes.length > 2) {
+    const shown = variants.filter((variant) => !variant.attributeValueIds.some((id) => isHidden(id)));
+    return (
+      <ul className="max-h-[min(65dvh,34rem)] space-y-2 overflow-y-auto">
+        {shown.map((variant) => {
+          const labels = visibleAxes.flatMap((axis) =>
+            axis.values.filter((value) => variant.attributeValueIds.includes(value.id)).map((value) => value.value),
+          );
+          return (
+            <li key={variant.key} className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+              <div className="min-w-0">
+                {labels.length > 0 ? <p className="break-words text-sm font-medium">{labels.join(' · ')}</p> : null}
+                <p className="break-all font-mono text-xs text-muted-foreground">{variant.sku}</p>
+              </div>
+              <div className="shrink-0 text-right">{cellValue(variant)}</div>
+            </li>
+          );
+        })}
+        {shown.length === 0 ? <li className="px-3 py-2 text-xs text-muted-foreground">No variant matches the active filters.</li> : null}
+      </ul>
+    );
+  }
+
   const [vertical, horizontal] =
     visibleAxes[0]!.values.length >= visibleAxes[1]!.values.length ? [visibleAxes[0]!, visibleAxes[1]!] : [visibleAxes[1]!, visibleAxes[0]!];
 

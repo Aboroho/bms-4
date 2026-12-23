@@ -349,3 +349,101 @@ export async function pickerStockScopes(
   }
   return result;
 }
+
+/** Most cart items one batched hydration call will look at. */
+export const CART_HYDRATION_LIMIT = 100;
+
+/** Current, server-authoritative information for one cart stock item. */
+export type HydratedCartPickerItem = {
+  stockItemId: string;
+  /**
+   * OK: orderable line data. INACTIVE: the stock item, its variant or its
+   * product is no longer sellable. INVALID: the id does not exist at all.
+   */
+  status: 'OK' | 'INACTIVE' | 'INVALID';
+  /** Line identity for the order form (the variant id, or `stock-<id>` for regular products). */
+  variantId: string | null;
+  sku: string | null;
+  productTitle: string | null;
+  variantLabel: string | null;
+  imageUrl: string | null;
+  /** Current unit price — what the order line will actually charge. */
+  unitPrice: string | null;
+  listPrice: string | null;
+  chips: string[];
+};
+
+/**
+ * Batched hydration of cart items for order creation.
+ *
+ * One pass over the existing picker query logic — the same `PICKER_SELECT`
+ * and `mapProduct` the picker itself uses — instead of one request per cart
+ * item. Read-only: nothing is reserved and nothing is stored. Display
+ * snapshots in the cart are ignored entirely; every price, title and image in
+ * the answer is the CURRENT catalogue value, and unavailable ids come back
+ * explicitly flagged so the form can surface them.
+ */
+export async function hydrateOrderCartItems(stockItemIds: string[]): Promise<HydratedCartPickerItem[]> {
+  const ids = [...new Set(stockItemIds.filter(Boolean))].slice(0, CART_HYDRATION_LIMIT);
+  if (ids.length === 0) return [];
+
+  const items = await prisma.stockItem.findMany({
+    where: { id: { in: ids } },
+    select: {
+      id: true,
+      isActive: true,
+      variantId: true,
+      variant: { select: { isActive: true } },
+      product: { select: { id: true, status: true, archivedAt: true } },
+    },
+  });
+  const itemById = new Map(items.map((item) => [item.id, item]));
+
+  const isSellable = (item: (typeof items)[number]) =>
+    item.isActive &&
+    item.product.status === 'ACTIVE' &&
+    item.product.archivedAt === null &&
+    (item.variantId === null || (item.variant?.isActive ?? false));
+
+  const productIds = [...new Set(items.filter(isSellable).map((item) => item.product.id))];
+  const products = productIds.length
+    ? await prisma.product.findMany({ where: { id: { in: productIds } }, select: PICKER_SELECT })
+    : [];
+  const variantByStockItem = new Map<string, { product: PickerProduct; variant: PickerVariant }>();
+  for (const row of products) {
+    const mapped = mapProduct(row);
+    for (const variant of mapped.variants) {
+      if (variant.stockItemId) variantByStockItem.set(variant.stockItemId, { product: mapped, variant });
+    }
+  }
+
+  return ids.map((stockItemId): HydratedCartPickerItem => {
+    const item = itemById.get(stockItemId);
+    if (!item) {
+      return { stockItemId, status: 'INVALID', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [] };
+    }
+    if (!isSellable(item)) {
+      return { stockItemId, status: 'INACTIVE', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [] };
+    }
+    const found = variantByStockItem.get(stockItemId);
+    if (!found) {
+      return { stockItemId, status: 'INACTIVE', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [] };
+    }
+    const { product, variant } = found;
+    const chips = product.axes.flatMap((axis) =>
+      axis.values.filter((value) => variant.attributeValueIds.includes(value.id)).map((value) => value.value),
+    );
+    return {
+      stockItemId,
+      status: 'OK',
+      variantId: variant.id,
+      sku: variant.sku,
+      productTitle: product.title,
+      variantLabel: variant.label === 'Default' ? null : variant.label,
+      imageUrl: variant.imageUrl ?? product.imageUrl,
+      unitPrice: variant.unitPrice,
+      listPrice: variant.sellingPrice,
+      chips,
+    };
+  });
+}

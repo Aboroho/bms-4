@@ -37,6 +37,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
       groups={groups}
       businessName={settings.general.businessName}
       user={{
+        id: user.id,
         name: user.name,
         email: user.email,
         roleName: [user.globalRoleName, user.storeRoles.find((role) => role.storeId === user.activeStoreId)?.roleName].filter(Boolean).join(' · '),
@@ -46,6 +47,9 @@ export default async function DashboardLayout({ children }: { children: React.Re
       stores={context.stores}
       activeStoreId={context.activeStoreId}
       notificationsUnread={unread}
+      // The staff cart exists only for users with at least one store they may
+      // create orders from; it is never bound to the currently selected store.
+      cartEnabled={scopes.orderStoreIds.length > 0}
     >
       {children}
     </AppShell>

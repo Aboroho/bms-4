@@ -4,6 +4,8 @@ import { notFound } from 'next/navigation';
 import { ArrowLeftRight } from 'lucide-react';
 
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
+import { getCustomer, type CustomerMatch } from '@/features/customers/server';
+import { NotFoundError } from '@/lib/errors';
 import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -64,6 +66,41 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
   const draft = exchangeOrderId && selections.length > 0 ? await getExchangeDraft(user, exchangeOrderId, selections) : null;
   if (exchangeOrderId && (!draft || draft.selections.length !== selections.length)) notFound();
 
+  /*
+   * "Create order" from a customer page arrives as `/orders/new?customerId=<id>`
+   * — an opaque id only, never customer PII in the URL. The customer is
+   * resolved here, on the server, and handed to the form as `customerPrefill`,
+   * a prop deliberately separate from `initial` (which activates edit mode).
+   * An invalid or unknown id simply opens the plain create form; an exchange
+   * keeps the original order's customer and ignores the prefill entirely.
+   */
+  const customerId = first('customerId');
+  let customerPrefill: CustomerMatch | undefined;
+  if (customerId && !draft) {
+    try {
+      const customer = await getCustomer(customerId);
+      customerPrefill = {
+        id: customer.id,
+        code: customer.code,
+        name: customer.name,
+        primaryPhone: customer.primaryPhone,
+        altPhone: customer.altPhone,
+        status: customer.status,
+        orderCount: customer.orderCount,
+        lastOrderAt: customer.lastOrderAt,
+        defaultAddress: customer.defaultAddress,
+        addresses: customer.addresses,
+      };
+    } catch (error) {
+      if (!(error instanceof NotFoundError)) throw error;
+    }
+  }
+
+  // Arriving from the staff-cart checkout: the form imports the cart once on
+  // mount (the cart itself lives in the browser's localStorage, so only this
+  // flag travels in the URL).
+  const fromCart = first('fromCart') === '1';
+
   return (
     <div className="space-y-5">
       <PageHeader
@@ -120,6 +157,8 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
         canPrintInvoice={user.isSuperAdmin || can(user, 'invoices.print')}
         deliveryRateCards={deliveryRateCards}
         canOverrideDeliveryCharge={user.isSuperAdmin || can(user, 'orders.edit_price')}
+        customerPrefill={customerPrefill}
+        importCartOnMount={fromCart}
         exchange={
           draft
             ? {

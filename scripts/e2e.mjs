@@ -292,13 +292,28 @@ async function main() {
   check('inventory summary loads no product rows', !inventory.includes('Quick view'));
   check('inventory page has no adjustment or transfer shortcuts', !/Adjust inventory|Create transfer/i.test(inventory));
   const inventoryProducts = await html('/inventory?tab=products', { jar: 'admin' });
-  // The Products tab renders the exact Stock-page list: scoped figures with
-  // Quick view / Stores / expand actions, no cost column, no extra shortcuts.
+  // The Products tab renders the INVENTORY list: every bucket (Incoming and
+  // Outgoing transit side by side), status and — with cost permission — unit
+  // cost and stock value, with the shared row actions.
   check(
-    'inventory products tab shows the shared stock list',
-    inventoryProducts.includes('Quick view') && inventoryProducts.includes('Stores') && inventoryProducts.includes('aria-label="Variants"'),
+    'inventory products tab shows the inventory list with all buckets',
+    inventoryProducts.includes('Quick view') &&
+      inventoryProducts.includes('aria-label="Variants"') &&
+      inventoryProducts.includes('Incoming transit') &&
+      inventoryProducts.includes('Outgoing transit') &&
+      inventoryProducts.includes('On hand'),
   );
-  check('inventory products tab shows no cost figures', !inventoryProducts.includes('Stock value'));
+  check('inventory products tab shows cost figures to the cost-permitted admin', /Unit cost|Value /.test(inventoryProducts));
+  const stockPageHtml = await html('/stock', { jar: 'admin' });
+  check(
+    'stock page shows exactly the four buckets and none of the others',
+    stockPageHtml.includes('Available') &&
+      stockPageHtml.includes('Booked') &&
+      stockPageHtml.includes('In air') &&
+      stockPageHtml.includes('Incoming transit') &&
+      !/Outgoing transit|Lost in air|Damaged/.test(stockPageHtml),
+  );
+  check('shell offers the staff cart to order-capable users', stockPageHtml.includes('Open staff cart'));
 
   const profile = await html('/profile', { jar: 'admin' });
   check('profile names permissions in words', profile.includes('View orders') || profile.includes('Administrators can use every feature'));

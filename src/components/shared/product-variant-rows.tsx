@@ -37,7 +37,22 @@ export function BucketCellsGrid({ cells, columns = 4, className }: { cells: RowB
   );
 }
 
-/** One expanded variant row: photo, bold attribute values, full SKU, cells, compact actions. */
+/** Expand/collapse wiring for a variant row's inline detail panel. */
+export type VariantRowExpand = {
+  open: boolean;
+  onToggle: () => void;
+  expandedId: string;
+  /** Accessible name of the collapsed control. */
+  label: string;
+  openLabel: string;
+};
+
+/**
+ * One expanded variant row: photo, bold attribute values, full SKU, cells,
+ * compact actions — with the expand/collapse control pinned to the far right
+ * of the action group on both desktop and mobile. When `expand.open` the row
+ * renders its `children` as an inline detail panel beneath the cells.
+ */
 export function VariantRowCard({
   imageUrl,
   imageAlt,
@@ -48,6 +63,8 @@ export function VariantRowCard({
   cells,
   cellsColumns,
   actions,
+  expand,
+  children,
 }: {
   imageUrl: string | null;
   imageAlt: string;
@@ -59,6 +76,9 @@ export function VariantRowCard({
   cells: RowBucketCell[];
   cellsColumns?: 2 | 4 | 5;
   actions?: React.ReactNode;
+  expand?: VariantRowExpand;
+  /** Inline detail shown while `expand.open` is true. */
+  children?: React.ReactNode;
 }) {
   // Same default background as the card; hover uses the accent token, which
   // differs from both the card and the page background, and Tailwind's hover
@@ -80,11 +100,29 @@ export function VariantRowCard({
           <p className="break-all font-mono text-xs text-muted-foreground">{sku}</p>
           {meta ? <div className="text-xs text-muted-foreground">{meta}</div> : null}
         </Link>
-        {actions ? <div className="flex shrink-0 flex-wrap items-center gap-1">{actions}</div> : null}
+        {actions || expand ? (
+          <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-1">
+            {actions}
+            {expand ? (
+              <ExpandToggle
+                open={expand.open}
+                expandedId={expand.expandedId}
+                label={expand.label}
+                openLabel={expand.openLabel}
+                onToggle={expand.onToggle}
+              />
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="mt-2 border-t pt-2">
         <BucketCellsGrid cells={cells} columns={cellsColumns} />
       </div>
+      {expand?.open ? (
+        <div id={expand.expandedId} className="mt-2 border-t pt-2">
+          {children}
+        </div>
+      ) : null}
     </li>
   );
 }
@@ -92,7 +130,8 @@ export function VariantRowCard({
 /**
  * One product row card. Desktop actions (ending with the icon-only expand
  * control) sit at the far right of the row; on a phone every product action
- * moves to the compact bar at the bottom of the card.
+ * moves to the compact bar at the bottom of the card, where the caller pins
+ * the expand control to the far right with `ml-auto`.
  */
 export function ProductRowCard({
   imageUrl,
@@ -174,6 +213,7 @@ export function ExpandToggle({
   return (
     <button
       type="button"
+      data-expand-toggle=""
       aria-expanded={open}
       aria-controls={expandedId}
       aria-label={open ? openLabel : label}

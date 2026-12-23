@@ -16,6 +16,7 @@ import {
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ThemeOptions, ThemeToggle } from '@/components/theme-toggle';
+import { CartTopbarTrigger } from '@/features/cart/ui/components/cart-drawer';
 import { cn, initials } from '@/lib/utils';
 import type { ShellStore, ShellUser } from '@/components/layout/app-shell';
 import { signOutAction } from '@/features/auth/server/actions';
@@ -93,6 +94,8 @@ export function Topbar({
               className="w-[132px] lg:w-[170px]"
             />
           </div>
+          {/* Desktop entry point for the staff cart; phones use the bottom navigation. */}
+          <CartTopbarTrigger />
           <Button variant="ghost" size="icon" className="text-muted-foreground" asChild>
             <Link href="/search" aria-label="Search orders and products">
               <Search className="size-4" />
