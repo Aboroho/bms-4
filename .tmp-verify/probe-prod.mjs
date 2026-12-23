@@ -1,0 +1,24 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ executablePath: '/tmp/chromium', args: ['--no-sandbox'] });
+const page = await browser.newPage();
+await page.goto('http://127.0.0.1:3003/login', { waitUntil: 'domcontentloaded' });
+await page.fill('#identifier', 'admin@bms.local');
+await page.fill('#password', 'Admin@12345');
+await page.click('button[type=submit]');
+await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 });
+await page.goto('http://127.0.0.1:3003/products', { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(1800);
+const hrefs = await page.$$eval('a[href^="/products/"]', (as) => as.map((a) => a.getAttribute('href')));
+const target = hrefs.find((h) => h && /\/products\/[^/]+$/.test(h) && h !== '/products/new');
+console.log('target:', target);
+await page.goto(`http://127.0.0.1:3003${target}`, { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(2500);
+const tabs = await page.$$eval('main [role="tab"]', (els) => els.map((e) => (e.textContent ?? '').trim()));
+console.log('tabs:', tabs);
+const inv = await page.$('main [role="tab"]:has-text("Inventory")');
+if (inv) { await inv.click(); await page.waitForTimeout(1800); }
+const text = (await page.textContent('main')).replace(/\s+/g, ' ');
+const idx = text.search(/Stock on hand|current|aggregate|On hand/i);
+console.log('found at', idx);
+console.log('TEXT:', text.slice(Math.max(0, idx - 150), idx + 500));
+await browser.close();

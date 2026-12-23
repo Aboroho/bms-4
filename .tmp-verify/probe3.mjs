@@ -1,0 +1,14 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ executablePath: '/tmp/chromium', args: ['--no-sandbox'] });
+const page = await browser.newPage();
+await page.goto('http://127.0.0.1:3003/login', { waitUntil: 'domcontentloaded' });
+await page.fill('#identifier', 'admin@bms.local');
+await page.fill('#password', 'Admin@12345');
+await page.click('button[type=submit]');
+await page.waitForURL((u) => !u.pathname.startsWith('/login'), { timeout: 20000 });
+await page.goto('http://127.0.0.1:3003/products/cmxyr7nyi000483nzf0z04ixe', { waitUntil: 'domcontentloaded' });
+await page.waitForTimeout(2500);
+const text = (await page.textContent('main')).replace(/\s+/g, ' ');
+const idx = text.search(/current|aggregate|stock/i);
+console.log('stock section:', text.slice(Math.max(0, idx - 100), idx + 700));
+await browser.close();

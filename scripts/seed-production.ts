@@ -77,6 +77,20 @@ async function main() {
       update: metadata,
     });
   }
+  // The catalogue is the single source of truth: drop permission rows whose
+  // keys no longer exist so the role editor cannot offer retired keys.
+  const catalogueKeys = PERMISSIONS.map((permission) => permission.key);
+  const stale = await prisma.permission.findMany({
+    where: { key: { notIn: catalogueKeys } },
+    select: { id: true, key: true },
+  });
+  if (stale.length) {
+    await prisma.$transaction([
+      prisma.rolePermission.deleteMany({ where: { permissionId: { in: stale.map((permission) => permission.id) } } }),
+      prisma.permission.deleteMany({ where: { id: { in: stale.map((permission) => permission.id) } } }),
+    ]);
+    console.log(`  removed ${stale.length} retired permission key(s)`);
+  }
 
   /*
    * Reusable role templates (spec 10). Scope-pure: Global roles hold only
@@ -122,7 +136,7 @@ async function main() {
       description: 'Processes orders, courier results, and dispatch handovers.',
       scope: 'STORE',
       keys: [
-        'inventory.view', 'inventory.stock.view', 'orders.view', 'orders.edit', 'orders.confirm',
+        'inventory.view', 'inventory.stock.view', 'orders.view', 'orders.create', 'orders.edit', 'orders.confirm',
         'orders.mark_dispatched', 'courier.booking.create', 'courier.booking.manual', 'courier.status.sync',
         'returns.view', 'returns.process', 'returns.delivery_result', 'transfers.view',
       ],
