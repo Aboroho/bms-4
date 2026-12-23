@@ -6,7 +6,6 @@ import userEvent from '@testing-library/user-event';
 const mocks = vi.hoisted(() => ({
   router: { refresh: vi.fn() },
   actions: {
-    book: vi.fn(),
     cancel: vi.fn(),
     resume: vi.fn(),
     manual: vi.fn(),
@@ -19,7 +18,6 @@ const mocks = vi.hoisted(() => ({
 vi.mock('next/navigation', () => ({ useRouter: () => mocks.router }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/features/courier/server/actions', () => ({
-  bookConsignmentAction: mocks.actions.book,
   cancelConsignmentAction: mocks.actions.cancel,
   resumeBookedOrderAction: mocks.actions.resume,
   recordManualConsignmentAction: mocks.actions.manual,
@@ -35,55 +33,95 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+const consignment = {
+  provider: 'steadfast',
+  providerName: 'Steadfast',
+  trackingCode: 'SF-123',
+  consignmentId: 'CN-1',
+  trackingUrl: null,
+  status: 'booked',
+  cancelledAt: null,
+  submittedAt: new Date('2026-01-01T00:00:00Z').toISOString(),
+  note: null,
+  codAmount: '1000.00',
+};
+
+function renderPanel(overrides: Partial<React.ComponentProps<typeof CourierPanel>> = {}) {
+  return render(
+    <CourierPanel
+      orderId="order-1"
+      orderCode="ORD-001"
+      orderConfirmed
+      courierStatus="BOOKED"
+      status="READY_TO_DISPATCH"
+      consignment={consignment}
+      demoAllowed={false}
+      canBook
+      canSync={false}
+      {...overrides}
+    />,
+  );
+}
+
 describe('courier panel', () => {
-  it('asks for and submits a consignment ID when booking with the demo courier', async () => {
+  it('asks for and submits a manual tracking code for a booked parcel without one', async () => {
     const user = userEvent.setup();
-    mocks.actions.book.mockResolvedValue({
-      ok: true,
-      data: { provider: 'Demo courier', trackingCode: 'DEMO-12345678' },
-    });
+    mocks.actions.manual.mockResolvedValue({ ok: true });
 
-    render(
-      <CourierPanel
-        orderId="order-1"
-        orderCode="ORD-001"
-        orderConfirmed
-        courierStatus="NOT_BOOKED"
-        status="CONFIRMED"
-        consignment={null}
-        defaults={{
-          recipientName: 'Test Buyer',
-          recipientPhone: '01712345678',
-          recipientAddress: '12 Courier Road',
-          codAmount: '1000.00',
-        }}
-        providerOptions={[{ id: 'demo', name: 'Demo courier (simulator)' }]}
-        demoAllowed
-        canBook
-        canDispatch={false}
-        canSync={false}
-      />,
-    );
+    renderPanel({ consignment: { ...consignment, trackingCode: null } });
 
-    await user.click(screen.getByRole('button', { name: 'Send to Courier' }));
-    const consignmentId = await screen.findByRole('textbox', { name: 'Courier consignment ID' });
-    const submit = screen.getByRole('button', { name: 'Book parcel' });
-    expect(consignmentId).toBeRequired();
-    expect(submit).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: /Add missing tracking code/ }));
+    await user.type(await screen.findByRole('textbox', { name: 'Tracking code' }), 'SF-999');
+    await user.type(screen.getByRole('textbox', { name: 'Reason for recording this booking' }), 'Courier issued it later');
+    await user.click(screen.getByRole('button', { name: 'Save tracking' }));
 
-    await user.type(consignmentId, 'CN-ORD-001');
-    await user.click(submit);
-
-    await waitFor(() => expect(mocks.actions.book).toHaveBeenCalledWith({
+    await waitFor(() => expect(mocks.actions.manual).toHaveBeenCalledWith(expect.objectContaining({
       orderId: 'order-1',
-      provider: 'demo',
-      recipientName: 'Test Buyer',
-      recipientPhone: '01712345678',
-      recipientAddress: '12 Courier Road',
-      codAmount: '1000.00',
-      note: '',
-      consignmentId: 'CN-ORD-001',
-    }));
+      trackingCode: 'SF-999',
+      reason: 'Courier issued it later',
+    })));
     expect(mocks.router.refresh).toHaveBeenCalledOnce();
+  });
+
+  it('never renders a dispatch control or its confirmation UI — dispatch lives in the order action bar', () => {
+    renderPanel();
+    expect(screen.queryByRole('button', { name: /Mark dispatched/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Confirm dispatch/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    // The dispatch workflow itself must not even be reachable from this card.
+    expect(mocks.actions.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('does not duplicate the Send to courier control — booking lives in the order action bar', () => {
+    renderPanel({ consignment: null, courierStatus: 'NOT_BOOKED', status: 'CONFIRMED' });
+    expect(screen.queryByRole('button', { name: /Send to Courier/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Send to courier/ })).not.toBeInTheDocument();
+  });
+
+  it('still offers resume for a paused booked order and cancel for a live parcel', async () => {
+    const user = userEvent.setup();
+    mocks.actions.resume.mockResolvedValue({ ok: true });
+
+    renderPanel({ status: 'ON_HOLD' });
+    expect(screen.getByRole('button', { name: /Cancel parcel/ })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Resume to ready/ }));
+    await waitFor(() => expect(mocks.actions.resume).toHaveBeenCalledWith({ orderId: 'order-1' }));
+  });
+
+  it('cannot offer resume or parcel cancel once the consignment was cancelled', () => {
+    renderPanel({
+      status: 'ON_HOLD',
+      courierStatus: 'CANCELLED',
+      consignment: { ...consignment, cancelledAt: new Date('2026-01-02T00:00:00Z').toISOString() },
+    });
+    expect(screen.queryByRole('button', { name: /Resume to ready/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Cancel parcel/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Mark dispatched/ })).not.toBeInTheDocument();
+  });
+
+  it('points packaged orders at the order actions for dispatch instead of offering it here', () => {
+    renderPanel({ status: 'PACKAGED' });
+    expect(screen.queryByRole('button', { name: /Mark dispatched/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Mark the order dispatched from the order actions/)).toBeInTheDocument();
   });
 });

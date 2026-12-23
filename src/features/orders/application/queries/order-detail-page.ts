@@ -10,42 +10,56 @@ import { getOrderDetail, stockShortagesForLines } from '@/features/orders/server
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { DomainError } from '@/lib/errors';
 import { dec } from '@/lib/money';
+import {
+  effectiveUnitSellingPrice,
+  relationshipItemFromHistoricalLine,
+  type ExchangeRelationshipItem,
+  type HistoricalExchangeLine,
+} from '@/features/orders/domain/exchange-relationship';
 import { computeOrderFinancials, outstandingAfterCollections } from '@/features/financials/shared';
 import { fromPrismaOrderLabelType } from '@/features/orders/server';
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
 import { getCatalogueOptions } from '@/features/catalogue/server';
 import { RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
-import { can, canAny, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
+import { can, canAny, canInStore, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
+import { collapseDuplicateStatusEvents } from '@/features/orders/domain/activity-dedup';
 import type { PermissionKey } from '@/lib/permissions';
 import { assignedStoreIds } from '@/lib/auth/session';
 
 /**
  * A replacement item on the linked exchange order, with the price it was sold
  * for. This is the exchange item's own money — never the returned item's price
- * and never either item's cost.
+ * and never either item's cost. The unit price is the historical effective
+ * selling price (line discounts included); order-level discounts are never
+ * allocated across exchange items.
  */
 export type ExchangeItem = {
   id: string;
   sku: string;
   productTitle: string;
   variantLabel: string | null;
+  imageUrl: string | null;
   quantity: number;
+  /** The item's own OrderLine.status. */
+  status: string;
+  /** Historical effective unit selling price: lineTotal ÷ quantity. */
   unitPrice: string;
+  /** The line's own historical sell total (effective unit price × quantity). */
   lineTotal: string;
 };
 
-function exchangeItemsFromOrderLines(
-  lines: ReadonlyArray<{ id: string; sku: string; productTitle: string; variantLabel: string | null; quantity: number; unitPrice: { toFixed: (digits: number) => string }; lineTotal: { toFixed: (digits: number) => string } }>,
-): ExchangeItem[] {
+function exchangeItemsFromOrderLines(lines: ReadonlyArray<HistoricalExchangeLine>): ExchangeItem[] {
   return lines.map((line) => ({
     id: line.id,
     sku: line.sku,
     productTitle: line.productTitle,
     variantLabel: line.variantLabel,
+    imageUrl: line.imageUrl ?? null,
     quantity: line.quantity,
-    unitPrice: line.unitPrice.toFixed(2),
-    lineTotal: line.lineTotal.toFixed(2),
+    status: line.status,
+    unitPrice: effectiveUnitSellingPrice(line).toFixed(2),
+    lineTotal: dec(line.lineTotal).toFixed(2),
   }));
 }
 
@@ -76,6 +90,14 @@ export async function loadOrderDetailPage(id: string) {
     if (error instanceof DomainError && error.code === 'NOT_FOUND') notFound();
     throw error;
   }
+  /*
+   * One logical status event can be persisted twice by two writer paths (for
+   * example a user-attributed record next to its system-stamped twin). Only
+   * provably identical records are collapsed before display — see
+   * `collapseDuplicateStatusEvents` — so genuine system events, courier/webhook
+   * history, repeated transitions and distinct line-level transitions all stay.
+   */
+  const statusHistoryForDisplay = collapseDuplicateStatusEvents(order.statusHistory);
   const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';
   const showCosts = user.isSuperAdmin || can(user, 'costs.view');
   const canChangeStatus =
@@ -85,6 +107,9 @@ export async function loadOrderDetailPage(id: string) {
     );
   const canOverride = user.isSuperAdmin || can(user, 'orders.status.override');
   const canManageCourier = !isCancelledExchange && (user.isSuperAdmin || canAny(user, 'courier.booking.create', 'courier.booking.manual', 'courier.booking.cancel', 'courier.booking.resume'));
+  // Dispatch is store-scoped (`orders.mark_dispatched` held in this order's own
+  // store) and the backend re-checks it inside the dispatch transaction.
+  const canDispatch = !isCancelledExchange && canInStore(user, order.store.id, 'orders.mark_dispatched');
   const canPrintInvoice = user.isSuperAdmin || can(user, 'invoices.print');
   const courierLabelUnavailableReason = order.cancelledAt || order.status === 'CANCELLED'
     ? 'Cancelled orders cannot be printed as courier labels.'
@@ -216,7 +241,7 @@ export async function loadOrderDetailPage(id: string) {
   const orderLinesById = new Map(order.lines.map((line) => [line.id, line]));
 
   const historyForAllocation = (line: (typeof order.lines)[number]) => {
-    const ownHistory = order.statusHistory.filter(
+    const ownHistory = statusHistoryForDisplay.filter(
       (event) => event.scope === 'LINE' && event.orderLineId === line.id && returnDeliveryStatuses.has(event.toStatus),
     );
     const events = [...ownHistory];
@@ -231,7 +256,7 @@ export async function loadOrderDetailPage(id: string) {
         visited.add(parentId);
         const parent = orderLinesById.get(parentId);
         if (!parent) break;
-        for (const event of order.statusHistory) {
+        for (const event of statusHistoryForDisplay) {
           if (
             event.scope === 'LINE' &&
             event.orderLineId === parent.id &&
@@ -514,6 +539,16 @@ export async function loadOrderDetailPage(id: string) {
   const dispatchedCost = order.lines
     .filter((line) => ['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'EXCHANGE_PROCESSING', 'EXCHANGED'].includes(line.status))
     .reduce((sum, line) => sum.plus(dec(line.productCostSnapshot ?? 0).mul(line.quantity)), dec(0));
+  /*
+   * The Exchange relationship blocks, both directions. Every item row is built
+   * from historical order-line snapshots: the original side from the exchange
+   * links' own line snapshots (with each link's selected quantity, one row per
+   * link so multiple links to the same line stay separate), the replacement
+   * side from the replacement order's own lines. Item status is always the
+   * line's own status; the link lifecycle travels separately in `linkStatus`.
+   * No query runs per item — the lines arrive with the order projection and
+   * the single returns read above.
+   */
   const exchangeRelationshipBlocks = [
     ...(previousExchangeOrder ? [{
       key: `prev-${previousExchangeOrder.id}`,
@@ -524,7 +559,9 @@ export async function loadOrderDetailPage(id: string) {
         isCurrent: false,
         roleLabel: 'Original order',
         itemLabel: 'Items selected for exchange',
-        items: previousExchangeOrder.lines.map((line) => ({ sku: line.sku, quantity: line.quantity })),
+        items: coverage
+          ? coverage.lines.map((link) => relationshipItemFromHistoricalLine(link.originalLine, link.quantity, link.status, `prev-link-${link.id}`))
+          : [],
       },
       right: {
         code: order.code,
@@ -533,7 +570,7 @@ export async function loadOrderDetailPage(id: string) {
         isCurrent: true,
         roleLabel: 'Current order (replacement)',
         itemLabel: 'Exchange counterpart items',
-        items: order.lines.map((line) => ({ sku: line.sku, quantity: line.quantity })),
+        items: order.lines.map((line) => relationshipItemFromHistoricalLine(line, line.quantity, null, `prev-line-${line.id}`)),
       },
     }] : []),
     ...createdExchangeOrders.map((created) => {
@@ -547,7 +584,9 @@ export async function loadOrderDetailPage(id: string) {
           isCurrent: true,
           roleLabel: 'Current order (original)',
           itemLabel: 'Items selected for exchange',
-          items: created.lines.map((line) => ({ sku: line.sku, quantity: line.quantity })),
+          items: returnsView.exchanges
+            .filter((link) => link.exchangeOrderId === created.id)
+            .map((link) => relationshipItemFromHistoricalLine(link.originalLine, link.quantity, link.status, `created-link-${link.id}`)),
         },
         right: {
           code: created.code,
@@ -556,13 +595,15 @@ export async function loadOrderDetailPage(id: string) {
           isCurrent: false,
           roleLabel: 'Replacement order',
           itemLabel: 'Exchange counterpart items',
-          items: (replacement?.lines ?? []).map((line) => ({ sku: line.sku, quantity: line.quantity })),
+          // Always the replacement order's own lines — including historical
+          // links whose line detail predates the cached snapshot.
+          items: (replacement?.lines ?? []).map((line) => relationshipItemFromHistoricalLine(line, line.quantity, null, `created-line-${line.id}`)),
         },
       };
     }),
   ];
   const relatedActivity = [
-    ...order.statusHistory.map((entry) => ({
+    ...statusHistoryForDisplay.map((entry) => ({
       id: `status:${entry.id}`,
       createdAt: entry.createdAt,
       title: `${entry.scope === 'ORDER' ? 'Order' : humanize(entry.scope)} status${entry.fromStatus ? `: ${humanize(entry.fromStatus)} → ${humanize(entry.toStatus)}` : `: ${humanize(entry.toStatus)}`}`,
@@ -620,7 +661,7 @@ export async function loadOrderDetailPage(id: string) {
       })
     ).map((entry) => `${entry.event}|${entry.createdAt.toISOString()}`),
   );
-  const activityTimeline = order.statusHistory
+  const activityTimeline = statusHistoryForDisplay
     .filter((entry) => entry.scope === 'ORDER' || entry.scope === 'COURIER')
     .map((entry) => {
       const isCourier = entry.scope === 'COURIER';
@@ -673,6 +714,7 @@ export async function loadOrderDetailPage(id: string) {
     canChangeStatus,
     canOverride,
     canManageCourier,
+    canDispatch,
     canPrintInvoice,
     courierLabelUnavailableReason,
     can: userCan,

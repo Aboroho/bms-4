@@ -1,7 +1,7 @@
 import { cn } from '@/lib/utils';
 import { scopedAvailableClass } from '@/features/inventory/ui/stock-classes';
 import { BucketCellsGrid, type RowBucketCell } from '@/components/shared/product-variant-rows';
-import { STOCK_BUCKETS, type StockBucketFigures, type ScopedQuantity } from '@/features/stock/shared';
+import { STOCK_BUCKETS, stockFigureOf, type StockBucketFigures, type ScopedQuantity } from '@/features/stock/shared';
 
 /**
  * `order scope (visible scope)` — the notation every quantity on the Stock
@@ -26,13 +26,20 @@ export function AvailableScopedQuantityText({ value }: { value: ScopedQuantity }
   );
 }
 
-/** The Stock page's four buckets as shared row cells, in display order. */
+/**
+ * The ten stock figures as shared row cells, in display order. Every figure —
+ * including In air and Lost in air — keeps the `order (visible)` notation, and
+ * On hand is derived per scope from Available + Booked.
+ */
 export function stockBucketCells(figures: StockBucketFigures): RowBucketCell[] {
-  return STOCK_BUCKETS.map((bucket) => ({
-    key: bucket.key,
-    label: bucket.label,
-    value: bucket.key === 'available' ? <AvailableScopedQuantityText value={figures.available} /> : <ScopedQuantityText value={figures[bucket.key]} />,
-  }));
+  return STOCK_BUCKETS.map((bucket) => {
+    const value = stockFigureOf(figures, bucket.key);
+    return {
+      key: bucket.key,
+      label: bucket.label,
+      value: bucket.key === 'available' ? <AvailableScopedQuantityText value={value} /> : <ScopedQuantityText value={value} />,
+    };
+  });
 }
 
 export function StockBucketGrid({
@@ -41,8 +48,8 @@ export function StockBucketGrid({
   showLabels = true,
 }: {
   figures: StockBucketFigures;
-  /** 2 on phones, 4 from `sm` up so one product stays one scan line. */
-  columns?: 2 | 4;
+  /** 2 on phones, 5 from `lg` up so the ten figures stay readable. */
+  columns?: 2 | 4 | 5;
   showLabels?: boolean;
 }) {
   const cells = stockBucketCells(figures);

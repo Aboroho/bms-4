@@ -5,6 +5,7 @@ import { createAttribute, createCategory, createStore, createUserContext, resetD
 import { createProduct } from '@/features/catalogue/server';
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { getStockVisibilityPage, getStockStoreBreakdown } from '@/features/stock/server';
+import { onHandFigure, stockFigureOf } from '@/features/stock/shared';
 import { pickerStockScopes } from '@/features/orders/application/queries/picker';
 import {
   addManualOrderLabel,
@@ -432,6 +433,132 @@ describe('Stock page read model', () => {
     const user = await scopedUser([storeB], []);
     const breakdown = await getStockStoreBreakdown(user, { stockItemIds: [stockItemId] });
     expect(breakdown!.rows.map((row) => row.storeId)).toEqual([storeB]);
+  });
+
+  it('reports all nine real buckets in both scopes, with On hand derived per scope rather than read', async () => {
+    await setBalance(storeA, stockItemId, 'BOOKED', 2);
+    await setBalance(storeB, stockItemId, 'BOOKED', 3);
+    await setBalance(storeA, stockItemId, 'INCOMING_TRANSIT', 1);
+    await setBalance(storeB, stockItemId, 'INCOMING_TRANSIT', 2);
+    await setBalance(storeA, stockItemId, 'OUTGOING_TRANSIT', 3);
+    await setBalance(storeB, stockItemId, 'OUTGOING_TRANSIT', 4);
+    await setBalance(storeA, stockItemId, 'DAMAGED', 1);
+    await setBalance(storeB, stockItemId, 'DAMAGED', 2);
+    await setBalance(storeA, stockItemId, 'COMPLETE', 2);
+    await setBalance(storeB, stockItemId, 'COMPLETE', 1);
+    await setBalance(storeA, stockItemId, 'LOST', 1);
+    await setBalance(storeB, stockItemId, 'LOST', 2);
+    await setBalance(storeA, stockItemId, 'IN_AIR', 2);
+    await setBalance(storeB, stockItemId, 'IN_AIR', 5);
+    await setBalance(storeA, stockItemId, 'LOST_IN_AIR', 1);
+    await setBalance(storeB, stockItemId, 'LOST_IN_AIR', 3);
+
+    const user = await scopedUser([storeA], [storeB]);
+    const page = await getStockVisibilityPage(user, { page: 1 });
+    const row = page.rows.find((entry) => entry.productId)!;
+
+    // Exactly the nine real buckets — On hand is not one of them; it is
+    // derived by the display layer from Available + Booked per scope.
+    expect(Object.keys(row.figures).sort()).toEqual(
+      ['available', 'booked', 'complete', 'damaged', 'inAir', 'incomingTransit', 'lost', 'lostInAir', 'outgoingTransit'].sort(),
+    );
+    expect(row.figures.available).toEqual({ order: 10, visible: 15 });
+    expect(row.figures.booked).toEqual({ order: 2, visible: 5 });
+    expect(row.figures.incomingTransit).toEqual({ order: 1, visible: 3 });
+    expect(row.figures.outgoingTransit).toEqual({ order: 3, visible: 7 });
+    expect(row.figures.damaged).toEqual({ order: 1, visible: 3 });
+    expect(row.figures.complete).toEqual({ order: 2, visible: 3 });
+    expect(row.figures.lost).toEqual({ order: 1, visible: 3 });
+    expect(row.figures.inAir).toEqual({ order: 2, visible: 7 });
+    expect(row.figures.lostInAir).toEqual({ order: 1, visible: 4 });
+    // Derived per scope: (10+2) order, (15+5) visible — no double counting,
+    // no ledger read.
+    expect(onHandFigure(row.figures)).toEqual({ order: 12, visible: 20 });
+    expect(stockFigureOf(row.figures, 'onHand')).toEqual({ order: 12, visible: 20 });
+    expect(stockFigureOf(row.figures, 'available')).toEqual({ order: 10, visible: 15 });
+  });
+
+  it('never counts or displays the NULL bucket in any figure', async () => {
+    await setBalance(storeA, stockItemId, 'NULL', 7);
+    await setBalance(storeB, stockItemId, 'NULL', 11);
+    const user = await scopedUser([storeA], [storeB]);
+    const page = await getStockVisibilityPage(user, { page: 1 });
+    const row = page.rows.find((entry) => entry.productId)!;
+    // The NULL bucket contributes to no figure and no scope.
+    expect(row.figures.available).toEqual({ order: 10, visible: 15 });
+    for (const figure of Object.values(row.figures)) {
+      expect(figure.order).toBeLessThanOrEqual(15);
+      expect(figure.visible).toBeLessThanOrEqual(15);
+    }
+    expect(JSON.stringify(row.figures)).not.toContain('null');
+    // Nor does it surface in the per-store breakdown.
+    const breakdown = await getStockStoreBreakdown(user, { stockItemIds: [stockItemId] });
+    const storeARow = breakdown!.rows.find((entry) => entry.storeId === storeA)!;
+    expect(storeARow.available).toBe(10);
+    expect(JSON.stringify(storeARow)).not.toContain('null');
+  });
+
+  it('reports ten per-store figures in the breakdown — nine buckets plus derived On hand — with the Both scope label intact', async () => {
+    await setBalance(storeA, stockItemId, 'BOOKED', 2);
+    await setBalance(storeA, stockItemId, 'INCOMING_TRANSIT', 1);
+    await setBalance(storeA, stockItemId, 'OUTGOING_TRANSIT', 3);
+    await setBalance(storeA, stockItemId, 'DAMAGED', 1);
+    await setBalance(storeA, stockItemId, 'COMPLETE', 2);
+    await setBalance(storeA, stockItemId, 'LOST', 1);
+    await setBalance(storeA, stockItemId, 'IN_AIR', 4);
+    await setBalance(storeA, stockItemId, 'LOST_IN_AIR', 1);
+    await setBalance(storeB, stockItemId, 'BOOKED', 3);
+
+    const user = await scopedUser([storeA], [storeB]);
+    const breakdown = await getStockStoreBreakdown(user, { stockItemIds: [stockItemId] });
+    const storeARow = breakdown!.rows.find((entry) => entry.storeId === storeA)!;
+    const storeBRow = breakdown!.rows.find((entry) => entry.storeId === storeB)!;
+
+    // A is an order-creation AND stock-visibility store: one row, labelled Both.
+    expect(storeARow.scope).toBe('BOTH');
+    expect(storeBRow.scope).toBe('STOCK_VIEW');
+    expect(breakdown!.rows).toHaveLength(2);
+
+    // The ten displayed figures at store A, each reported against the store
+    // that owns it, including In air and Lost in air.
+    expect(storeARow.onHand).toBe(12);
+    expect(storeARow.available).toBe(10);
+    expect(storeARow.booked).toBe(2);
+    expect(storeARow.incomingTransit).toBe(1);
+    expect(storeARow.outgoingTransit).toBe(3);
+    expect(storeARow.damaged).toBe(1);
+    expect(storeARow.complete).toBe(2);
+    expect(storeARow.lost).toBe(1);
+    expect(storeARow.inAir).toBe(4);
+    expect(storeARow.lostInAir).toBe(1);
+    // On hand derived per store from its own Available + Booked.
+    expect(storeBRow.onHand).toBe(8);
+    expect(storeBRow.available).toBe(5);
+    expect(storeBRow.booked).toBe(3);
+  });
+
+  it('keeps scope isolation total: no assignment means no figures, and a store filter can never widen the visible scope', async () => {
+    const nobody = await scopedUser([], []);
+    const page = await getStockVisibilityPage(nobody, { page: 1 });
+    expect(page.scopes.orderStoreIds).toEqual([]);
+    expect(page.scopes.visibleStoreIds).toEqual([]);
+    for (const row of page.rows) {
+      for (const figure of Object.values(row.figures)) expect(figure).toEqual({ order: 0, visible: 0 });
+      expect(onHandFigure(row.figures)).toEqual({ order: 0, visible: 0 });
+    }
+    const emptyBreakdown = await getStockStoreBreakdown(nobody, { stockItemIds: [stockItemId] });
+    expect(emptyBreakdown!.rows).toEqual([]);
+
+    // A client-supplied store id outside the permitted scopes contributes to
+    // nothing, on either surface.
+    const user = await scopedUser([storeA], []);
+    const narrowed = await getStockVisibilityPage(user, { page: 1, storeId: storeB });
+    expect(narrowed.rows[0]!.figures.available).toEqual({ order: 0, visible: 0 });
+    const forced = await getStockVisibilityPage(user, { page: 1, storeId: storeC });
+    expect(forced.rows[0]!.figures.available).toEqual({ order: 0, visible: 0 });
+    // The unfiltered read still only ever sees the permitted stores.
+    const own = await getStockVisibilityPage(user, { page: 1 });
+    expect(own.rows[0]!.figures.available).toEqual({ order: 10, visible: 10 });
   });
 });
 

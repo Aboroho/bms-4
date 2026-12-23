@@ -113,6 +113,41 @@ describe('inventory page contract', () => {
     expect(dialog).not.toMatch(/Booked|In Air|Incoming/i);
   });
 
+  it('keeps the summary card headings and values visible on every viewport but hides only the explanatory copy on phones', () => {
+    const page = read(INVENTORY_PAGE);
+    // Heading + value always render …
+    expect(page).toContain('<p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>');
+    // … the descriptive sentence is the only part hidden below sm.
+    expect(page).toMatch(/<p className="hidden text-xs text-muted-foreground sm:block">\{card\.copy\}<\/p>/);
+    expect(page).not.toMatch(/<p className="text-xs text-muted-foreground">\{card\.copy\}<\/p>/);
+  });
+
+  it('keeps the Both scope label and the ten-figure order (On hand derived, never a bucket) on both product surfaces', () => {
+    const shared = read('src/features/stock/shared.ts');
+    // The ten displayed figures in the required order; On hand is derived.
+    expect(shared).toContain("export const STOCK_BUCKETS = [\n  { key: 'onHand', label: 'On hand' },\n  { key: 'available', label: 'Available' },\n  { key: 'booked', label: 'Booked' },\n  { key: 'incomingTransit', label: 'Incoming transit' },\n  { key: 'outgoingTransit', label: 'Outgoing transit' },\n  { key: 'damaged', label: 'Damaged' },\n  { key: 'complete', label: 'Complete' },\n  { key: 'lost', label: 'Lost' },\n  { key: 'inAir', label: 'In air' },\n  { key: 'lostInAir', label: 'Lost in air' },");
+    expect(shared).not.toContain("{ key: 'NULL'");
+    const figure = read('src/features/stock/ui/components/stock-figure.tsx');
+    expect(figure).toContain('Order scope (visible scope)');
+    // Both product surfaces ask for the five-column figure grid.
+    const list = read('src/features/stock/ui/components/stock-product-list.tsx');
+    expect(list.match(/cellsColumns=\{5\}/g)).toHaveLength(2);
+    // The breakdown dialog lists the same ten figures per store and keeps the
+    // scope labels — Order creation, Stock visibility and Both — unrenamed.
+    const breakdown = read('src/features/stock/ui/components/store-breakdown-dialog.tsx');
+    expect(breakdown).toContain("const SCOPE_LABEL: Record<'ORDER' | 'STOCK_VIEW' | 'BOTH', string> = {");
+    expect(breakdown).toContain("ORDER: 'Order creation',");
+    expect(breakdown).toContain("STOCK_VIEW: 'Stock visibility',");
+    expect(breakdown).toContain("BOTH: 'Both',");
+    expect(breakdown).toContain('SCOPE_LABEL[row.scope]');
+    expect(breakdown).toContain("label: 'On hand'");
+    expect(breakdown).toContain("label: 'Lost in air'");
+    // The server-side scope resolution keeps the three-value store scope.
+    const visibility = read('src/features/stock/application/queries/stock-visibility.ts');
+    expect(visibility).toContain("function scopeLabelFor(scopes: StoreScopes, storeId: string): 'ORDER' | 'STOCK_VIEW' | 'BOTH' {");
+    expect(visibility).toContain("if (inOrder && inStock) return 'BOTH';");
+  });
+
   it('takes stock emphasis classes from the plain module, not a client one', () => {
     // A server component cannot call helpers that live in a 'use client'
     // module; that renders an empty page at runtime (caught by the smoke run).

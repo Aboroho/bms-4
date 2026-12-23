@@ -108,6 +108,7 @@ function VariantRow({
       sku={variant.sku}
       meta={<span>{formatMoney(variant.price)}</span>}
       cells={cells}
+      cellsColumns={5}
       actions={
         <Button
           size="sm"
@@ -205,6 +206,7 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
                 </p>
               }
               cells={stockBucketCells(product.figures)}
+              cellsColumns={5}
               desktopActions={
                 <>
                   {product.axes.length <= 2 ? quickViewButton('h-7 px-2 text-xs') : null}

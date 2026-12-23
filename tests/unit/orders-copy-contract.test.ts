@@ -33,11 +33,14 @@ describe('order module copy contract', () => {
   });
 
   it('keeps status badges, operational warnings, and financial explanations', () => {
-    // Order Detail header description still carries every status badge.
+    // The Order Detail header keeps its Order, Courier and Store badges. The
+    // Settlement badge no longer lives in the header — it is a labelled,
+    // permission-gated value inside the Financial summary tab.
     const detail = read(ORDER_DETAIL_PAGE);
     expect(detail).toContain('>Order<');
     expect(detail).toContain('>Courier<');
-    expect(detail).toContain('>Settlement<');
+    expect(detail).not.toContain('>Settlement<');
+    expect(detail).not.toContain('order.settlementStatus');
     expect(detail).toContain('>Store<');
     // Necessary financial explanations remain.
     const financial = read(FINANCIAL_TAB);

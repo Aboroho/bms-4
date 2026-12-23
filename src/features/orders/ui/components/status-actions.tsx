@@ -70,6 +70,9 @@ export function OrderStatusActions({
   booked = false,
   consignmentCancelled = false,
   layout = 'menu',
+  dispatchInMenu = true,
+  triggerVariant = 'default',
+  triggerClassName = 'w-full gap-2 sm:w-auto',
 }: {
   orderId: string;
   currentStatus: OrderStatus;
@@ -87,6 +90,15 @@ export function OrderStatusActions({
    * next-step strip, and shares the same confirmation dialog and stock checks.
    */
   layout?: 'menu' | 'suggestions';
+  /**
+   * Whether the menu may offer "Dispatched". The order action bar's dedicated
+   * Mark dispatched action passes `false` while that action is available, so the
+   * same operation is never offered twice.
+   */
+  dispatchInMenu?: boolean;
+  /** Presentation of the menu trigger inside the order action bar. */
+  triggerVariant?: 'default' | 'outline';
+  triggerClassName?: string;
 }) {
   const router = useRouter();
   const [target, setTarget] = React.useState<OrderStatus | null>(null);
@@ -118,6 +130,7 @@ export function OrderStatusActions({
     status !== 'READY_TO_DISPATCH' &&
     !DERIVED_ONLY_STATUSES.has(status) &&
     !(status === 'DISPATCHED' && !dispatchOffered) &&
+    !(status === 'DISPATCHED' && !dispatchInMenu) &&
     !(isExchange && status === 'CANCELLED') &&
     !(booked && (status === 'PENDING' || status === 'CONFIRMED')),
   );
@@ -235,7 +248,7 @@ export function OrderStatusActions({
       {layout === 'menu' ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="default" className="w-full gap-2 sm:w-auto">
+            <Button size="sm" variant={triggerVariant} className={triggerClassName}>
               Change status <ChevronDown className="size-3.5" />
             </Button>
           </DropdownMenuTrigger>

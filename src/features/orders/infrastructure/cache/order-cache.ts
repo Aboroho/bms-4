@@ -111,7 +111,7 @@ const ORDER_DETAIL_SELECT = {
   statusHistory: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 250,
-    select: { id: true, fromStatus: true, toStatus: true, scope: true, orderLineId: true, quantity: true, reason: true, note: true, actorName: true, createdAt: true, isSystem: true },
+    select: { id: true, fromStatus: true, toStatus: true, scope: true, orderLineId: true, quantity: true, reason: true, note: true, actorId: true, actorName: true, createdAt: true, isSystem: true },
   },
   deliveries: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -179,7 +179,12 @@ const ORDER_DETAIL_SELECT = {
       code: true,
       status: true,
       collectable: { select: { amount: true } },
-      lines: { orderBy: [{ position: 'asc' }, { id: 'asc' }], select: { id: true, sku: true, quantity: true, status: true } },
+      lines: {
+        orderBy: [{ position: 'asc' }, { id: 'asc' }],
+        // The replacement order's own line snapshots for the Exchange
+        // relationship section — image, prices and the line's own status.
+        select: { id: true, sku: true, productTitle: true, variantLabel: true, imageUrl: true, quantity: true, status: true, unitPrice: true, lineTotal: true },
+      },
     },
   },
   ecommerceOrder: {

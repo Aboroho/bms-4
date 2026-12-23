@@ -1,20 +1,52 @@
 
 /**
- * Client-safe shapes for the Stock page (`/stock`).
+ * Client-safe shapes for the Stock page (`/stock`) and the Inventory
+ * Products/Variants list (`/inventory`).
  *
  * Kept out of the query module so UI components can import the types without
  * pulling a `server-only` module into the browser bundle.
  */
 
-/** One bucket, in both scopes. `order` is the sum across order-creation stores. */
+/** One figure, in both scopes. `order` is the sum across order-creation stores. */
 export type ScopedQuantity = { order: number; visible: number };
 
+/**
+ * The nine real inventory buckets reported for every figure row, each in both
+ * scopes. On hand is deliberately NOT one of them: it is derived from
+ * Available + Booked per scope (`onHandFigure`) and is never a database bucket.
+ * NULL is never a figure either — it is never displayed or counted.
+ */
 export type StockBucketFigures = {
   available: ScopedQuantity;
   booked: ScopedQuantity;
-  inAir: ScopedQuantity;
   incomingTransit: ScopedQuantity;
+  outgoingTransit: ScopedQuantity;
+  damaged: ScopedQuantity;
+  complete: ScopedQuantity;
+  lost: ScopedQuantity;
+  inAir: ScopedQuantity;
+  lostInAir: ScopedQuantity;
 };
+
+/** The figures a row can display: the nine real buckets plus derived On hand. */
+export type StockFigureKey = 'onHand' | keyof StockBucketFigures;
+
+/**
+ * On hand = Available + Booked, derived independently in each scope:
+ * `order` adds the two order-scope figures and `visible` adds the two
+ * visible-scope figures. Nothing is read from a bucket or stored.
+ */
+export function onHandFigure(figures: Pick<StockBucketFigures, 'available' | 'booked'>): ScopedQuantity {
+  return {
+    order: figures.available.order + figures.booked.order,
+    visible: figures.available.visible + figures.booked.visible,
+  };
+}
+
+/** The displayed value of one figure — derived On hand or a real bucket — in both scopes. */
+export function stockFigureOf(figures: StockBucketFigures, key: StockFigureKey): ScopedQuantity {
+  return key === 'onHand' ? onHandFigure(figures) : figures[key];
+}
 
 export type StockVariantRow = {
   stockItemId: string;
@@ -51,13 +83,19 @@ export type StockStoreBreakdownRow = {
   storeName: string;
   /** Which assignment(s) put this store in the user's visible scope. */
   scope: 'ORDER' | 'STOCK_VIEW' | 'BOTH';
+  /** Derived for display: this store's Available + Booked. */
+  onHand: number;
   available: number;
   booked: number;
+  incomingTransit: number;
+  outgoingTransit: number;
+  damaged: number;
+  complete: number;
+  lost: number;
   /** This store's own in-air figure — In air is store-owned like every other bucket. */
   inAir: number;
   /** This store's own lost-in-air figure. */
   lostInAir: number;
-  incomingTransit: number;
 };
 
 export type StockStoreBreakdown = {
@@ -67,10 +105,19 @@ export type StockStoreBreakdown = {
   rows: StockStoreBreakdownRow[];
 };
 
-/** The four buckets shown on the Stock page, in display order. */
+/**
+ * The ten figures shown on product and variant rows, in display order. On hand
+ * is derived (Available + Booked); NULL is never listed.
+ */
 export const STOCK_BUCKETS = [
+  { key: 'onHand', label: 'On hand' },
   { key: 'available', label: 'Available' },
   { key: 'booked', label: 'Booked' },
-  { key: 'inAir', label: 'In Air' },
   { key: 'incomingTransit', label: 'Incoming transit' },
-] as const satisfies ReadonlyArray<{ key: keyof StockBucketFigures; label: string }>;
+  { key: 'outgoingTransit', label: 'Outgoing transit' },
+  { key: 'damaged', label: 'Damaged' },
+  { key: 'complete', label: 'Complete' },
+  { key: 'lost', label: 'Lost' },
+  { key: 'inAir', label: 'In air' },
+  { key: 'lostInAir', label: 'Lost in air' },
+] as const satisfies ReadonlyArray<{ key: StockFigureKey; label: string }>;

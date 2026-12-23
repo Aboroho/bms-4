@@ -221,7 +221,9 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
             {summaryCards.map((card) => (
               <div key={card.label} className="min-w-0 rounded-xl border bg-card p-3">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{card.label}</p>
-                <p className="text-xs text-muted-foreground">{card.copy}</p>
+                {/* The explanatory copy is hidden on phones only; the heading
+                    and the value always stay. */}
+                <p className="hidden text-xs text-muted-foreground sm:block">{card.copy}</p>
                 <p
                   className={cn(
                     'mt-1.5 break-words text-lg font-semibold tabular-nums sm:text-xl',

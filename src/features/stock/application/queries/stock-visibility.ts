@@ -22,7 +22,7 @@ import type { SessionUser } from '@/lib/auth/session';
 
 
 /**
- * Stock page read model (`/stock`).
+ * Stock page read model (`/stock` and the Inventory Products/Variants tab).
  *
  * This is deliberately NOT the inventory management read model: it never reads
  * cost, never reads movement history and never returns a mutation hook. It adds
@@ -31,13 +31,16 @@ import type { SessionUser } from '@/lib/auth/session';
  *   order scope   = the user's order-creation stores
  *   visible scope = the deduplicated union of order-creation + stock-visibility
  *
- * Every bucket is reported as `order (visible)`. In air and Lost in air are
- * store-owned like every other real bucket (inventory policy §1): they belong
- * to the store that ordered the stock and are folded per scope exactly once.
+ * Every real bucket is reported as `order (visible)`: Available, Booked,
+ * Incoming transit, Outgoing transit, Damaged, Complete, Lost, In air and Lost
+ * in air. On hand is derived per scope from Available + Booked at display time
+ * and is never read as a bucket. NULL is never selected, displayed or counted.
+ * In air and Lost in air are store-owned like every other real bucket
+ * (inventory policy §1): they belong to the store that ordered the stock and
+ * are folded per scope exactly once.
  *
- * Balances for a page of products are read in two queries (one for the store
- * scopes, one for the business-wide In Air figure); nothing is fetched per
- * variant and no cost column is selected.
+ * Balances for a page of products are read in one query over the authorized
+ * union of stores; nothing is fetched per variant and no cost column is selected.
  */
 
 export const STOCK_PAGE_SIZE = 24;
@@ -59,8 +62,13 @@ function emptyFigures(): StockBucketFigures {
   return {
     available: { order: 0, visible: 0 },
     booked: { order: 0, visible: 0 },
-    inAir: { order: 0, visible: 0 },
     incomingTransit: { order: 0, visible: 0 },
+    outgoingTransit: { order: 0, visible: 0 },
+    damaged: { order: 0, visible: 0 },
+    complete: { order: 0, visible: 0 },
+    lost: { order: 0, visible: 0 },
+    inAir: { order: 0, visible: 0 },
+    lostInAir: { order: 0, visible: 0 },
   };
 }
 
@@ -69,12 +77,24 @@ function priceOf(candidate: { discountPrice: Prisma.Decimal | null; sellingPrice
 }
 
 /**
- * Buckets read per store and folded into both scopes. In air and Lost in air
- * are store-owned like every other real bucket (inventory policy §1): they
- * belong to the store that ordered the stock, so they are summed across the
- * stores of each scope exactly once and never read business-wide.
+ * Buckets read per store and folded into both scopes — every real inventory
+ * bucket except NULL, which is never selected, displayed or counted. In air
+ * and Lost in air are store-owned like every other real bucket (inventory
+ * policy §1): they belong to the store that ordered the stock, so they are
+ * summed across the stores of each scope exactly once and never read
+ * business-wide. On hand is not here: it is derived from Available + Booked.
  */
-const SCOPED_BUCKETS = ['AVAILABLE', 'BOOKED', 'INCOMING_TRANSIT', 'IN_AIR', 'LOST_IN_AIR'] as const;
+const SCOPED_BUCKETS = [
+  'AVAILABLE',
+  'BOOKED',
+  'INCOMING_TRANSIT',
+  'OUTGOING_TRANSIT',
+  'DAMAGED',
+  'COMPLETE',
+  'LOST',
+  'IN_AIR',
+  'LOST_IN_AIR',
+] as const;
 
 const STOCK_SELECT = {
   id: true,
@@ -159,9 +179,20 @@ function buildFigureIndex(
           ? figures.booked
           : row.bucket === 'INCOMING_TRANSIT'
             ? figures.incomingTransit
-            : row.bucket === 'IN_AIR'
-              ? figures.inAir
-              : null;
+            : row.bucket === 'OUTGOING_TRANSIT'
+              ? figures.outgoingTransit
+              : row.bucket === 'DAMAGED'
+                ? figures.damaged
+                : row.bucket === 'COMPLETE'
+                  ? figures.complete
+                  : row.bucket === 'LOST'
+                    ? figures.lost
+                    : row.bucket === 'IN_AIR'
+                      ? figures.inAir
+                      : row.bucket === 'LOST_IN_AIR'
+                        ? figures.lostInAir
+                        : null;
+    // NULL (and any unknown bucket) has no figure and is never counted.
     if (!target) continue;
     if (orderStores.has(row.storeId)) target.order += row.quantity;
     if (visibleStores.has(row.storeId)) target.visible += row.quantity;
@@ -218,10 +249,20 @@ function mapProduct(product: StockProductRowSource, figures: Map<string, StockBu
     totals.available.visible += variant.figures.available.visible;
     totals.booked.order += variant.figures.booked.order;
     totals.booked.visible += variant.figures.booked.visible;
-    totals.inAir.order += variant.figures.inAir.order;
-    totals.inAir.visible += variant.figures.inAir.visible;
     totals.incomingTransit.order += variant.figures.incomingTransit.order;
     totals.incomingTransit.visible += variant.figures.incomingTransit.visible;
+    totals.outgoingTransit.order += variant.figures.outgoingTransit.order;
+    totals.outgoingTransit.visible += variant.figures.outgoingTransit.visible;
+    totals.damaged.order += variant.figures.damaged.order;
+    totals.damaged.visible += variant.figures.damaged.visible;
+    totals.complete.order += variant.figures.complete.order;
+    totals.complete.visible += variant.figures.complete.visible;
+    totals.lost.order += variant.figures.lost.order;
+    totals.lost.visible += variant.figures.lost.visible;
+    totals.inAir.order += variant.figures.inAir.order;
+    totals.inAir.visible += variant.figures.inAir.visible;
+    totals.lostInAir.order += variant.figures.lostInAir.order;
+    totals.lostInAir.visible += variant.figures.lostInAir.visible;
   }
 
   return {
@@ -402,7 +443,10 @@ function scopeLabelFor(scopes: StoreScopes, storeId: string): 'ORDER' | 'STOCK_V
 /**
  * Store-wise breakdown for one or more stock items (a single variant, or every
  * active variant of a product), limited to the user's authorized union.
- * Read-only: this returns quantities and nothing else.
+ * Read-only: this returns quantities and nothing else. Every store carries the
+ * ten displayed figures — the nine real buckets plus On hand derived from
+ * Available + Booked — and keeps its scope label (Order creation, Stock
+ * visibility or Both). Store scope resolution and permissions stay server-side.
  */
 export async function getStockStoreBreakdown(
   user: SessionUser,
@@ -433,15 +477,43 @@ export async function getStockStoreBreakdown(
       })
     : [];
 
-  const byStore = new Map<string, { available: number; booked: number; inAir: number; lostInAir: number; incomingTransit: number }>();
-  for (const store of stores) byStore.set(store.id, { available: 0, booked: 0, inAir: 0, lostInAir: 0, incomingTransit: 0 });
+  type StoreBuckets = {
+    available: number;
+    booked: number;
+    incomingTransit: number;
+    outgoingTransit: number;
+    damaged: number;
+    complete: number;
+    lost: number;
+    inAir: number;
+    lostInAir: number;
+  };
+  const emptyStoreBuckets = (): StoreBuckets => ({
+    available: 0,
+    booked: 0,
+    incomingTransit: 0,
+    outgoingTransit: 0,
+    damaged: 0,
+    complete: 0,
+    lost: 0,
+    inAir: 0,
+    lostInAir: 0,
+  });
+  const byStore = new Map<string, StoreBuckets>();
+  for (const store of stores) byStore.set(store.id, emptyStoreBuckets());
   for (const row of storeBalances) {
     if (!row.storeId) continue;
     const entry = byStore.get(row.storeId);
     if (!entry) continue;
+    // NULL is never counted, and each real bucket is summed into the store
+    // that owns it — including In air and Lost in air.
     if (row.bucket === 'AVAILABLE') entry.available += row.quantity;
     if (row.bucket === 'BOOKED') entry.booked += row.quantity;
     if (row.bucket === 'INCOMING_TRANSIT') entry.incomingTransit += row.quantity;
+    if (row.bucket === 'OUTGOING_TRANSIT') entry.outgoingTransit += row.quantity;
+    if (row.bucket === 'DAMAGED') entry.damaged += row.quantity;
+    if (row.bucket === 'COMPLETE') entry.complete += row.quantity;
+    if (row.bucket === 'LOST') entry.lost += row.quantity;
     if (row.bucket === 'IN_AIR') entry.inAir += row.quantity;
     if (row.bucket === 'LOST_IN_AIR') entry.lostInAir += row.quantity;
   }
@@ -454,6 +526,8 @@ export async function getStockStoreBreakdown(
       storeId: store.id,
       storeName: store.name,
       scope: scopeLabelFor(scopes, store.id),
+      // On hand is derived for display (Available + Booked) — never a bucket.
+      onHand: entry.available + entry.booked,
       ...entry,
     };
   });

@@ -60,8 +60,11 @@ export function VariantRowCard({
   cellsColumns?: 2 | 4 | 5;
   actions?: React.ReactNode;
 }) {
+  // Same default background as the card; hover uses the accent token, which
+  // differs from both the card and the page background, and Tailwind's hover
+  // variant only applies on hover-capable devices.
   return (
-    <li className="rounded-lg border bg-card p-3 transition-colors hover:bg-muted/50">
+    <li className="rounded-lg border bg-card p-3 transition-colors focus-within:ring-2 focus-within:ring-ring hover:bg-accent">
       <div className="flex items-start gap-2.5">
         <PreviewableImage
           src={imageUrl}
@@ -118,7 +121,7 @@ export function ProductRowCard({
   children?: React.ReactNode;
 }) {
   return (
-    <li className={cn('overflow-hidden rounded-xl border transition-colors', expanded ? 'bg-muted/30' : 'bg-card')}>
+    <li className={cn('overflow-hidden rounded-xl bg-card transition-colors', expanded ? 'border-2 border-dotted border-primary/60' : 'border')}>
       <div className="flex items-start gap-3 p-3">
         <PreviewableImage
           src={imageUrl}
@@ -127,12 +130,14 @@ export function ProductRowCard({
           placeholder={<LayoutGrid className="size-5" aria-hidden />}
         />
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+          {/* No wrapping: the desktop actions — and the expander at their end —
+              stay pinned to the far right of every row, never drifting. */}
+          <div className="flex items-start justify-between gap-x-3">
             <div className="min-w-0">
               {identity}
               {meta ? <div className="mt-0.5">{meta}</div> : null}
             </div>
-            <div className="hidden shrink-0 flex-wrap items-center gap-1 md:flex">{desktopActions}</div>
+            <div className="hidden shrink-0 items-center gap-1 md:flex">{desktopActions}</div>
           </div>
           <div className="mt-2 border-t pt-2">
             <BucketCellsGrid cells={cells} columns={cellsColumns} />

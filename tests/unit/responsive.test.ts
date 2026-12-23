@@ -278,7 +278,14 @@ describe('responsive layout', () => {
     expect(page).toContain('!EDITABLE_STATUSES.includes(order.status)');
     expect(page).toContain('!order.isExchange || (isCancelledExchange && user.isSuperAdmin)');
     expect(page).toContain("canDelete={order.isExchange ? user.isSuperAdmin : can('orders.delete')}");
-    expect(page).toMatch(/\{!isCancelledExchange \? \(\s*<div className="col-span-2 min-w-0 sm:col-span-1">\s*<OrderStatusActions/);
+    // The status workflow moved into the order action bar, which keeps the same
+    // cancelled-exchange gate for Change status, Send to courier and dispatch.
+    expect(page).toContain('<OrderActionBar');
+    expect(page).toContain('isCancelledExchange={isCancelledExchange}');
+    const actionBar = read('src/features/orders/ui/components/order-action-bar.tsx');
+    expect(actionBar).toContain('const showChangeStatus = !isCancelledExchange && canChangeStatus;');
+    expect(actionBar).toContain('const showSendToCourier = !isCancelledExchange');
+    expect(actionBar).toContain('!isCancelledExchange &&\n    canDispatch &&');
     expect(page).toContain('canStartExchange={!isCancelledExchange');
 
     const list = read('src/app/(dashboard)/orders/page.tsx');

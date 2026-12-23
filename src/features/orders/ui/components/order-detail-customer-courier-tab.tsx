@@ -21,11 +21,8 @@ export function OrderDetailCustomerCourierTab({
   canManageCourier,
   requiresEditReason,
   canEditOrder,
-  courierOptions,
   providerName,
-  defaultRecipientAddress,
   orderEditorLines,
-  codDue,
 }: OrderDetailTabProps) {
   return (
         <TabsContent value="customer-courier" className="space-y-4">
@@ -145,11 +142,8 @@ export function OrderDetailCustomerCourierTab({
                 note: order.consignment.note,
                 codAmount: order.consignment.codAmount.toFixed(2),
               } : null}
-              defaults={{ recipientName: order.customerName, recipientPhone: order.customerPhone ?? '', recipientAddress: defaultRecipientAddress, codAmount: codDue.toFixed(2) }}
-              providerOptions={courierOptions}
               demoAllowed={isCourierDemoAllowed()}
               canBook={canManageCourier}
-              canDispatch={user.isSuperAdmin || can(user, 'orders.mark_dispatched')}
               canSync={canManageCourier}
             />
           ) : null}

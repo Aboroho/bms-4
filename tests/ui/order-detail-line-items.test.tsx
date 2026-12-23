@@ -79,7 +79,32 @@ function tabProps() {
           isCurrent: false,
           roleLabel: 'Original order',
           itemLabel: 'Items selected for exchange',
-          items: [{ sku: 'SHOE-RED-42', quantity: 1 }],
+          items: [
+            {
+              id: 'prev-link-1',
+              imageUrl: 'https://example.test/shoe.jpg',
+              productTitle: 'Canvas Shoe',
+              variantLabel: 'Red · 42',
+              sku: 'SHOE-RED-42',
+              unitPrice: '900.00',
+              quantity: 1,
+              lineTotal: '900.00',
+              status: 'DELIVERED',
+              linkStatus: 'PROCESSING',
+            },
+            {
+              id: 'prev-link-2',
+              imageUrl: null,
+              productTitle: 'Canvas Shoe',
+              variantLabel: 'Red · 42',
+              sku: 'SHOE-RED-42',
+              unitPrice: '900.00',
+              quantity: 2,
+              lineTotal: '1800.00',
+              status: 'DELIVERED',
+              linkStatus: 'EXCHANGED',
+            },
+          ],
         },
         right: {
           code: 'ORD-NEW',
@@ -88,7 +113,67 @@ function tabProps() {
           isCurrent: true,
           roleLabel: 'Current order (replacement)',
           itemLabel: 'Exchange counterpart items',
-          items: [{ sku: 'BAG-BLK-01', quantity: 1 }],
+          items: [
+            {
+              id: 'prev-line-1',
+              imageUrl: null,
+              productTitle: 'Leather Bag',
+              variantLabel: null,
+              sku: 'BAG-BLK-01',
+              unitPrice: '500.00',
+              quantity: 1,
+              lineTotal: '500.00',
+              status: 'PENDING',
+              linkStatus: null,
+            },
+          ],
+        },
+      },
+      {
+        key: 'created-1',
+        left: {
+          code: 'ORD-BASE',
+          href: '/orders/base',
+          status: 'DELIVERED',
+          isCurrent: true,
+          roleLabel: 'Current order (original)',
+          itemLabel: 'Items selected for exchange',
+          items: [
+            {
+              id: 'created-link-1',
+              imageUrl: 'https://example.test/shoe.jpg',
+              productTitle: 'Canvas Shoe',
+              variantLabel: 'Red · 42',
+              sku: 'SHOE-RED-42',
+              unitPrice: '900.00',
+              quantity: 1,
+              lineTotal: '900.00',
+              status: 'DELIVERED',
+              linkStatus: 'PROCESSING',
+            },
+          ],
+        },
+        right: {
+          code: 'ORD-REPLACEMENT',
+          href: '/orders/replacement',
+          status: 'PENDING',
+          isCurrent: false,
+          roleLabel: 'Replacement order',
+          itemLabel: 'Exchange counterpart items',
+          items: [
+            {
+              id: 'created-line-1',
+              imageUrl: null,
+              productTitle: 'Leather Bag',
+              variantLabel: null,
+              sku: 'BAG-BLK-01',
+              unitPrice: '500.00',
+              quantity: 1,
+              lineTotal: '500.00',
+              status: 'PACKAGED',
+              linkStatus: null,
+            },
+          ],
         },
       },
     ],
@@ -103,10 +188,10 @@ describe('order detail inline line items', () => {
     // Line 1: product info keeps image, SKU, variant, line status, split info.
     const shoeSku = screen.getAllByText('SHOE-RED-42')[0]!;
     expect(shoeSku).toBeInTheDocument();
-    expect(screen.getByText('Red · 42')).toBeInTheDocument();
+    const shoeLine = shoeSku.closest('.rounded-xl') as HTMLElement;
+    expect(within(shoeLine).getByText('Red · 42')).toBeInTheDocument();
     expect(screen.getByText('Split from line 3')).toBeInTheDocument();
     // Values: one full-width row of three even columns per line.
-    const shoeLine = shoeSku.closest('.rounded-xl') as HTMLElement;
     expect(shoeLine.querySelector('img')).toHaveAttribute('src', 'https://example.test/shoe.jpg');
     // The image fallback stays for the line without an image.
     const bagLine = screen.getAllByText('BAG-BLK-01')[0]!.closest('.rounded-xl') as HTMLElement;
@@ -132,5 +217,57 @@ describe('order detail inline line items', () => {
     expect(screen.queryByText(/Linked exchange transactions/)).not.toBeInTheDocument();
     expect(screen.getByText('ORD-OLD')).toBeInTheDocument();
     expect(screen.getByText('ORD-NEW')).toBeInTheDocument();
+  });
+
+  it('shows full item-level information on both sides of both directions', () => {
+    renderTab(tabProps());
+
+    // Product title and variant from the historical snapshot.
+    expect(screen.getAllByText('Canvas Shoe').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Red · 42').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Leather Bag').length).toBeGreaterThan(0);
+    // Sold price, quantity and total sell price on every row.
+    expect(screen.getAllByText('Sold price').length).toBeGreaterThanOrEqual(4);
+    expect(screen.getAllByText('৳900.00').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('৳1,800.00').length).toBeGreaterThan(0);
+    // The image renders from the historical snapshot where available.
+    const images = document.querySelectorAll('img[src="https://example.test/shoe.jpg"]');
+    expect(images.length).toBeGreaterThan(0);
+  });
+
+  it('shows each item its own OrderLine status, never the order or link status as a substitute', () => {
+    renderTab(tabProps());
+
+    // The item's own line status renders as its badge.
+    expect(screen.getAllByText('Delivered').length).toBeGreaterThan(0);
+    expect(screen.getByText('Packaged')).toBeInTheDocument();
+    // The link lifecycle shows separately, labelled as the link — not as the
+    // item's status.
+    expect(screen.getAllByText('Link: Processing').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Link: Exchanged').length).toBeGreaterThan(0);
+    // The order headers keep their own order badges beside, not instead.
+    expect(screen.getByText('ORD-REPLACEMENT')).toBeInTheDocument();
+  });
+
+  it('keeps separate rows with their own quantities for multiple links to the same original line', () => {
+    renderTab(tabProps());
+
+    const section = screen.getByTestId('exchange-relationship');
+    const shoeRows = within(section).getAllByText('SHOE-RED-42');
+    // Two links to the same original line inside the previous-order block plus
+    // the one in the created-order block — every row keeps its own quantity.
+    expect(shoeRows.length).toBe(3);
+    expect(section.textContent).toContain('৳1,800.00');
+    expect(section.textContent).toContain('৳900.00');
+  });
+
+  it('lays the items out compactly without a horizontally scrolling table', () => {
+    renderTab(tabProps());
+    const section = screen.getByTestId('exchange-relationship');
+    expect(section.querySelector('table')).not.toBeInTheDocument();
+    expect(section.querySelector('.overflow-x-auto')).not.toBeInTheDocument();
+    // Items wrap compactly on narrow screens.
+    const lists = section.querySelectorAll('ul');
+    expect(lists.length).toBeGreaterThan(0);
   });
 });

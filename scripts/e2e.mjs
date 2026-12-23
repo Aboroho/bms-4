@@ -365,7 +365,10 @@ async function main() {
   const pendingHref = (pendingList.match(/href="\/orders\/[a-z0-9]{20,}"/) ?? [])[0];
   if (pendingHref) {
     const pendingDetail = await html(pendingHref.replace(/^href="/, '').replace(/"$/, ''), { jar: 'admin' });
-    check('a pre-dispatch order offers cancellation', pendingDetail.includes('Cancel order'));
+    // Cancellation moved into the order action bar's three-dot overflow menu
+    // (the menu itself only mounts when opened, so SSR HTML carries the
+    // overflow trigger rather than the menu items).
+    check('a pre-dispatch order offers cancellation', pendingDetail.includes('More order actions') && pendingDetail.includes('Order actions'));
     check('a pre-dispatch order can have its items edited', pendingDetail.includes('Edit items'));
     // Customer, financial, and activity details are separate tabs. This HTTP-only
     // smoke test checks the tab affordances in rendered HTML and the content wiring

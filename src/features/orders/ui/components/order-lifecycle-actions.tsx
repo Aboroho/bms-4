@@ -3,64 +3,81 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Ban, RotateCcw, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { cancelOrderAction, changeOrderStatusAction, deleteOrderAction } from '@/features/orders/server/actions';
 import { PRE_DISPATCH_STATUSES } from '@/features/orders/domain/policies/order-status.policy';
 import type { OrderStatus } from '@prisma/client';
-import { can } from '@/lib/auth/authorize';
 
-type Mode = 'cancel' | 'restore' | 'delete';
+export type OrderLifecycleMode = 'cancel' | 'restore' | 'delete';
 
 /**
  * Cancel, reinstate or delete an order — the three states that are about the
  * order's existence rather than its progress.
  *
  * Each of them is destructive enough to deserve its own confirmation with a
- * reason, and they are kept apart from the normal status buttons so a cancel is
- * never one stray click away from "Confirm". Cancelling is only offered before
- * dispatch, because after that the parcel is physically gone and the honest
- * route is a return. Permanent deletion is further restricted to cancelled
- * orders with no money, courier parcel, linked return/exchange or ledger history.
+ * reason. Cancelling is only offered before dispatch, because after that the
+ * parcel is physically gone and the honest route is a return. Permanent
+ * deletion is further restricted to cancelled orders with no money, courier
+ * parcel, linked return/exchange or ledger history.
  */
-export function OrderLifecycleActions({
-  orderId,
-  code,
+export function orderLifecycleAvailability({
   status,
   canCancel,
   canRestore,
   canDelete,
-  booked = false,
 }: {
-  orderId: string;
-  code: string;
   status: OrderStatus;
   canCancel: boolean;
   canRestore: boolean;
   canDelete: boolean;
+}): { canCancelNow: boolean; canRestoreNow: boolean; canDeleteNow: boolean } {
+  const preDispatch = PRE_DISPATCH_STATUSES.includes(status);
+  const isCancelled = status === 'CANCELLED';
+  return {
+    canCancelNow: !isCancelled && preDispatch && canCancel,
+    canRestoreNow: isCancelled && canRestore,
+    canDeleteNow: isCancelled && canDelete,
+  };
+}
+
+/**
+ * The confirmation dialog for one lifecycle action, controlled by the order
+ * action bar (which owns `mode` so the dialog survives its overflow menu
+ * closing). The same server actions run behind it, with their own permission
+ * and state validation.
+ */
+export function OrderLifecycleDialog({
+  orderId,
+  code,
+  status,
+  booked = false,
+  mode,
+  onModeChange,
+}: {
+  orderId: string;
+  code: string;
+  status: OrderStatus;
   /** A courier booking still exists, so reopening goes to On hold instead of Pending (§3.2). */
   booked?: boolean;
+  mode: OrderLifecycleMode | null;
+  onModeChange: (mode: OrderLifecycleMode | null) => void;
 }) {
   const router = useRouter();
-  const [mode, setMode] = React.useState<Mode | null>(null);
   const [reason, setReason] = React.useState('');
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
-  const preDispatch = PRE_DISPATCH_STATUSES.includes(status);
-  const isCancelled = status === 'CANCELLED';
-
-  const open = (next: Mode) => {
-    setMode(next);
-    setReason('');
-    setError(null);
-  };
-
   // A booked order can never go back to Pending or Confirmed (§3.2): the
   // booking exists, so reopening it pauses On hold instead.
   const restoreTarget: OrderStatus = booked ? 'ON_HOLD' : 'PENDING';
+
+  const changeMode = (next: OrderLifecycleMode | null) => {
+    setReason('');
+    setError(null);
+    onModeChange(next);
+  };
 
   const run = async () => {
     if (!mode) return;
@@ -93,11 +110,11 @@ export function OrderLifecycleActions({
           ? `${code} is back on hold — its courier booking is still live.`
           : `${code} is back in the pending queue.`,
     );
-    setMode(null);
+    changeMode(null);
     router.refresh();
   };
 
-  const copy: Record<Mode, { title: string; description: string; confirm: string }> = {
+  const copy: Record<OrderLifecycleMode, { title: string; description: string; confirm: string }> = {
     cancel: {
       title: `Cancel ${code}?`,
       description:
@@ -125,64 +142,41 @@ export function OrderLifecycleActions({
     },
   };
 
-  const showCancel = !isCancelled && preDispatch && canCancel;
-  const showRestore = isCancelled && canRestore;
-  const showDelete = isCancelled && canDelete;
-  if (!showCancel && !showRestore && !showDelete && !mode) return null;
-
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      {showCancel ? (
-        <Button type="button" variant="destructive-outline" size="sm" onClick={() => open('cancel')}>
-          <Ban className="size-4" /> Cancel order
-        </Button>
-      ) : null}
-      {showRestore ? (
-        <Button type="button" variant="success" size="sm" onClick={() => open('restore')}>
-          <RotateCcw className="size-4" /> Reinstate
-        </Button>
-      ) : null}
-      {showDelete ? (
-        <Button type="button" variant="destructive" size="sm" onClick={() => open('delete')}>
-          <Trash2 className="size-4" /> Delete
-        </Button>
-      ) : null}
-
-      <ResponsiveDialog mobileDefaultHeight={0.60}
-        open={mode !== null}
-        onOpenChange={(next) => setMode(next ? mode : null)}
-        title={mode ? copy[mode].title : ''}
-        description={mode ? copy[mode].description : undefined}
-        maxWidth="max-w-lg"
-        footer={
-          <>
-            <Button type="button" variant="outline" onClick={() => setMode(null)} disabled={pending}>
-              Keep as is
-            </Button>
-            <Button type="button" variant="destructive" onClick={() => void run()} loading={pending} disabled={pending}>
-              {mode ? copy[mode].confirm : 'Confirm'}
-            </Button>
-          </>
-        }
-      >
-        <div className="space-y-2">
-          {error ? (
-            <p className="rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive" role="alert">
-              {error}
-            </p>
-          ) : null}
-          <label className="block space-y-1">
-            <span className="text-xs font-medium">Reason (required)</span>
-            <Input
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              placeholder={mode === 'delete' ? 'e.g. Test order created by mistake' : 'e.g. Customer changed their mind'}
-              maxLength={500}
-            />
-          </label>
-          <p className="text-xs text-muted-foreground">Recorded in the activity log against your name.</p>
-        </div>
-      </ResponsiveDialog>
-    </div>
+    <ResponsiveDialog mobileDefaultHeight={0.60}
+      open={mode !== null}
+      onOpenChange={(next) => { if (!next) changeMode(null); }}
+      title={mode ? copy[mode].title : ''}
+      description={mode ? copy[mode].description : undefined}
+      maxWidth="max-w-lg"
+      footer={
+        <>
+          <Button type="button" variant="outline" onClick={() => changeMode(null)} disabled={pending}>
+            Keep as is
+          </Button>
+          <Button type="button" variant="destructive" onClick={() => void run()} loading={pending} disabled={pending}>
+            {mode ? copy[mode].confirm : 'Confirm'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-2">
+        {error ? (
+          <p className="rounded-md border border-destructive/40 bg-destructive/5 px-2.5 py-2 text-xs text-destructive" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <label className="block space-y-1">
+          <span className="text-xs font-medium">Reason (required)</span>
+          <Input
+            value={reason}
+            onChange={(event) => setReason(event.target.value)}
+            placeholder={mode === 'delete' ? 'e.g. Test order created by mistake' : 'e.g. Customer changed their mind'}
+            maxLength={500}
+          />
+        </label>
+        <p className="text-xs text-muted-foreground">Recorded in the activity log against your name.</p>
+      </div>
+    </ResponsiveDialog>
   );
 }

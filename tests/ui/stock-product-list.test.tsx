@@ -14,15 +14,22 @@ vi.mock('@/features/stock/server/stock.actions', () => ({
 }));
 
 import { StockProductList } from '@/features/stock/ui/components/stock-product-list';
-import type { StockAxis, StockProductRow, StockVariantRow } from '@/features/stock/shared';
+import { stockStoreBreakdownAction } from '@/features/stock/server/stock.actions';
+import type { StockAxis, StockBucketFigures, StockProductRow, StockVariantRow } from '@/features/stock/shared';
 
 afterEach(cleanup);
 
-const figures = (order: number, visible: number) => ({
+/** The nine real buckets; Booked is non-zero so the On hand derivation shows. */
+const figures = (order: number, visible: number): StockBucketFigures => ({
   available: { order, visible },
-  booked: { order: 0, visible: 0 },
-  inAir: { order: 0, visible: 0 },
-  incomingTransit: { order: 0, visible: 0 },
+  booked: { order: 2, visible: 3 },
+  incomingTransit: { order: 1, visible: 2 },
+  outgoingTransit: { order: 4, visible: 5 },
+  damaged: { order: 1, visible: 1 },
+  complete: { order: 0, visible: 1 },
+  lost: { order: 0, visible: 0 },
+  inAir: { order: 1, visible: 2 },
+  lostInAir: { order: 0, visible: 1 },
 });
 
 const colour: StockAxis = {
@@ -116,18 +123,32 @@ function visibleSkus(): string[] {
 }
 
 describe('stock product list', () => {
-  it('renders a compact base row with the effective price and four buckets', () => {
+  it('renders a compact base row with the effective price and ten figures in the required order', () => {
     render(<StockProductList rows={[twoAxisProduct]} />);
     // The SKU is the primary identifier; the product title is not repeated on rows.
     expect(screen.queryByText('Canvas Shoe')).not.toBeInTheDocument();
     expect(screen.getByText('SHOE-001')).toBeInTheDocument();
     expect(screen.getAllByText(/৳\s?1,000|1,000\.00/).length).toBeGreaterThan(0);
-    for (const bucket of ['Available', 'Booked', 'In Air', 'Incoming transit']) {
-      expect(screen.getAllByText(bucket).length).toBeGreaterThan(0);
-    }
+    // The ten displayed figures, in exactly the required order, on the base row.
+    const baseCard = screen.getAllByRole('listitem')[0]!;
+    const labels = Array.from(baseCard.querySelectorAll('dt')).map((dt) => dt.textContent ?? '');
+    expect(labels).toEqual([
+      'On hand',
+      'Available',
+      'Booked',
+      'Incoming transit',
+      'Outgoing transit',
+      'Damaged',
+      'Complete',
+      'Lost',
+      'In air',
+      'Lost in air',
+    ]);
     // The two-scope notation on the base row (the visible figure sits in its
     // own span, so the whole string is matched on the rendered text).
     expect(document.body.textContent).toContain('24 (40)');
+    // On hand is derived per scope from Available + Booked: 24+2 and 40+3.
+    expect(document.body.textContent).toContain('26 (43)');
     // No inline store breakdown under the base row — it is a dialog.
     expect(screen.queryByText('Order creation')).not.toBeInTheDocument();
   });
@@ -256,8 +277,8 @@ describe('stock product list', () => {
     const dialog = await screen.findByRole('dialog');
     // Available is the only quantity the matrix lists …
     expect(dialog.textContent).toContain('Available');
-    // … every other inventory bucket stays out of it.
-    for (const bucket of ['Booked', 'In Air', 'Incoming transit']) {
+    // … every other inventory figure stays out of it.
+    for (const bucket of ['Booked', 'In air', 'Incoming transit', 'On hand']) {
       expect(within(dialog).queryByText(bucket)).not.toBeInTheDocument();
     }
     // Cells hold one figure each (the two-scope notation), not a bucket stack.
@@ -274,29 +295,136 @@ describe('stock product list', () => {
     expect(screen.queryByRole('link', { name: /info/i })).not.toBeInTheDocument();
   });
 
-  it('places the expand control beside the Stores button and nowhere else', () => {
+  it('pins the desktop expander to the far right and keeps the mobile action bar compact and ordered', () => {
     render(<StockProductList rows={[twoAxisProduct]} />);
-    const names = screen.getAllByRole('button').map((button) => button.getAttribute('aria-label') ?? button.textContent ?? '');
-    const storesAt = names.findIndex((name) => /stores/i.test(name));
-    const expandAt = names.findIndex((name) => /^variants/i.test(name));
-    expect(storesAt).toBeGreaterThan(-1);
-    expect(expandAt).toBe(storesAt + 1);
+    const baseCard = screen.getAllByRole('listitem')[0]!;
+
+    // Desktop: one non-wrapping action cluster pinned to the far right of the
+    // row, with the expand control last inside it.
+    const desktop = baseCard.querySelector('.md\\:flex') as HTMLElement;
+    expect(desktop).toBeTruthy();
+    expect(desktop.className).toContain('hidden');
+    expect(desktop.className).toContain('shrink-0');
+    expect(desktop.className).not.toContain('flex-wrap');
+    const desktopNames = Array.from(desktop.querySelectorAll('button')).map(
+      (button) => (button.getAttribute('aria-label') ?? button.textContent ?? '').trim(),
+    );
+    expect(desktopNames).toEqual(['Quick view', 'Stores', 'Variants']);
+
+    // Mobile: the compact bar keeps Quick view, Stores and the expander in
+    // that order — the same structure, not a new layout.
+    const mobile = baseCard.querySelector('.md\\:hidden') as HTMLElement;
+    expect(mobile).toBeTruthy();
+    const mobileNames = Array.from(mobile.querySelectorAll('button')).map(
+      (button) => (button.getAttribute('aria-label') ?? button.textContent ?? '').trim(),
+    );
+    expect(mobileNames).toEqual(['Quick view', 'Stores', 'Show variant list']);
   });
 
-  it('marks the expanded card and hovers variant rows with distinct backgrounds', async () => {
+  it('keeps the same card background expanded or collapsed, with a dotted border marking the open card', async () => {
     const user = userEvent.setup();
     render(<StockProductList rows={[twoAxisProduct]} />);
     const card = () => screen.getAllByRole('listitem')[0]!;
+    // Collapsed: plain card background, ordinary border.
     expect(card().className).toContain('bg-card');
     expect(card().className).not.toContain('bg-muted/30');
+    expect(card().className).not.toContain('border-dotted');
     await expandFirst(user);
-    // Slightly muted while open, so the expanded card reads differently.
-    expect(card().className).toContain('bg-muted/30');
-    // Variant rows answer the pointer with their own background.
+    // Expanded: the SAME base background — the state is marked by a clearly
+    // visible dotted border instead of a different card fill.
+    expect(card().className).toContain('bg-card');
+    expect(card().className).not.toContain('bg-muted/30');
+    expect(card().className).toContain('border-2');
+    expect(card().className).toContain('border-dotted');
+    expect(card().className).toContain('border-primary/60');
+    // Expanded content sits on its own tint so it is distinguishable inside
+    // the same card.
+    expect(card().querySelector('[id^="stock-variants-"]')?.className).toContain('bg-muted/20');
+    // Variant rows keep the default card background and answer the pointer
+    // with the accent token (applied only on hover-capable devices).
     const variantRows = screen.getAllByRole('listitem').slice(1);
     expect(variantRows.length).toBeGreaterThan(0);
     for (const row of variantRows) {
-      expect(row.className).toContain('hover:bg-muted/50');
+      expect(row.className).toContain('bg-card');
+      expect(row.className).toContain('hover:bg-accent');
+      expect(row.className).toContain('focus-within:ring-2');
+      expect(row.className).not.toContain('hover:bg-muted/50');
     }
+  });
+
+  it('shows ten store-scoped figures and the scope label per store in the breakdown dialog', async () => {
+    vi.mocked(stockStoreBreakdownAction).mockResolvedValueOnce({
+      ok: true,
+      data: {
+        stockItemId: 'item-SHOE-BLK-40',
+        sku: 'SHOE-BLK-40',
+        rows: [
+          {
+            storeId: 'store-a',
+            storeName: 'Bogura Outlet',
+            scope: 'ORDER',
+            onHand: 8,
+            available: 6,
+            booked: 2,
+            incomingTransit: 1,
+            outgoingTransit: 0,
+            damaged: 1,
+            complete: 3,
+            lost: 0,
+            inAir: 2,
+            lostInAir: 1,
+          },
+          {
+            storeId: 'store-b',
+            storeName: 'Dhaka Warehouse',
+            scope: 'BOTH',
+            onHand: 13,
+            available: 10,
+            booked: 3,
+            incomingTransit: 2,
+            outgoingTransit: 4,
+            damaged: 0,
+            complete: 5,
+            lost: 1,
+            inAir: 5,
+            lostInAir: 2,
+          },
+        ],
+      },
+    } as never);
+    const user = userEvent.setup();
+    render(<StockProductList rows={[twoAxisProduct]} />);
+    await user.click(screen.getAllByRole('button', { name: /^stores$/i })[0]!);
+
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Bogura Outlet')).toBeInTheDocument();
+    expect(within(dialog).getByText('Dhaka Warehouse')).toBeInTheDocument();
+    // Each store keeps its scope label; the Both label survives.
+    expect(within(dialog).getByText('Order creation')).toBeInTheDocument();
+    expect(within(dialog).getByText('Both')).toBeInTheDocument();
+    expect(within(dialog).queryByText('Stock visibility')).not.toBeInTheDocument();
+    // Ten figures per store, in the required display order — including the
+    // store-owned In air and Lost in air values.
+    const cards = within(dialog).getAllByRole('listitem');
+    expect(cards).toHaveLength(2);
+    const labels = Array.from(cards[0]!.querySelectorAll('dt')).map((dt) => dt.textContent ?? '');
+    expect(labels).toEqual([
+      'On hand',
+      'Available',
+      'Booked',
+      'Incoming transit',
+      'Outgoing transit',
+      'Damaged',
+      'Complete',
+      'Lost',
+      'In air',
+      'Lost in air',
+    ]);
+    expect(cards[0]!.textContent).toContain('8');
+    expect(cards[0]!.textContent).toContain('2');
+    expect(cards[1]!.textContent).toContain('13');
+    expect(cards[1]!.textContent).toContain('5');
+    // The dialog says whose stores these are.
+    expect(dialog.textContent).toContain('only stores you are assigned to');
   });
 });

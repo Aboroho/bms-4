@@ -1,5 +1,6 @@
 import type { OrderDetailTabProps } from './order-detail-tab-props';
 import Link from 'next/link';
+import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { TabsContent } from '@/components/ui/tabs';
 import { Separator } from '@/components/ui/separator';
@@ -77,6 +78,15 @@ export function OrderDetailFinancialTab({
             <CardTitle className="text-base">Collections, charges &amp; refunds</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2 text-sm">
+            {/*
+              Settlement status is financial information: it lives here, behind
+              the Financial summary permission gate, and nowhere else on the
+              order detail page.
+            */}
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Settlement status</span>
+              <StatusBadge status={order.settlementStatus} />
+            </div>
             <Row label="Total collected (every source)" value={formatMoney(financials.totalCollected)} />
             <Row label="Collected at the counter / manually" value={formatMoney(financials.manualCollected)} />
             {financials.onlineCollected.greaterThan(0) ? <Row label="Collected online" value={formatMoney(financials.onlineCollected)} /> : null}

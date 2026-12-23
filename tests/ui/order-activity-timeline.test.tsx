@@ -115,3 +115,51 @@ describe('order activity timeline', () => {
     expect(screen.queryByText(/Quantity outcomes stay in Return/)).not.toBeInTheDocument();
   });
 });
+
+describe('order activity timeline — legitimate events stay', () => {
+  it('keeps legitimate system events on the timeline, attributed to System', () => {
+    render(<OrderActivityTimeline entries={entries} />);
+
+    // The system-recorded order creation and the courier webhook update are
+    // both present — the timeline never drops isSystem rows.
+    expect(screen.getAllByRole('listitem')).toHaveLength(3);
+    expect(screen.getByText(/System · /)).toBeInTheDocument();
+    expect(screen.getByText(/Steadfast · Webhook · /)).toBeInTheDocument();
+  });
+
+  it('keeps repeated order-level transitions at different times as separate rows', () => {
+    const repeated: ActivityTimelineEntry[] = [
+      {
+        id: 'hold-2',
+        kind: 'order',
+        fromStatus: 'CONFIRMED',
+        toStatus: 'ON_HOLD',
+        fromLabel: 'Confirmed',
+        toLabel: 'On hold',
+        reason: 'Awaiting stock',
+        actorName: 'Rahim',
+        source: 'Rahim',
+        isSystem: false,
+        createdAt: new Date('2026-02-03T10:00:00.000Z'),
+      },
+      {
+        id: 'hold-1',
+        kind: 'order',
+        fromStatus: 'CONFIRMED',
+        toStatus: 'ON_HOLD',
+        fromLabel: 'Confirmed',
+        toLabel: 'On hold',
+        reason: 'Awaiting stock',
+        actorName: 'Rahim',
+        source: 'Rahim',
+        isSystem: false,
+        createdAt: new Date('2026-02-01T10:00:00.000Z'),
+      },
+    ];
+    render(<OrderActivityTimeline entries={repeated} />);
+
+    const rows = within(screen.getByRole('list')).getAllByRole('listitem');
+    expect(rows).toHaveLength(2);
+    expect(rows.every((row) => row.getAttribute('data-activity-transition') === 'Confirmed → On hold')).toBe(true);
+  });
+});

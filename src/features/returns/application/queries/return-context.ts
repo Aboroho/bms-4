@@ -68,7 +68,22 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
           acceptedAt: true,
           acceptedByName: true,
           actorName: true,
-          originalLine: { select: { productTitle: true, variantLabel: true, sku: true, position: true, status: true } },
+          originalLine: {
+            select: {
+              id: true,
+              productTitle: true,
+              variantLabel: true,
+              sku: true,
+              position: true,
+              status: true,
+              // Historical snapshot for the exchange relationship section:
+              // image, effective selling price and the line's own status.
+              imageUrl: true,
+              quantity: true,
+              unitPrice: true,
+              lineTotal: true,
+            },
+          },
           exchangeOrder: {
             select: {
               id: true,
@@ -82,7 +97,7 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
               // the returned item's price or either item's cost.
               lines: {
                 orderBy: { position: 'asc' },
-                select: { id: true, sku: true, productTitle: true, variantLabel: true, quantity: true, unitPrice: true, lineTotal: true },
+                select: { id: true, sku: true, productTitle: true, variantLabel: true, imageUrl: true, quantity: true, status: true, unitPrice: true, lineTotal: true },
               },
             },
           },
@@ -97,7 +112,7 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
           orderDate: true,
           lines: {
             orderBy: { position: 'asc' },
-            select: { id: true, sku: true, productTitle: true, variantLabel: true, quantity: true, unitPrice: true, lineTotal: true },
+            select: { id: true, sku: true, productTitle: true, variantLabel: true, imageUrl: true, quantity: true, status: true, unitPrice: true, lineTotal: true },
           },
         },
       },
@@ -111,7 +126,20 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
           acceptedAt: true,
           acceptedByName: true,
           originalOrder: { select: { id: true, code: true, status: true } },
-          originalLine: { select: { id: true, productTitle: true, variantLabel: true, sku: true, position: true, status: true } },
+          originalLine: {
+            select: {
+              id: true,
+              productTitle: true,
+              variantLabel: true,
+              sku: true,
+              position: true,
+              status: true,
+              imageUrl: true,
+              quantity: true,
+              unitPrice: true,
+              lineTotal: true,
+            },
+          },
         },
       },
     },

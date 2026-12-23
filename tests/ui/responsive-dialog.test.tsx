@@ -393,4 +393,31 @@ describe('responsive dialog', () => {
     expect(dialog.className).toContain('max-h-[calc(100dvh-3rem)]');
     expect(dialog.className).not.toContain('h-[100dvh]');
   });
+
+  it('renders without a footer on a phone and keeps the custom max width on desktop (breakdown/label dialog usage)', async () => {
+    // Mobile: the store-breakdown and order-label dialogs pass footer={null}.
+    setViewport(390, 844);
+    render(
+      <ResponsiveDialog open onOpenChange={() => {}} title="Stock by store" mobileDefaultHeight={0.72} maxWidth="max-w-2xl" footer={null}>
+        <p>Store quantities</p>
+      </ResponsiveDialog>,
+    );
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * 0.72, 0));
+    expect(screen.getByText('Store quantities')).toBeInTheDocument();
+    // No footer row is fabricated when the caller says footer={null}.
+    expect(sheet.querySelector('[data-draggable-bottom-sheet-scroll] .border-t')).toBeNull();
+    cleanup();
+
+    // Desktop: the same dialog is a centered, bounded modal at the requested width.
+    setViewport(1280, 900);
+    render(
+      <ResponsiveDialog open onOpenChange={() => {}} title="Stock by store" mobileDefaultHeight={0.72} maxWidth="max-w-2xl" footer={null}>
+        <p>Store quantities</p>
+      </ResponsiveDialog>,
+    );
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.className).toContain('max-w-2xl');
+    expect(screen.getByText('Store quantities')).toBeInTheDocument();
+  });
 });

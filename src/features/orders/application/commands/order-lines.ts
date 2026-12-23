@@ -466,7 +466,20 @@ export async function applyLineTransitions(
   return results;
 }
 
-/** Derives the header status from the current line quantities (policy §8.2). */
+/**
+ * Derives the header status from the current line quantities (policy §8.2).
+ *
+ * The derived transition is only written when this transaction has not already
+ * recorded the same order-level transition: booking and dispatch workflows
+ * write their own order-level history row, and a second writer path recording
+ * the same logical event inside one transaction would otherwise persist the
+ * activity twice (once attributed to the acting user and once stamped
+ * `isSystem`). "Already recorded" is decided by PostgreSQL's `xmin` system
+ * column: every row inserted inside the current transaction carries that
+ * transaction's id, so only a same-transaction record of the identical
+ * transition suppresses this write — a repeated transition in any later
+ * transaction is a different `xmin` and always keeps its own row.
+ */
 export async function rederiveOrderStatus(
   tx: Tx,
   orderId: string,
@@ -495,18 +508,37 @@ export async function rederiveOrderStatus(
   });
   if (changed.count !== 1) throw new VersionConflictError('order');
 
-  await tx.orderStatusHistory.create({
-    data: {
-      orderId,
-      fromStatus: order.status,
-      toStatus: derived,
-      scope: 'ORDER',
-      reason: options.reason,
-      actorId: options.user?.id ?? null,
-      actorName: options.user?.name ?? 'System',
-      isSystem: true,
-    },
-  });
+  // A row inserted earlier in this same transaction carries this transaction's
+  // id in its `xmin` system column — compared against `txid_current()`'s low 32
+  // bits. Matching on it means a second writer path recording the same logical
+  // event in this workflow is not written twice, while a genuinely repeated
+  // transition in a later transaction (a different `xmin`) always keeps its own
+  // row.
+  const alreadyRecorded = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT id FROM "OrderStatusHistory"
+    WHERE "orderId" = ${orderId}
+      AND "scope" = 'ORDER'
+      AND "orderLineId" IS NULL
+      AND "fromStatus" = ${order.status}
+      AND "toStatus" = ${derived}
+      AND xmin::text::bigint = (txid_current() & 4294967295)
+    LIMIT 1`;
+  if (alreadyRecorded.length === 0) {
+    await tx.orderStatusHistory.create({
+      data: {
+        orderId,
+        fromStatus: order.status,
+        toStatus: derived,
+        scope: 'ORDER',
+        reason: options.reason,
+        // A derivation driven by a signed-in user is that user's own action and
+        // is attributed to them; only an actorless derivation is system-generated.
+        actorId: options.user?.id ?? null,
+        actorName: options.user?.name ?? 'System',
+        isSystem: !options.user,
+      },
+    });
+  }
   return { from: order.status, to: derived };
 }
 

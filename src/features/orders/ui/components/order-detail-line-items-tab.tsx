@@ -1,4 +1,5 @@
 import type { OrderDetailTabProps } from './order-detail-tab-props';
+import type { ExchangeRelationshipItem } from '@/features/orders/domain/exchange-relationship';
 import Link from 'next/link';
 import { ArrowRight, PackageSearch } from 'lucide-react';
 import { StatusBadge } from '@/components/shared/status-badge';
@@ -8,6 +9,66 @@ import { TabsContent } from '@/components/ui/tabs';
 import { dec, formatMoney } from '@/lib/money';
 import { OrderLineEditor } from '@/features/orders/ui/components//order-line-editor';
 import { OrderActivityTimeline } from '@/features/orders/ui/components//order-activity-timeline';
+
+function linkLifecycleLabel(status: string) {
+  return status.replaceAll('_', ' ').toLowerCase().replace(/^./, (char) => char.toUpperCase());
+}
+
+/**
+ * One item inside the Exchange relationship section, on either side. Compact
+ * stacked layout: the item's own historical snapshot (image, title, variant,
+ * SKU), its own historical effective selling price, the displayed quantity and
+ * the price × quantity total. The status badge is always this order line's own
+ * status; when the row represents an exchange link, the link lifecycle shows
+ * separately and is never used as the item's status.
+ */
+function ExchangeRelationshipItemRow({ item }: { item: ExchangeRelationshipItem }) {
+  return (
+    <li className="rounded-md border bg-muted/20 px-2.5 py-2">
+      <div className="flex items-start gap-2.5">
+        {item.imageUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={item.imageUrl} alt="" className="size-10 shrink-0 rounded-md border object-cover" />
+        ) : (
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
+            <PackageSearch className="size-4" aria-hidden />
+          </span>
+        )}
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
+            <div className="min-w-0">
+              <p className="break-words text-xs font-medium text-foreground">{item.productTitle}</p>
+              {item.variantLabel ? <p className="break-words text-[11px] text-muted-foreground">{item.variantLabel}</p> : null}
+              <p className="break-all font-mono text-[11px] text-muted-foreground">{item.sku}</p>
+            </div>
+            <div className="flex shrink-0 flex-col items-end gap-1">
+              <StatusBadge status={item.status} />
+              {item.linkStatus ? (
+                <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-medium">
+                  Link: {linkLifecycleLabel(item.linkStatus)}
+                </Badge>
+              ) : null}
+            </div>
+          </div>
+          <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
+            <div className="flex items-baseline gap-1">
+              <dt>Sold price</dt>
+              <dd className="font-medium tabular-nums text-foreground">{formatMoney(item.unitPrice)}</dd>
+            </div>
+            <div className="flex items-baseline gap-1">
+              <dt>Qty</dt>
+              <dd className="font-medium tabular-nums text-foreground">{item.quantity}</dd>
+            </div>
+            <div className="flex items-baseline gap-1">
+              <dt>Total</dt>
+              <dd className="font-medium tabular-nums text-foreground">{formatMoney(item.lineTotal)}</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+    </li>
+  );
+}
 
 export function OrderDetailLineItemsTab({
   order,
@@ -102,7 +163,7 @@ export function OrderDetailLineItemsTab({
           <OrderActivityTimeline entries={activityTimeline} />
 
           {exchangeRelationshipBlocks.length > 0 ? (
-            <Card>
+            <Card data-testid="exchange-relationship">
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">Exchange relationship</CardTitle>
               </CardHeader>
@@ -127,12 +188,7 @@ export function OrderDetailLineItemsTab({
                             <p className="mt-1.5 text-xs text-muted-foreground">No line items.</p>
                           ) : (
                             <ul className="mt-1.5 space-y-1.5">
-                              {block.left.items.map((item, idx) => (
-                                <li key={`${item.sku}-${idx}`} className="flex items-center justify-between gap-3 rounded-md border bg-muted/20 px-2.5 py-2 text-xs">
-                                  <span className="min-w-0 break-all font-mono text-foreground">{item.sku}</span>
-                                  <span className="shrink-0 tabular-nums text-muted-foreground">Qty {item.quantity}</span>
-                                </li>
-                              ))}
+                              {block.left.items.map((item) => <ExchangeRelationshipItemRow key={item.id} item={item} />)}
                             </ul>
                           )}
                         </div>
@@ -162,12 +218,7 @@ export function OrderDetailLineItemsTab({
                             <p className="mt-1.5 text-xs text-muted-foreground">No line items.</p>
                           ) : (
                             <ul className="mt-1.5 space-y-1.5">
-                              {block.right.items.map((item, idx) => (
-                                <li key={`${item.sku}-${idx}`} className="flex items-center justify-between gap-3 rounded-md border bg-muted/20 px-2.5 py-2 text-xs">
-                                  <span className="min-w-0 break-all font-mono text-foreground">{item.sku}</span>
-                                  <span className="shrink-0 tabular-nums text-muted-foreground">Qty {item.quantity}</span>
-                                </li>
-                              ))}
+                              {block.right.items.map((item) => <ExchangeRelationshipItemRow key={item.id} item={item} />)}
                             </ul>
                           )}
                         </div>

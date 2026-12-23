@@ -1,23 +1,16 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { AlertTriangle, CalendarDays, Clock, Pencil, Truck } from 'lucide-react';
+import { AlertTriangle, CalendarDays, Clock, Truck } from 'lucide-react';
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
-import { OrderStatusActions } from '@/features/orders/ui/components//status-actions';
-import { CancelExchangeOrderButton } from '@/features/returns/ui/components//cancel-exchange-order-button';
+import { OrderActionBar } from '@/features/orders/ui/components/order-action-bar';
 import { formatMoney } from '@/lib/money';
-import { ResolveAttentionButton } from '@/features/orders/ui/components//resolve-attention-button';
-import { OrderLifecycleActions } from '@/features/orders/ui/components//order-lifecycle-actions';
-import { OrderLabelManager } from '@/features/orders/ui/components//order-label-manager';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
-import { InvoicePrintButton } from '@/features/pos/ui/components//invoice-print-button';
 import { PRE_DISPATCH_STATUSES } from '@/features/orders/shared';
 import { getOrderTitle, loadOrderDetailPage } from '@/features/orders/server';
 import { OrderDetailTabs } from '@/features/orders/ui/components/order-detail-tabs';
-import { OrderNextSteps } from '@/features/orders/ui/components//order-next-steps';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -36,6 +29,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     canChangeStatus,
     canOverride,
     canManageCourier,
+    canDispatch,
     canPrintInvoice,
     courierLabelUnavailableReason,
     can,
@@ -74,26 +68,20 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     activityTimeline,
     warnings,
   } = await loadOrderDetailPage(id);
+  /*
+   * The lifecycle actions gate: a cancelled exchange is read-only except for an
+   * administrator deleting it.
+   */
+  const showLifecycleActions = !order.isExchange || (isCancelledExchange && user.isSuperAdmin);
+  const showCancelExchangeAction =
+    order.isExchange &&
+    !isCancelledExchange &&
+    can('exchanges.manage') &&
+    can('orders.cancel') &&
+    !exchangeGoodsAlreadyReceived &&
+    (PRE_DISPATCH_STATUSES.includes(order.status) || (order.status === 'CANCELLED' && hasPendingExchangeLinksAsNew));
   return (
     <div className="space-y-5">
-      {/* Creation/dispatch timestamps above the Order ID (top of page). */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm">
-        <p className="inline-flex items-center gap-2 text-muted-foreground">
-          <Clock className="size-4 shrink-0" aria-hidden />
-          <span>
-            <span className="font-medium text-foreground">Created</span>{' '}
-            <span className="tabular-nums">{formatDateTime(order.createdAt)}</span>
-          </span>
-        </p>
-        <p className="inline-flex items-center gap-2 text-muted-foreground">
-          <Truck className="size-4 shrink-0" aria-hidden />
-          <span>
-            <span className="font-medium text-foreground">Dispatch</span>{' '}
-            <span className="tabular-nums">{order.dispatchedAt ? formatDateTime(order.dispatchedAt) : 'not yet'}</span>
-          </span>
-        </p>
-      </div>
-
       <PageHeader
         title={
           /*
@@ -107,124 +95,95 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         }
         description={
           /*
-           * Three different statuses used to run together on one line —
-           * "Confirmed Courier NOT Booked Settlement NOT Applicable" — so the
-           * words between the badges read like part of the values. Each fact is
-           * now labelled above its badge, which is unambiguous on a phone and
-           * still compact on a desktop row.
+           * Header hierarchy: timestamps sit directly under the order number,
+           * then the labelled status facts. Settlement status is financial
+           * information and lives only inside the Financial summary tab.
            */
-          <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2 text-sm">
-            <div className="space-y-1">
-              <p className="text-xs font-medium leading-none text-muted-foreground">Order</p>
-              <StatusBadge status={order.status} label={internalStatusDisplay} />
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+              <p className="inline-flex items-center gap-2 text-muted-foreground">
+                <Clock className="size-4 shrink-0" aria-hidden />
+                <span>
+                  <span className="font-medium text-foreground">Created</span>{' '}
+                  <span className="tabular-nums">{formatDateTime(order.createdAt)}</span>
+                </span>
+              </p>
+              <p className="inline-flex items-center gap-2 text-muted-foreground">
+                <Truck className="size-4 shrink-0" aria-hidden />
+                <span>
+                  <span className="font-medium text-foreground">Dispatch</span>{' '}
+                  <span className="tabular-nums">{order.dispatchedAt ? formatDateTime(order.dispatchedAt) : 'not yet'}</span>
+                </span>
+              </p>
             </div>
-            <div className="space-y-1">
-              <p className="text-xs font-medium leading-none text-muted-foreground">Courier</p>
-              <StatusBadge status={order.courierStatus} />
+            <div className="flex min-w-0 flex-wrap items-start gap-x-4 gap-y-2 text-sm">
+              <div className="space-y-1">
+                <p className="text-xs font-medium leading-none text-muted-foreground">Order</p>
+                <StatusBadge status={order.status} label={internalStatusDisplay} />
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs font-medium leading-none text-muted-foreground">Courier</p>
+                <StatusBadge status={order.courierStatus} />
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs font-medium leading-none text-muted-foreground">Store</p>
+                <Badge variant="outline" className="whitespace-normal break-words">{order.store.name}</Badge>
+              </div>
+              {order.isExchange ? <Badge variant="info" className="self-end">Exchange order</Badge> : null}
+              {isCancelledExchange ? <Badge variant="outline" className="self-end">View only</Badge> : null}
+              {order.status === 'PARTIALLY_EXCHANGED' ? <Badge variant="warning" className="self-end">Partially exchanged</Badge> : null}
+              {order.status === 'EXCHANGED' ? <Badge variant="info" className="self-end">Exchanged</Badge> : null}
+              {order.originalOrder ? (
+                <Link href={`/orders/${order.originalOrder.id}`} className="self-end text-xs underline">
+                  from {order.originalOrder.code}
+                </Link>
+              ) : null}
             </div>
-            <div className="space-y-1">
-              <p className="text-xs font-medium leading-none text-muted-foreground">Settlement</p>
-              <StatusBadge status={order.settlementStatus} />
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs font-medium leading-none text-muted-foreground">Store</p>
-              <Badge variant="outline" className="whitespace-normal break-words">{order.store.name}</Badge>
-            </div>
-            {order.isExchange ? <Badge variant="info" className="self-end">Exchange order</Badge> : null}
-            {isCancelledExchange ? <Badge variant="outline" className="self-end">View only</Badge> : null}
-            {order.status === 'PARTIALLY_EXCHANGED' ? <Badge variant="warning" className="self-end">Partially exchanged</Badge> : null}
-            {order.status === 'EXCHANGED' ? <Badge variant="info" className="self-end">Exchanged</Badge> : null}
-            {order.originalOrder ? (
-              <Link href={`/orders/${order.originalOrder.id}`} className="self-end text-xs underline">
-                from {order.originalOrder.code}
-              </Link>
-            ) : null}
           </div>
         }
         breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: order.code }]}
-        actions={
-          /*
-           * On a phone every action used to share one 50% grid cell, so the
-           * destructive cancel sat as large as the next step. The forward action
-           * now spans the row and the secondary actions sit in a 2-up grid.
-           */
-          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
-            {!order.isExchange || (isCancelledExchange && user.isSuperAdmin) ? (
-              <OrderLifecycleActions
-                orderId={order.id}
-                code={order.code}
-                status={order.status}
-                canCancel={!order.isExchange && can('orders.cancel')}
-                canRestore={!order.isExchange && can('orders.cancel')}
-                canDelete={order.isExchange ? user.isSuperAdmin : can('orders.delete')}
-                booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
-              />
-            ) : null}
-            {canPrintInvoice ? <InvoicePrintButton orderId={order.id} courierLabelUnavailableReason={courierLabelUnavailableReason} /> : null}
-            {showFullOrderEdit ? (
-              <Button asChild variant="outline" size="sm">
-                <Link href={`/orders/${order.id}/edit`}>
-                  <Pencil className="size-4" /> Edit order
-                </Link>
-              </Button>
-            ) : null}
-            {order.isExchange &&
-            !isCancelledExchange &&
-            can('exchanges.manage') &&
-            can('orders.cancel') &&
-            !exchangeGoodsAlreadyReceived &&
-            (PRE_DISPATCH_STATUSES.includes(order.status) || (order.status === 'CANCELLED' && hasPendingExchangeLinksAsNew)) ? (
-              <CancelExchangeOrderButton exchangeOrderId={order.id} orderCode={order.code} />
-            ) : null}
-            {!isCancelledExchange ? (
-              <div className="col-span-2 min-w-0 sm:col-span-1">
-              <OrderStatusActions
-                orderId={order.id}
-                currentStatus={order.status}
-                version={order.version}
-                canOverride={canOverride}
-                canChangeStatus={canChangeStatus}
-                isExchange={order.isExchange}
-                booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
-                consignmentCancelled={Boolean(order.consignment?.cancelledAt) || order.courierStatus === 'CANCELLED'}
-              />
-              </div>
-            ) : null}
-            {order.attentionNeeded && !isCancelledExchange ? <ResolveAttentionButton orderId={order.id} canResolve={canResolveAttention} /> : null}
-          </div>
-        }
       />
 
       {/*
-        A confirmed order's forward action is the courier handoff. It is promoted
-        here, above the tabs, with the other valid order-status moves beside it;
-        both run through the existing booking and status workflows.
+        The single order-level action bar: courier booking, physical dispatch,
+        the status workflow and the overflow menu of secondary operations all
+        live here. Every server action behind it keeps its own validation.
       */}
-      {!isCancelledExchange ? (
-        <OrderNextSteps
-          orderId={order.id}
-          orderCode={order.code}
-          status={order.status}
-          version={order.version}
-          canChangeStatus={canChangeStatus}
-          canOverride={canOverride}
-          canBook={canManageCourier}
-          booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
-          consignmentCancelled={Boolean(order.consignment?.cancelledAt) || order.courierStatus === 'CANCELLED'}
-          isExchange={order.isExchange}
-          bookingDefaults={{
-            recipientName: order.customerName,
-            recipientPhone: order.customerPhone ?? '',
-            recipientAddress: defaultRecipientAddress,
-            codAmount: codDue.toFixed(2),
-          }}
-          providerOptions={courierOptions}
-        />
-      ) : null}
+      <OrderActionBar
+        orderId={order.id}
+        orderCode={order.code}
+        status={order.status}
+        version={order.version}
+        isExchange={order.isExchange}
+        isCancelledExchange={isCancelledExchange}
+        booked={order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment)}
+        consignmentCancelled={Boolean(order.consignment?.cancelledAt) || order.courierStatus === 'CANCELLED'}
+        hasLiveConsignment={Boolean(order.consignment) && !order.consignment?.cancelledAt && order.courierStatus !== 'CANCELLED'}
+        canManageCourier={canManageCourier}
+        canDispatch={canDispatch}
+        canChangeStatus={canChangeStatus}
+        canOverride={canOverride}
+        bookingDefaults={{
+          recipientName: order.customerName,
+          recipientPhone: order.customerPhone ?? '',
+          recipientAddress: defaultRecipientAddress,
+          codAmount: codDue.toFixed(2),
+        }}
+        providerOptions={courierOptions}
+        showEditOrder={showFullOrderEdit}
+        canPrintInvoice={canPrintInvoice}
+        courierLabelUnavailableReason={courierLabelUnavailableReason}
+        attentionNeeded={order.attentionNeeded}
+        canResolveAttention={canResolveAttention}
+        showLifecycleActions={showLifecycleActions}
+        canCancel={!order.isExchange && can('orders.cancel')}
+        canRestore={!order.isExchange && can('orders.cancel')}
+        canDelete={order.isExchange ? user.isSuperAdmin : can('orders.delete')}
+        showCancelExchangeAction={showCancelExchangeAction}
+        canManageOrderLabels={canManageOrderLabels}
+        orderLabels={orderLabels}
+      />
 
-      {canManageOrderLabels || orderLabels.length > 0 ? (
-        <OrderLabelManager orderId={order.id} orderCode={order.code} labels={orderLabels} canManage={canManageOrderLabels} />
-      ) : null}
       {order.holdUntil ? (
         <div className="flex min-w-0 items-center gap-2 rounded-xl border border-info/30 bg-info/5 px-4 py-3 text-sm">
           <CalendarDays className="size-4 shrink-0 text-info" aria-hidden="true" />
@@ -235,8 +194,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         </div>
       ) : null}
 
-      {/* Primary collection information (prominent, in the Order ID section). */}
-      <div className={order.channel === 'IN_STORE' ? 'grid gap-3' : 'grid gap-3 sm:grid-cols-2'}>
+      {/*
+        Primary collection information (prominent, in the Order ID section).
+        In-store sales keep their single counter card; courier orders show COD
+        expected and actual collected in one card, side by side when there is
+        room and stacked when there is not.
+      */}
+      <div className={order.channel === 'IN_STORE' ? 'grid gap-3' : 'grid gap-3'}>
         {order.channel === 'IN_STORE' ? (
           <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Total collected</p>
@@ -246,18 +210,20 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
             <p className="mt-1 text-xs text-muted-foreground">In-store sale — amount collected at the counter.</p>
           </div>
         ) : (
-          <>
-            <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Courier Collectable (COD)</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(codDue)}</p>
-              <p className="mt-1 text-xs text-muted-foreground">Amount the courier is expected to collect.</p>
+          <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="min-w-0">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Courier Collectable (COD)</p>
+                <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(codDue)}</p>
+                <p className="mt-1 text-xs text-muted-foreground">Amount the courier is expected to collect.</p>
+              </div>
+              <div className="min-w-0 border-t pt-3 sm:border-t-0 sm:border-l sm:pl-4 sm:pt-0">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Collected</p>
+                <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(financials.totalCollected)}</p>
+                <p className="mt-1 text-xs text-muted-foreground">Actual amount collected by the courier.</p>
+              </div>
             </div>
-            <div className="rounded-xl border border-success/30 bg-success/5 px-4 py-3">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Collected</p>
-              <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(financials.totalCollected)}</p>
-              <p className="mt-1 text-xs text-muted-foreground">Actual amount collected by the courier.</p>
-            </div>
-          </>
+          </div>
         )}
       </div>
 

@@ -5,7 +5,7 @@ import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
-import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/application/commands/order-lines';
+import { applyLineTransitions } from '@/features/orders/application/commands/order-lines';
 import { recalculateOrderFinancials } from '@/features/financials/server';
 
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
@@ -47,33 +47,15 @@ export async function moveLinesToReady(
   return { moved: results.length };
 }
 
-/**
- * After a successful courier booking: every pre-dispatch line that still owes a
- * parcel becomes Ready to dispatch (reserving it). Booking failure never reaches
- * this function, so a failed call changes nothing (§13).
+/*
+ * `markLinesReadyToDispatch` used to live here: it moved lines to Ready to
+ * dispatch and re-derived the order status after a booking, while the booking
+ * workflows already recorded the same order-level transition themselves. That
+ * second writer path could persist one logical event twice — once attributed to
+ * the staff member and once stamped `isSystem` by the derivation — so the path
+ * has been removed. `moveLinesToReady` is the single line-transition writer for
+ * booking; the booking workflows own their order-level history record.
  */
-export async function markLinesReadyToDispatch(
-  tx: Tx,
-  orderId: string,
-  actor: { id: string | null; name: string },
-  detail: { providerName: string; trackingCode?: string | null },
-): Promise<{ moved: number }> {
-  const order = await loadOrderForTransition(tx, orderId);
-  const candidates = order.lines.filter((line) => PRE_DISPATCH_LINE_STATUSES.includes(line.status) && line.status !== 'READY_TO_DISPATCH');
-  if (candidates.length === 0) return { moved: 0 };
-  const results = await applyLineTransitions(tx, { userId: actor.id, userName: actor.name, isSystem: actor.id === null }, {
-    orderId: order.id,
-    orderCode: order.code,
-    orderStoreId: order.storeId,
-    transitions: candidates.map((line) => ({
-      line,
-      request: { lineId: line.id, quantity: line.quantity, targetStatus: 'READY_TO_DISPATCH' as OrderLineStatus },
-    })),
-    reason: `Courier booked with ${detail.providerName}${detail.trackingCode ? ` (${detail.trackingCode})` : ''}`,
-  });
-  await rederiveOrderStatusTx(tx, order.id, { user: actor.id ? { id: actor.id, name: actor.name } : null, reason: 'Courier booked' });
-  return { moved: results.length };
-}
 
 /**
  * Staff confirm that the parcel physically left the store.
