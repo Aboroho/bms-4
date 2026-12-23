@@ -2753,7 +2753,7 @@ model DocumentSequence {
 enum CommunicationPlatform {
   MESSENGER
   INSTAGRAM
-  /// Reserved for a future WhatsApp Cloud API integration; not connected yet.
+  /// WhatsApp Cloud API: one account per business phone number.
   WHATSAPP
 }
 
@@ -2768,6 +2768,20 @@ enum CommunicationDirection {
   OUTBOUND
 }
 
+/// Outgoing message lifecycle. Only statuses a platform actually reports are
+/// ever set for that platform: Messenger/Instagram report sent (+ read for
+/// Instagram), WhatsApp reports sent/delivered/read/failed. INBOUND messages
+/// are RECEIVED; messages sent externally (Meta Business Suite echoes) are SENT.
+enum CommunicationMessageStatus {
+  RECEIVED
+  PENDING
+  SENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
 model CommunicationAccount {
   id     String @id @default(cuid())
   /// Owning BMS store. Resolved server-side from the connected Page/account —
@@ -2776,14 +2790,19 @@ model CommunicationAccount {
   store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
   platform CommunicationPlatform
-  /// Page ID (Messenger), Instagram Professional account ID (Instagram), or a
-  /// future WhatsApp phone-number account ID. Webhooks resolve accounts by this.
+  /// Page ID (Messenger), Instagram Professional account ID (Instagram), or the
+  /// WhatsApp phone-number ID (WhatsApp). Webhooks resolve accounts by this.
   externalAccountId String @db.VarChar(64)
   displayName       String @db.VarChar(200)
   /// The Facebook Page behind this account. For Messenger it equals
   /// externalAccountId; an Instagram account is reached through its linked Page.
   facebookPageId     String? @db.VarChar(64)
   instagramAccountId String? @db.VarChar(64)
+  /// WhatsApp Business Account that owns the phone number (WhatsApp Cloud API).
+  wabaId        String? @db.VarChar(64)
+  /// WhatsApp phone number ID (Cloud API). Equals externalAccountId for
+  /// WhatsApp accounts; kept explicit so send calls never guess identifiers.
+  phoneNumberId String? @db.VarChar(64)
   /// Meta Business Manager ID of the business that owns this asset; stored per
   /// account (never assumed shared across a store) and used to build inbox URLs.
   metaBusinessId String? @db.VarChar(64)
@@ -2862,11 +2881,20 @@ model CommunicationConversation {
 
   lastMessageAt      DateTime? @db.Timestamptz(3)
   lastMessagePreview String?   @db.VarChar(300)
+  /// When the customer last wrote to this conversation. Drives the platform
+  /// messaging windows (Messenger/Instagram 24h standard window, WhatsApp 24h
+  /// customer service window) — enforced server-side before every send.
+  lastInboundAt DateTime? @db.Timestamptz(3)
+  /// Pagination cursor for historical message synchronization (Graph paging
+  /// "before" cursor), so "load older messages" continues where it stopped.
+  syncCursor String?   @db.VarChar(500)
+  syncedAt   DateTime? @db.Timestamptz(3)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  messages CommunicationMessage[]
+  messages   CommunicationMessage[]
+  readStates CommunicationReadState[]
 
   /// One conversation per person per connected account — the platform's
   /// conversation identity for both Messenger and Instagram.
@@ -2892,6 +2920,21 @@ model CommunicationMessage {
   text        String? @db.VarChar(4000)
   sentAt      DateTime @db.Timestamptz(3)
 
+  /// Outgoing lifecycle status (see CommunicationMessageStatus).
+  status CommunicationMessageStatus @default(RECEIVED)
+  /// Client-supplied idempotency key for composer sends: retrying the same
+  /// request can never create a second message.
+  requestId String? @db.VarChar(64)
+  /// The staff user who sent this message from the in-app composer (plain
+  /// identifier + display snapshot; external/inbox echoes have none).
+  sentByUserId String? @db.VarChar(64)
+  sentByName   String? @db.VarChar(150)
+  /// Platform failure information for FAILED sends — surfaced understandably.
+  failureCode    String? @db.VarChar(60)
+  failureMessage String? @db.VarChar(500)
+  deliveredAt DateTime? @db.Timestamptz(3)
+  readAt      DateTime? @db.Timestamptz(3)
+
   /// The order id parsed from an "orderid:<id>" reference message, kept for traceability.
   orderReference String? @db.VarChar(60)
   /// True for "orderid:" reference messages: stored for traceability but hidden
@@ -2902,13 +2945,36 @@ model CommunicationMessage {
   order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
+  /// Change cursor for incremental chat polling: status changes and edits bump
+  /// this, so a poll with "since" retrieves only new or changed rows.
+  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(3)
 
   attachments CommunicationAttachment[]
 
   @@unique([conversationId, externalMessageId])
+  @@unique([conversationId, requestId])
   @@index([orderId])
   @@index([orderReference])
   @@index([sentAt])
+  @@index([conversationId, updatedAt])
+}
+
+/// Per-user read cursor for one conversation: messages with sentAt at or
+/// before lastReadAt count as read for that user. Unread counts are computed
+/// from this — never stored per message per user.
+model CommunicationReadState {
+  id             String                   @id @default(cuid())
+  conversationId String
+  conversation   CommunicationConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  /// The staff user this cursor belongs to.
+  userId     String   @db.VarChar(64)
+  lastReadAt DateTime @db.Timestamptz(3)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([conversationId, userId])
+  @@index([userId])
 }
 
 model CommunicationAttachment {

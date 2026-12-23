@@ -48,6 +48,9 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
     subscribePageWebhooks: async () => undefined,
     testConnection: async () => ({ name: 'Verified Page' }),
     resolveConversationId: async () => 't_resolved_thread',
+    fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
+    verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801...', verifiedName: 'Verified' }),
+    subscribeWabaWebhooks: async () => undefined,
     ...overrides,
   };
 }
@@ -82,6 +85,7 @@ function inboundEvent(params: { accountId: string; pageId: string; psid: string;
     senderExternalId: params.psid,
     recipientExternalId: params.pageId,
     customerExternalId: params.psid,
+    customerDisplayName: null,
     text: params.text ?? 'Hello',
     messageType: 'text',
     sentAt: new Date(params.at ?? Date.now()),
@@ -99,6 +103,7 @@ function echoEvent(params: { pageId: string; psid: string; mid: string; text: st
     senderExternalId: params.pageId,
     recipientExternalId: params.psid,
     customerExternalId: params.psid,
+    customerDisplayName: null,
     text: params.text,
     messageType: 'text',
     sentAt: new Date(params.at ?? Date.now()),
@@ -245,6 +250,7 @@ describe('message processing pipeline', () => {
         senderExternalId: 'igsid-7',
         recipientExternalId: IG_A,
         customerExternalId: 'igsid-7',
+        customerDisplayName: null,
         text: 'Instagram hello',
         messageType: 'text',
         sentAt: new Date(),

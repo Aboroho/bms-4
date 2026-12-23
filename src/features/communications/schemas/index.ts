@@ -30,3 +30,34 @@ export const linkIdentitySchema = z.object({
 export const unlinkIdentitySchema = z.object({
   identityId: z.string().trim().min(1).max(60),
 });
+
+/** Input schemas for the unified conversation chat. */
+
+export const sendMessageSchema = z.object({
+  conversationId: z.string().trim().min(1).max(60),
+  requestId: z.string().trim().min(8).max(64),
+  text: z.string().trim().max(4000).optional().nullable(),
+  template: z
+    .object({
+      name: z.string().trim().min(1).max(200),
+      language: z.string().trim().min(2).max(20),
+    })
+    .optional()
+    .nullable(),
+});
+
+export const conversationIdSchema = z.object({
+  conversationId: z.string().trim().min(1).max(60),
+});
+
+export const syncConversationSchema = z.object({
+  conversationId: z.string().trim().min(1).max(60),
+  older: z.boolean().optional(),
+});
+
+export const connectWhatsAppSchema = z.object({
+  wabaId: z.string().trim().min(5).max(25),
+  phoneNumberId: z.string().trim().min(5).max(25),
+  displayName: z.string().trim().min(1).max(120),
+  accessToken: z.string().trim().min(10).max(2000),
+});

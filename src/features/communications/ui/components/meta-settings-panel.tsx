@@ -20,6 +20,7 @@ import {
 } from '@/features/communications/shared';
 import {
   connectSelectedMetaAccountsAction,
+  connectWhatsAppAccountAction,
   disconnectMetaAccountAction,
   testMetaAccountAction,
   updateMetaAccountAction,
@@ -49,16 +50,18 @@ export type PendingCandidateView = {
 };
 
 const REQUIRED_WEBHOOK_FIELDS = [
-  { object: 'Page', fields: 'messages, message_echoes' },
-  { object: 'Instagram', fields: 'messages (via the linked Page subscription and the Instagram messaging webhooks)' },
+  { object: 'Page (Messenger)', fields: 'messages, message_echoes, message_deliveries, message_reads' },
+  { object: 'Instagram', fields: 'messages (through the INSTAGRAM webhook product/object in the dashboard)' },
+  { object: 'WhatsApp Business Account', fields: 'messages (through the WHATSAPP product + WABA subscription)' },
 ];
 
 const REQUIRED_PERMISSIONS = [
   { key: 'pages_manage_metadata', use: 'Subscribe the app to Page webhooks' },
   { key: 'pages_read_engagement', use: 'Read Page metadata' },
-  { key: 'pages_messaging', use: 'Receive Messenger messages and echoes' },
+  { key: 'pages_messaging', use: 'Receive and send Messenger messages and echoes' },
   { key: 'instagram_basic', use: 'Identify the linked Instagram Professional account' },
-  { key: 'instagram_manage_messages', use: 'Receive Instagram messages and echoes' },
+  { key: 'instagram_manage_messages', use: 'Receive and send Instagram messages and echoes' },
+  { key: 'whatsapp_business_messaging', use: 'Send WhatsApp Cloud API messages (system user token)' },
 ];
 
 export function MetaSettingsPanel({
@@ -167,12 +170,26 @@ export function MetaSettingsPanel({
             <div className="rounded-md border p-3">
               <p className="text-xs font-semibold">Configure in the Meta Developer Dashboard</p>
               <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-xs text-muted-foreground">
-                <li>Create (or open) a Business-type app at developers.facebook.com and add the Messenger and Instagram products.</li>
+                <li>Create (or open) a Business-type app at developers.facebook.com and add the Messenger, Instagram and WhatsApp products.</li>
                 <li>
                   Under Webhooks, set the callback URL above and the verify token from <span className="font-mono">META_WEBHOOK_VERIFY_TOKEN</span>. Meta
                   performs a GET verification handshake; this page shows when it succeeded.
                 </li>
-                <li>Subscribe the Page object to {REQUIRED_WEBHOOK_FIELDS[0]!.fields} and enable Instagram messaging webhooks for the linked accounts.</li>
+                <li>
+                  <span className="font-medium">Messenger:</span> subscribe the Page object to <span className="font-mono">{REQUIRED_WEBHOOK_FIELDS[0]!.fields}</span>{' '}
+                  (connecting a Page here also subscribes it via <span className="font-mono">subscribed_apps</span>).
+                </li>
+                <li>
+                  <span className="font-medium">Instagram:</span> configure the Instagram messaging webhook fields through the{' '}
+                  <span className="font-medium">Instagram webhook product/object</span> in the dashboard — Page{' '}
+                  <span className="font-mono">subscribed_apps</span> alone does NOT enable Instagram messaging webhooks. The Professional account must be
+                  linked to its Facebook Page.
+                </li>
+                <li>
+                  <span className="font-medium">WhatsApp:</span> configure the same callback URL + verify token on the{' '}
+                  <span className="font-medium">WhatsApp product</span> and subscribe the <span className="font-mono">messages</span> field for your
+                  WhatsApp Business Account (connecting a number here also subscribes the app to the WABA best-effort).
+                </li>
                 <li>
                   Add the OAuth redirect URI <span className="font-mono">/api/meta/oauth/callback</span> of this deployment to Facebook Login settings.
                 </li>
@@ -309,7 +326,89 @@ export function MetaSettingsPanel({
           )}
         </CardContent>
       </Card>
+
+      {/* ---------- D. WhatsApp Cloud API ------------------------------------ */}
+      {canManage ? <WhatsAppConnectCard pending={pending} runAction={runAction} /> : null}
     </div>
+  );
+}
+
+/**
+ * Connecting a WhatsApp Business phone number (WhatsApp Cloud API).
+ *
+ * WhatsApp is connected with its OWN credentials — a system-user access
+ * token plus the WhatsApp Business Account id and phone number id from the
+ * Meta Business dashboard — never through the Facebook Login Page flow. The
+ * token is verified against the Cloud API server-side before it is stored
+ * encrypted, and the app subscribes itself to the WABA webhooks best-effort.
+ */
+function WhatsAppConnectCard({
+  pending,
+  runAction,
+}: {
+  pending: boolean;
+  runAction: (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string) => void;
+}) {
+  const [wabaId, setWabaId] = React.useState('');
+  const [phoneNumberId, setPhoneNumberId] = React.useState('');
+  const [displayName, setDisplayName] = React.useState('');
+  const [accessToken, setAccessToken] = React.useState('');
+  const submit = () => {
+    runAction(
+      async () => {
+        const result = await connectWhatsAppAccountAction({ wabaId, phoneNumberId, displayName, accessToken });
+        if (result.ok) {
+          setWabaId('');
+          setPhoneNumberId('');
+          setDisplayName('');
+          setAccessToken('');
+        }
+        return result.ok ? { ok: true } : { ok: false, error: result.error };
+      },
+      'WhatsApp number connected',
+    );
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Connect a WhatsApp number (Cloud API)</CardTitle>
+        <CardDescription>
+          WhatsApp uses the WhatsApp Cloud API, not the Facebook Login flow. From the Meta Business dashboard, create a
+          permanent (system user) access token with <span className="font-mono text-xs">whatsapp_business_messaging</span>, and copy the
+          WhatsApp Business Account id and the phone number id from WhatsApp Manager. The token is verified against the API and stored
+          encrypted — it never reaches the browser again.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor="wa-waba">WhatsApp Business Account ID</Label>
+            <Input id="wa-waba" value={wabaId} onChange={(event) => setWabaId(event.target.value)} placeholder="e.g. 1029384756102938" inputMode="numeric" />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="wa-phone-id">Phone number ID</Label>
+            <Input id="wa-phone-id" value={phoneNumberId} onChange={(event) => setPhoneNumberId(event.target.value)} placeholder="e.g. 109876543210987" inputMode="numeric" />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="wa-name">Display name</Label>
+            <Input id="wa-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="e.g. Durponia BD WhatsApp" />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="wa-token">Cloud API access token</Label>
+            <Input id="wa-token" type="password" value={accessToken} onChange={(event) => setAccessToken(event.target.value)} placeholder="System user access token" autoComplete="off" />
+          </div>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          Webhook delivery for WhatsApp additionally requires the callback URL and verify token (shown above) to be configured on the app’s{' '}
+          <span className="font-medium">WhatsApp product</span> in the Meta Developer Dashboard, subscribed to the{' '}
+          <span className="font-mono">messages</span> webhook field for this WABA. Free-text replies are only allowed inside WhatsApp’s 24-hour
+          customer service window; outside it the in-app composer requires an approved template.
+        </p>
+        <Button onClick={submit} disabled={pending || !wabaId || !phoneNumberId || !displayName || !accessToken}>
+          <Link2 className="size-4" /> Connect WhatsApp number
+        </Button>
+      </CardContent>
+    </Card>
   );
 }
 

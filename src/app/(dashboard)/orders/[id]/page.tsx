@@ -288,6 +288,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
           communication && communication.conversations.length > 0 ? (
             <CommunicationHistoryList
               conversations={communication.conversations}
+              openChatFrom={`/orders/${id}`}
               emptyDescription="No captured conversations are linked to this order."
             />
           ) : undefined

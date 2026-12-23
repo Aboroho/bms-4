@@ -31,9 +31,11 @@ export type MetaAppConfig = {
  * a code change; the default is the current supported version at the time of
  * writing (see docs/meta-messaging.md).
  */
+export const DEFAULT_META_GRAPH_API_VERSION = 'v27.0';
+
 export function metaGraphApiVersion(): string {
   const configured = process.env.META_GRAPH_API_VERSION?.trim();
-  const version = configured && /^v\d+\.\d+$/.test(configured) ? configured : 'v23.0';
+  const version = configured && /^v\d+\.\d+$/.test(configured) ? configured : DEFAULT_META_GRAPH_API_VERSION;
   return version;
 }
 

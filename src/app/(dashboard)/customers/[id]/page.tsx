@@ -159,6 +159,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
           <CardContent className="space-y-3">
             <CommunicationHistoryList
               conversations={communication.conversations}
+              openChatFrom={`/customers/${id}`}
               emptyDescription="Messenger and Instagram conversations linked to this customer will appear here once messages are captured and the customer identity is linked."
             />
             {canManageIdentities ? (

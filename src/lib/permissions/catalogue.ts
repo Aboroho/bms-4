@@ -195,6 +195,7 @@ export type PermissionKey =
   | 'meta.settings.manage'
   | 'communications.history.view'
   | 'communications.identity.manage'
+  | 'communications.send'
   // Store settings
   | 'store.settings.view'
   | 'store.settings.manage'
@@ -430,8 +431,9 @@ export const PERMISSIONS: PermissionDefinition[] = [
   // Communications (Meta messaging and communication history)
   { key: 'meta.settings.view', label: 'View Meta messaging settings', description: "Read the store's connected Facebook Pages and Instagram accounts and the Meta webhook setup guidance.", group: 'Communications', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
   { key: 'meta.settings.manage', label: 'Manage Meta messaging settings', description: 'Connect and disconnect Meta accounts, update credentials and manage account settings for the store.', group: 'Communications', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('meta.settings.view')) },
-  { key: 'communications.history.view', label: 'View communication history', description: 'Read captured Messenger/Instagram conversation history for the stores this permission is granted in.', group: 'Communications', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ASSIGNED_STORES' },
-  { key: 'communications.identity.manage', label: 'Link communication identities', description: 'Link or unlink Messenger/Instagram identities to customer records, in the stores this permission is granted in.', group: 'Communications', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('communications.history.view')) },
+  { key: 'communications.history.view', label: 'View communication history', description: 'Read captured Messenger/Instagram/WhatsApp conversation history and use the conversations inbox, for the stores this permission is granted in.', group: 'Communications', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ASSIGNED_STORES' },
+  { key: 'communications.identity.manage', label: 'Link communication identities', description: 'Link or unlink Messenger/Instagram/WhatsApp identities to customer records, in the stores this permission is granted in.', group: 'Communications', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('communications.history.view')) },
+  { key: 'communications.send', label: 'Send conversation messages', description: 'Reply to customers from the in-app conversation chat through the connected Messenger, Instagram and WhatsApp accounts of the stores this permission is granted in. Checked separately from viewing history.', group: 'Communications', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('communications.history.view')) },
   { key: 'printing.settings.manage', label: 'Manage printing settings', description: "Change the store's invoice, label and report document configuration.", group: 'Printing', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('printing.settings.view')) },
   { key: 'price_tags.print', label: 'Print price tags', description: 'Print catalogue price tags.', group: 'Printing', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
 

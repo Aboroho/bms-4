@@ -1,4 +1,5 @@
-import { ExternalLink, Inbox, Paperclip } from 'lucide-react';
+import Link from 'next/link';
+import { ExternalLink, Inbox, MessageCircle, Paperclip } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/dates';
@@ -20,9 +21,17 @@ import {
 export function CommunicationHistoryList({
   conversations,
   emptyDescription,
+  openChatFrom,
 }: {
   conversations: CommunicationConversationView[];
   emptyDescription: string;
+  /**
+   * Internal path of the page rendering this history (e.g. "/customers/…").
+   * When provided, each conversation gets an "Open chat" link into the
+   * focused in-app conversation — the selector staff use to pick the exact
+   * conversation of a customer. The external Meta inbox link stays separate.
+   */
+  openChatFrom?: string;
 }) {
   if (conversations.length === 0) {
     return <EmptyState icon={Inbox} title="No conversations captured" description={emptyDescription} />;
@@ -43,20 +52,31 @@ export function CommunicationHistoryList({
                 {conversation.identityUsername ? ` · @${conversation.identityUsername}` : ''} · <span className="font-mono">{conversation.externalUserId}</span>
               </p>
             </div>
-            {conversation.inboxUrl ? (
-              <a
-                href={conversation.inboxUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline"
-              >
-                Open in Meta Inbox <ExternalLink className="size-3" aria-hidden />
-              </a>
-            ) : (
-              <span className="shrink-0 text-xs text-muted-foreground" title="Set the account's Meta Business ID and reconnect to enable inbox links.">
-                Inbox link unavailable
-              </span>
-            )}
+            <div className="flex shrink-0 flex-wrap items-center gap-3">
+              {openChatFrom ? (
+                <Link
+                  href={`/communications/c/${conversation.id}?from=${encodeURIComponent(openChatFrom)}`}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline"
+                  data-open-chat={conversation.id}
+                >
+                  <MessageCircle className="size-3" aria-hidden /> Open chat
+                </Link>
+              ) : null}
+              {conversation.inboxUrl ? (
+                <a
+                  href={conversation.inboxUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary underline-offset-4 hover:underline"
+                >
+                  Open in Meta Inbox <ExternalLink className="size-3" aria-hidden />
+                </a>
+              ) : (
+                <span className="text-xs text-muted-foreground" title="Set the account's Meta Business ID and reconnect to enable inbox links.">
+                  Inbox link unavailable
+                </span>
+              )}
+            </div>
           </div>
           {conversation.messages.length === 0 ? (
             <p className="mt-2 text-xs text-muted-foreground">No displayable messages yet.</p>

@@ -9,8 +9,12 @@ import { getPermittedUser } from '@/lib/auth/session';
 import { requireActiveStorePermission, requireResourceStorePermission } from '@/lib/auth/authorize';
 import {
   connectMetaAccountsSchema,
+  connectWhatsAppSchema,
+  conversationIdSchema,
   linkIdentitySchema,
   metaAccountIdSchema,
+  sendMessageSchema,
+  syncConversationSchema,
   unlinkIdentitySchema,
   updateMetaAccountSchema,
 } from '../schemas';
@@ -25,6 +29,10 @@ import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '../appli
 import { createMetaGraphClient } from '../infrastructure/meta-graph';
 import { metaAppConfig } from '../infrastructure/meta-config';
 import { META_OAUTH_PENDING_COOKIE, openPendingConnection } from '../infrastructure/meta-oauth-state';
+import { sendConversationMessage } from '../application/commands/send-message';
+import { markConversationRead } from '../application/commands/conversation-read';
+import { syncConversationHistory, type SyncConversationResult } from '../application/commands/sync-conversation';
+import { connectWhatsAppAccount } from '../application/commands/whatsapp-account';
 
 /**
  * Server actions for the Meta messaging settings page and the identity
@@ -221,3 +229,73 @@ export async function loadPendingMetaCandidates(storeId: string): Promise<Pendin
     return null;
   }
 }
+
+
+/**
+ * In-app chat actions. Conversation actions cannot use `storeAction` because
+ * the conversation's store is only known after the record is loaded — every
+ * command re-checks permissions against that store server-side, and the client
+ * never supplies a store id.
+ */
+
+export async function sendConversationMessageAction(
+  rawInput: unknown,
+): Promise<ActionResult<{ id: string; status: string; failureMessage: string | null; duplicate: boolean }>> {
+  try {
+    const user = await getPermittedUser();
+    const parsed = sendMessageSchema.safeParse(rawInput);
+    if (!parsed.success) throw new ValidationError('Type a message before sending.');
+    const result = await sendConversationMessage(user, {
+      conversationId: parsed.data.conversationId,
+      requestId: parsed.data.requestId,
+      text: parsed.data.text ?? null,
+      template: parsed.data.template ?? null,
+    });
+    return ok({ ...result.message, duplicate: result.duplicate });
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+export async function markConversationReadAction(rawInput: unknown): Promise<ActionResult<undefined>> {
+  try {
+    const user = await getPermittedUser();
+    const parsed = conversationIdSchema.safeParse(rawInput);
+    if (!parsed.success) throw new ValidationError('A conversation is required.');
+    await markConversationRead(user, parsed.data.conversationId);
+    return ok(undefined);
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+export async function syncConversationHistoryAction(
+  rawInput: unknown,
+): Promise<ActionResult<SyncConversationResult>> {
+  try {
+    const user = await getPermittedUser();
+    const parsed = syncConversationSchema.safeParse(rawInput);
+    if (!parsed.success) throw new ValidationError('A conversation is required.');
+    const result = await syncConversationHistory(user, parsed.data.conversationId, { older: parsed.data.older ?? false });
+    return ok(result);
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/** Connects a WhatsApp Cloud API number to the ACTIVE store (settings page). */
+export const connectWhatsAppAccountAction = storeAction(
+  {
+    permissions: ['meta.settings.manage'],
+    schema: connectWhatsAppSchema,
+    module: 'communications',
+    action: 'WHATSAPP_ACCOUNT_CONNECT',
+    entityType: 'CommunicationAccount',
+  },
+  async ({ input, user, storeId }) => {
+    if (!storeId) throw new ValidationError('Choose an active store before connecting a WhatsApp number.');
+    const result = await connectWhatsAppAccount(user, storeId, input);
+    revalidatePath('/settings/meta');
+    return result;
+  },
+);

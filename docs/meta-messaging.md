@@ -2,13 +2,19 @@
 
 A lightweight, store-scoped integration that captures Messenger and Instagram
 conversation history into BMS for staff convenience and customer/order
-communication records. Staff keep replying through Meta Business Suite or the
-native Meta inbox — **BMS is not a messaging application**: there is no
-composer, no Send API, no real-time chat, no media storage, and no queue.
+communication records.
 
-WhatsApp is present in the platform enum (`WHATSAPP`) and the data design so a
-future WhatsApp Cloud API integration can be added, but **no WhatsApp
-integration is implemented** in this release.
+> **Update:** the unified conversations release added an in-app inbox, chat
+> and composer on top of this integration — staff can now read AND reply from
+> inside BMS (plus WhatsApp Cloud API support). See
+> **`docs/unified-conversations.md`** for the chat experience, sending rules,
+> WhatsApp connection and webhook subscription details. This document covers
+> the foundation: app setup, OAuth, webhook security, `orderid:` matching and
+> identity linking.
+
+There is still no queue, no Redis and no media storage — sending goes through
+each platform's official API synchronously, and attachments remain metadata
+only.
 
 ## Architecture
 
@@ -34,7 +40,7 @@ Data lives in dedicated tables only (`CommunicationAccount`,
 | `META_APP_SECRET` | App Secret. Used for OAuth code exchange and webhook signature validation. **Never exposed to the browser.** |
 | `META_WEBHOOK_VERIFY_TOKEN` | The verify token you also enter in the Meta Developer Dashboard; the GET handshake compares it timing-safely. |
 | `META_OAUTH_REDIRECT_URI` | Optional. Defaults to `<public base URL>/api/meta/oauth/callback`. |
-| `META_GRAPH_API_VERSION` | Optional Graph API version override (default `v23.0`), centralized in `meta-config.ts` so an upgrade is one config change. |
+| `META_GRAPH_API_VERSION` | Optional Graph API version override (default `v27.0`), centralized in `meta-config.ts` so an upgrade is one config change. |
 | `PUBLIC_BASE_URL` | The deployment's canonical public HTTPS address — the webhook callback URL shown in settings is built from it, **never** from the incoming Host header. Falls back to `BETTER_AUTH_URL`. |
 
 Access tokens are encrypted with the existing credential encryption utility

@@ -84,7 +84,7 @@ export async function POST(request: Request) {
 
   const normalized = normalizeMetaWebhookPayload(payload);
   try {
-    const summary = await processMetaWebhookEvents(normalized.events);
+    const summary = await processMetaWebhookEvents(normalized.events, normalized.statusEvents);
     return NextResponse.json({ accepted: true, object: normalized.object, ...summary }, { status: 200 });
   } catch {
     // A transient database failure must return 5xx so Meta retries delivery.

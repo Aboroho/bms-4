@@ -90,3 +90,81 @@ export type CommunicationIdentityView = {
   customerId: string | null;
   customerName: string | null;
 };
+
+/** Outgoing message lifecycle as the chat UI shows it. */
+export type CommunicationMessageStatusKey = 'RECEIVED' | 'PENDING' | 'SENDING' | 'SENT' | 'DELIVERED' | 'READ' | 'FAILED';
+
+/** One message in the in-app chat. */
+export type ChatMessageView = {
+  id: string;
+  direction: CommunicationDirectionKey;
+  status: CommunicationMessageStatusKey;
+  messageType: string;
+  text: string | null;
+  sentAt: string;
+  updatedAt: string;
+  sentByName: string | null;
+  failureMessage: string | null;
+  attachments: Array<{ id: string; type: string; filename: string | null; url: string | null; mimeType: string | null }>;
+};
+
+/** One row in the global/contextual conversation list. */
+export type InboxConversationItem = {
+  id: string;
+  platform: CommunicationPlatformKey;
+  accountId: string;
+  accountDisplayName: string;
+  accountConnected: boolean;
+  storeId: string;
+  storeName: string;
+  identityName: string | null;
+  identityUsername: string | null;
+  externalUserId: string;
+  customerId: string | null;
+  customerName: string | null;
+  lastMessageAt: string | null;
+  lastMessagePreview: string | null;
+  unreadCount: number;
+};
+
+/** Everything the chat header and context panel show about one conversation. */
+export type ConversationContextView = {
+  id: string;
+  platform: CommunicationPlatformKey;
+  accountId: string;
+  accountDisplayName: string;
+  accountConnected: boolean;
+  storeId: string;
+  storeName: string;
+  identityId: string;
+  identityName: string | null;
+  identityUsername: string | null;
+  externalUserId: string;
+  customer: { id: string; name: string; primaryPhone: string | null } | null;
+  order: { id: string; code: string; status: string } | null;
+  inboxUrl: string | null;
+  canManageIdentities: boolean;
+  lastInboundAt: string | null;
+  syncedAt: string | null;
+  hasOlderHistory: boolean;
+};
+
+/** The composer's send state, computed server-side for every render/poll. */
+export type ChatSendState = {
+  canSend: boolean;
+  blockedReason: string | null;
+  templateRequired: boolean;
+  windowExpiresAt: string | null;
+  platform: CommunicationPlatformKey;
+  accountConnected: boolean;
+};
+
+export const MESSAGE_STATUS_LABELS: Record<CommunicationMessageStatusKey, string> = {
+  RECEIVED: 'Received',
+  PENDING: 'Pending',
+  SENDING: 'Sending…',
+  SENT: 'Sent',
+  DELIVERED: 'Delivered',
+  READ: 'Read',
+  FAILED: 'Failed',
+};

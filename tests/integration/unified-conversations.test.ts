@@ -1,0 +1,536 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import { createTestClient } from './setup';
+import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import type { SessionUser } from '@/lib/auth/session';
+import { connectMetaAccounts, disconnectMetaAccount } from '@/features/communications/application/commands/meta-accounts';
+import { connectWhatsAppAccount } from '@/features/communications/application/commands/whatsapp-account';
+import { sendConversationMessage, conversationSendState } from '@/features/communications/application/commands/send-message';
+import { markConversationRead } from '@/features/communications/application/commands/conversation-read';
+import { syncConversationHistory } from '@/features/communications/application/commands/sync-conversation';
+import { processMetaWebhookEvents } from '@/features/communications/application/workflows/process-meta-webhook';
+import {
+  conversationContext,
+  conversationMessages,
+  inboxConversations,
+} from '@/features/communications/application/queries/conversations';
+import { ForbiddenError } from '@/lib/errors';
+import type { NormalizedMessageEvent, NormalizedStatusEvent } from '@/features/communications/domain/webhook-normalize';
+import type { MessagingAdapterSet } from '@/features/communications/infrastructure/messaging/adapters';
+import type { MetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
+
+/*
+ * Unified conversations against the real database, with ALL Meta interactions
+ * mocked — no network, no real credentials.
+ *
+ * Covers the outgoing lifecycle (idempotency, echo/send races, failures),
+ * platform messaging-window enforcement, delivery/read status updates,
+ * historical sync with pagination and honest limitations, WhatsApp Cloud API
+ * connection, unread/read state, incremental message cursors and store
+ * isolation of every query.
+ */
+
+let prisma: PrismaClient;
+let admin: SessionUser;
+let storeA: string;
+let storeB: string;
+
+const PAGE_A = 'page-111';
+const PAGE_B = 'page-222';
+const WA_PHONE_ID = '109876543210987';
+const WABA_ID = '1029384756102938';
+
+function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphClient {
+  return {
+    exchangeCodeForToken: async () => ({ accessToken: 'mock-user-token', expiresIn: 3600 }),
+    fetchPageCandidates: async () => [],
+    subscribePageWebhooks: async () => undefined,
+    testConnection: async () => ({ name: 'Verified Page' }),
+    resolveConversationId: async () => 't_thread_1',
+    fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
+    verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801700000000', verifiedName: 'Durponia BD' }),
+    subscribeWabaWebhooks: async () => undefined,
+    ...overrides,
+  };
+}
+
+function mockAdapters(overrides: Partial<Record<'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP', Partial<MessagingAdapterSet['MESSENGER']>>> = {}): MessagingAdapterSet {
+  const base = (platform: 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP') => ({
+    platform,
+    sendText: async () => ({ externalMessageId: `${platform.toLowerCase()}_mid_${Math.random().toString(36).slice(2, 8)}`, status: 'SENT' as const }),
+    ...(platform === 'WHATSAPP'
+      ? { sendTemplate: async () => ({ externalMessageId: `wamid_${Math.random().toString(36).slice(2, 8)}`, status: 'SENT' as const }) }
+      : {}),
+    ...(overrides[platform] ?? {}),
+  });
+  return { MESSENGER: base('MESSENGER'), INSTAGRAM: base('INSTAGRAM'), WHATSAPP: base('WHATSAPP') } as MessagingAdapterSet;
+}
+
+async function connectPage(storeId: string, pageId: string) {
+  await connectMetaAccounts(
+    admin,
+    storeId,
+    [{ platform: 'MESSENGER', externalAccountId: pageId, displayName: `Page ${pageId}`, facebookPageId: pageId, instagramAccountId: null, accessToken: `token-${pageId}` }],
+    { graphClient: mockGraphClient() },
+  );
+  return prisma.communicationAccount.findFirstOrThrow({ where: { externalAccountId: pageId } });
+}
+
+function inboundEvent(pageId: string, psid: string, mid: string, text: string, at = Date.now()): NormalizedMessageEvent {
+  return {
+    accountExternalId: pageId,
+    platform: 'MESSENGER',
+    externalMessageId: mid,
+    direction: 'INBOUND',
+    senderExternalId: psid,
+    recipientExternalId: pageId,
+    customerExternalId: psid,
+    customerDisplayName: null,
+    text,
+    messageType: 'text',
+    sentAt: new Date(at),
+    attachments: [],
+  };
+}
+
+function echoEvent(pageId: string, psid: string, mid: string, text: string): NormalizedMessageEvent {
+  return {
+    accountExternalId: pageId,
+    platform: 'MESSENGER',
+    externalMessageId: mid,
+    direction: 'OUTBOUND',
+    senderExternalId: pageId,
+    recipientExternalId: psid,
+    customerExternalId: psid,
+    customerDisplayName: null,
+    text,
+    messageType: 'text',
+    sentAt: new Date(),
+    attachments: [],
+  };
+}
+
+async function seedConversation(pageId: string, psid: string, options: { lastInboundAt?: Date } = {}) {
+  await connectPageIfMissing(pageId);
+  await processMetaWebhookEvents([inboundEvent(pageId, psid, `m-seed-${psid}-${Math.random().toString(36).slice(2, 6)}`, 'Customer writes')]);
+  const conversation = await prisma.communicationConversation.findFirstOrThrow({
+    where: { identity: { externalUserId: psid }, account: { externalAccountId: pageId } },
+  });
+  if (options.lastInboundAt) {
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { lastInboundAt: options.lastInboundAt } });
+  }
+  return conversation;
+}
+
+async function connectPageIfMissing(pageId: string) {
+  const existing = await prisma.communicationAccount.findFirst({ where: { externalAccountId: pageId } });
+  if (!existing) await connectPage(pageId === PAGE_B ? storeB : storeA, pageId);
+}
+
+async function scopedUser(storeIds: string[], storePermissions: string[]): Promise<SessionUser> {
+  return createUserContext(prisma, { storePermissions, storeIds });
+}
+
+beforeAll(() => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  admin = (await createUserContext(prisma, { isSuperAdmin: true })) as SessionUser;
+  storeA = (await createStore(prisma, 'Store A')).id;
+  storeB = (await createStore(prisma, 'Store B')).id;
+});
+
+describe('sending from the composer', () => {
+  it('stores the message as SENT with the platform id, and never sends twice for the same request id', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-1');
+    const adapters = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_sent_1', status: 'SENT' as const }) } });
+
+    const first = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-0001-aaaa', text: 'Hello back' }, { adapters });
+    expect(first.duplicate).toBe(false);
+    expect(first.message.status).toBe('SENT');
+    expect(first.message.externalMessageId).toBe('m_sent_1');
+
+    // Retrying the SAME request id is idempotent — no second platform call, no duplicate row.
+    let platformCalls = 0;
+    const counting = mockAdapters({ MESSENGER: { sendText: async () => { platformCalls += 1; return { externalMessageId: 'm_x', status: 'SENT' as const }; } } });
+    const retry = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-0001-aaaa', text: 'Hello back' }, { adapters: counting });
+    expect(retry.duplicate).toBe(true);
+    expect(retry.message.id).toBe(first.message.id);
+    expect(platformCalls).toBe(0);
+    expect(await prisma.communicationMessage.count({ where: { requestId: 'req-0001-aaaa' } })).toBe(1);
+  });
+
+  it('records FAILED with an understandable reason when the platform refuses', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-2');
+    const { MessagingSendError } = await import('@/features/communications/infrastructure/messaging/adapters');
+    const adapters = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          throw new MessagingSendError('190', 'Invalid OAuth access token');
+        },
+      },
+    });
+    const result = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-fail-1', text: 'hi' }, { adapters });
+    expect(result.message.status).toBe('FAILED');
+    expect(result.message.failureMessage).toContain('access token');
+  });
+
+  it('enforces the 24-hour Messenger reply window server-side with an understandable reason', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-3', { lastInboundAt: new Date(Date.now() - 25 * 3600 * 1000) });
+    await expect(
+      sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-window-1', text: 'Too late' }, { adapters: mockAdapters() }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    const state = await conversationSendState(admin, conversation.id);
+    expect(state.canSend).toBe(false);
+    expect(state.blockedReason).toContain('24');
+    // Inside the window the state allows sending.
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { lastInboundAt: new Date() } });
+    expect((await conversationSendState(admin, conversation.id)).canSend).toBe(true);
+  });
+
+  it('blocks sends on disconnected accounts', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-4');
+    const account = await prisma.communicationAccount.findFirstOrThrow({ where: { externalAccountId: PAGE_A } });
+    await disconnectMetaAccount(admin, account.id);
+    await expect(
+      sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-disc-1', text: 'hi' }, { adapters: mockAdapters() }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('webhook echo ↔ send API reconciliation', () => {
+  it('merges the echo into the pending row when the echo arrives BEFORE the send API response', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-5');
+    // A composer send is in flight: provisional id, SENDING status.
+    await prisma.communicationMessage.create({
+      data: {
+        conversationId: conversation.id,
+        externalMessageId: 'pending:req-race-1',
+        direction: 'OUTBOUND',
+        status: 'SENDING',
+        senderExternalId: PAGE_A,
+        recipientExternalId: 'psid-5',
+        text: 'Race message',
+        sentAt: new Date(),
+        requestId: 'req-race-1',
+      },
+    });
+    // The webhook echo wins the race.
+    const result = await processMetaWebhookEvents([echoEvent(PAGE_A, 'psid-5', 'm_echo_1', 'Race message')]);
+    expect(result.echoesReconciled).toBe(1);
+    expect(result.stored).toBe(0); // no duplicate message
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { conversationId: conversation.id, direction: 'OUTBOUND' } });
+    expect(message.externalMessageId).toBe('m_echo_1');
+    expect(message.status).toBe('SENT');
+    expect(await prisma.communicationMessage.count({ where: { text: 'Race message' } })).toBe(1);
+  });
+
+  it('deduplicates the echo when the send API response arrived first', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-6');
+    const adapters = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_sent_2', status: 'SENT' as const }) } });
+    await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-race-2', text: 'Second race' }, { adapters });
+    // Now the echo for the same mid arrives.
+    const result = await processMetaWebhookEvents([echoEvent(PAGE_A, 'psid-6', 'm_sent_2', 'Second race')]);
+    expect(result.duplicates).toBe(1);
+    expect(await prisma.communicationMessage.count({ where: { externalMessageId: 'm_sent_2' } })).toBe(1);
+  });
+});
+
+describe('delivery and read status updates', () => {
+  it('applies delivery mids and the read watermark, and never downgrades a READ message', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-7');
+    const adapters = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_st_1', status: 'SENT' as const }) } });
+    await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-st-1', text: 'Status me' }, { adapters });
+
+    const delivery: NormalizedStatusEvent = {
+      accountExternalId: PAGE_A,
+      platform: 'MESSENGER',
+      kind: 'DELIVERY',
+      externalMessageIds: ['m_st_1'],
+      watermark: null,
+      failureCode: null,
+      failureMessage: null,
+    };
+    const delivered = await processMetaWebhookEvents([], [delivery]);
+    expect(delivered.statusUpdates).toBe(1);
+    let message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm_st_1' } });
+    expect(message.status).toBe('DELIVERED');
+    expect(message.deliveredAt).toBeTruthy();
+
+    // Read watermark after the message was sent → READ.
+    const read: NormalizedStatusEvent = { ...delivery, kind: 'READ', externalMessageIds: [], watermark: new Date(Date.now() + 60000) };
+    await processMetaWebhookEvents([], [read]);
+    message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm_st_1' } });
+    expect(message.status).toBe('READ');
+    expect(message.readAt).toBeTruthy();
+
+    // A late duplicate delivery must NOT downgrade READ.
+    await processMetaWebhookEvents([], [delivery]);
+    message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm_st_1' } });
+    expect(message.status).toBe('READ');
+  });
+
+  it('applies WhatsApp per-message statuses including FAILED with the platform reason', async () => {
+    await connectWhatsAppAccount(
+      admin,
+      storeA,
+      { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA', accessToken: 'wa-system-token-123' },
+      { graphClient: mockGraphClient() },
+    );
+    await processMetaWebhookEvents([
+      {
+        accountExternalId: WA_PHONE_ID,
+        platform: 'WHATSAPP',
+        externalMessageId: 'wamid.in1',
+        direction: 'INBOUND',
+        senderExternalId: '8801712345678',
+        recipientExternalId: WA_PHONE_ID,
+        customerExternalId: '8801712345678',
+        customerDisplayName: 'Karim',
+        text: 'Hello from WhatsApp',
+        messageType: 'text',
+        sentAt: new Date(),
+        attachments: [],
+      },
+    ]);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: '8801712345678' } });
+    expect(identity.displayName).toBe('Karim'); // profile name captured
+
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identityId: identity.id } });
+    const adapters = mockAdapters({ WHATSAPP: { sendText: async () => ({ externalMessageId: 'wamid.out1', status: 'SENT' as const }) } });
+    await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-wa-1', text: 'WA reply' }, { adapters });
+
+    const failed: NormalizedStatusEvent = {
+      accountExternalId: WA_PHONE_ID,
+      platform: 'WHATSAPP',
+      kind: 'FAILED',
+      externalMessageIds: ['wamid.out1'],
+      watermark: null,
+      failureCode: '131047',
+      failureMessage: 'Re-engagement message: more than 24 hours have passed',
+    };
+    await processMetaWebhookEvents([], [failed]);
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'wamid.out1' } });
+    expect(message.status).toBe('FAILED');
+    expect(message.failureCode).toBe('131047');
+    expect(message.failureMessage).toContain('24 hours');
+  });
+
+  it('requires an approved template for WhatsApp outside the 24h service window and allows it', async () => {
+    await connectWhatsAppAccount(
+      admin,
+      storeA,
+      { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA', accessToken: 'wa-system-token-123' },
+      { graphClient: mockGraphClient() },
+    );
+    await processMetaWebhookEvents([
+      {
+        accountExternalId: WA_PHONE_ID,
+        platform: 'WHATSAPP',
+        externalMessageId: 'wamid.in2',
+        direction: 'INBOUND',
+        senderExternalId: '8801812345678',
+        recipientExternalId: WA_PHONE_ID,
+        customerExternalId: '8801812345678',
+        customerDisplayName: null,
+        text: 'Old message',
+        messageType: 'text',
+        sentAt: new Date(),
+        attachments: [],
+      },
+    ]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identity: { externalUserId: '8801812345678' } } });
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { lastInboundAt: new Date(Date.now() - 30 * 3600 * 1000) } });
+
+    // Free text outside the window: blocked with the template reason.
+    await expect(
+      sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-wa-2', text: 'Free text' }, { adapters: mockAdapters() }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    const state = await conversationSendState(admin, conversation.id);
+    expect(state.templateRequired).toBe(true);
+
+    // An approved template goes through.
+    let templateSent = false;
+    const adapters = mockAdapters({
+      WHATSAPP: {
+        sendTemplate: async () => {
+          templateSent = true;
+          return { externalMessageId: 'wamid.tpl9', status: 'SENT' as const };
+        },
+      } as never,
+    });
+    const result = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-wa-3', template: { name: 'order_update', language: 'en' } },
+      { adapters },
+    );
+    expect(templateSent).toBe(true);
+    expect(result.message.status).toBe('SENT');
+  });
+});
+
+describe('WhatsApp Cloud API connection', () => {
+  it('verifies credentials before storing, keeps them encrypted, and refuses cross-store takeovers', async () => {
+    const result = await connectWhatsAppAccount(
+      admin,
+      storeA,
+      { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA', accessToken: 'wa-system-token-123' },
+      { graphClient: mockGraphClient() },
+    );
+    expect(result.subscribeError).toBeNull();
+    const account = await prisma.communicationAccount.findUniqueOrThrow({ where: { id: result.accountId } });
+    expect(account.platform).toBe('WHATSAPP');
+    expect(account.wabaId).toBe(WABA_ID);
+    expect(account.phoneNumberId).toBe(WA_PHONE_ID);
+    expect(account.externalAccountId).toBe(WA_PHONE_ID); // webhook resolution key
+    expect(account.encryptedAccessToken).toMatch(/^bms-courier:v1:/); // encrypted, never plaintext
+    expect(account.encryptedAccessToken).not.toContain('wa-system-token-123');
+
+    // Invalid credentials are refused before anything is stored.
+    const refusing = mockGraphClient({
+      verifyWhatsAppNumber: async () => {
+        throw new Error('Invalid OAuth access token');
+      },
+    });
+    await expect(
+      connectWhatsAppAccount(admin, storeB, { wabaId: WABA_ID, phoneNumberId: '999888777666555', displayName: 'Bad', accessToken: 'bad-token-x' }, { graphClient: refusing }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    expect(await prisma.communicationAccount.count({ where: { externalAccountId: '999888777666555' } })).toBe(0);
+
+    // The same phone number in another store is a conflict while connected.
+    await expect(
+      connectWhatsAppAccount(admin, storeB, { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Thief', accessToken: 'other-token-1' }, { graphClient: mockGraphClient() }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('historical synchronization', () => {
+  it('imports a page of Messenger history with dedupe and an older-messages cursor', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-8');
+    const graph = mockGraphClient({
+      fetchConversationMessages: async () => ({
+        messages: [
+          { id: 'm_hist_1', createdAt: new Date(Date.now() - 3600 * 1000), senderExternalId: 'psid-8', recipientExternalId: PAGE_A, text: 'Old question', attachments: [] },
+          { id: 'm_hist_2', createdAt: new Date(Date.now() - 3500 * 1000), senderExternalId: PAGE_A, recipientExternalId: 'psid-8', text: 'Old answer', attachments: [] },
+        ],
+        beforeCursor: 'cursor-older-1',
+        afterCursor: null,
+      }),
+    });
+    const first = await syncConversationHistory(admin, conversation.id, { graphClient: graph });
+    expect(first.supported).toBe(true);
+    expect(first.imported).toBe(2);
+    expect(first.hasOlder).toBe(true);
+    const stored = await prisma.communicationMessage.findMany({ where: { conversationId: conversation.id, externalMessageId: { in: ['m_hist_1', 'm_hist_2'] } } });
+    expect(stored.map((message) => message.direction).sort()).toEqual(['INBOUND', 'OUTBOUND']);
+    expect((await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } })).syncCursor).toBe('cursor-older-1');
+
+    // Syncing the same page again imports nothing (dedupe on message id).
+    const again = await syncConversationHistory(admin, conversation.id, { graphClient: graph });
+    expect(again.imported).toBe(0);
+    expect(again.skipped).toBe(2);
+  });
+
+  it('reports WhatsApp history as unavailable instead of pretending', async () => {
+    await connectWhatsAppAccount(
+      admin,
+      storeA,
+      { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA', accessToken: 'wa-system-token-123' },
+      { graphClient: mockGraphClient() },
+    );
+    await processMetaWebhookEvents([
+      {
+        accountExternalId: WA_PHONE_ID,
+        platform: 'WHATSAPP',
+        externalMessageId: 'wamid.in9',
+        direction: 'INBOUND',
+        senderExternalId: '8801912345678',
+        recipientExternalId: WA_PHONE_ID,
+        customerExternalId: '8801912345678',
+        customerDisplayName: null,
+        text: 'Hi',
+        messageType: 'text',
+        sentAt: new Date(),
+        attachments: [],
+      },
+    ]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identity: { externalUserId: '8801912345678' } } });
+    const result = await syncConversationHistory(admin, conversation.id, { graphClient: mockGraphClient() });
+    expect(result.supported).toBe(false);
+    expect(result.note).toContain('does not provide chat history');
+  });
+});
+
+describe('inbox, unread state and store isolation', () => {
+  it('lists conversations across permitted stores only, computes unread per user and clears it on read', async () => {
+    const conversationA = await seedConversation(PAGE_A, 'psid-10');
+    const conversationB = await seedConversation(PAGE_B, 'psid-11');
+
+    const viewerA = await scopedUser([storeA], ['communications.history.view']);
+    const inbox = await inboxConversations(viewerA, {});
+    expect(inbox.items).toHaveLength(1);
+    expect(inbox.items[0]!.id).toBe(conversationA.id);
+    expect(inbox.items[0]!.unreadCount).toBe(1);
+    expect(inbox.stores.map((store) => store.id)).toEqual([storeA]);
+
+    // Store B's conversation is invisible and its id is unusable.
+    await expect(conversationContext(viewerA, conversationB.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(conversationMessages(viewerA, conversationB.id, {})).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // Reading clears the unread count for THIS user only.
+    await markConversationRead(viewerA, conversationA.id);
+    const afterRead = await inboxConversations(viewerA, {});
+    expect(afterRead.items[0]!.unreadCount).toBe(0);
+    const adminInbox = await inboxConversations(admin, {});
+    expect(adminInbox.items.find((item) => item.id === conversationA.id)?.unreadCount).toBe(1);
+
+    // The unread-only filter hides the read conversation for the viewer.
+    const unreadOnly = await inboxConversations(viewerA, { unreadOnly: true });
+    expect(unreadOnly.items).toHaveLength(0);
+  });
+
+  it('returns only changed messages for the incremental since cursor', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-12');
+    const initial = await conversationMessages(admin, conversation.id, {});
+    expect(initial.messages).toHaveLength(1);
+
+    const since = initial.serverTime;
+    // Nothing changed yet.
+    const quiet = await conversationMessages(admin, conversation.id, { since });
+    expect(quiet.messages).toHaveLength(0);
+
+    // A new inbound message and a status change both appear after the cursor.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await processMetaWebhookEvents([inboundEvent(PAGE_A, 'psid-12', 'm-new-1', 'Fresh message')]);
+    const changed = await conversationMessages(admin, conversation.id, { since });
+    expect(changed.messages).toHaveLength(1);
+    expect(changed.messages[0]!.text).toBe('Fresh message');
+  });
+
+  it('separates viewing from sending: history-viewers without communications.send cannot reply', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-13');
+    const viewerA = await scopedUser([storeA], ['communications.history.view']);
+    // Reading works…
+    const context = await conversationContext(viewerA, conversation.id);
+    expect(context.id).toBe(conversation.id);
+    const state = await conversationSendState(viewerA, conversation.id);
+    expect(state.canSend).toBe(false);
+    expect(state.blockedReason).toContain('permission to reply');
+    // …sending does not.
+    await expect(
+      sendConversationMessage(viewerA, { conversationId: conversation.id, requestId: 'req-perm-1', text: 'nope' }, { adapters: mockAdapters() }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    // A sender in store B cannot send into store A's conversation either.
+    const senderB = await scopedUser([storeB], ['communications.history.view', 'communications.send']);
+    await expect(
+      sendConversationMessage(senderB, { conversationId: conversation.id, requestId: 'req-perm-2', text: 'nope' }, { adapters: mockAdapters() }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});

@@ -66,7 +66,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Add Purchase', href: '/purchases/new', icon: 'FilePlus2', permission: 'purchases.create' },
     ],
   },
-  { label: 'People', items: [{ label: 'Customers', href: '/customers', icon: 'Users', permission: 'customers.view' }] },
+  {
+    label: 'People',
+    items: [
+      { label: 'Customers', href: '/customers', icon: 'Users', permission: 'customers.view' },
+      { label: 'Conversations', href: '/communications', icon: 'MessageCircle', permission: 'communications.history.view', aggregateRead: true },
+    ],
+  },
   {
     label: 'Ecommerce',
     items: [
