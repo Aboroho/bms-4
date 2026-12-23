@@ -1,6 +1,7 @@
 import { defineConfig } from 'prisma/config';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { loadEnv } from './scripts/env.mjs';
+import { createCatalogSafePool } from './scripts/prisma-pg-catalog';
 
 loadEnv();
 
@@ -25,5 +26,9 @@ export default defineConfig({
   migrations: { path: 'prisma/migrations' },
   experimental: { adapter: true },
   engine: 'js',
-  adapter: async () => new PrismaPg({ connectionString }),
+  // The pool is wrapped so catalog columns (`name` and friends, read by the
+  // schema engine's migration bookkeeping) map to Text instead of failing with
+  // "Column type 'name' could not be deserialized" — see
+  // scripts/prisma-pg-catalog.ts.
+  adapter: async () => new PrismaPg(createCatalogSafePool(connectionString)),
 });

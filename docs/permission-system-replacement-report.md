@@ -45,4 +45,4 @@ Date: 2026-12-19 · Branch: `arena/fd86352e-bms-4` · Demo: `admin@bms.local` / 
 
 - The generated `docs/permission-matrix.md` must be regenerated (or hand-synced) when `catalogue.ts` changes.
 - Pre-existing open items from the courier-payment task remain open (same-store validation in `setPaymentOrderIncluded`/`unallocatePayment`; hiding multi-store provider payment totals when the user cannot see every included store).
-- `prisma migrate deploy` is unusable in this sandbox (WASM schema-engine); the documented direct-SQL path registers `_prisma_migrations` manually — see `docs/permission-adoption-procedure.md`.
+- `prisma migrate deploy`/`status` run through the JS schema engine and the `@prisma/adapter-pg` driver adapter; `scripts/prisma-pg-catalog.ts` shims the adapter's missing catalog-type mapping (`name` and friends) so migrate commands work — see `docs/permission-adoption-procedure.md` for the exact working surface and the direct-SQL fallback.

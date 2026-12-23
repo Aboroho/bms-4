@@ -30,11 +30,10 @@ not describe their history. Two supported paths:
    courier accounts/payments, then drops the legacy tables and columns. The
    script is idempotent (IF EXISTS guards everywhere) and preserves data
    through backfills before any `SET NOT NULL`.
-2. **Direct SQL**: when `prisma migrate deploy` cannot run in the target
-   environment (e.g. the sandbox's WASM schema-engine limitation), apply the
-   baseline `migration.sql` **or** the adoption script with any SQL client,
-   then insert the `_prisma_migrations` row manually so tooling knows the
-   schema version:
+2. **Direct SQL**: when the Prisma CLI cannot run in the target environment at
+   all (no Node runtime, air-gapped install), apply the baseline
+   `migration.sql` **or** the adoption script with any SQL client, then insert
+   the `_prisma_migrations` row manually so tooling knows the schema version:
 
    ```sql
    INSERT INTO _prisma_migrations (id, checksum, migration_name, finished_at, applied_steps_count)
@@ -47,6 +46,31 @@ not describe their history. Two supported paths:
 
 Either path ends with the same end state; the migration-reading unit tests
 (`tests/unit/*migration.test.ts`) pin that contract.
+
+## Prisma CLI notes (driver-adapter environment)
+
+`prisma.config.ts` runs the JS schema engine through `@prisma/adapter-pg`.
+`scripts/prisma-pg-catalog.ts` wraps the pool so catalog-typed columns (`name`
+and friends, which the adapter's type mapper does not know) are read as Text —
+without it every `prisma migrate` command fails in
+`sql_migration_persistence::initialize` with "Column type 'name' could not be
+deserialized from the database". With the shim in place:
+
+- `npm run db:migrate` / `prisma migrate deploy` / `prisma migrate status` work
+  against any database.
+- `prisma migrate diff --from-empty --to-schema-datamodel` and
+  `--from-schema-datamodel --to-schema-datamodel` work (the migration-building
+  flow).
+- `prisma migrate dev` and `prisma db pull` (live-database introspection) and
+  `migrate diff --from-url …` remain unavailable: the schema engine's
+  introspection either traps in WASM or is refused by the CLI when a driver
+  adapter is configured. Build development migrations with the datamodel diff
+  forms plus `npm run db:migrate` instead.
+
+Keep `url = env("DATABASE_URL")` in the schema's datasource block even though
+the adapter supplies the connection and the CLI warns about it: removing it
+makes the CLI try to download classic engines from binaries.prisma.sh, which
+offline environments cannot reach.
 
 ## Production password rotation
 
