@@ -91,6 +91,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Roles', href: '/admin/roles', icon: 'ShieldCheck', permission: 'roles.manage' },
       { label: 'Employees', href: '/admin/employees', icon: 'IdCard', permission: 'employees.manage' },
       { label: 'Courier Settings', href: '/settings/courier', icon: 'Truck', permission: 'courier.settings.view' },
+      { label: 'Meta Messaging', href: '/settings/meta', icon: 'MessageCircle', permission: 'meta.settings.view' },
       { label: 'Printing Settings', href: '/settings/printing', icon: 'Printer', permission: 'printing.settings.view' },
       { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'business.settings.view' },
       { label: 'Activity', href: '/activity', icon: 'History', permission: 'activity.view' },

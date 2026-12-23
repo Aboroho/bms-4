@@ -10,6 +10,8 @@ import { formatDate, formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { PRE_DISPATCH_STATUSES } from '@/features/orders/shared';
 import { getOrderTitle, loadOrderDetailPage } from '@/features/orders/server';
+import { orderCommunicationHistory } from '@/features/communications/server';
+import { CommunicationHistoryList } from '@/features/communications/ui/components/communication-history';
 import { OrderDetailTabs } from '@/features/orders/ui/components/order-detail-tabs';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
@@ -68,6 +70,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     activityTimeline,
     warnings,
   } = await loadOrderDetailPage(id);
+  /*
+   * Communication history (Meta messaging) for this order, from the stores the
+   * viewer may read. The tab only appears when there is captured history —
+   * the order page's existing tabs are untouched otherwise.
+   */
+  const communication = await orderCommunicationHistory(user, id).catch(() => null);
   /*
    * The lifecycle actions gate: a cancelled exchange is read-only except for an
    * administrator deleting it.
@@ -276,6 +284,14 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         exchangeRelationshipBlocks={exchangeRelationshipBlocks}
         relatedActivity={relatedActivity}
         activityTimeline={activityTimeline}
+        communication={
+          communication && communication.conversations.length > 0 ? (
+            <CommunicationHistoryList
+              conversations={communication.conversations}
+              emptyDescription="No captured conversations are linked to this order."
+            />
+          ) : undefined
+        }
       />
     </div>
   );

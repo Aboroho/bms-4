@@ -11,6 +11,14 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { getCustomer, getCustomerTitle } from '@/features/customers/server';
 import { getCustomerOrderSummaries } from '@/features/orders/server';
+import {
+  communicationStoreIdsFor,
+  customerCommunicationHistory,
+  customerIdentities,
+  linkableIdentities,
+} from '@/features/communications/server';
+import { CommunicationHistoryList } from '@/features/communications/ui/components/communication-history';
+import { CustomerIdentityControls } from '@/features/communications/ui/components/customer-identity-controls';
 import { CustomerStatusActions } from '@/features/customers/ui/components//customer-status-actions';
 import { DomainError } from '@/lib/errors';
 import { formatPhone } from '@/lib/validation/phone';
@@ -35,6 +43,18 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
     throw error;
   }
   const orders = await getCustomerOrderSummaries(id);
+  /*
+   * Communication history is a per-store read: the customer is global, but
+   * conversations are returned only from the stores where this user holds
+   * communications.history.view — the active store alone never decides.
+   */
+  const [communication, identities] = await Promise.all([
+    customerCommunicationHistory(user, id),
+    customerIdentities(user, id),
+  ]);
+  const identityManageStoreIds = await communicationStoreIdsFor(user, 'communications.identity.manage');
+  const canManageIdentities = communication.canManageIdentities && identityManageStoreIds.length > 0;
+  const identityLinkOptions = canManageIdentities ? await linkableIdentities(user) : [];
   const canEdit = user.isSuperAdmin || can(user, 'customers.edit');
   const canArchive = user.isSuperAdmin || can(user, 'customers.archive');
   const canRestore = user.isSuperAdmin || can(user, 'customers.restore');
@@ -131,6 +151,25 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
             </CardContent>
           </Card>
         </div>
+        <div className="space-y-4">
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Communication history</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <CommunicationHistoryList
+              conversations={communication.conversations}
+              emptyDescription="Messenger and Instagram conversations linked to this customer will appear here once messages are captured and the customer identity is linked."
+            />
+            {canManageIdentities ? (
+              <CustomerIdentityControls customerId={customer.id} identities={identities} linkable={identityLinkOptions} />
+            ) : identities.length > 0 ? (
+              <p className="border-t pt-3 text-xs text-muted-foreground">
+                {identities.length} linked Messenger/Instagram identit{identities.length === 1 ? 'y' : 'ies'}.
+              </p>
+            ) : null}
+          </CardContent>
+        </Card>
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Order history</CardTitle>
@@ -158,6 +197,7 @@ export default async function CustomerDetailPage({ params }: { params: Promise<{
             )}
           </CardContent>
         </Card>
+        </div>
       </div>
     </div>
   );

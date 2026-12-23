@@ -1,0 +1,223 @@
+'use server';
+
+import { cookies } from 'next/headers';
+import { revalidatePath } from 'next/cache';
+
+import { storeAction } from '@/lib/action-guard';
+import { ConflictError, ForbiddenError, ValidationError, toActionResult, ok, type ActionResult } from '@/lib/errors';
+import { getPermittedUser } from '@/lib/auth/session';
+import { requireActiveStorePermission, requireResourceStorePermission } from '@/lib/auth/authorize';
+import {
+  connectMetaAccountsSchema,
+  linkIdentitySchema,
+  metaAccountIdSchema,
+  unlinkIdentitySchema,
+  updateMetaAccountSchema,
+} from '../schemas';
+import {
+  connectMetaAccounts,
+  disconnectMetaAccount,
+  testMetaAccountConnection,
+  updateMetaAccountSettings,
+  type ConnectAccountSelection,
+} from '../application/commands/meta-accounts';
+import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '../application/commands/meta-identities';
+import { createMetaGraphClient } from '../infrastructure/meta-graph';
+import { metaAppConfig } from '../infrastructure/meta-config';
+import { META_OAUTH_PENDING_COOKIE, openPendingConnection } from '../infrastructure/meta-oauth-state';
+
+/**
+ * Server actions for the Meta messaging settings page and the identity
+ * link/unlink controls.
+ *
+ * Settings actions are guarded by `storeAction` with `meta.settings.manage`
+ * against the store resolved from the parsed input or the active store; the
+ * commands then re-check the permission in the ACCOUNT'S own store, resolved
+ * server-side. Identity actions run through `requireResourceStorePermission`
+ * inside the command, because an identity's store is only known after the
+ * record is loaded. Hiding buttons in the UI is never the enforcement.
+ */
+
+export const disconnectMetaAccountAction = storeAction(
+  {
+    permissions: ['meta.settings.manage'],
+    schema: metaAccountIdSchema,
+    module: 'communications',
+    action: 'META_ACCOUNT_DISCONNECT',
+    entityType: 'CommunicationAccount',
+  },
+  async ({ input, user }) => {
+    await disconnectMetaAccount(user, input.accountId);
+    revalidatePath('/settings/meta');
+    return undefined;
+  },
+);
+
+export const updateMetaAccountAction = storeAction(
+  {
+    permissions: ['meta.settings.manage'],
+    schema: updateMetaAccountSchema,
+    module: 'communications',
+    action: 'META_ACCOUNT_UPDATE',
+    entityType: 'CommunicationAccount',
+  },
+  async ({ input, user }) => {
+    await updateMetaAccountSettings(user, { accountId: input.accountId, metaBusinessId: input.metaBusinessId ?? null });
+    revalidatePath('/settings/meta');
+    return undefined;
+  },
+);
+
+export const testMetaAccountAction = storeAction(
+  {
+    permissions: ['meta.settings.manage'],
+    schema: metaAccountIdSchema,
+    module: 'communications',
+    action: 'META_ACCOUNT_TEST',
+    entityType: 'CommunicationAccount',
+  },
+  async ({ input, user }) => {
+    const result = await testMetaAccountConnection(user, input.accountId);
+    revalidatePath('/settings/meta');
+    return result;
+  },
+);
+
+/**
+ * Connects the Pages/accounts the user selected after a successful OAuth
+ * round-trip. The candidate tokens come from the encrypted, httpOnly pending
+ * cookie set by the OAuth callback — never from client-supplied values.
+ */
+export const connectSelectedMetaAccountsAction = storeAction(
+  {
+    permissions: ['meta.settings.manage'],
+    schema: connectMetaAccountsSchema,
+    module: 'communications',
+    action: 'META_ACCOUNTS_CONNECT',
+    entityType: 'CommunicationAccount',
+  },
+  async ({ input, user, storeId }) => {
+    const resolvedStoreId = storeId ?? '';
+    const cookieStore = await cookies();
+    const pending = openPendingConnection(cookieStore.get(META_OAUTH_PENDING_COOKIE)?.value);
+    if (!pending || pending.storeId !== resolvedStoreId || pending.userId !== user.id) {
+      throw new ValidationError('The Meta connection session has expired. Start the connection again.');
+    }
+    const config = metaAppConfig();
+    if (!config.appId || !config.appSecret) throw new ValidationError('The Meta app is not configured on this deployment.');
+    const graph = createMetaGraphClient(config.graphApiVersion);
+    // Re-fetch the candidate Pages with the pending user token so the Page
+    // access tokens never travel through the browser.
+    const candidates = await graph.fetchPageCandidates(pending.userAccessToken);
+    const selected = new Set(input.pageIds);
+    const selections: ConnectAccountSelection[] = [];
+    for (const candidate of candidates) {
+      const wantsMessenger = selected.has(candidate.pageId);
+      const wantsInstagram = candidate.instagramAccountId ? selected.has(candidate.instagramAccountId) : false;
+      if (wantsMessenger) {
+        selections.push({
+          platform: 'MESSENGER',
+          externalAccountId: candidate.pageId,
+          displayName: candidate.name,
+          facebookPageId: candidate.pageId,
+          instagramAccountId: candidate.instagramAccountId,
+          accessToken: candidate.accessToken,
+        });
+      }
+      if (wantsInstagram && candidate.instagramAccountId) {
+        selections.push({
+          platform: 'INSTAGRAM',
+          externalAccountId: candidate.instagramAccountId,
+          displayName: candidate.instagramUsername ? `@${candidate.instagramUsername}` : `${candidate.name} (Instagram)`,
+          // Instagram messaging is reached through its linked Facebook Page.
+          facebookPageId: candidate.pageId,
+          instagramAccountId: candidate.instagramAccountId,
+          // The Page access token is the correct token for messaging on the
+          // linked Page and its Instagram account — user and Page tokens are
+          // never treated as interchangeable.
+          accessToken: candidate.accessToken,
+        });
+      }
+    }
+    if (selections.length === 0) throw new ValidationError('None of the selected accounts were returned by Meta. Start the connection again.');
+    const result = await connectMetaAccounts(user, resolvedStoreId, selections, { graphClient: graph });
+    cookieStore.delete(META_OAUTH_PENDING_COOKIE);
+    revalidatePath('/settings/meta');
+    return result;
+  },
+);
+
+/**
+ * Identity linking/unlinking. These cannot use `storeAction` because the
+ * identity's store is only known once the record is loaded — the command
+ * enforces `communications.identity.manage` against that store server-side.
+ */
+export async function linkCommunicationIdentityAction(rawInput: unknown): Promise<ActionResult<undefined>> {
+  try {
+    const user = await getPermittedUser();
+    const parsed = linkIdentitySchema.safeParse(rawInput);
+    // Permission is enforced inside the command against the identity's own
+    // store (resolved server-side from the record).
+    if (!parsed.success) throw new ValidationError('Please choose an identity and a customer.');
+    await linkCommunicationIdentity(user, parsed.data);
+    revalidatePath('/customers');
+    revalidatePath(`/customers/${parsed.data.customerId}`);
+    return ok(undefined);
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+export async function unlinkCommunicationIdentityAction(rawInput: unknown): Promise<ActionResult<undefined>> {
+  try {
+    const user = await getPermittedUser();
+    const parsed = unlinkIdentitySchema.safeParse(rawInput);
+    if (!parsed.success) throw new ValidationError('Please choose an identity.');
+    await unlinkCommunicationIdentity(user, parsed.data.identityId);
+    revalidatePath('/customers');
+    return ok(undefined);
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/**
+ * Loads the connectable Page candidates for the pending OAuth session, so the
+ * settings page can render the selection step. Returns display data only —
+ * Page access tokens stay on the server inside the encrypted cookie flow.
+ */
+export type PendingCandidate = {
+  id: string;
+  name: string;
+  instagramAccountId: string | null;
+  instagramUsername: string | null;
+};
+
+export async function loadPendingMetaCandidates(storeId: string): Promise<PendingCandidate[] | null> {
+  const user = await getPermittedUser();
+  try {
+    requireActiveStorePermission(user, 'meta.settings.manage');
+    requireResourceStorePermission(user, storeId, 'meta.settings.manage');
+  } catch (error) {
+    if (error instanceof ForbiddenError) return null;
+    throw error;
+  }
+  const cookieStore = await cookies();
+  const pending = openPendingConnection(cookieStore.get(META_OAUTH_PENDING_COOKIE)?.value);
+  if (!pending || pending.storeId !== storeId || pending.userId !== user.id) return null;
+  const config = metaAppConfig();
+  if (!config.appId || !config.appSecret) return null;
+  try {
+    const graph = createMetaGraphClient(config.graphApiVersion);
+    const candidates = await graph.fetchPageCandidates(pending.userAccessToken);
+    return candidates.map((candidate) => ({
+      id: candidate.pageId,
+      name: candidate.name,
+      instagramAccountId: candidate.instagramAccountId,
+      instagramUsername: candidate.instagramUsername,
+    }));
+  } catch (error) {
+    if (error instanceof ConflictError) return null;
+    return null;
+  }
+}

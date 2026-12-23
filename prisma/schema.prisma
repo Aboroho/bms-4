@@ -512,6 +512,7 @@ model Store {
   courierEvents           CourierEvent[]
   printDocumentSettings   StorePrintDocumentSetting[]
   storeRoleAssignments    UserStoreRole[]
+  communicationAccounts   CommunicationAccount[]
 }
 
 /// A named, priority-ordered delivery-charge rule owned by a store.
@@ -1779,6 +1780,7 @@ model Customer {
   updatedAt         DateTime                   @updatedAt @db.Timestamptz(3)
   archivedAt        DateTime?                  @db.Timestamptz(3)
   ecommerceAccounts EcommerceCustomerAccount[]
+  communicationIdentities CommunicationIdentity[]
 
   @@index([primaryPhone])
   @@index([altPhone])
@@ -1891,6 +1893,8 @@ model Order {
   ecommerceIdempotencyRecord EcommerceIdempotencyRecord?
   ecommerceTrackingLogs      EcommerceTrackingLog[]
   ecommerceTrackingEvents    EcommerceTrackingEvent[]
+  communicationConversations CommunicationConversation[]
+  communicationMessages      CommunicationMessage[]
 
   createdById    String?
   createdByName  String?   @db.VarChar(150)
@@ -2734,4 +2738,196 @@ model ReportExport {
 model DocumentSequence {
   id      String @id @db.VarChar(30)
   current Int    @default(0)
+}
+
+// ---------------------------------------------------------------------------
+// Meta messaging (Facebook Messenger / Instagram; WhatsApp-ready).
+//
+// Store-scoped communication accounts connected through one centrally owned
+// Meta Developer App, the external identities that talk to them, and the
+// conversation/message history captured from Meta webhooks. All messaging data
+// lives in these dedicated tables; existing tables only carry Prisma inverse
+// relation fields (no new columns).
+// ---------------------------------------------------------------------------
+
+enum CommunicationPlatform {
+  MESSENGER
+  INSTAGRAM
+  /// Reserved for a future WhatsApp Cloud API integration; not connected yet.
+  WHATSAPP
+}
+
+enum CommunicationAccountStatus {
+  CONNECTED
+  ERROR
+  DISCONNECTED
+}
+
+enum CommunicationDirection {
+  INBOUND
+  OUTBOUND
+}
+
+model CommunicationAccount {
+  id     String @id @default(cuid())
+  /// Owning BMS store. Resolved server-side from the connected Page/account —
+  /// never from anything a webhook payload claims.
+  storeId String
+  store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
+
+  platform CommunicationPlatform
+  /// Page ID (Messenger), Instagram Professional account ID (Instagram), or a
+  /// future WhatsApp phone-number account ID. Webhooks resolve accounts by this.
+  externalAccountId String @db.VarChar(64)
+  displayName       String @db.VarChar(200)
+  /// The Facebook Page behind this account. For Messenger it equals
+  /// externalAccountId; an Instagram account is reached through its linked Page.
+  facebookPageId     String? @db.VarChar(64)
+  instagramAccountId String? @db.VarChar(64)
+  /// Meta Business Manager ID of the business that owns this asset; stored per
+  /// account (never assumed shared across a store) and used to build inbox URLs.
+  metaBusinessId String? @db.VarChar(64)
+
+  /// AES-256-GCM envelope from the shared credential encryption utility.
+  /// Never selected into any browser-facing payload.
+  encryptedAccessToken String? @db.VarChar(4000)
+  tokenExpiresAt       DateTime? @db.Timestamptz(3)
+  /// Non-secret token state reported by Meta (e.g. "valid", "expired").
+  tokenStatus String? @db.VarChar(40)
+
+  connectionStatus CommunicationAccountStatus @default(CONNECTED)
+  lastVerifiedAt   DateTime? @db.Timestamptz(3)
+  lastError        String?   @db.VarChar(500)
+  /// Non-secret extra metadata (granted permissions, Page category, …).
+  metadata Json?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  identities    CommunicationIdentity[]
+  conversations CommunicationConversation[]
+
+  /// The same platform account may never be connected twice — not even to two
+  /// different stores. Moving an asset between stores requires disconnecting it
+  /// first, which is the explicit, safe policy.
+  @@unique([platform, externalAccountId])
+  @@index([storeId, platform])
+}
+
+model CommunicationIdentity {
+  id        String               @id @default(cuid())
+  accountId String
+  account   CommunicationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Page-scoped user ID (PSID), Instagram-scoped ID, or a future WhatsApp
+  /// identity. Never assumed globally unique — it is unique per account.
+  externalUserId String @db.VarChar(64)
+
+  /// The BMS customer this identity is explicitly linked to, when matched or
+  /// linked by staff. Never assigned by display name or username.
+  customerId String?
+  customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
+
+  displayName String? @db.VarChar(200)
+  username    String? @db.VarChar(120)
+  /// Non-secret profile metadata and recorded link conflicts.
+  metadata Json?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  conversations CommunicationConversation[]
+
+  @@unique([accountId, externalUserId])
+  @@index([customerId])
+}
+
+model CommunicationConversation {
+  id         String               @id @default(cuid())
+  accountId  String
+  account    CommunicationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  identityId String
+  identity   CommunicationIdentity @relation(fields: [identityId], references: [id], onDelete: Cascade)
+
+  /// Meta's conversation/thread ID when it has been resolved through the Graph
+  /// API. Cached so customer/order pages never call Meta on every render.
+  externalConversationId String? @db.VarChar(128)
+  /// An inbox URL that was verified to open this conversation (or a documented
+  /// best-effort deep link); refreshed only when needed.
+  verifiedInboxUrl String? @db.VarChar(1000)
+
+  /// The BMS order associated with this conversation through the "orderid:"
+  /// convention (or the order-communication view). Optional.
+  orderId String?
+  order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  lastMessageAt      DateTime? @db.Timestamptz(3)
+  lastMessagePreview String?   @db.VarChar(300)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  messages CommunicationMessage[]
+
+  /// One conversation per person per connected account — the platform's
+  /// conversation identity for both Messenger and Instagram.
+  @@unique([accountId, identityId])
+  @@index([externalConversationId])
+  @@index([orderId])
+  @@index([lastMessageAt])
+}
+
+model CommunicationMessage {
+  id             String                   @id @default(cuid())
+  conversationId String
+  conversation   CommunicationConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  /// Meta's message ID (mid / message id). Deduplication key within the conversation.
+  externalMessageId String @db.VarChar(128)
+  direction         CommunicationDirection
+  senderExternalId    String @db.VarChar(64)
+  recipientExternalId String @db.VarChar(64)
+
+  /// text, attachment, … — kept as a short string so new platform types do not need a migration.
+  messageType String  @default("text") @db.VarChar(30)
+  text        String? @db.VarChar(4000)
+  sentAt      DateTime @db.Timestamptz(3)
+
+  /// The order id parsed from an "orderid:<id>" reference message, kept for traceability.
+  orderReference String? @db.VarChar(60)
+  /// True for "orderid:" reference messages: stored for traceability but hidden
+  /// from the normal conversation display.
+  isSystemReference Boolean @default(false)
+  /// The BMS order this message was explicitly associated with.
+  orderId String?
+  order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  attachments CommunicationAttachment[]
+
+  @@unique([conversationId, externalMessageId])
+  @@index([orderId])
+  @@index([orderReference])
+  @@index([sentAt])
+}
+
+model CommunicationAttachment {
+  id        String              @id @default(cuid())
+  messageId String
+  message   CommunicationMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
+
+  externalAttachmentId String? @db.VarChar(128)
+  /// image, video, audio, file, share, … as reported by the platform.
+  type     String  @db.VarChar(40)
+  /// The platform's attachment URL. Meta URLs may expire; media is never
+  /// downloaded or stored — this is metadata only.
+  url      String? @db.VarChar(2000)
+  mimeType String? @db.VarChar(120)
+  filename String? @db.VarChar(255)
+  sizeBytes Int?
+  metadata Json?
+
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([messageId])
 }

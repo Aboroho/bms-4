@@ -34,6 +34,8 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'RackStock', 'RackPending', 'InventoryRack',
     'ProductAttributeValue', 'ProductVariantAttribute', 'ProductAttribute', 'ProductImage',
     'StockItem', 'ProductVariant', 'Product', 'AttributeValue', 'Attribute', 'Category', 'Brand',
+    // Meta messaging rows reference Store, Customer and Order (nullable FKs).
+    'CommunicationAttachment', 'CommunicationMessage', 'CommunicationConversation', 'CommunicationIdentity', 'CommunicationAccount',
     'CustomerAddress', 'Customer', 'CourierPayment', 'CourierAccount',
     // Per-store role assignments and print settings reference both User/Store,
     // so they go before their parents.

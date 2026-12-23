@@ -1,0 +1,426 @@
+'use client';
+
+import * as React from 'react';
+import { useRouter } from 'next/navigation';
+import { toast } from 'sonner';
+import { AlertTriangle, Link2, PlugZap, RefreshCw, ShieldCheck, Trash2, Webhook } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { CopyButton } from '@/components/shared/copy-button';
+import { EmptyState } from '@/components/ui/empty-state';
+import { formatDateTime } from '@/lib/dates';
+import {
+  ACCOUNT_STATUS_LABELS,
+  PLATFORM_LABELS,
+  type CommunicationAccountView,
+} from '@/features/communications/shared';
+import {
+  connectSelectedMetaAccountsAction,
+  disconnectMetaAccountAction,
+  testMetaAccountAction,
+  updateMetaAccountAction,
+} from '@/features/communications/server/actions';
+
+/**
+ * The Meta messaging settings panel — one store at a time.
+ *
+ * Sections: app/webhook setup guidance, connected accounts with their actions
+ * and account-specific settings, and the Page-selection step shown after a
+ * successful OAuth round-trip. Access tokens never appear here — only a masked
+ * marker of whether credentials are stored. Requirements for App Review are
+ * stated honestly: OAuth succeeding does not grant the messaging permissions.
+ */
+
+export type MetaWebhookInfo = {
+  callbackUrl: string | null;
+  path: string;
+  warnings: string[];
+};
+
+export type PendingCandidateView = {
+  id: string;
+  name: string;
+  instagramAccountId: string | null;
+  instagramUsername: string | null;
+};
+
+const REQUIRED_WEBHOOK_FIELDS = [
+  { object: 'Page', fields: 'messages, message_echoes' },
+  { object: 'Instagram', fields: 'messages (via the linked Page subscription and the Instagram messaging webhooks)' },
+];
+
+const REQUIRED_PERMISSIONS = [
+  { key: 'pages_manage_metadata', use: 'Subscribe the app to Page webhooks' },
+  { key: 'pages_read_engagement', use: 'Read Page metadata' },
+  { key: 'pages_messaging', use: 'Receive Messenger messages and echoes' },
+  { key: 'instagram_basic', use: 'Identify the linked Instagram Professional account' },
+  { key: 'instagram_manage_messages', use: 'Receive Instagram messages and echoes' },
+];
+
+export function MetaSettingsPanel({
+  storeId,
+  canManage,
+  appConfigured,
+  missingEnv,
+  graphApiVersion,
+  oauthAvailable,
+  webhook,
+  webhookVerifiedAt,
+  accounts,
+  pendingCandidates,
+  initialError,
+}: {
+  storeId: string;
+  canManage: boolean;
+  appConfigured: boolean;
+  missingEnv: string[];
+  graphApiVersion: string;
+  oauthAvailable: boolean;
+  webhook: MetaWebhookInfo;
+  webhookVerifiedAt: string | null;
+  accounts: CommunicationAccountView[];
+  /** Non-null right after OAuth succeeded: the accounts that can be connected. */
+  pendingCandidates: PendingCandidateView[] | null;
+  initialError: string | null;
+}) {
+  const router = useRouter();
+  const [pending, startTransition] = React.useTransition();
+  const [selected, setSelected] = React.useState<Set<string>>(new Set());
+
+  const runAction = (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string) => {
+    startTransition(async () => {
+      const result = await fn();
+      if (result && 'ok' in result && !result.ok) toast.error(result.error ?? 'The action failed.');
+      else {
+        toast.success(success);
+        router.refresh();
+      }
+    });
+  };
+
+  const connectHref = `/api/meta/oauth/start?storeId=${encodeURIComponent(storeId)}`;
+
+  return (
+    <div className="space-y-5">
+      {initialError ? (
+        <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm" role="alert">
+          <AlertTriangle className="mt-0.5 size-4 shrink-0 text-destructive" aria-hidden />
+          {initialError}
+        </p>
+      ) : null}
+
+      {/* ---------- A. App / webhook setup ---------------------------------- */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <Webhook className="size-4" /> Meta app & webhook setup
+          </CardTitle>
+          <CardDescription>
+            BMS uses one centrally owned Meta Developer App for all stores. Its credentials are configured through environment
+            variables and never leave the server.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={appConfigured ? 'success' : 'destructive'}>{appConfigured ? 'App configured' : 'App not configured'}</Badge>
+            <Badge variant={webhookVerifiedAt ? 'success' : 'outline'}>
+              {webhookVerifiedAt ? `Webhook verified ${formatDateTime(webhookVerifiedAt)}` : 'Webhook not yet verified by Meta'}
+            </Badge>
+            <Badge variant="outline">Graph API {graphApiVersion}</Badge>
+          </div>
+
+          {missingEnv.length > 0 ? (
+            <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+              <span>
+                Missing environment configuration: <span className="font-mono">{missingEnv.join(', ')}</span>. Set these on the server
+                and restart the app before connecting accounts.
+              </span>
+            </p>
+          ) : null}
+
+          <div className="space-y-1.5 rounded-md border bg-muted/30 p-3">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Webhook callback URL</p>
+            {webhook.callbackUrl ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="break-all rounded bg-muted px-2 py-1 text-xs">{webhook.callbackUrl}</code>
+                <CopyButton value={webhook.callbackUrl} label="Copy" srLabel="Copy webhook callback URL" />
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                Not available — configure <span className="font-mono">PUBLIC_BASE_URL</span> (or <span className="font-mono">BETTER_AUTH_URL</span>) to
+                the public HTTPS address of this deployment. Endpoint path: <span className="font-mono">{webhook.path}</span>
+              </p>
+            )}
+            {webhook.warnings.map((warning) => (
+              <p key={warning} className="flex items-start gap-1.5 text-xs text-warning">
+                <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden /> {warning}
+              </p>
+            ))}
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-md border p-3">
+              <p className="text-xs font-semibold">Configure in the Meta Developer Dashboard</p>
+              <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-xs text-muted-foreground">
+                <li>Create (or open) a Business-type app at developers.facebook.com and add the Messenger and Instagram products.</li>
+                <li>
+                  Under Webhooks, set the callback URL above and the verify token from <span className="font-mono">META_WEBHOOK_VERIFY_TOKEN</span>. Meta
+                  performs a GET verification handshake; this page shows when it succeeded.
+                </li>
+                <li>Subscribe the Page object to {REQUIRED_WEBHOOK_FIELDS[0]!.fields} and enable Instagram messaging webhooks for the linked accounts.</li>
+                <li>
+                  Add the OAuth redirect URI <span className="font-mono">/api/meta/oauth/callback</span> of this deployment to Facebook Login settings.
+                </li>
+              </ol>
+            </div>
+            <div className="rounded-md border p-3">
+              <p className="text-xs font-semibold">Required permissions (App Review may be needed)</p>
+              <ul className="mt-1.5 space-y-1 text-xs text-muted-foreground">
+                {REQUIRED_PERMISSIONS.map((permission) => (
+                  <li key={permission.key}>
+                    <span className="font-mono">{permission.key}</span> — {permission.use}
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-muted-foreground">
+                OAuth succeeding does NOT grant these permissions for arbitrary users: beyond app roles/test users, Meta requires App Review and
+                Business Verification before messaging webhooks work for real customers. Connection problems are shown per account below.
+              </p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* ---------- Page selection after OAuth -------------------------------- */}
+      {pendingCandidates !== null ? (
+        <Card className="border-info/40">
+          <CardHeader>
+            <CardTitle className="text-base">Choose what to connect to this store</CardTitle>
+            <CardDescription>
+              Meta authorization succeeded. Select the Pages (and their Instagram accounts) to connect to this BMS store. The same Page can only be
+              connected to one store at a time.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {pendingCandidates.length === 0 ? (
+              <p className="text-sm text-muted-foreground">
+                Meta returned no Pages for this login. Make sure the account manages at least one Facebook Page (with a linked Instagram
+                Professional account for Instagram messaging).
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {pendingCandidates.map((candidate) => (
+                  <li key={candidate.id} className="rounded-md border p-3">
+                    <label className="flex items-center gap-2 text-sm font-medium">
+                      <Checkbox
+                        checked={selected.has(candidate.id)}
+                        onCheckedChange={(checked) =>
+                          setSelected((current) => {
+                            const next = new Set(current);
+                            if (checked) next.add(candidate.id);
+                            else next.delete(candidate.id);
+                            return next;
+                          })
+                        }
+                        aria-label={`Connect Page ${candidate.name}`}
+                      />
+                      {candidate.name} <span className="font-mono text-xs text-muted-foreground">Page {candidate.id}</span>
+                      <Badge variant="secondary">Messenger</Badge>
+                    </label>
+                    {candidate.instagramAccountId ? (
+                      <label className="mt-2 flex items-center gap-2 pl-6 text-sm">
+                        <Checkbox
+                          checked={selected.has(candidate.instagramAccountId)}
+                          onCheckedChange={(checked) =>
+                            setSelected((current) => {
+                              const next = new Set(current);
+                              if (checked) next.add(candidate.instagramAccountId!);
+                              else next.delete(candidate.instagramAccountId!);
+                              return next;
+                            })
+                          }
+                          aria-label={`Connect Instagram account ${candidate.instagramUsername ?? candidate.instagramAccountId}`}
+                        />
+                        Instagram {candidate.instagramUsername ? `@${candidate.instagramUsername}` : candidate.instagramAccountId}
+                        <Badge variant="secondary">Instagram</Badge>
+                      </label>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {pendingCandidates.length > 0 && canManage ? (
+              <Button
+                type="button"
+                disabled={pending || selected.size === 0}
+                onClick={() =>
+                  runAction(
+                    () => connectSelectedMetaAccountsAction({ pageIds: [...selected] }),
+                    'Selected accounts connected.',
+                  )
+                }
+              >
+                <Link2 className="size-4" /> Connect selected accounts
+              </Button>
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* ---------- B. Connected accounts ------------------------------------- */}
+      <Card>
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
+          <div>
+            <CardTitle className="text-base">Connected accounts</CardTitle>
+            <CardDescription>Facebook Pages and Instagram accounts connected to this store.</CardDescription>
+          </div>
+          {canManage ? (
+            oauthAvailable ? (
+              <Button asChild size="sm">
+                <a href={connectHref}>
+                  <Link2 className="size-4" /> Connect account
+                </a>
+              </Button>
+            ) : (
+              <Button size="sm" disabled title="Configure the Meta app environment variables first.">
+                <Link2 className="size-4" /> Connect account
+              </Button>
+            )
+          ) : null}
+        </CardHeader>
+        <CardContent>
+          {accounts.length === 0 ? (
+            <EmptyState
+              icon={PlugZap}
+              title="No Meta accounts connected"
+              description="Connect a Facebook Page to capture Messenger and Instagram conversation history for this store. Staff keep replying through Meta Business Suite — BMS only records the history."
+            />
+          ) : (
+            <ul className="space-y-3">
+              {accounts.map((account) => (
+                <AccountRow key={account.id} account={account} canManage={canManage} pending={pending} runAction={runAction} />
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+function AccountRow({
+  account,
+  canManage,
+  pending,
+  runAction,
+}: {
+  account: CommunicationAccountView;
+  canManage: boolean;
+  pending: boolean;
+  runAction: (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string) => void;
+}) {
+  const [businessId, setBusinessId] = React.useState(account.metaBusinessId ?? '');
+  return (
+    <li className="rounded-lg border p-3" data-communication-account={account.id}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
+            {account.displayName}
+            <Badge variant="secondary">{PLATFORM_LABELS[account.platform]}</Badge>
+            <Badge variant={account.status === 'CONNECTED' ? 'success' : account.status === 'ERROR' ? 'destructive' : 'outline'}>
+              {ACCOUNT_STATUS_LABELS[account.status]}
+            </Badge>
+          </p>
+          <p className="mt-0.5 break-all font-mono text-xs text-muted-foreground">ID {account.externalAccountId}</p>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {account.platform === 'INSTAGRAM' && account.facebookPageId ? <>Linked Page {account.facebookPageId} · </> : null}
+            {account.metaBusinessId ? <>Business ID {account.metaBusinessId} · </> : <>Business ID not set · </>}
+            {account.credentialsConfigured ? <>Credentials {account.credentialsMask}</> : 'No credentials stored'}
+            {account.lastVerifiedAt ? <> · Last verified {formatDateTime(account.lastVerifiedAt)}</> : null}
+          </p>
+          {account.lastError ? (
+            <p className="mt-1 flex items-start gap-1.5 text-xs text-destructive">
+              <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden /> {account.lastError}
+            </p>
+          ) : null}
+        </div>
+        {canManage ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 px-2 text-xs"
+              disabled={pending || !account.credentialsConfigured}
+              onClick={() =>
+                runAction(async () => {
+                  const result = await testMetaAccountAction({ accountId: account.id });
+                  if (result.ok && result.data) {
+                    if (result.data.ok) toast.success(result.data.detail);
+                    else toast.error(result.data.detail);
+                    return undefined;
+                  }
+                  return result;
+                }, 'Connection tested.')
+              }
+            >
+              <ShieldCheck className="size-3.5" /> Test connection
+            </Button>
+            <Button type="button" size="sm" variant="outline" className="h-8 px-2 text-xs" asChild>
+              <a href={`/api/meta/oauth/start?storeId=${encodeURIComponent(account.storeId)}`}>
+                <RefreshCw className="size-3.5" /> Reconnect
+              </a>
+            </Button>
+            {account.status !== 'DISCONNECTED' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 px-2 text-xs text-destructive"
+                disabled={pending}
+                onClick={() => runAction(() => disconnectMetaAccountAction({ accountId: account.id }), 'Account disconnected.')}
+              >
+                <Trash2 className="size-3.5" /> Disconnect
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {canManage ? (
+        <form
+          className="mt-3 flex flex-wrap items-end gap-2 border-t pt-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            runAction(
+              () => updateMetaAccountAction({ accountId: account.id, metaBusinessId: businessId.trim() }),
+              'Account settings saved.',
+            );
+          }}
+        >
+          <div className="min-w-0 flex-1 basis-48">
+            <Label htmlFor={`business-id-${account.id}`} className="text-xs">
+              Meta Business ID (for direct inbox links)
+            </Label>
+            <Input
+              id={`business-id-${account.id}`}
+              value={businessId}
+              onChange={(event) => setBusinessId(event.target.value)}
+              inputMode="numeric"
+              placeholder="e.g. 1234567890"
+              className="mt-1 h-8"
+            />
+          </div>
+          <Button type="submit" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={pending}>
+            Save
+          </Button>
+        </form>
+      ) : null}
+    </li>
+  );
+}

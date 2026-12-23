@@ -1,3 +1,4 @@
+import * as React from 'react';
 import { TabsContent } from '@/components/ui/tabs';
 import { ExchangePanel } from '@/features/returns/ui/components//exchange-panel';
 import { ExchangeHistoryTab } from '@/features/returns/ui/components//exchange-history-tab';
@@ -17,8 +18,14 @@ import { can } from '@/lib/auth/authorize';
  * only decides which one is visible and how the section switch is presented on a
  * phone versus a tablet or desktop.
  */
-export function OrderDetailTabs(props: OrderDetailTabProps) {
-  const { order, isCancelledExchange, can, canRecordDelivery, canCancelExchange, returnStores, pendingExchangeReceipts, defaultReturnStoreId, exchangeEligibleLines, lineOutcomeAllocations, previousExchangeOrder, createdExchangeOrders, canViewFinancialSummary } = props;
+export function OrderDetailTabs(props: OrderDetailTabProps & {
+  /**
+   * Optional communication history panel (Meta messaging), supplied by the
+   * page when the viewer holds communications.history.view and history exists.
+   */
+  communication?: React.ReactNode;
+}) {
+  const { order, isCancelledExchange, can, canRecordDelivery, canCancelExchange, returnStores, pendingExchangeReceipts, defaultReturnStoreId, exchangeEligibleLines, lineOutcomeAllocations, previousExchangeOrder, createdExchangeOrders, canViewFinancialSummary, communication } = props;
 
   const sections = [
     { value: 'line-items', label: 'Overview and Items' },
@@ -26,6 +33,7 @@ export function OrderDetailTabs(props: OrderDetailTabProps) {
     { value: 'return-delivery', label: 'Return & delivery' },
     { value: 'exchange', label: 'Exchange' },
     ...(canViewFinancialSummary ? [{ value: 'financial-summary', label: 'Financial summary' }] : []),
+    ...(communication ? [{ value: 'communication', label: 'Communication' }] : []),
     { value: 'related-activity', label: 'Related activity' },
     { value: 'exchange-history', label: 'Exchange history' },
   ];
@@ -60,6 +68,15 @@ export function OrderDetailTabs(props: OrderDetailTabProps) {
       </TabsContent>
     ),
     ...(canViewFinancialSummary ? { 'financial-summary': <OrderDetailFinancialTab {...props} /> } : {}),
+    ...(communication
+      ? {
+          communication: (
+            <TabsContent value="communication" className="space-y-4">
+              {communication}
+            </TabsContent>
+          ),
+        }
+      : {}),
     'related-activity': <OrderDetailActivityTab {...props} />,
     'exchange-history': (
       <TabsContent value="exchange-history" className="space-y-4">

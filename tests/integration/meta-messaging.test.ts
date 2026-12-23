@@ -1,0 +1,611 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import { createHmac } from 'node:crypto';
+import { createTestClient } from './setup';
+import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import type { SessionUser } from '@/lib/auth/session';
+import { connectMetaAccounts, disconnectMetaAccount, testMetaAccountConnection } from '@/features/communications/application/commands/meta-accounts';
+import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '@/features/communications/application/commands/meta-identities';
+import { processMetaWebhookEvents } from '@/features/communications/application/workflows/process-meta-webhook';
+import { normalizeMetaWebhookPayload, type NormalizedMessageEvent } from '@/features/communications/domain/webhook-normalize';
+import {
+  customerCommunicationHistory,
+  customerIdentities,
+  orderCommunicationHistory,
+} from '@/features/communications/application/queries/communication-history';
+import { listCommunicationAccounts } from '@/features/communications/application/queries/meta-settings';
+import { createMetaGraphClient, type MetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
+import { resolveConversationInboxLink } from '@/features/communications/infrastructure/inbox-resolver';
+import { ForbiddenError } from '@/lib/errors';
+import { GET as webhookGet, POST as webhookPost } from '@/app/api/webhooks/meta/messaging/route';
+import { GET as inboxLinkRouteGet } from '@/app/api/meta/inbox-link/[conversationId]/route';
+
+/*
+ * Meta messaging integration against the real database, with all Meta Graph
+ * API interactions MOCKED — no network, no real Meta credentials.
+ *
+ * Covers the webhook pipeline (incoming messages and echoes, dedupe, unknown
+ * accounts), identity matching, explicit link/unlink without silent
+ * reassignment, the "orderid:" convention including foreign-store and
+ * nonexistent-order rejection, multi-store account ownership, and
+ * server-side permission enforcement across store boundaries.
+ */
+
+let prisma: PrismaClient;
+let admin: SessionUser;
+let storeA: string;
+let storeB: string;
+
+const PAGE_A = 'page-111';
+const PAGE_B = 'page-222';
+const IG_A = 'ig-17841400';
+
+/** A graph client whose Meta calls succeed without any network. */
+function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphClient {
+  return {
+    exchangeCodeForToken: async () => ({ accessToken: 'mock-user-token', expiresIn: 3600 }),
+    fetchPageCandidates: async () => [],
+    subscribePageWebhooks: async () => undefined,
+    testConnection: async () => ({ name: 'Verified Page' }),
+    resolveConversationId: async () => 't_resolved_thread',
+    ...overrides,
+  };
+}
+
+async function connectPage(storeId: string, pageId: string, displayName: string, platform: 'MESSENGER' | 'INSTAGRAM' = 'MESSENGER') {
+  await connectMetaAccounts(
+    admin,
+    storeId,
+    [
+      {
+        platform,
+        externalAccountId: pageId,
+        displayName,
+        facebookPageId: platform === 'MESSENGER' ? pageId : 'linked-page',
+        instagramAccountId: platform === 'INSTAGRAM' ? pageId : null,
+        accessToken: `page-token-${pageId}`,
+      },
+    ],
+    { graphClient: mockGraphClient() },
+  );
+  return prisma.communicationAccount.findUniqueOrThrow({
+    where: { platform_externalAccountId: { platform, externalAccountId: pageId } },
+  });
+}
+
+function inboundEvent(params: { accountId: string; pageId: string; psid: string; mid: string; text?: string; at?: number }): NormalizedMessageEvent {
+  return {
+    accountExternalId: params.pageId,
+    platform: 'MESSENGER',
+    externalMessageId: params.mid,
+    direction: 'INBOUND',
+    senderExternalId: params.psid,
+    recipientExternalId: params.pageId,
+    customerExternalId: params.psid,
+    text: params.text ?? 'Hello',
+    messageType: 'text',
+    sentAt: new Date(params.at ?? Date.now()),
+    attachments: [],
+    ...(params.accountId ? {} : {}),
+  } as NormalizedMessageEvent;
+}
+
+function echoEvent(params: { pageId: string; psid: string; mid: string; text: string; at?: number }): NormalizedMessageEvent {
+  return {
+    accountExternalId: params.pageId,
+    platform: 'MESSENGER',
+    externalMessageId: params.mid,
+    direction: 'OUTBOUND',
+    senderExternalId: params.pageId,
+    recipientExternalId: params.psid,
+    customerExternalId: params.psid,
+    text: params.text,
+    messageType: 'text',
+    sentAt: new Date(params.at ?? Date.now()),
+    attachments: [],
+  };
+}
+
+async function createCustomer(name: string) {
+  return prisma.customer.create({ data: { code: unique('CUS').toUpperCase().slice(0, 25), name } });
+}
+
+async function createOrderRow(storeId: string, customerId: string | null) {
+  return prisma.order.create({
+    data: {
+      code: unique('ORD').toUpperCase().slice(0, 25),
+      storeId,
+      orderDate: new Date(),
+      customerId,
+      customerName: 'Order Customer',
+    },
+  });
+}
+
+/** A user holding exactly `storePermissions` in exactly `storeIds` (no super-admin shortcut). */
+async function scopedUser(storeIds: string[], storePermissions: string[]): Promise<SessionUser> {
+  const user = await createUserContext(prisma, { storePermissions, storeIds });
+  return user;
+}
+
+beforeAll(() => {
+  prisma = createTestClient();
+  process.env.META_APP_ID = 'test-app-id';
+  process.env.META_APP_SECRET = 'test-app-secret';
+  process.env.META_WEBHOOK_VERIFY_TOKEN = 'test-verify-token';
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  admin = (await createUserContext(prisma, { isSuperAdmin: true })) as SessionUser;
+  storeA = (await createStore(prisma, 'Store A')).id;
+  storeB = (await createStore(prisma, 'Store B')).id;
+});
+
+describe('webhook endpoint (HTTP route)', () => {
+  it('answers the GET handshake with the exact challenge and records verification', async () => {
+    const url = 'http://localhost/api/webhooks/meta/messaging?hub.mode=subscribe&hub.verify_token=test-verify-token&hub.challenge=1158201444';
+    const response = await webhookGet(new Request(url));
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/plain');
+    expect(await response.text()).toBe('1158201444');
+    // The successful handshake is recorded so the settings page can show it.
+    const setting = await prisma.appSetting.findUnique({ where: { key: 'meta.messaging.webhook.verifiedAt' } });
+    expect(setting?.value).toBeTruthy();
+  });
+
+  it('rejects an invalid verify token without revealing it', async () => {
+    const url = 'http://localhost/api/webhooks/meta/messaging?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=123';
+    const response = await webhookGet(new Request(url));
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain('wrong');
+  });
+
+  it('rejects unsigned and wrongly signed POSTs, then accepts a correctly signed delivery end to end', async () => {
+    await connectPage(storeA, PAGE_A, 'Durponia BD');
+
+    const payload = JSON.stringify({
+      object: 'page',
+      entry: [
+        {
+          id: PAGE_A,
+          messaging: [{ sender: { id: 'psid-1' }, recipient: { id: PAGE_A }, timestamp: Date.now(), message: { mid: 'm-http-1', text: 'Hi from Facebook' } }],
+        },
+      ],
+    });
+
+    const unsigned = await webhookPost(new Request('http://localhost/api/webhooks/meta/messaging', { method: 'POST', body: payload }));
+    expect(unsigned.status).toBe(401);
+
+    const wrongSignature = await webhookPost(
+      new Request('http://localhost/api/webhooks/meta/messaging', {
+        method: 'POST',
+        body: payload,
+        headers: { 'x-hub-signature-256': `sha256=${createHmac('sha256', 'other-secret').update(payload).digest('hex')}` },
+      }),
+    );
+    expect(wrongSignature.status).toBe(401);
+    expect(await prisma.communicationMessage.count()).toBe(0);
+
+    const goodSignature = `sha256=${createHmac('sha256', 'test-app-secret').update(payload).digest('hex')}`;
+    const accepted = await webhookPost(
+      new Request('http://localhost/api/webhooks/meta/messaging', { method: 'POST', body: payload, headers: { 'x-hub-signature-256': goodSignature } }),
+    );
+    expect(accepted.status).toBe(200);
+    expect(await accepted.json()).toMatchObject({ accepted: true, stored: 1 });
+
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-http-1' } });
+    expect(message.direction).toBe('INBOUND');
+    expect(message.text).toBe('Hi from Facebook');
+    // The store comes from the CONNECTED ACCOUNT, never from the payload.
+    const account = await prisma.communicationAccount.findFirstOrThrow({ where: { externalAccountId: PAGE_A } });
+    expect(account.storeId).toBe(storeA);
+  });
+});
+
+describe('message processing pipeline', () => {
+  it('stores incoming messages, dedupes duplicate deliveries and ignores unknown accounts', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+
+    const first = await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-1', mid: 'm-1', text: 'First' })]);
+    expect(first).toMatchObject({ stored: 1, duplicates: 0 });
+
+    const duplicate = await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-1', mid: 'm-1', text: 'First' })]);
+    expect(duplicate).toMatchObject({ stored: 0, duplicates: 1 });
+    expect(await prisma.communicationMessage.count()).toBe(1);
+
+    const unknown = await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: 'page-unknown', psid: 'psid-9', mid: 'm-9' })]);
+    expect(unknown).toMatchObject({ stored: 0, unknownAccounts: 1 });
+
+    // A Messenger PSID on one Page is scoped to that Page: the SAME PSID string
+    // on another connected account is a DIFFERENT identity.
+    await connectPage(storeA, 'page-333', 'Page C');
+    await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: 'page-333', psid: 'psid-1', mid: 'm-2', text: 'Same psid, other page' })]);
+    const identities = await prisma.communicationIdentity.findMany({ where: { externalUserId: 'psid-1' } });
+    expect(identities).toHaveLength(2);
+    expect(identities[0]!.accountId).not.toBe(identities[1]!.accountId);
+  });
+
+  it('keeps one customer per PSID with several identities and never auto-matches by name', async () => {
+    const accountA = await connectPage(storeA, PAGE_A, 'Page A');
+    await connectPage(storeA, IG_A, 'IG Account', 'INSTAGRAM');
+    const customer = await createCustomer('Rahim Uddin');
+
+    await processMetaWebhookEvents([
+      inboundEvent({ accountId: accountA.id, pageId: PAGE_A, psid: 'psid-7', mid: 'm-10', text: 'Assalamu alaikum' }),
+      {
+        accountExternalId: IG_A,
+        platform: 'INSTAGRAM',
+        externalMessageId: 'm-11',
+        direction: 'INBOUND',
+        senderExternalId: 'igsid-7',
+        recipientExternalId: IG_A,
+        customerExternalId: 'igsid-7',
+        text: 'Instagram hello',
+        messageType: 'text',
+        sentAt: new Date(),
+        attachments: [],
+      },
+    ]);
+
+    // Same display-name-ish customer exists, but identities are NOT auto-linked.
+    const identities = await prisma.communicationIdentity.findMany();
+    expect(identities).toHaveLength(2);
+    expect(identities.every((identity) => identity.customerId === null)).toBe(true);
+
+    // Explicitly link BOTH identities to the one customer — a customer may have many identities.
+    await linkCommunicationIdentity(admin, { identityId: identities[0]!.id, customerId: customer.id });
+    await linkCommunicationIdentity(admin, { identityId: identities[1]!.id, customerId: customer.id });
+    const linked = await customerIdentities(admin, customer.id);
+    expect(linked).toHaveLength(2);
+    expect(new Set(linked.map((identity) => identity.platform))).toEqual(new Set(['MESSENGER', 'INSTAGRAM']));
+  });
+
+  it('never silently reassigns a linked identity — explicit unlink then link instead', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-5', mid: 'm-20' })]);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-5' } });
+    const customerOne = await createCustomer('Customer One');
+    const customerTwo = await createCustomer('Customer Two');
+
+    await linkCommunicationIdentity(admin, { identityId: identity.id, customerId: customerOne.id });
+    await expect(linkCommunicationIdentity(admin, { identityId: identity.id, customerId: customerTwo.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+    // The link is untouched by the rejected reassignment.
+    expect((await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: identity.id } })).customerId).toBe(customerOne.id);
+
+    // Reassignment happens only as explicit unlink → link.
+    await unlinkCommunicationIdentity(admin, identity.id);
+    await linkCommunicationIdentity(admin, { identityId: identity.id, customerId: customerTwo.id });
+    expect((await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: identity.id } })).customerId).toBe(customerTwo.id);
+  });
+
+  it('stores attachment metadata without downloading media', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const events = normalizeMetaWebhookPayload({
+      object: 'page',
+      entry: [
+        {
+          id: PAGE_A,
+          messaging: [
+            {
+              sender: { id: 'psid-3' },
+              recipient: { id: PAGE_A },
+              timestamp: Date.now(),
+              message: { mid: 'm-att-1', attachments: [{ id: 'a-1', type: 'image', payload: { url: 'https://cdn.example/x.jpg' } }] },
+            },
+          ],
+        },
+      ],
+    }).events;
+    await processMetaWebhookEvents(events);
+    const attachment = await prisma.communicationAttachment.findFirstOrThrow();
+    expect(attachment).toMatchObject({ type: 'image', url: 'https://cdn.example/x.jpg', externalAttachmentId: 'a-1' });
+  });
+
+  it('ignores events for disconnected accounts', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await disconnectMetaAccount(admin, account.id);
+    const result = await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-1', mid: 'm-30' })]);
+    expect(result.unknownAccounts).toBe(1);
+    expect(await prisma.communicationMessage.count()).toBe(0);
+  });
+});
+
+describe('the orderid: convention', () => {
+  it('links the identity to the order customer from an outgoing echo and associates the message and conversation', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Order Customer');
+    const order = await createOrderRow(storeA, customer.id);
+
+    const result = await processMetaWebhookEvents([
+      echoEvent({ pageId: PAGE_A, psid: 'psid-11', mid: 'm-40', text: `orderid:${order.id} Your parcel ships tomorrow` }),
+    ]);
+    expect(result).toMatchObject({ stored: 1, orderMatches: 1 });
+
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-11' } });
+    expect(identity.customerId).toBe(customer.id);
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-40' } });
+    expect(message).toMatchObject({ direction: 'OUTBOUND', orderReference: order.id, isSystemReference: true, orderId: order.id });
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identityId: identity.id } });
+    expect(conversation.orderId).toBe(order.id);
+  });
+
+  it('rejects nonexistent and foreign-store orders without force-matching, and still stores the message', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const otherStoreCustomer = await createCustomer('Foreign Customer');
+    const foreignOrder = await createOrderRow(storeB, otherStoreCustomer.id);
+
+    const nonexistent = await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-12', mid: 'm-41', text: 'orderid:does-not-exist-123' })]);
+    expect(nonexistent).toMatchObject({ stored: 1, orderMatches: 0 });
+
+    const foreign = await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-12', mid: 'm-42', text: `orderid:${foreignOrder.id}` })]);
+    expect(foreign).toMatchObject({ stored: 1, orderMatches: 0 });
+
+    // Messages are stored and flagged, but nothing was linked or matched.
+    expect(await prisma.communicationMessage.count({ where: { isSystemReference: true } })).toBe(2);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-12' } });
+    expect(identity.customerId).toBeNull();
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identityId: identity.id } });
+    expect(conversation.orderId).toBeNull();
+  });
+
+  it('records a link conflict instead of reassigning an identity already linked to a different customer', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customerOne = await createCustomer('Customer One');
+    const customerTwo = await createCustomer('Customer Two');
+    const order = await createOrderRow(storeA, customerTwo.id);
+
+    // Establish the identity linked to customer ONE first.
+    await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-13', mid: 'm-43', text: 'Hello' })]);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-13' } });
+    await linkCommunicationIdentity(admin, { identityId: identity.id, customerId: customerOne.id });
+
+    // Now an orderid: echo arrives for an order of customer TWO.
+    await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-13', mid: 'm-44', text: `orderid:${order.id}` })]);
+
+    const after = await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: identity.id } });
+    expect(after.customerId).toBe(customerOne.id); // unchanged — never reassigned silently
+    const metadata = after.metadata as { linkConflicts?: Array<{ orderId: string }> } | null;
+    expect(metadata?.linkConflicts?.[0]?.orderId).toBe(order.id);
+  });
+
+  it('never applies order matching to INBOUND customer messages', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Clever Customer');
+    const order = await createOrderRow(storeA, customer.id);
+    const result = await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-14', mid: 'm-45', text: `orderid:${order.id}` })]);
+    expect(result.orderMatches).toBe(0);
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-45' } });
+    expect(message.isSystemReference).toBe(false);
+    expect(message.orderId).toBeNull();
+  });
+
+  it('hides the reference message from normal history display while keeping it stored', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('History Customer');
+    const order = await createOrderRow(storeA, customer.id);
+
+    await processMetaWebhookEvents([
+      inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-15', mid: 'm-50', text: 'Where is my order?', at: Date.now() - 2000 }),
+      echoEvent({ pageId: PAGE_A, psid: 'psid-15', mid: 'm-51', text: `orderid:${order.id}`, at: Date.now() - 1000 }),
+      echoEvent({ pageId: PAGE_A, psid: 'psid-15', mid: 'm-52', text: 'It ships tomorrow, thanks!', at: Date.now() }),
+    ]);
+
+    const history = await orderCommunicationHistory(admin, order.id);
+    expect(history.conversations).toHaveLength(1);
+    const texts = history.conversations[0]!.messages.map((message) => message.text);
+    expect(texts).toContain('Where is my order?');
+    expect(texts).toContain('It ships tomorrow, thanks!');
+    expect(texts.some((text) => text?.startsWith('orderid:'))).toBe(false);
+    // Stored, though — traceability is preserved.
+    expect(await prisma.communicationMessage.count({ where: { isSystemReference: true } })).toBe(1);
+  });
+});
+
+describe('conversation history visibility and store boundaries', () => {
+  it('returns only conversations from stores where the viewer holds communications.history.view', async () => {
+    const accountA = await connectPage(storeA, PAGE_A, 'Page A');
+    const accountB = await connectPage(storeB, PAGE_B, 'Page B');
+    const customer = await createCustomer('Shared Customer');
+
+    await processMetaWebhookEvents([
+      inboundEvent({ accountId: accountA.id, pageId: PAGE_A, psid: 'psid-20', mid: 'm-60', text: 'Store A conversation' }),
+      inboundEvent({ accountId: accountB.id, pageId: PAGE_B, psid: 'psid-21', mid: 'm-61', text: 'Store B conversation' }),
+    ]);
+    for (const psid of ['psid-20', 'psid-21']) {
+      const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: psid } });
+      await linkCommunicationIdentity(admin, { identityId: identity.id, customerId: customer.id });
+    }
+
+    // The super admin sees both stores.
+    const adminHistory = await customerCommunicationHistory(admin, customer.id);
+    expect(adminHistory.conversations).toHaveLength(2);
+
+    // A viewer scoped to store A only sees store A's conversation — even though
+    // the customer (a global record) has conversations in both stores.
+    const storeAViewer = await scopedUser([storeA], ['communications.history.view']);
+    const viewerHistory = await customerCommunicationHistory(storeAViewer, customer.id);
+    expect(viewerHistory.conversations).toHaveLength(1);
+    expect(viewerHistory.conversations[0]!.storeName).toBe('Store A');
+    expect(viewerHistory.canManageIdentities).toBe(false);
+
+    // A viewer without the permission at all sees nothing.
+    const noPermission = await scopedUser([storeA], []);
+    expect((await customerCommunicationHistory(noPermission, customer.id)).conversations).toHaveLength(0);
+
+    // Order history respects the same store filter.
+    const orderA = await createOrderRow(storeA, customer.id);
+    const conversationA = await prisma.communicationConversation.findFirstOrThrow({ where: { accountId: accountA.id } });
+    await prisma.communicationConversation.update({ where: { id: conversationA.id }, data: { orderId: orderA.id } });
+    expect((await orderCommunicationHistory(storeAViewer, orderA.id)).conversations).toHaveLength(1);
+    const storeBViewer = await scopedUser([storeB], ['communications.history.view']);
+    expect((await orderCommunicationHistory(storeBViewer, orderA.id)).conversations).toHaveLength(0);
+  });
+
+  it('builds inbox links from stored data only, with a click-time resolver and honest fallbacks', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Inbox Customer');
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-30', mid: 'm-70', text: 'Hi' })]);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-30' } });
+    await linkCommunicationIdentity(admin, { identityId: identity.id, customerId: customer.id });
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { accountId: account.id } });
+
+    // Connected account, no resolved thread yet: the link points at the
+    // click-time resolver route — pages never call the Graph API while rendering.
+    const unresolved = await customerCommunicationHistory(admin, customer.id);
+    expect(unresolved.conversations[0]!.inboxUrl).toBe(`/api/meta/inbox-link/${conversation.id}`);
+
+    // With a business id AND a real resolved thread id the direct link appears.
+    await prisma.communicationAccount.update({ where: { id: account.id }, data: { metaBusinessId: '1029384756' } });
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { externalConversationId: 't_real_thread' } });
+    const withThread = await customerCommunicationHistory(admin, customer.id);
+    expect(withThread.conversations[0]!.inboxUrl).toContain('selected_item_id=t_real_thread');
+
+    // Verified URLs take priority over everything constructed.
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { verifiedInboxUrl: 'https://business.facebook.com/latest/inbox/all?verified=1' } });
+    const verified = await customerCommunicationHistory(admin, customer.id);
+    expect(verified.conversations[0]!.inboxUrl).toBe('https://business.facebook.com/latest/inbox/all?verified=1');
+
+    // A disconnected account has no credentials: no resolver route, just the
+    // plain asset-inbox fallback built from stored fields.
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { verifiedInboxUrl: null, externalConversationId: null } });
+    await disconnectMetaAccount(admin, account.id);
+    const disconnected = await customerCommunicationHistory(admin, customer.id);
+    expect(disconnected.conversations[0]!.inboxUrl).toContain('asset_id=');
+    expect(disconnected.conversations[0]!.inboxUrl).not.toContain('/api/meta/inbox-link/');
+  });
+
+  it('resolves and caches the real conversation thread on click, falling back honestly', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await prisma.communicationAccount.update({ where: { id: account.id }, data: { metaBusinessId: '1029384756' } });
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-31', mid: 'm-71', text: 'Hello' })]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { accountId: account.id } });
+
+    // First click: the (mocked) Conversations API returns a thread id, which is cached.
+    const graphCalls: string[] = [];
+    const graph = mockGraphClient({
+      resolveConversationId: async (params) => {
+        graphCalls.push(params.participantId);
+        return 't_from_api';
+      },
+    });
+    const first = await resolveConversationInboxLink(conversation.id, { graphClient: graph });
+    expect(first?.kind).toBe('THREAD');
+    expect(first?.url).toContain('selected_item_id=t_from_api');
+    expect(graphCalls).toEqual(['psid-31']);
+    expect((await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } })).externalConversationId).toBe('t_from_api');
+
+    // Second click: the cached thread id is reused — the Graph API is NOT called again.
+    const second = await resolveConversationInboxLink(conversation.id, { graphClient: graph });
+    expect(second?.url).toContain('selected_item_id=t_from_api');
+    expect(graphCalls).toEqual(['psid-31']);
+
+    // A refusing Conversations API degrades to the asset-inbox fallback, never a broken link.
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { externalConversationId: null } });
+    const refusingGraph = mockGraphClient({ resolveConversationId: async () => null });
+    const fallback = await resolveConversationInboxLink(conversation.id, { graphClient: refusingGraph });
+    expect(fallback?.kind).toBe('ASSET_INBOX');
+    expect(fallback?.url).toContain('asset_id=');
+    expect((await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } })).externalConversationId).toBeNull();
+
+    // The route itself enforces authorization and redirects when resolvable.
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { externalConversationId: 't_cached' } });
+    const forbidden = await inboxLinkRouteGet(new Request('http://localhost/x') as never, { params: Promise.resolve({ conversationId: conversation.id }) });
+    expect(forbidden.status).toBe(401); // no signed-in user in this context
+  });
+});
+
+describe('account management and permission enforcement', () => {
+  it('refuses to connect the same Page to a second store until it is disconnected there', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    await expect(connectPage(storeB, PAGE_A, 'Page A again')).rejects.toMatchObject({ code: 'CONFLICT' });
+    // The Page stays in store A.
+    const account = await prisma.communicationAccount.findFirstOrThrow({ where: { externalAccountId: PAGE_A } });
+    expect(account.storeId).toBe(storeA);
+
+    // Explicit disconnect, then the move is allowed.
+    await disconnectMetaAccount(admin, account.id);
+    await connectPage(storeB, PAGE_A, 'Page A moved');
+    expect((await prisma.communicationAccount.findFirstOrThrow({ where: { externalAccountId: PAGE_A } })).storeId).toBe(storeB);
+  });
+
+  it('keeps multiple Pages and Instagram accounts per store, independent across stores', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    await connectPage(storeA, 'page-444', 'Page A2');
+    await connectPage(storeA, IG_A, 'IG A', 'INSTAGRAM');
+    await connectPage(storeB, PAGE_B, 'Page B');
+
+    const inA = await listCommunicationAccounts(storeA);
+    const inB = await listCommunicationAccounts(storeB);
+    expect(inA).toHaveLength(3);
+    expect(inB).toHaveLength(1);
+    // Views never carry tokens — only a masked credentials marker.
+    expect(JSON.stringify(inA)).not.toContain('page-token-');
+    expect(inA[0]!.credentialsConfigured).toBe(true);
+  });
+
+  it('enforces meta.settings.manage in the account’s own store', async () => {
+    const managerA = await scopedUser([storeA], ['meta.settings.view', 'meta.settings.manage']);
+    const viewOnlyA = await scopedUser([storeA], ['meta.settings.view']);
+    const managerB = await scopedUser([storeB], ['meta.settings.view', 'meta.settings.manage']);
+
+    // A manager of store A can connect there…
+    await connectMetaAccounts(
+      managerA,
+      storeA,
+      [{ platform: 'MESSENGER', externalAccountId: PAGE_A, displayName: 'Page A', facebookPageId: PAGE_A, instagramAccountId: null, accessToken: 'tok' }],
+      { graphClient: mockGraphClient() },
+    );
+    // …but not in store B, and a view-only user cannot connect anywhere.
+    await expect(
+      connectMetaAccounts(
+        managerA,
+        storeB,
+        [{ platform: 'MESSENGER', externalAccountId: 'page-555', displayName: 'Nope', facebookPageId: 'page-555', instagramAccountId: null, accessToken: 'tok' }],
+        { graphClient: mockGraphClient() },
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(
+      connectMetaAccounts(
+        viewOnlyA,
+        storeA,
+        [{ platform: 'MESSENGER', externalAccountId: 'page-666', displayName: 'Nope', facebookPageId: 'page-666', instagramAccountId: null, accessToken: 'tok' }],
+        { graphClient: mockGraphClient() },
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+
+    // A manager of store B cannot manage (test/disconnect) store A's account.
+    const account = await prisma.communicationAccount.findFirstOrThrow({ where: { externalAccountId: PAGE_A } });
+    await expect(disconnectMetaAccount(managerB, account.id)).rejects.toBeInstanceOf(ForbiddenError);
+    await expect(testMetaAccountConnection(managerB, account.id, { graphClient: mockGraphClient() })).rejects.toBeInstanceOf(ForbiddenError);
+
+    // The manager of store A can test it — against the MOCKED Graph API.
+    const testResult = await testMetaAccountConnection(managerA, account.id, { graphClient: mockGraphClient() });
+    expect(testResult).toEqual({ ok: true, detail: 'Connected as "Verified Page".' });
+    const verified = await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } });
+    expect(verified.connectionStatus).toBe('CONNECTED');
+    expect(verified.lastVerifiedAt).toBeTruthy();
+    expect(verified.lastError).toBeNull();
+  });
+
+  it('enforces communications.identity.manage in the identity’s account store', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-40', mid: 'm-80' })]);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-40' } });
+    const customer = await createCustomer('Link Target');
+
+    const managerB = await scopedUser([storeB], ['communications.history.view', 'communications.identity.manage']);
+    await expect(linkCommunicationIdentity(managerB, { identityId: identity.id, customerId: customer.id })).rejects.toBeInstanceOf(ForbiddenError);
+
+    const historyOnlyA = await scopedUser([storeA], ['communications.history.view']);
+    await expect(linkCommunicationIdentity(historyOnlyA, { identityId: identity.id, customerId: customer.id })).rejects.toBeInstanceOf(ForbiddenError);
+
+    const managerA = await scopedUser([storeA], ['communications.history.view', 'communications.identity.manage']);
+    await linkCommunicationIdentity(managerA, { identityId: identity.id, customerId: customer.id });
+    expect((await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: identity.id } })).customerId).toBe(customer.id);
+  });
+});

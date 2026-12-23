@@ -190,6 +190,11 @@ export type PermissionKey =
   | 'printing.settings.view'
   | 'printing.settings.manage'
   | 'price_tags.print'
+  // Meta messaging and communication history
+  | 'meta.settings.view'
+  | 'meta.settings.manage'
+  | 'communications.history.view'
+  | 'communications.identity.manage'
   // Store settings
   | 'store.settings.view'
   | 'store.settings.manage'
@@ -421,6 +426,12 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'courier.webhooks.retry', label: 'Retry courier webhooks', description: 'Re-process a stored courier webhook.', group: 'Courier', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('courier.webhooks.view')) },
 
   { key: 'printing.settings.view', label: 'View printing settings', description: "Read the store's document configuration.", group: 'Printing', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
+
+  // Communications (Meta messaging and communication history)
+  { key: 'meta.settings.view', label: 'View Meta messaging settings', description: "Read the store's connected Facebook Pages and Instagram accounts and the Meta webhook setup guidance.", group: 'Communications', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
+  { key: 'meta.settings.manage', label: 'Manage Meta messaging settings', description: 'Connect and disconnect Meta accounts, update credentials and manage account settings for the store.', group: 'Communications', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('meta.settings.view')) },
+  { key: 'communications.history.view', label: 'View communication history', description: 'Read captured Messenger/Instagram conversation history for the stores this permission is granted in.', group: 'Communications', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ASSIGNED_STORES' },
+  { key: 'communications.identity.manage', label: 'Link communication identities', description: 'Link or unlink Messenger/Instagram identities to customer records, in the stores this permission is granted in.', group: 'Communications', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('communications.history.view')) },
   { key: 'printing.settings.manage', label: 'Manage printing settings', description: "Change the store's invoice, label and report document configuration.", group: 'Printing', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('printing.settings.view')) },
   { key: 'price_tags.print', label: 'Print price tags', description: 'Print catalogue price tags.', group: 'Printing', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
 

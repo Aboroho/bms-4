@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Layers,
   CreditCard,
+  MessageCircle,
   Receipt,
   Package,
   PackageCheck,
@@ -59,6 +60,7 @@ const ICONS: Record<string, LucideIcon> = {
   RotateCcw,
   Printer,
   ScanBarcode,
+  MessageCircle,
 };
 
 export function NavIcon({ name, className }: { name: string; className?: string }) {

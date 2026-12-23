@@ -228,9 +228,14 @@ describe('responsive layout', () => {
       ['return-delivery', 'Return & delivery'],
       ['exchange', 'Exchange'],
       ['financial-summary', 'Financial summary'],
+      // The Communication tab (Meta messaging history) is conditional: it only
+      // renders when the page supplies captured history — the other tabs are
+      // untouched by it.
+      ['communication', 'Communication'],
       ['related-activity', 'Related activity'],
       ['exchange-history', 'Exchange history'],
     ]);
+    expect(tabSource).toContain("...(communication ? [{ value: 'communication', label: 'Communication' }] : [])");
     // One horizontally scrollable strip at every width: no picker that hid the
     // tabs on a phone, and no second row of wrapped tabs.
     expect(tabShell).toContain('<TabsTrigger');
