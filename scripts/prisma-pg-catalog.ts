@@ -1,37 +1,51 @@
 import pg from 'pg';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { ColumnTypeEnum } from '@prisma/driver-adapter-utils';
 
 /**
- * Prisma 6 driver-adapter catalog type shim.
+ * Prisma driver-adapter catalog type shim (Prisma 7.x).
  *
- * `@prisma/adapter-pg` 6.x cannot map every built-in PostgreSQL catalog type
- * to a Prisma column type: its mapper knows the scalar/array types its switch
- * lists and treats any OID >= 16384 (custom enums) as Text, but built-ins such
- * as `name` (19) — the type of `pg_catalog` name columns and the base type of
- * `information_schema.sql_identifier` domains — hit `UnsupportedNativeDataType`.
- * The JS schema engine surfaces that as
+ * `@prisma/adapter-pg` cannot map every built-in PostgreSQL catalog type to a
+ * Prisma column type: its mapper knows the scalar/array types its switch lists
+ * and treats any OID >= 16384 (custom enums) as Text, but built-ins such as
+ * `name` (19) in 6.x — and still `"char"` (18), `regclass`, `xid`, `tid` and
+ * friends in 7.x — are missing from the switch. 6.x surfaced that as
  *
  *   Error: Column type 'name' could not be deserialized from the database.
- *     0: sql_schema_connector::sql_migration_persistence::initialize
- *     1: schema_engine_wasm::wasm::engine::ApplyMigrations
  *
- * so every `prisma migrate` command dies before applying anything. Upstream
- * fixed the mapping in `@prisma/adapter-pg` 7.x (`AdditionalScalarColumnType.NAME`);
- * the 6.x line is frozen at 6.19.3 without it.
+ * which killed every `prisma migrate` command; 7.x added `NAME` (19) upstream
+ * but maps nothing to `Character`, so schema-engine introspection panics with
+ * "Getting constraint_type from ResultRow ... as char failed" on OID 18.
  *
- * This wrapper sits between PrismaPg and node-postgres. After each query it
- * rewrites the result field metadata of the affected catalog columns to the
- * Text type Prisma understands — but only when every decoded value in the
- * column is already a string (or an array of strings), so nothing about value
- * decoding ever changes. Columns of any other shape are left untouched and
- * keep failing loudly exactly as before.
+ * This module provides two repairs, both value-preserving:
  *
- * Used by `prisma.config.ts` (all migrate commands) and `src/lib/db.ts` (the
- * application client). Seeds build their adapters directly and never read
- * catalog columns, so they are unaffected.
+ * 1. {@link wrapPgForPrisma} rewrites result field metadata of catalog columns
+ *    to the Text type Prisma understands — but only when every decoded value in
+ *    the column is already a string (or an array of strings), so nothing about
+ *    value decoding ever changes. Columns of any other shape are left
+ *    untouched and keep failing loudly exactly as before.
+ *
+ * 2. {@link wrapAdapterQueryRaw} reports genuinely-`"char"` columns (OID 18)
+ *    as `ColumnTypeEnum.Character` — the strict `as_char()` reads in the schema
+ *    engine's database introspection require that column type.
+ *
+ * Used by `scripts/schema-engine.mjs` (the offline WASM schema-engine
+ * replacement), and `src/lib/db.ts` (the application client). Seeds build their
+ * adapters directly and never read catalog columns, so they are unaffected.
  */
 
 const TEXT_OID = 25;
 const TEXT_ARRAY_OID = 1009;
+const CHAR_OID = 18;
+
+/**
+ * Tracks the original pg field OIDs of the result produced inside an adapter
+ * `queryRaw` call, so {@link wrapAdapterQueryRaw} can repair the column type
+ * mapping after `@prisma/adapter-pg` has run. AsyncLocalStorage pairs each
+ * result with its own query even under concurrent queries.
+ */
+type FieldOrigin = { originalOids: number[] | null };
+const fieldOriginStorage = new AsyncLocalStorage<FieldOrigin>();
 
 /**
  * Built-in catalog OIDs whose values node-postgres decodes to strings but the
@@ -59,6 +73,10 @@ function rewriteResult<T>(result: T): T {
   }
   const res = result as PgResultLike | undefined | null;
   if (!res || !Array.isArray(res.fields) || !Array.isArray(res.rows)) return result;
+  const store = fieldOriginStorage.getStore();
+  if (store && store.originalOids === null) {
+    store.originalOids = res.fields.map((field) => field.dataTypeID);
+  }
   const rows = res.rows;
   res.fields.forEach((field, index) => {
     if (!CATALOG_STRING_OIDS.has(field.dataTypeID)) return;
@@ -138,4 +156,45 @@ export function wrapPgForPrisma<T extends object>(target: T): T {
 /** A `pg.Pool` that Prisma's driver adapter can use for every command. */
 export function createCatalogSafePool(connectionString: string): pg.Pool {
   return wrapPgForPrisma(new pg.Pool({ connectionString }));
+}
+
+/**
+ * `@prisma/adapter-pg` maps every scalar OID in its switch except `"char"`
+ * (OID 18): `pg.types.builtins.CHAR` is simply missing, so OID 18 surfaces as
+ * `UnsupportedNativeDataType` — or, after {@link rewriteResult} has mapped it
+ * to Text, as a value the schema engine cannot read. The engine reads
+ * `pg_constraint.contype` (its `constraint_type` column) with a strict
+ * `as_char()`, which only accepts the `Character` column type
+ * (`ColumnTypeEnum.Character`), and panics with
+ * "Getting constraint_type from ResultRow ... as char failed" otherwise.
+ *
+ * This wrapper repairs the mapping after the fact: each `queryRaw` records the
+ * original pg field OIDs via {@link fieldOriginStorage}, and any column that
+ * was genuinely `"char"` is reported as `Character` regardless of what
+ * `@prisma/adapter-pg` classified it as. Everything else is left untouched.
+ * Idempotent — wrapping twice is a no-op.
+ */
+export function wrapAdapterQueryRaw<T extends { queryRaw: (query: unknown) => Promise<unknown> }>(
+  adapter: T,
+): T {
+  if (!adapter || typeof adapter !== 'object') return adapter;
+  if ((adapter as { __bmsCatalogSafeAdapter?: boolean }).__bmsCatalogSafeAdapter) return adapter;
+  Object.defineProperty(adapter, '__bmsCatalogSafeAdapter', { value: true, enumerable: false });
+
+  const origQueryRaw = adapter.queryRaw.bind(adapter);
+  adapter.queryRaw = (query: unknown) =>
+    fieldOriginStorage.run({ originalOids: null }, async () => {
+      const result = (await origQueryRaw(query)) as {
+        columnTypes?: unknown[];
+      } | null;
+      const originalOids = fieldOriginStorage.getStore()?.originalOids ?? null;
+      if (!result || !Array.isArray(result.columnTypes) || !originalOids) return result;
+      result.columnTypes.forEach((_type, index) => {
+        if (originalOids[index] === CHAR_OID) {
+          result.columnTypes![index] = ColumnTypeEnum.Character;
+        }
+      });
+      return result;
+    });
+  return adapter;
 }

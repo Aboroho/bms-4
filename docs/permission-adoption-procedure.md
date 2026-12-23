@@ -47,30 +47,39 @@ not describe their history. Two supported paths:
 Either path ends with the same end state; the migration-reading unit tests
 (`tests/unit/*migration.test.ts`) pin that contract.
 
-## Prisma CLI notes (driver-adapter environment)
+## Prisma CLI notes (Prisma 7.x, driver-adapter environment)
 
-`prisma.config.ts` runs the JS schema engine through `@prisma/adapter-pg`.
-`scripts/prisma-pg-catalog.ts` wraps the pool so catalog-typed columns (`name`
-and friends, which the adapter's type mapper does not know) are read as Text —
-without it every `prisma migrate` command fails in
-`sql_migration_persistence::initialize` with "Column type 'name' could not be
-deserialized from the database". With the shim in place:
+This repository runs Prisma 7.10.1. Migrate and introspection commands execute
+the native `schema-engine` binary, which the CLI normally downloads from
+binaries.prisma.sh. Prisma supports overriding that binary with the
+`PRISMA_SCHEMA_ENGINE_BINARY` environment variable, and the npm scripts
+(`scripts/prisma-generate.mjs`, `scripts/db-migrate.sh`,
+`scripts/db-migrate-dev.mjs`, `scripts/test-db.mjs`) point it at
+`scripts/schema-engine.mjs` — a replacement that speaks the CLI's exact engine
+wire protocol on top of `@prisma/schema-engine-wasm` (the same engine build the
+CLI ships) driven through `@prisma/adapter-pg` plus the catalog-type shim.
+On machines that can reach binaries.prisma.sh, unset the variable to use the
+native binary; both paths are equivalent.
 
-- `npm run db:migrate` / `prisma migrate deploy` / `prisma migrate status` work
-  against any database.
-- `prisma migrate diff --from-empty --to-schema-datamodel` and
-  `--from-schema-datamodel --to-schema-datamodel` work (the migration-building
-  flow).
-- `prisma migrate dev` and `prisma db pull` (live-database introspection) and
-  `migrate diff --from-url …` remain unavailable: the schema engine's
-  introspection either traps in WASM or is refused by the CLI when a driver
-  adapter is configured. Build development migrations with the datamodel diff
-  forms plus `npm run db:migrate` instead.
+Prisma 7.x configuration differences from 6.x:
 
-Keep `url = env("DATABASE_URL")` in the schema's datasource block even though
-the adapter supplies the connection and the CLI warns about it: removing it
-makes the CLI try to download classic engines from binaries.prisma.sh, which
-offline environments cannot reach.
+- `url = env("DATABASE_URL")` must **not** appear in `prisma/schema.prisma` —
+  the CLI rejects it. The connection lives in `datasource.url` in
+  `prisma.config.ts`. (`prisma.config.ts` no longer configures an `adapter` or
+  `engine: 'js'`; those 6.x keys are gone.)
+- `prisma migrate diff` flags were renamed: `--from-schema-datamodel` /
+  `--to-schema-datamodel` are now `--from-schema` / `--to-schema`, and
+  `--from-url` / `--to-url` were removed in favour of
+  `--from-config-datasource` / `--to-config-datasource` (which use the
+  configured `datasource.url`).
+
+With the wrapper engine and `scripts/prisma-pg-catalog.ts` in place (the shim
+maps catalog types such as `name` to Text and reports `"char"` (OID 18) as the
+`Character` column type the schema engine's introspection requires), the full
+CLI surface works: `npm run db:migrate` / `migrate deploy` / `migrate status`,
+`migrate dev` (including fresh databases and shadow-database flows),
+`db pull` (live-database introspection), and `migrate diff` for the datamodel
+diff forms.
 
 ## Production password rotation
 

@@ -4,11 +4,8 @@
 
 datasource db {
   provider = "postgresql"
-  // Keep `url` even though prisma.config.ts supplies the connection through a
-  // driver adapter and the CLI warns that schema-level datasource properties
-  // are unused: removing it makes the CLI fall back to downloading classic
-  // query engines (binaries.prisma.sh), which offline environments cannot do.
-  url      = env("DATABASE_URL")
+  // Prisma 7.x: connection URLs no longer live in the schema file. Migrate and
+  // introspection read `datasource.url` from prisma.config.ts instead.
 }
 
 generator client {

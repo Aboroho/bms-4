@@ -37,6 +37,8 @@ if (ensureDatabase !== 0) {
   const prismaEnv = {
     ...process.env,
     PRISMA_CLI_QUERY_ENGINE_TYPE: process.env.PRISMA_CLI_QUERY_ENGINE_TYPE ?? 'client',
+    // Offline WASM-backed schema-engine replacement (see scripts/schema-engine.mjs).
+    PRISMA_SCHEMA_ENGINE_BINARY: process.env.PRISMA_SCHEMA_ENGINE_BINARY ?? fileURLToPath(new URL('./schema-engine.mjs', import.meta.url)),
   };
   const migrate = run(process.execPath, [prismaCli, 'migrate', 'dev', ...process.argv.slice(2)], prismaEnv);
   if (migrate !== 0) {

@@ -8,6 +8,7 @@
  * explicitly approved as disposable. Never run this destructive setup in production.
  */
 import { execSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
 import { loadEnv } from './env.mjs';
 
@@ -74,6 +75,9 @@ execSync('npx prisma migrate deploy', {
     ...process.env,
     DATABASE_URL: testDatabaseUrl,
     PRISMA_CLI_QUERY_ENGINE_TYPE: process.env.PRISMA_CLI_QUERY_ENGINE_TYPE ?? 'client',
+    // Offline WASM-backed schema-engine replacement (see scripts/schema-engine.mjs).
+    PRISMA_SCHEMA_ENGINE_BINARY:
+      process.env.PRISMA_SCHEMA_ENGINE_BINARY ?? fileURLToPath(new URL('./schema-engine.mjs', import.meta.url)),
   },
 });
 execSync('node scripts/ensure-inventory-line-constraint.mjs', {

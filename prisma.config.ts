@@ -1,34 +1,32 @@
 import { defineConfig } from 'prisma/config';
-import { PrismaPg } from '@prisma/adapter-pg';
 import { loadEnv } from './scripts/env.mjs';
-import { createCatalogSafePool } from './scripts/prisma-pg-catalog';
 
 loadEnv();
 
 const connectionString = process.env.DATABASE_URL;
-if (!connectionString) {
-  throw new Error('DATABASE_URL is required for Prisma database operations.');
-}
-const protocol = new URL(connectionString).protocol;
-if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
-  throw new Error('DATABASE_URL must use the PostgreSQL postgresql:// or postgres:// scheme.');
+if (connectionString) {
+  const protocol = new URL(connectionString).protocol;
+  if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+    throw new Error('DATABASE_URL must use the PostgreSQL postgresql:// or postgres:// scheme.');
+  }
 }
 
 /**
- * The JavaScript schema engine (`schema_engine_bg.wasm`) runs migrate commands
- * through the `@prisma/adapter-pg` driver adapter instead of the native
- * `schema-engine` binary, which has to be downloaded from binaries.prisma.sh at
- * install time. Deployments that already mirror that binary may switch back to
- * `engine: 'classic'` with a `datasource` block; the generated SQL is the same.
+ * Prisma 7.x configuration.
+ *
+ * Migrate/introspection commands take the connection from `datasource.url`
+ * (Prisma 7.x removed the `adapter`/`engine: 'js'` config keys — the migrate
+ * engine is driven by the `schema-engine` binary, overridable offline via the
+ * `PRISMA_SCHEMA_ENGINE_BINARY` environment variable; the npm scripts point it
+ * at scripts/schema-engine.mjs, a WASM-engine-backed replacement that runs
+ * through the same catalog-type-safe driver adapter stack as the app runtime).
+ *
+ * A missing DATABASE_URL is not rejected here so that `prisma generate` and
+ * `--help` work without credentials; database commands fail with a clear
+ * "Connection url is empty" error instead.
  */
 export default defineConfig({
   schema: 'prisma/schema.prisma',
   migrations: { path: 'prisma/migrations' },
-  experimental: { adapter: true },
-  engine: 'js',
-  // The pool is wrapped so catalog columns (`name` and friends, read by the
-  // schema engine's migration bookkeeping) map to Text instead of failing with
-  // "Column type 'name' could not be deserialized" — see
-  // scripts/prisma-pg-catalog.ts.
-  adapter: async () => new PrismaPg(createCatalogSafePool(connectionString)),
+  datasource: { url: connectionString },
 });
