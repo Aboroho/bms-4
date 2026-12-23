@@ -1,64 +1,293 @@
 # Permission matrix
 
-## Authorization rules
+<!--
+  GENERATED from src/lib/permissions/catalogue.ts — regenerate with
+  `npx tsx /tmp/gen-matrix.ts` equivalent, or keep the tables in sync by hand
+  when the catalogue changes. The catalogue code is the single source of truth.
+-->
 
-- Permission keys are defined in `src/lib/permissions/index.ts`, stored through Role → RolePermission → Permission, and checked in pages/actions/services/API routes.
-- A non-administrator normally needs every permission explicitly listed by the action. A small number of reads deliberately accept “any of” a documented set.
-- Administrators bypass permission checks. Store assignment is separate: a non-admin still needs access to every store named in a mutation or selected for a store-scoped read.
-- `adminOnly: true` keys cannot be granted to a non-administrator role. The administrator role itself is protected by the role administration service.
-- Hiding a menu item is UX, not security. A mutation must remain guarded even if its button is absent.
-- `orders.create` alone does not make order creation possible: it must be combined with at least one **order-creation store assignment** (`UserOrderStore`, resolved by `resolveStoreScopes`). With no assignment the Create Order navigation entry and the Orders/Overview buttons are hidden, `/orders/new` refuses with an explanatory message, and `createOrder` throws `ForbiddenError`. Legacy `UserStore` rows, `primaryStoreId` and the store-selection cookie are never consulted for this scope.
-- Stock visibility (`inventory.stock.view`) and order creation (`orders.create` + `UserOrderStore`) are separate assignments; neither substitutes for the other, and `inventory.view` does not grant the Stock page.
-- `orders.status_override` is a legacy persisted key accepted for compatibility; new grants use `orders.status.override`.
+The BMS permission system is a **two-scope, 145-key catalogue** (47 GLOBAL /
+98 STORE). Every key declares its scope, risk level, data access mode and
+prerequisite dependencies; the authorize engine enforces all of it on every
+read and write. Role rows store only neutral metadata (key, label, group,
+scope, risk) — the dependency and security behaviour lives in code
+(`src/lib/permissions/catalogue.ts`), never in the database.
 
-## Permission catalogue
+## How the engine enforces keys
 
-`A` marks permissions declared administrator-only in the current catalogue. Other keys are configurable on non-admin roles, subject to service/business checks.
+- `can(user, key)` / `canInStore(user, storeId, key)` — presence plus the
+  declared prerequisite closure, evaluated per check (`evaluateDependencies`).
+- `globalAction` / `storeAction` (`src/lib/action-guard.ts`) wrap every server
+  action: authenticate → **permission check (denial outranks validation)** →
+  schema validation → authoritative target-store check on the parsed input →
+  handler → denial audit. An unpermitted caller probing with invalid payloads
+  receives `FORBIDDEN`, never schema feedback.
+- Report family visibility uses `REPORT_FAMILY_KEYS` — there is no
+  `reports.view` key. `reports.export` gates export; `reports.profit`,
+  `costs.view` and `inventory.movements.view` gate the profit/cost/movement
+  report families respectively.
 
-| Area | Permission keys (implementation meaning) |
-|---|---|
-| Catalogue | `products.view`, `products.create`, `products.edit`, `products.archive`, `products.restore`, `products.delete`, `costs.view`, `costs.edit`, `catalog_settings.manage`, `price_tags.print` |
-| Inventory & locations | `inventory.view`, `inventory.stock.view` (read-only `/stock` page), `inventory.racks.view`, `inventory.racks.manage`, `inventory.racks.in`, `inventory.racks.out`, `inventory.racks.transfer`, `inventory.ready_parcel.view`, `inventory.ready_parcel.start`, `inventory.ready_parcel.update`, `inventory.ready_parcel.confirm`, `inventory.ready_parcel.discard`, `inventory.adjust`, `inventory.adjust.approve`, `inventory.adjust.reverse`, `inventory.override` **(A)**, `inventory.movements.view`, `inventory.cost.view`, `inventory.reconcile`, `transfers.view`, `transfers.create`, `transfers.reverse` **(A)** |
-| Purchasing & suppliers | `purchases.view`, `purchases.create`, `purchases.edit`, `purchases.cancel`, `purchases.receive`, `purchases.complete`, `purchases.extra_received`, `suppliers.view`, `suppliers.manage` |
-| Customers | `customers.view`, `customers.create`, `customers.edit`, `customers.archive`, `customers.restore`, `customers.delete` |
-| Orders | `orders.view`, `orders.create`, `orders.edit`, `orders.edit_price`, `orders.confirm`, `orders.hold`, `orders.cancel`, `orders.delete`, `orders.courier`, `orders.mark_dispatched`, `orders.book_courier`, `orders.status.override`, `orders.status_override` (legacy), `orders.edit_after_dispatch` **(A)**, `orders.stock_override` **(A)**, `invoices.print` |
-| Returns & exchanges | `returns.manage`, `returns.inspect`, `returns.process`, `returns.delivery_result`, `returns.outcome`, `exchanges.manage`, `exchanges.goods_receipt_override` **(A)**, `refunds.record`, `refunds.manage`, `refunds.override` **(A)** |
-| Courier payments | `payments.view`, `payments.sync`, `payments.create`, `payments.match` |
-| Payment batches | `payments.batches.view`, `payments.batches.create`, `payments.batches.manage` |
-| Expenses | `expenses.view`, `expenses.create`, `expenses.edit`, `expenses.delete` |
-| Accounting batches | `accounting_batches.view`, `accounting_batches.create`, `accounting_batches.finalize`, `accounting_batches.revert`, `accounting_batches.delete` |
-| Reports & finance | `reports.view`, `reports.export`, `reports.profit`, `audit.accounting` |
-| Administration | `users.manage`, `roles.manage`, `employees.manage`, `settings.manage`, `activity.view`, `pos.settings`, `courier.webhooks.raw` |
-| Ecommerce | `ecommerce.view`, `ecommerce.playground` **(A)**, `ecommerce.manage` **(A)**, `ecommerce.keys.manage` **(A)**, `ecommerce.tracking.view`, `ecommerce.tracking.retry` **(A)** |
+## Risk levels
 
-## High-impact action mapping
+| Risk | Meaning |
+| --- | --- |
+| STANDARD | Day-to-day operations. |
+| ELEVATED | Destructive or security-sensitive. Only assignable in the admin role editor by a super administrator, and kept off the shipped templates. |
+| SYSTEM | `roles.elevated.manage` only. Grants the ability to assign ELEVATED keys — never assigned through the role editor; administrators hold it inherently. |
 
-| Operation | Required permission(s) / extra gate |
-|---|---|
-| Create product / edit catalogue | `products.create` / `products.edit`; store scope for stock operations as applicable. |
-| See purchase costs / valuation | `costs.view`; purchase cost fields, the product detail's `currentCost` (on the stock item and on its variant projection) and purchase cost flows are redacted from reads without it. |
-| Change a catalogue unit cost | `costs.edit`, separately granted from `costs.view`; writes `StockItem.currentCost` with a mandatory reason and posts no inventory movement. |
-| Create or post stock correction | `inventory.adjust`; approval uses `inventory.adjust.approve`; reverse uses `inventory.adjust.reverse`. Non-admin creator cannot approve/post their own adjustment. Workflow-owned bucket corrections require `inventory.override` (admin-only) and reason kind `OTHER`. |
-| Create/reverse store transfer | `transfers.create` / `transfers.reverse` plus access to both source and destination stores; reversal needs source coverage at destination. |
-| Start/view Ready Parcel batches | `inventory.ready_parcel.start` / `inventory.ready_parcel.view`; selected-store scope is enforced independently. |
-| Update Ready Parcel decisions and controls | `inventory.ready_parcel.update` for package/skip decisions, navigation, pause/resume, suggestion refresh/reset; reset releases a frozen pick only after it is unchecked or skipped. |
-| Confirm/discard Ready Parcel batch | Confirmation requires both `inventory.ready_parcel.confirm` and `inventory.racks.out`; discard requires `inventory.ready_parcel.discard` and applies no stock movement. |
-| Receive/complete/cancel purchase | `purchases.receive` / `purchases.complete` / `purchases.cancel`; purchase store is immutable and access is rechecked. |
-| Create order / edit order | `orders.create` / `orders.edit`; post-dispatch edits also need admin-only `orders.edit_after_dispatch`. Price changes additionally use `orders.edit_price`. |
-| Confirm / hold / cancel / physical dispatch | `orders.confirm`, `orders.hold`, `orders.cancel`, `orders.mark_dispatched` respectively. Each target is independently authorized. Stock override is administrator-only. |
-| Book/cancel/sync courier | `orders.courier`; resuming an already-booked order uses `orders.book_courier`. Provider capability/configuration is checked separately. |
-| Permanently delete a cancelled order | `orders.delete`, store access, and strict no-money/no-consignment/no-return-or-active-exchange/no-ledger-history gates. Exchange order deletion is administrator-only. |
-| Start return / outcome | `returns.process` and/or `returns.outcome` as action-specific; physical inspection uses `returns.inspect`; workspace visibility uses `returns.manage`. |
-| Exchange | `orders.create` + `exchanges.manage`; replacement-store access, source-store access, delivered line eligibility, quantity and version checks. |
-| Refund | `refunds.record`; manage/edit/delete uses `refunds.manage`; cumulative refund above collected requires administrator-only `refunds.override` and reason. |
-| Payment settlement corrections | Automatic matches are created during payment import/resync by exact provider plus consignment ID. `payments.match` authorizes removing a match (deactivating the association while keeping its history), and recording a provisional delivery charge when the courier reported none; recording a payment uses `payments.create`, and refreshing a single payment from the provider uses `payments.sync`. Courier money is only ever written from provider-reported values, with the provisional manual delivery charge as the single explicit exception until an authoritative courier value overrides it. |
-| Create or re-sync a payment batch | `payments.batches.create` / `payments.batches.manage`; the store must be accessible and every selected order must pass server-side eligibility. A closed parent accounting batch locks the batch. |
-| Record/edit/delete an expense | `expenses.create` / `expenses.edit` / `expenses.delete`; store access required; an accounted expense can no longer be edited or deleted. |
-| Finalize, reopen or delete an accounting batch | `accounting_batches.finalize` / `accounting_batches.revert` / `accounting_batches.delete`; finalize and reopen also require `confirmed: true`, reopen requires a reason, and only an open batch may be deleted. |
-| Report and export | `reports.view`; export needs `reports.export`; profit data additionally needs `reports.profit`; purchase costs additionally need `costs.view`; movement reports may need `inventory.movements.view`. |
-| Courier booking/settings | Booking actions require `orders.courier`; saving provider accounts is restricted to administrator. Provider capability and configuration are also checked. |
-| Courier webhook history | The screen requires `settings.manage`. Attempt metadata is visible there; revealing stored raw bodies, headers or provider payloads additionally requires `courier.webhooks.raw` (or administrator). Replaying a stored event needs `settings.manage` and is audited as its own attempt. |
-| Internal v1 API | Better Auth user session plus the same feature permission/store checks as the web action. |
-| Ecommerce API | Site API credential scopes and site policy; independent of internal employee roles. Admin maintenance/playground screens use Ecommerce permission keys. |
+## Access modes
 
-This matrix is a readable summary, not an exhaustive per-route schema. `API.md` describes operation-specific API permissions; source action declarations/services are authoritative when a gate changes.
+| Mode | Data the permission governs |
+| --- | --- |
+| GLOBAL | Business-global records (catalogue, parties, settings). |
+| ACTIVE_STORE | Records of the store selected in the header. |
+| ASSIGNED_STORES | Summed across every assigned store (stock, movements, costs, reports, transfer viewing). |
+| RESOURCE_STORE | The store that owns the target record (orders, returns, courier mutations). |
+| CROSS_STORE | Both sides of a transfer. |
+| GLOBAL_ENTITY_WITH_STORE_DATA | A globally visible entity whose rows carry store-owned data (customers, suppliers, activity). |
+
+## Dependency scopes
+
+A prerequisite must hold `GLOBAL` (once), `SAME_STORE` (the store the
+operation targets), `ACTIVE_STORE`, `RESOURCE_STORE` (the store owning the
+record), or `ANY_AUTHORIZED_STORE`, exactly as the dependency declares.
+
+
+## Accounting Batches (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `accounting_batches.view` | View accounting batches | STANDARD | ACTIVE_STORE | — |
+| `accounting_batches.create` | Create accounting batches | STANDARD | ACTIVE_STORE | all of: accounting_batches.view (same store) |
+| `accounting_batches.finalize` | Finalize accounting batches | STANDARD | ACTIVE_STORE | all of: accounting_batches.view (same store) |
+| `accounting_batches.revert` | Revert accounted batches | ELEVATED | ACTIVE_STORE | all of: accounting_batches.view (same store) |
+| `accounting_batches.delete` | Delete accounting batches | STANDARD | ACTIVE_STORE | all of: accounting_batches.view (same store) |
+
+## Administration (GLOBAL)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `users.view` | View users | STANDARD | GLOBAL | — |
+| `users.manage` | Manage users | STANDARD | GLOBAL | — |
+| `roles.view` | View roles | STANDARD | GLOBAL | — |
+| `roles.manage` | Manage roles | STANDARD | GLOBAL | — |
+| `roles.elevated.manage` | Manage elevated permissions | SYSTEM | GLOBAL | — |
+| `employees.view` | View employees | STANDARD | GLOBAL | — |
+| `employees.manage` | Manage employees | STANDARD | GLOBAL | — |
+| `stores.manage` | Manage stores | ELEVATED | GLOBAL | — |
+| `business.settings.view` | View business settings | STANDARD | GLOBAL | — |
+| `business.settings.manage` | Manage business settings | STANDARD | GLOBAL | — |
+| `stores.operation.override` | Override target store for one operation | ELEVATED | GLOBAL | — |
+| `activity.view` | View activity history | STANDARD | GLOBAL_ENTITY_WITH_STORE_DATA | — |
+
+## Catalogue (GLOBAL)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `products.lookup` | Look up products | STANDARD | GLOBAL | — |
+| `products.view` | View products | STANDARD | GLOBAL | — |
+| `products.create` | Create products | STANDARD | GLOBAL | — |
+| `products.content.edit` | Edit product content | STANDARD | GLOBAL | — |
+| `products.pricing.edit` | Edit product pricing | STANDARD | GLOBAL | — |
+| `products.media.manage` | Manage product media | STANDARD | GLOBAL | — |
+| `products.stock_policy.manage` | Manage stock policy | STANDARD | GLOBAL | — |
+| `products.archive` | Archive products | STANDARD | GLOBAL | — |
+| `products.restore` | Restore archived products | STANDARD | GLOBAL | — |
+| `products.delete` | Permanently delete products | ELEVATED | GLOBAL | — |
+| `catalog.categories.manage` | Manage categories | STANDARD | GLOBAL | — |
+| `catalog.brands.manage` | Manage brands | STANDARD | GLOBAL | — |
+| `catalog.attributes.manage` | Manage attributes | STANDARD | GLOBAL | — |
+| `costs.view` | View costs and valuation | STANDARD | GLOBAL | — |
+| `costs.edit` | Edit current cost | STANDARD | GLOBAL | — |
+
+## Courier (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `courier.booking.create` | Book courier parcels | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `courier.booking.manual` | Manual courier booking | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `courier.booking.cancel` | Cancel courier bookings | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `courier.booking.resume` | Resume courier bookings | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `courier.status.sync` | Sync courier status | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `courier.settings.view` | View courier settings | STANDARD | ACTIVE_STORE | — |
+| `courier.settings.manage` | Manage courier settings | ELEVATED | ACTIVE_STORE | all of: courier.settings.view (same store) |
+| `courier.webhooks.view` | View courier webhooks | STANDARD | ACTIVE_STORE | — |
+| `courier.webhooks.raw.view` | Reveal raw webhooks | ELEVATED | ACTIVE_STORE | all of: courier.webhooks.view (same store) |
+| `courier.webhooks.retry` | Retry courier webhooks | ELEVATED | ACTIVE_STORE | all of: courier.webhooks.view (same store) |
+
+## Customers (GLOBAL)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `customers.lookup` | Look up customers | STANDARD | GLOBAL | — |
+| `customers.view` | View customers | STANDARD | GLOBAL_ENTITY_WITH_STORE_DATA | — |
+| `customers.create` | Create customers | STANDARD | GLOBAL | — |
+| `customers.edit` | Edit customers | STANDARD | GLOBAL | — |
+| `customers.archive` | Archive customers | STANDARD | GLOBAL | — |
+| `customers.restore` | Restore customers | STANDARD | GLOBAL | — |
+| `customers.delete` | Delete customers | ELEVATED | GLOBAL | — |
+
+## Ecommerce (GLOBAL)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `ecommerce.view` | View ecommerce sites | STANDARD | GLOBAL | — |
+| `ecommerce.playground` | Use the API playground | ELEVATED | GLOBAL | all of: ecommerce.view (global) |
+| `ecommerce.manage` | Manage storefronts | ELEVATED | GLOBAL | all of: ecommerce.view (global) |
+| `ecommerce.keys.manage` | Manage API credentials | ELEVATED | GLOBAL | all of: ecommerce.view (global) |
+| `ecommerce.tracking.view` | View tracking logs | STANDARD | GLOBAL | all of: ecommerce.view (global) |
+| `ecommerce.tracking.retry` | Retry tracking deliveries | ELEVATED | GLOBAL | all of: ecommerce.view (global) |
+| `ecommerce.analytics.view` | View ecommerce analytics | STANDARD | GLOBAL | all of: ecommerce.view (global) |
+| `ecommerce.attribution.correct` | Correct site attribution | ELEVATED | GLOBAL | all of: ecommerce.view (global) |
+
+## Expenses (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `expenses.view` | View expenses | STANDARD | ACTIVE_STORE | — |
+| `expenses.create` | Create expenses | STANDARD | ACTIVE_STORE | all of: expenses.view (same store) |
+| `expenses.edit` | Edit expenses | STANDARD | ACTIVE_STORE | all of: expenses.view (same store) |
+| `expenses.delete` | Delete expenses | STANDARD | ACTIVE_STORE | all of: expenses.view (same store) |
+
+## Insight (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `reports.sales.view` | View sales reports | STANDARD | ASSIGNED_STORES | — |
+| `reports.dispatch.view` | View dispatch reports | STANDARD | ASSIGNED_STORES | — |
+| `reports.returns.view` | View return reports | STANDARD | ASSIGNED_STORES | — |
+| `reports.purchases.view` | View purchase reports | STANDARD | ASSIGNED_STORES | — |
+| `reports.inventory.view` | View inventory reports | STANDARD | ASSIGNED_STORES | — |
+| `reports.courier.view` | View courier reports | STANDARD | ASSIGNED_STORES | — |
+| `reports.payments.view` | View payment reports | STANDARD | ASSIGNED_STORES | — |
+| `reports.financials.view` | View financial reports | STANDARD | ASSIGNED_STORES | — |
+| `reports.export` | Export reports | STANDARD | ASSIGNED_STORES | any of: reports.sales.view (same store), reports.dispatch.view (same store), reports.returns.view (same store), reports.purchases.view (same store), reports.inventory.view (same store), reports.courier.view (same store), reports.payments.view (same store), reports.financials.view (same store) |
+| `reports.profit` | View profit figures | ELEVATED | ASSIGNED_STORES | any of: reports.sales.view (same store), reports.dispatch.view (same store), reports.returns.view (same store), reports.purchases.view (same store), reports.inventory.view (same store), reports.courier.view (same store), reports.payments.view (same store), reports.financials.view (same store) |
+| `audit.accounting` | View accounting audit | STANDARD | ASSIGNED_STORES | — |
+
+## Inventory (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `inventory.stock.view` | View Stock page | STANDARD | ASSIGNED_STORES | — |
+| `inventory.view` | View inventory | STANDARD | ASSIGNED_STORES | — |
+| `inventory.racks.view` | View racks | STANDARD | ACTIVE_STORE | — |
+| `inventory.racks.manage` | Manage racks | STANDARD | ACTIVE_STORE | all of: inventory.racks.view (same store) |
+| `inventory.racks.in` | Rack stock in | STANDARD | ACTIVE_STORE | — |
+| `inventory.racks.out` | Rack stock out | STANDARD | ACTIVE_STORE | — |
+| `inventory.racks.transfer` | Move stock between racks | STANDARD | ACTIVE_STORE | — |
+| `inventory.adjust` | Create adjustments | STANDARD | ACTIVE_STORE | all of: inventory.view (same store) |
+| `inventory.adjust.approve` | Approve adjustments | STANDARD | ACTIVE_STORE | all of: inventory.view (same store) |
+| `inventory.adjust.reverse` | Reverse adjustments | STANDARD | ACTIVE_STORE | all of: inventory.view (same store) |
+| `inventory.override` | Override negative stock | ELEVATED | ACTIVE_STORE | all of: inventory.adjust (same store) |
+| `inventory.movements.view` | View movements | STANDARD | ASSIGNED_STORES | all of: inventory.view (same store) |
+| `inventory.cost.view` | View inventory cost | STANDARD | ASSIGNED_STORES | all of: inventory.view (same store), costs.view (global) |
+| `inventory.reconcile` | Reconcile inventory | STANDARD | ACTIVE_STORE | all of: inventory.view (same store), inventory.movements.view (same store) |
+| `inventory.ready_parcel.view` | View Ready Parcel | STANDARD | ACTIVE_STORE | — |
+| `inventory.ready_parcel.start` | Start Ready Parcel | STANDARD | ACTIVE_STORE | all of: inventory.ready_parcel.view (same store) |
+| `inventory.ready_parcel.update` | Update Ready Parcel | STANDARD | ACTIVE_STORE | all of: inventory.ready_parcel.view (same store) |
+| `inventory.ready_parcel.confirm` | Confirm Ready Parcel | STANDARD | ACTIVE_STORE | all of: inventory.ready_parcel.view (same store), inventory.racks.out (same store) |
+| `inventory.ready_parcel.discard` | Discard Ready Parcel | STANDARD | ACTIVE_STORE | all of: inventory.ready_parcel.view (same store) |
+| `transfers.view` | View transfers | STANDARD | ASSIGNED_STORES | — |
+| `transfers.create` | Create transfers | STANDARD | CROSS_STORE | — |
+| `transfers.reverse` | Reverse transfers | ELEVATED | CROSS_STORE | all of: transfers.view (same store) |
+
+## Orders (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `orders.view` | View orders | STANDARD | ACTIVE_STORE | — |
+| `orders.create` | Create orders | STANDARD | ACTIVE_STORE | all of: products.lookup (global), customers.lookup (global), inventory.stock.view (same store) |
+| `orders.edit` | Edit orders | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `orders.edit_price` | Override prices | STANDARD | RESOURCE_STORE | any of: orders.create (same store), orders.edit (same store) |
+| `orders.labels.manage` | Manage order labels | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `orders.confirm` | Confirm orders | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `orders.hold` | Hold orders | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `orders.cancel` | Cancel orders | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `orders.delete` | Delete cancelled orders | ELEVATED | RESOURCE_STORE | all of: orders.view (same store) |
+| `orders.mark_dispatched` | Mark dispatched | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `orders.status.override` | Override order status | ELEVATED | RESOURCE_STORE | all of: orders.view (same store) |
+| `orders.edit_after_dispatch` | Edit after dispatch | ELEVATED | RESOURCE_STORE | all of: orders.view (same store), orders.edit (same store) |
+| `orders.stock_override` | Confirm despite shortage | ELEVATED | RESOURCE_STORE | all of: orders.view (same store), orders.confirm (same store) |
+| `invoices.print` | Print invoices | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+
+## Payment Batches (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `payments.batches.view` | View payment batches | STANDARD | ACTIVE_STORE | — |
+| `payments.batches.create` | Create payment batches | STANDARD | ACTIVE_STORE | all of: payments.batches.view (same store) |
+| `payments.batches.manage` | Manage payment batches | STANDARD | ACTIVE_STORE | all of: payments.batches.view (same store) |
+
+## Payments (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `payments.view` | View payments | STANDARD | ACTIVE_STORE | — |
+| `payments.record` | Record payments | STANDARD | ACTIVE_STORE | all of: payments.view (same store) |
+| `payments.import` | Import payments | STANDARD | ACTIVE_STORE | all of: payments.view (same store) |
+| `payments.verify` | Verify payments | STANDARD | ACTIVE_STORE | all of: payments.view (same store) |
+| `payments.sync` | Sync payments | STANDARD | ACTIVE_STORE | all of: payments.view (same store) |
+| `payments.match` | Match payments to orders | STANDARD | CROSS_STORE | all of: payments.view (same store), orders.view (resource store) |
+
+## Printing (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `printing.settings.view` | View printing settings | STANDARD | ACTIVE_STORE | — |
+| `printing.settings.manage` | Manage printing settings | STANDARD | ACTIVE_STORE | all of: printing.settings.view (same store) |
+| `price_tags.print` | Print price tags | STANDARD | ACTIVE_STORE | — |
+
+## Purchasing (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `purchases.view` | View purchases | STANDARD | ACTIVE_STORE | — |
+| `purchases.create` | Create purchases | STANDARD | ACTIVE_STORE | all of: products.lookup (global) |
+| `purchases.edit` | Edit purchases | STANDARD | ACTIVE_STORE | all of: purchases.view (same store) |
+| `purchases.cancel` | Cancel purchases | STANDARD | ACTIVE_STORE | all of: purchases.view (same store) |
+| `purchases.receive` | Receive purchases | STANDARD | ACTIVE_STORE | all of: purchases.view (same store) |
+| `purchases.complete` | Complete purchases | STANDARD | ACTIVE_STORE | all of: purchases.view (same store) |
+| `purchases.extra_received` | Record extra received | STANDARD | ACTIVE_STORE | all of: purchases.view (same store) |
+
+## Returns (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `returns.view` | View returns | STANDARD | ACTIVE_STORE | — |
+| `returns.inspect` | Inspect returns | STANDARD | RESOURCE_STORE | all of: returns.view (same store) |
+| `returns.process` | Start return processing | STANDARD | RESOURCE_STORE | all of: returns.view (same store) |
+| `returns.delivery_result` | Record delivery outcomes | STANDARD | RESOURCE_STORE | all of: returns.view (same store) |
+| `returns.outcome` | Record return outcomes | STANDARD | RESOURCE_STORE | all of: returns.view (same store) |
+| `exchanges.manage` | Manage exchanges | STANDARD | RESOURCE_STORE | all of: returns.view (same store), orders.create (same store) |
+| `exchanges.goods_receipt_override` | Reverse goods receipt | ELEVATED | RESOURCE_STORE | all of: exchanges.manage (same store) |
+| `refunds.record` | Record refunds | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `refunds.manage` | Manage refunds | STANDARD | RESOURCE_STORE | all of: orders.view (same store) |
+| `refunds.override` | Refund above collected | ELEVATED | RESOURCE_STORE | all of: refunds.record (same store) |
+
+## Store settings (STORE)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `store.settings.view` | View store settings | STANDARD | ACTIVE_STORE | — |
+| `store.settings.manage` | Manage store settings | STANDARD | ACTIVE_STORE | all of: store.settings.view (same store) |
+| `store.delivery.manage` | Manage delivery charges | STANDARD | ACTIVE_STORE | all of: store.settings.view (same store) |
+
+## Suppliers (GLOBAL)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `suppliers.view` | View suppliers | STANDARD | GLOBAL_ENTITY_WITH_STORE_DATA | — |
+| `suppliers.create` | Create suppliers | STANDARD | GLOBAL | all of: suppliers.view (global) |
+| `suppliers.edit` | Edit suppliers | STANDARD | GLOBAL | all of: suppliers.view (global) |
+| `suppliers.archive` | Archive suppliers | STANDARD | GLOBAL | all of: suppliers.view (global) |
+| `suppliers.delete` | Delete suppliers | ELEVATED | GLOBAL | all of: suppliers.view (global) |
+
+## Report families (8 keys)
+
+`reports.sales.view`, `reports.dispatch.view`, `reports.returns.view`, `reports.purchases.view`, `reports.inventory.view`, `reports.courier.view`, `reports.payments.view`, `reports.financials.view`
+
+## Counts
+
+- **145 keys**: 47 GLOBAL / 98 STORE.
+- **Risk**: 121 STANDARD / 23 ELEVATED / 1 SYSTEM.

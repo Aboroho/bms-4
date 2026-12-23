@@ -26,6 +26,12 @@ function trustedOrigins(): string[] {
     .map((value) => value.trim())
     .filter(Boolean);
   const defaults = ['http://localhost:3000', 'http://127.0.0.1:3000'];
+  // Loopback dev/test servers (preview on 3003, the e2e orchestrator on 3100).
+  // Trusting loopback origins is CSRF-safe: a remote page cannot forge an
+  // Origin header, and only local tooling ever sends these.
+  for (const port of [3003, 3100]) {
+    defaults.push(`http://localhost:${port}`, `http://127.0.0.1:${port}`);
+  }
   if (process.env.BETTER_AUTH_URL) defaults.push(process.env.BETTER_AUTH_URL);
   // Host-suffix patterns for the hosted preview domains (http and https).
   for (const suffix of ['.e2b.app', '.arena.ai']) {

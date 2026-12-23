@@ -19,9 +19,12 @@ import { permissionScope, type PermissionKey } from '@/lib/permissions';
  *
  * Fixed order for every command:
  *   1. authenticate          (read the session user)
- *   2. parse the input       (raw input is never used to resolve a store)
- *   3. resolve the target store (from the parsed input, else the active store)
- *   4. check the declared permissions and their prerequisites
+ *   2. check the declared permissions and their prerequisites — BEFORE
+ *      validation, so an unpermitted caller probing with invalid payloads
+ *      gets a denial, never validation feedback (e2e infra probe contract)
+ *   3. parse the input       (invalid input → VALIDATION, only after permission)
+ *   4. resolve the target store from the parsed input and re-check it — the
+ *      authoritative pass; a forged body can never widen access
  *   5. run the application command
  *   6. audit the denial when one happens, and return an ActionResult
  *
@@ -81,6 +84,24 @@ async function denialAudit(
   }
 }
 
+/**
+ * Fail-closed pre-parse read of the target store, used ONLY to decide which
+ * permission set must pass before validation. Never trusted for the actual
+ * command — the parsed input decides that in step 4.
+ */
+function sniffRawStore<TInput>(
+  extract: ((input: TInput) => string | null | undefined) | undefined,
+  rawInput: unknown,
+): string | null {
+  if (!extract) return null;
+  try {
+    const value = extract(rawInput as TInput);
+    return typeof value === 'string' && value.length > 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 function fieldErrors(error: z.ZodError): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const issue of error.issues) {
@@ -100,17 +121,17 @@ export function globalAction<TInput, TOutput>(
     let user: SessionUser | null = null;
     try {
       user = await getPermittedUser(); // 1. authenticate
-      const parsed = options.schema.safeParse(rawInput); // 2. parse
-      if (!parsed.success) {
-        throw new ValidationError('Please fix the highlighted fields.', fieldErrors(parsed.error));
-      }
-      // 3. no target store: global commands do not resolve one
       try {
-        requireGlobalPermission(user, ...options.permissions); // 4. prerequisites
+        requireGlobalPermission(user, ...options.permissions); // 2. denial outranks validation
       } catch (error) {
         await denialAudit(user, options, options.permissions); // 6. denial audit
         throw error;
       }
+      const parsed = options.schema.safeParse(rawInput); // 3. parse
+      if (!parsed.success) {
+        throw new ValidationError('Please fix the highlighted fields.', fieldErrors(parsed.error));
+      }
+      // 4. global commands resolve no target store
       return await runHandler(handler, parsed.data, user, null); // 5. command
     } catch (error) {
       return toActionResult(error);
@@ -128,20 +149,32 @@ export function storeAction<TInput, TOutput>(
     let user: SessionUser | null = null;
     try {
       user = await getPermittedUser(); // 1. authenticate
-      const parsed = options.schema.safeParse(rawInput); // 2. parse
-      if (!parsed.success) {
-        throw new ValidationError('Please fix the highlighted fields.', fieldErrors(parsed.error));
-      }
-      // 3. resolve the target store from the parsed input, never from raw data
-      const explicit = options.targetStoreFromInput?.(parsed.data) ?? null;
-      const storeId = explicit ?? user.activeStoreId;
+      // 2. denial outranks validation: check permissions before parsing, so a
+      //    caller without permission cannot use invalid payloads to probe the
+      //    schema. The pre-check only ever denies early — the authoritative
+      //    store check in step 4 still runs on the parsed input.
+      const rawExplicit = sniffRawStore(options.targetStoreFromInput, rawInput);
       try {
-        // 4. permissions and their declared prerequisites
-        if (explicit) requireStorePermission(user, explicit, ...options.permissions);
+        if (rawExplicit) requireStorePermission(user, rawExplicit, ...options.permissions);
         else requireActiveStorePermission(user, ...options.permissions);
       } catch (error) {
         await denialAudit(user, options, options.permissions); // 6. denial audit
         throw error;
+      }
+      const parsed = options.schema.safeParse(rawInput); // 3. parse
+      if (!parsed.success) {
+        throw new ValidationError('Please fix the highlighted fields.', fieldErrors(parsed.error));
+      }
+      // 4. authoritative target store from the parsed input, never from raw data
+      const explicit = options.targetStoreFromInput?.(parsed.data) ?? null;
+      const storeId = explicit ?? user.activeStoreId;
+      if (explicit && explicit !== rawExplicit) {
+        try {
+          requireStorePermission(user, explicit, ...options.permissions);
+        } catch (error) {
+          await denialAudit(user, options, options.permissions);
+          throw error;
+        }
       }
       return await runHandler(handler, parsed.data, user, storeId); // 5. command
     } catch (error) {

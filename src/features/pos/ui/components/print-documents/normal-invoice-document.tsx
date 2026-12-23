@@ -5,6 +5,7 @@ import { printFontStack } from '@/features/pos/schemas/printing-settings.schema'
 import { normalPageSize } from '@/features/pos/domain/print-documents';
 import { PrintDocumentRoot, PrintLogo, channelLabel, printDate } from './document-kit';
 import { invoiceTotalsRows } from './invoice-totals';
+import { formatMoney } from '@/lib/money';
 
 /**
  * A4 / Letter invoice.
@@ -243,20 +244,20 @@ export function NormalInvoiceDocument({
                       <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap' }}>{item.quantity}</td>
                     ) : null}
                     {s.itemsShowUnitPrice ? (
-                      <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap' }}>{item.unitPrice}</td>
+                      <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap' }}>{formatMoney(item.unitPrice)}</td>
                     ) : null}
                     {s.itemsShowDiscount ? (
                       <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap' }}>
                         {Number(item.lineDiscount) > 0
                           ? item.discountType === 'PERCENT' && item.discountValue
-                            ? `${item.discountValue}% (${item.lineDiscount})`
-                            : item.lineDiscount
+                            ? `${item.discountValue}% (${formatMoney(item.lineDiscount)})`
+                            : formatMoney(item.lineDiscount)
                           : <span style={{ color: muted }}>—</span>}
                       </td>
                     ) : null}
                     {s.itemsShowLineTotal ? (
                       <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 500 }}>
-                        {item.lineTotal}
+                        {formatMoney(item.lineTotal)}
                       </td>
                     ) : null}
                   </tr>
@@ -289,7 +290,7 @@ export function NormalInvoiceDocument({
                   <span>{row.label}</span>
                   <span style={{ whiteSpace: 'nowrap' }}>
                     {row.negative ? '-' : ''}
-                    {row.value}
+                    {formatMoney(row.value)}
                   </span>
                 </div>
               ))}

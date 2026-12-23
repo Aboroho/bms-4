@@ -32,33 +32,57 @@ export function uniqueName(kind: string): string {
 // ---------------------------------------------------------------------------
 
 export interface RoleFixture {
+  /** The STORE role, assigned per store through UserStoreRole. */
   id: string;
   name: string;
+  /** Companion GLOBAL role when the key set contains GLOBAL permissions. */
+  globalRoleId: string | null;
 }
 
-export async function ensureRole(name: string, permissionKeys: string[], opts: { administrator?: boolean } = {}): Promise<RoleFixture> {
-  const existing = await one<{ id: string }>('SELECT id FROM "Role" WHERE name = $1', [name]);
-  const id = existing?.id ?? fxId('rol');
-  if (!existing) {
-    await execSetup(
-      `INSERT INTO "Role" (id, name, description, "isSystem", "isAdministrator", "createdAt", "updatedAt")
-       VALUES ($1, $2, $3, false, $4, now(), now())`,
-      [id, name, `E2E fixture role ${name}`, opts.administrator ?? false],
-    );
-  }
-  // Sync permissions exactly to the requested set (RolePermission links to
-  // the seeded Permission catalogue by id).
-  await execSetup('DELETE FROM "RolePermission" WHERE "roleId" = $1', [id]);
+/**
+ * Phase-2 identity fixture: one permission list becomes up to two scope-pure
+ * roles (GLOBAL keys ride on the user's Global Role, STORE keys on the
+ * per-store role). The seeded Permission catalogue decides each key's scope.
+ */
+export async function ensureRole(name: string, permissionKeys: string[]): Promise<RoleFixture> {
+  const rows = permissionKeys.length
+    ? await query<{ key: string; scope: string }>('SELECT key, scope FROM "Permission" WHERE key = ANY($1)', [permissionKeys])
+    : [];
+  const scopeByKey = new Map(rows.map((row) => [row.key, row.scope]));
   for (const key of permissionKeys) {
-    const perm = await one<{ id: string }>('SELECT id FROM "Permission" WHERE key = $1', [key]);
-    if (!perm) throw new Error(`Fixture role permission "${key}" is not in the seeded Permission catalogue.`);
-    await execSetup(
-      `INSERT INTO "RolePermission" (id, "roleId", "permissionId") VALUES ($1, $2, $3)
-       ON CONFLICT ("roleId", "permissionId") DO NOTHING`,
-      [fxId('rp'), id, perm.id],
-    );
+    if (!scopeByKey.has(key)) throw new Error(`Fixture role permission "${key}" is not in the seeded Permission catalogue.`);
   }
-  return { id, name };
+  const globalKeys = permissionKeys.filter((key) => scopeByKey.get(key) === 'GLOBAL');
+  const storeKeys = permissionKeys.filter((key) => scopeByKey.get(key) === 'STORE');
+
+  const upsertRole = async (roleName: string, scope: 'GLOBAL' | 'STORE', keys: string[]): Promise<string> => {
+    const existing = await one<{ id: string }>('SELECT id FROM "Role" WHERE name = $1', [roleName]);
+    const id = existing?.id ?? fxId('rol');
+    if (!existing) {
+      await execSetup(
+        `INSERT INTO "Role" (id, name, description, "isSystem", scope, "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, false, $4, now(), now())`,
+        [id, roleName, `E2E fixture role ${roleName}`, scope],
+      );
+    }
+    // Sync permissions exactly to the requested set (RolePermission links to
+    // the seeded Permission catalogue by id).
+    await execSetup('DELETE FROM "RolePermission" WHERE "roleId" = $1', [id]);
+    for (const key of keys) {
+      const perm = await one<{ id: string }>('SELECT id FROM "Permission" WHERE key = $1', [key]);
+      if (!perm) throw new Error(`Fixture role permission "${key}" is not in the seeded Permission catalogue.`);
+      await execSetup(
+        `INSERT INTO "RolePermission" (id, "roleId", "permissionId") VALUES ($1, $2, $3)
+         ON CONFLICT ("roleId", "permissionId") DO NOTHING`,
+        [fxId('rp'), id, perm.id],
+      );
+    }
+    return id;
+  };
+
+  const storeRoleId = await upsertRole(name, 'STORE', storeKeys);
+  const globalRoleId = globalKeys.length > 0 ? await upsertRole(`${name} (global)`, 'GLOBAL', globalKeys) : null;
+  return { id: storeRoleId, name, globalRoleId };
 }
 
 export interface UserFixture {
@@ -73,9 +97,9 @@ export async function ensureUser(params: {
   name: string;
   role: RoleFixture;
   stores: string[];
-  primaryStoreId?: string | null;
   password?: string;
   active?: boolean;
+  isSuperAdmin?: boolean;
 }): Promise<UserFixture> {
   const suffix = randomUUID().slice(0, 8);
   const email = `e2e-${suffix}@bms.local`;
@@ -83,9 +107,9 @@ export async function ensureUser(params: {
   const password = params.password ?? 'E2ePass!2026';
   const id = fxId('usr');
   await execSetup(
-    `INSERT INTO "User" (id, name, email, username, "emailVerified", "isActive", "mustChangePassword", "roleId", "primaryStoreId", "createdAt", "updatedAt")
+    `INSERT INTO "User" (id, name, email, username, "emailVerified", "isActive", "mustChangePassword", "globalRoleId", "isSuperAdmin", "createdAt", "updatedAt")
      VALUES ($1, $2, $3, $4, true, $5, false, $6, $7, now(), now())`,
-    [id, params.name, email, username, params.active ?? true, params.role.id, params.primaryStoreId ?? params.stores[0] ?? null],
+    [id, params.name, email, username, params.active ?? true, params.role.globalRoleId, params.isSuperAdmin ?? false],
   );
   const hashed = await hashPassword(password);
   // better-auth's credential provider resolves accountId to the USER id
@@ -97,9 +121,9 @@ export async function ensureUser(params: {
   );
   for (const storeId of params.stores) {
     await execSetup(
-      `INSERT INTO "UserStore" (id, "userId", "storeId", "createdAt") VALUES ($1, $2, $3, now())
-       ON CONFLICT DO NOTHING`,
-      [fxId('us'), id, storeId],
+      `INSERT INTO "UserStoreRole" (id, "userId", "storeId", "roleId", "createdAt") VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT ("userId", "storeId") DO NOTHING`,
+      [fxId('usr'), id, storeId, params.role.id],
     );
   }
   return { id, email, username, password };
@@ -166,8 +190,8 @@ export async function ensureVariantProduct(params?: { price?: number }): Promise
   const variantId = fxId('var');
   const variantLabel = `Size ${10 + (seq % 9)}`;
   await execSetup(
-    `INSERT INTO "ProductVariant" (id, "productId", sku, label, cost, "sellingPrice", "isActive", position, version, "createdAt", "updatedAt")
-     VALUES ($1, $2, $3, $4, 700, $5, true, 0, 0, now(), now())`,
+    `INSERT INTO "ProductVariant" (id, "productId", sku, label, "sellingPrice", "isActive", position, version, "createdAt", "updatedAt")
+     VALUES ($1, $2, $3, $4, $5, true, 0, 0, now(), now())`,
     [variantId, `${sku}-V`, variantLabel, price],
   );
   const stockItemId = fxId('stk');
@@ -301,11 +325,14 @@ export async function ensureRack(storeId: string, number: number): Promise<{ id:
   return { id };
 }
 
-/** A demo courier provider account so booking flows have somewhere to send. */
+/** A demo courier provider account per store so booking flows have somewhere to send. */
 export async function ensureDemoCourierAccount(): Promise<void> {
-  await execSetup(
-    `INSERT INTO "CourierAccount" (id, provider, "isActive", "isDefault", "createdAt", "updatedAt")
-     VALUES ('fxcouriere2edemo000001', 'demo', true, true, now(), now())
-     ON CONFLICT (provider) DO UPDATE SET "isActive" = true, "isDefault" = true`,
-  );
+  for (const store of await seedStores()) {
+    await execSetup(
+      `INSERT INTO "CourierAccount" (id, provider, "storeId", "isActive", "isDefault", "createdAt", "updatedAt")
+       VALUES ($1, 'demo', $2, true, true, now(), now())
+       ON CONFLICT ("storeId", provider) DO UPDATE SET "isActive" = true, "isDefault" = true`,
+      [fxId('ca'), store.id],
+    );
+  }
 }

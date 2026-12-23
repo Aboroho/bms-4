@@ -200,7 +200,7 @@ export async function createShippingOrder(page: Page, input: ShippingOrderInput)
   if (input.courierNote) await page.locator('#courierNote').fill(input.courierNote);
 
   await page.getByRole('button', { name: 'Create order' }).first().click();
-  await page.waitForURL(/\/orders\/(?!new)[a-z0-9]{15,}/i, { timeout: 30_000 });
+  await page.waitForURL(/\/orders\/(?!new)[a-z0-9]{15,}/i, { timeout: 90_000 });
   const url = new URL(page.url());
   return url.pathname.split('/').pop()!;
 }

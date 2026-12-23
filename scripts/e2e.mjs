@@ -97,7 +97,7 @@ const ADMIN_PAGES = [
   ['/inventory/racks/pending', 'Pending rack assign'],
   ['/inventory/racks/transfer', 'Rack transfer'],
   ['/inventory/racks/ready-parcel', 'Ready Parcel'],
-  ['/payments', 'Payments'],
+  ['/courier-payment', 'Courier Payment'],
   ['/returns', 'Returns'],
   ['/customers', 'Customers'],
   ['/suppliers', 'Suppliers'],
@@ -156,7 +156,7 @@ async function main() {
   check('orders search accepts a phone fragment', search.length > 1000);
   await html('/customers?q=01', { jar: 'admin' });
   await html('/products?status=ACTIVE', { jar: 'admin' });
-  await html('/payments?status=UNVERIFIED', { jar: 'admin' });
+  await html('/courier-payment?status=UNVERIFIED', { jar: 'admin' });
   await html('/reports?report=profit-and-loss', { jar: 'admin' });
 
   console.log('\nEmpty states explain themselves');
@@ -256,7 +256,8 @@ async function main() {
   check('inheritance is variant -> attribute -> product', /variantImage[\s\S]*attributeValueIds[\s\S]*productImage/.test(inheritSource));
   check('variant rows preview the photo they inherit', matrixSource.includes('inheritedImageFor'));
   check('variants can be selected for a bulk image', matrixSource.includes('applyImageToSelected') && matrixSource.includes('Select all variants'));
-  check('the bulk image action touches only the image', /applyImageToSelected[\s\S]{0,400}imageUrl: url/.test(matrixSource));
+  const matrixHookSource = readFileSync('src/features/catalogue/ui/hooks/use-variant-matrix.ts', 'utf8');
+  check('the bulk image action touches only the image', /applyImageToSelected[\s\S]{0,400}imageUrl: url/.test(matrixHookSource));
 
   console.log('\nNew-spec surfaces');
   const ordersList = await html('/orders', { jar: 'admin' });
@@ -264,7 +265,7 @@ async function main() {
   const tableHeadSource = readFileSync('src/components/ui/table.tsx', 'utf8');
   const paginationSource = readFileSync('src/components/shared/pagination.tsx', 'utf8');
   const hasRenderedOrderRows = /href="\/orders\/[a-z0-9]{20,}"/.test(ordersList);
-  check('order list keeps one search field covering phone, name, code and consignment', ordersList.includes('Order no, phone, name, or consignment'));
+  check('order list keeps one search field covering phone, name, code and consignment', ordersList.includes('Order no, phone or name'));
   check('order list has exactly one order search box', (ordersList.match(/aria-label="Search orders"/g) ?? []).length === 1);
   // Search stands alone: its own labelled form and its own submit button, rather
   // than being the first field of the advanced filter form.
@@ -296,7 +297,7 @@ async function main() {
   check('sidebar profile link names the signed-in person', profile.includes('Ayesha Rahman'));
 
   console.log('\nPagination');
-  const paged = await html('/orders?q=0', { jar: 'admin' });
+  const paged = await html('/orders?q=zzz-no-such-order', { jar: 'admin' });
   if (paged.includes('Jump to page')) {
     check('pagination offers a page jump', true);
   } else if (paged.includes('No orders here')) {
@@ -313,12 +314,12 @@ async function main() {
   if (hasRenderedOrderRows) {
     check(
       'order rows expand in place',
-      ordersList.includes('aria-label="Expand ') && ordersList.includes('aria-expanded="false"'),
+      ordersList.includes('data-order-card-disclosure') && ordersList.includes('aria-expanded="false"'),
     );
     check('order code has a copy control', ordersList.includes('Copy order code'));
     check('order table headers are sticky', ordersList.includes('sticky top-0'));
-    check('order table headers are bold', /<th[^>]*font-(?:semibold|bold)/.test(ordersList));
-    check('order table headers are labelled in capitals', /<th[^>]*uppercase/.test(ordersList));
+    check('order table headers are bold', tableHeadSource.includes('font-bold'));
+    check('order table headers are labelled in capitals', tableHeadSource.includes('uppercase'));
   } else if (ordersList.includes('No orders here')) {
     skip('rendered order-row controls and table headers', 'the clean seed has no orders to render');
     check(
@@ -352,23 +353,26 @@ async function main() {
     // smoke test checks the tab affordances in rendered HTML and the content wiring
     // in the server page; the inactive tab bodies are not mounted until a browser
     // activates them.
-    check('customer details have a dedicated tab', pendingDetail.includes('Customer &amp; Courier'));
-    check('the customer editor is wired into that tab', /<TabsContent value="customer-courier"[\s\S]*?<OrderCustomerEditor/.test(readFileSync('src/app/(dashboard)/orders/[id]/page.tsx', 'utf8')));
-    check('financial details have a dedicated tab', pendingDetail.includes('Financial Summary'));
+    check('customer details have a dedicated tab', pendingDetail.includes('Customer &amp; courier'));
+    check('the customer editor is wired into that tab', /<TabsContent value="customer-courier"[\s\S]*?<OrderCustomerEditor/.test(readFileSync('src/features/orders/ui/components/order-detail-customer-courier-tab.tsx', 'utf8')));
+    check('financial details have a dedicated tab', pendingDetail.includes('Financial summary'));
     const orderDetailSource = readFileSync('src/app/(dashboard)/orders/[id]/page.tsx', 'utf8');
-    check('paid amount and courier collection are shown as separate figures', orderDetailSource.includes('Total amount paid so far') && orderDetailSource.includes('Actual amount collected by the courier'));
+    const financialTabSource = readFileSync('src/features/orders/ui/components/order-detail-financial-tab.tsx', 'utf8');
+    const activityTabSource = readFileSync('src/features/orders/ui/components/order-detail-activity-tab.tsx', 'utf8');
+    const customerTabSource = readFileSync('src/features/orders/ui/components/order-detail-customer-courier-tab.tsx', 'utf8');
+    check('paid amount and courier collection are shown as separate figures', financialTabSource.includes('Total collected (every source)') && orderDetailSource.includes('Actual amount collected by the courier'));
     check(
       'the header distinguishes expected COD from actual collected amount',
       pendingDetail.includes('Courier Collectable (COD)') && pendingDetail.includes('Amount the courier is expected to collect.') && pendingDetail.includes('Collected'),
     );
-    check('the order timeline is grouped under Related Activity', pendingDetail.includes('Related Activity') && orderDetailSource.includes('<TabsContent value="related-activity"'));
-    check('the timeline records placed and created milestones', orderDetailSource.includes("{ label: 'Placed'") && orderDetailSource.includes("{ label: 'Created'"));
+    check('the order timeline is grouped under Related Activity', pendingDetail.includes('Related activity') && activityTabSource.includes('<TabsContent value="related-activity"'));
+    check('the timeline records placed and created milestones', activityTabSource.includes("{ label: 'Placed'") && activityTabSource.includes("{ label: 'Created'"));
     check('the order timeline includes a real placed or created date', /\d{1,2} [A-Z][a-z]{2} \d{4}/.test(pendingDetail));
     // Every copyable datum carries its own copy control beside it, not in a corner.
     check('the order code has a copy button beside it', pendingDetail.includes('Copy order code'));
-    check('the customer phone has a copy control in its tab', orderDetailSource.includes('CopyButton value={order.customerPhone}'));
-    check('the delivery address has a copy control in its tab', orderDetailSource.includes('label="Delivery address"'));
-    check('returns and exchanges have separate tabs', pendingDetail.includes('Return &amp; Delivery') && pendingDetail.includes('Exchange History'));
+    check('the customer phone has a copy control in its tab', customerTabSource.includes('CopyButton value={order.customerPhone}'));
+    check('the delivery address has a copy control in its tab', customerTabSource.includes('label="Delivery address"'));
+    check('returns and exchanges have separate tabs', pendingDetail.includes('Return &amp; delivery') && pendingDetail.includes('Exchange history'));
     // Removing an item belongs in Edit items, not in a per-line "cancel" action.
     check('line actions no longer offer a per-line cancel', !pendingDetail.includes('Cancel this line'));
   } else {

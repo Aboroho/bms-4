@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { OrderInvoiceViewModel } from '@/features/pos/application/queries/invoice';
 import type { ThermalInvoiceSettings } from '@/features/pos/schemas/printing-settings.schema';
 import { printFontStack } from '@/features/pos/schemas/printing-settings.schema';
+import { formatMoney } from '@/lib/money';
 import { PrintDocumentRoot, PrintDivider, PrintLogo, channelLabel, printDate } from './document-kit';
 import { invoiceTotalsRows } from './invoice-totals';
 
@@ -168,7 +169,7 @@ export function ThermalInvoiceDocument({
                       ) : null}
                       {s.itemsShowDiscount && Number(item.lineDiscount) > 0 ? (
                         <div data-print-field="itemDiscount" style={{ fontSize: '0.85em' }}>
-                          {s.labels.discount ?? 'Discount'}: -{item.lineDiscount}
+                          {s.labels.discount ?? 'Discount'}: -{formatMoney(item.lineDiscount)}
                         </div>
                       ) : null}
                     </td>
@@ -177,12 +178,12 @@ export function ThermalInvoiceDocument({
                     ) : null}
                     {s.itemsShowUnitPrice ? (
                       <td style={{ textAlign: 'right', overflowWrap: 'anywhere', padding: `${s.rowSpacingMm}mm 0` }}>
-                        {item.unitPrice}
+                        {formatMoney(item.unitPrice)}
                       </td>
                     ) : null}
                     {s.itemsShowLineTotal ? (
                       <td style={{ textAlign: 'right', overflowWrap: 'anywhere', padding: `${s.rowSpacingMm}mm 0` }}>
-                        {item.lineTotal}
+                        {formatMoney(item.lineTotal)}
                       </td>
                     ) : null}
                   </tr>
@@ -213,7 +214,7 @@ export function ThermalInvoiceDocument({
                   <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{row.label}</span>
                   <span style={{ minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere' }}>
                     {row.negative ? '-' : ''}
-                    {row.value}
+                    {formatMoney(row.value)}
                   </span>
                 </div>
               ))}

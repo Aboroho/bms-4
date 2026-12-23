@@ -314,7 +314,7 @@ export function OrderBulkBar({
             variant="outline"
             disabled={Boolean(statusDisabledReason)}
             title={statusDisabledReason ?? undefined}
-            className="h-9 min-h-9 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
+            className="h-9 min-h-11 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
             onClick={() => {
               setResult(null);
               setStatusOpen(true);
@@ -328,7 +328,7 @@ export function OrderBulkBar({
             variant="outline"
             disabled={Boolean(courierDisabledReason) || booking}
             title={courierDisabledReason ?? undefined}
-            className="h-9 min-h-9 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
+            className="h-9 min-h-11 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
             onClick={startCourierBooking}
           >
             {booking ? <Loader2 className="size-3.5 animate-spin" /> : <Truck className="size-3.5" />}
@@ -336,7 +336,7 @@ export function OrderBulkBar({
           </Button>
           {sendAll}
           {selected.length > 0 ? (
-            <Button type="button" size="sm" variant="ghost" className="h-9 min-h-9 px-2 text-xs sm:min-h-0" onClick={clearSelection}>
+            <Button type="button" size="sm" variant="ghost" className="h-9 min-h-11 px-2 text-xs sm:min-h-0" onClick={clearSelection}>
               Clear
             </Button>
           ) : null}

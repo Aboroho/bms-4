@@ -38,7 +38,7 @@ export async function signOut(page: Page): Promise<void> {
 // Role identities (created once per run by setup, then reused)
 // ---------------------------------------------------------------------------
 
-const ROLE_CACHE = new Map<string, { roleId: string; permissions: string[] }>();
+const ROLE_CACHE = new Map<string, import('./fixtures').RoleFixture>();
 
 export async function roleIdByName(name: string): Promise<string> {
   const row = await one<{ id: string }>('SELECT id FROM "Role" WHERE name = $1', [name]);
@@ -57,17 +57,13 @@ export async function seededIdentity(kind: 'admin' | 'staff'): Promise<Identity>
 
 /** A user holding exactly the given permissions (all stores). */
 export async function customRoleUser(name: string, permissions: string[], stores?: string[]): Promise<Identity & { userId: string }> {
-  const cached = ROLE_CACHE.get(name);
-  let roleId: string;
-  if (cached) {
-    roleId = cached.roleId;
-  } else {
-    const role = await ensureRole(name, permissions);
-    roleId = role.id;
-    ROLE_CACHE.set(name, { roleId, permissions });
+  let role = ROLE_CACHE.get(name);
+  if (!role) {
+    role = await ensureRole(name, permissions);
+    ROLE_CACHE.set(name, role);
   }
   const storeList = stores ?? (await seedStores()).map((s) => s.id);
-  const user = await ensureUser({ name, role: { id: roleId, name }, stores: storeList });
+  const user = await ensureUser({ name, role, stores: storeList });
   return { identifier: user.email, password: user.password, userId: user.id };
 }
 
@@ -80,7 +76,9 @@ export async function ordersViewer(): Promise<Identity & { userId: string }> {
 export async function singleStoreUser(storeId: string): Promise<Identity & { userId: string }> {
   return customRoleUser(
     'E2E Single Store',
-    ['orders.view', 'orders.create', 'orders.edit', 'products.view', 'customers.view', 'customers.create', 'inventory.view'],
+    // orders.create declares inventory.stock.view (same store) plus the global
+    // lookups as prerequisites — the session checks enforce them.
+    ['orders.view', 'orders.create', 'orders.edit', 'products.view', 'customers.view', 'customers.create', 'inventory.view', 'inventory.stock.view', 'products.lookup', 'customers.lookup'],
     [storeId],
   );
 }
@@ -89,7 +87,7 @@ export async function singleStoreUser(storeId: string): Promise<Identity & { use
 export async function multiStoreUser(storeIds: string[]): Promise<Identity & { userId: string }> {
   return customRoleUser(
     'E2E Multi Store',
-    ['orders.view', 'orders.create', 'orders.edit', 'products.view', 'customers.view', 'inventory.view', 'transfers.view'],
+    ['orders.view', 'orders.create', 'orders.edit', 'products.view', 'customers.view', 'inventory.view', 'inventory.stock.view', 'products.lookup', 'customers.lookup', 'transfers.view'],
     storeIds,
   );
 }

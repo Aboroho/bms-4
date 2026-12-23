@@ -180,17 +180,19 @@ test.describe('@responsive layout geometry', () => {
     }
   });
 
-  test('order detail exposes a section picker on phones and tabs on wide screens', async ({ page }) => {
-    const phone = await isPhone(page);
+  test('order detail exposes its sections as tabs on every viewport', async ({ page }) => {
+    // The phone layout uses a horizontally scrollable tab strip (a picker that
+    // hid the tabs was removed deliberately — see order-detail-tabs-shell.tsx),
+    // so the tablist must be visible on phones too and the strip must scroll
+    // inside its own container instead of dragging the page sideways.
     await page.goto(`/orders/${orderId}`);
-    const picker = page.getByLabel(/choose an order section/i);
     const tabs = page.getByRole('tablist');
-    if (phone) {
-      await expect(picker).toBeVisible();
-      await expect(tabs).toHaveCount(0);
-    } else {
-      await expect(tabs.first()).toBeVisible();
-    }
+    await expect(tabs.first()).toBeVisible();
+    const stripScrolls = await tabs.first().evaluate((el) => {
+      const container = el.parentElement;
+      return !!container && container.classList.contains('overflow-x-auto');
+    });
+    expect(stripScrolls, 'tab strip scrolls inside its own container').toBe(true);
   });
 
   test('wide tables live inside their own scroll container', async ({ page }) => {
