@@ -52,7 +52,7 @@ export async function getTransferDetail(id: string): Promise<TransferRow> {
 }
 
 export async function transferStoreOptions() {
-  return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, code: true } });
+  return prisma.store.findMany({ where: { isActive: true, deletedAt: null }, orderBy: { name: 'asc' }, select: { id: true, name: true, code: true } });
 }
 
 /** Stored Available quantities used by the transfer picker and source validation. */

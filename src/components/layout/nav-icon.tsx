@@ -24,6 +24,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   SlidersHorizontal,
+  Store,
   Tags,
   Truck,
   UserCog,
@@ -60,6 +61,7 @@ const ICONS: Record<string, LucideIcon> = {
   RotateCcw,
   Printer,
   ScanBarcode,
+  Store,
   MessageCircle,
 };
 

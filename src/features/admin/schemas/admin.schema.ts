@@ -77,3 +77,39 @@ export const employeeSchema = z.object({
 });
 
 export const toggleSchema = z.object({ id: z.string().min(1), isActive: z.boolean() });
+
+// ---------------------------------------------------------------------------
+// Store management
+// ---------------------------------------------------------------------------
+
+const storeCodeSchema = z
+  .string()
+  .trim()
+  .min(2, 'Enter a store code')
+  .max(30, 'Codes are at most 30 characters')
+  .regex(/^[A-Za-z0-9_-]+$/, 'Letters, numbers, dash and underscore only');
+
+/** Create/edit payload for the Store model's existing fields. */
+export const storeSchema = z.object({
+  storeId: z.string().trim().nullish().transform((value) => (value ? value : undefined)),
+  name: z.string().trim().min(2, 'Enter the store name').max(150),
+  code: storeCodeSchema,
+  type: z.enum(['STORE', 'WAREHOUSE']),
+  address: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
+  phone: z.string().trim().max(30).nullish().transform((value) => (value ? value : null)),
+  defaultDeliveryCharge: z
+    .union([z.literal(''), z.string().trim()])
+    .nullish()
+    .transform((value) => (value ? value : '0'))
+    .refine((value) => /^\d{1,12}(\.\d{1,2})?$/.test(value), { message: 'Enter a valid amount' }),
+});
+
+export const storeIdSchema = z.object({ storeId: z.string().min(1) });
+
+export const setStoreActiveSchema = z.object({ storeId: z.string().min(1), isActive: z.boolean() });
+
+/** Permanent deletion requires the typed confirmation of name or code. */
+export const permanentDeleteStoreSchema = z.object({
+  storeId: z.string().min(1),
+  confirmText: z.string().trim().min(1, 'Type the store name or code to confirm').max(200),
+});

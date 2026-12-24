@@ -19,8 +19,8 @@ export async function createPurchase(user: SessionUser, input: PurchaseInput): P
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.create');
     if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to this purchase store.');
-    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true } });
-    if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
+    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, deletedAt: true } });
+    if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
 
     const requestedLines = input.lines.filter((line) => line.quantity > 0);
     if (requestedLines.length === 0) throw new ValidationError('Add at least one quantity', { lines: ['Add at least one quantity'] });

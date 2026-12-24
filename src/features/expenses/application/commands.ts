@@ -124,8 +124,8 @@ function assertMutable(expense: { accountingStatus: string }): void {
 }
 
 async function validateStore(storeId: string): Promise<void> {
-  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true } });
-  if (!store || !store.isActive) throw new ValidationError('Choose an active store.');
+  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true, deletedAt: true } });
+  if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.');
 }
 
 async function validateSalaryUser(salaryUserId: string | null): Promise<void> {

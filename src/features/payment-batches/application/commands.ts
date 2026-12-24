@@ -108,8 +108,8 @@ export async function createPaymentBatch(user: SessionUser, raw: unknown): Promi
 
   return prisma.$transaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'payment-batch.create');
-    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
-    if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
+    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true, deletedAt: true } });
+    if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
 
     // Stable lock order prevents deadlocks between concurrent batch creations.
     const orderIds = [...input.orderIds].sort();

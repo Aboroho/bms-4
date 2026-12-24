@@ -473,7 +473,7 @@ export async function getStockStoreBreakdown(
 
   const stores = scopes.visibleStoreIds.length
     ? await prisma.store.findMany({
-        where: { id: { in: scopes.visibleStoreIds } },
+        where: { id: { in: scopes.visibleStoreIds }, deletedAt: null },
         orderBy: { name: 'asc' },
         select: { id: true, name: true },
       })

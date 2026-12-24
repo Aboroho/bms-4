@@ -46,7 +46,7 @@ export async function listAccountingBatchCandidates(user: SessionUser) {
   const storeFilter = storeIds ? { storeId: { in: storeIds } } : {};
   const [stores, paymentBatches, expenses] = await Promise.all([
     prisma.store.findMany({
-      where: { isActive: true, ...(storeIds ? { id: { in: storeIds } } : {}) },
+      where: { isActive: true, deletedAt: null, ...(storeIds ? { id: { in: storeIds } } : {}) },
       select: { id: true, name: true, code: true },
       orderBy: { name: 'asc' },
     }),

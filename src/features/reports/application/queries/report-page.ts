@@ -30,7 +30,7 @@ export async function filterOptions(storeIds: string[] | null) {
     prisma.category.findMany({ where: { isActive: true, ...(storeIds ? {} : {}) }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
     prisma.brand.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
     prisma.supplier.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 200 }),
-    prisma.store.findMany({ where: { isActive: true, ...(storeIds ? { id: { in: storeIds } } : {}) }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.store.findMany({ where: { isActive: true, deletedAt: null, ...(storeIds ? { id: { in: storeIds } } : {}) }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     prisma.courierAccount.findMany({ select: { provider: true }, orderBy: { provider: 'asc' } }),
   ]);
   return {

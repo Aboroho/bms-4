@@ -152,7 +152,7 @@ export async function currentStock(filters: ReportFilters): Promise<ReportResult
 
 export async function stockByStore(filters: ReportFilters): Promise<ReportResult> {
   const stores = await prisma.store.findMany({
-    where: { ...(filters.storeIds ? { id: { in: filters.storeIds } } : {}), isActive: true },
+    where: { ...(filters.storeIds ? { id: { in: filters.storeIds } } : {}), isActive: true, deletedAt: null },
     select: { id: true, name: true },
     orderBy: { name: 'asc' },
   });

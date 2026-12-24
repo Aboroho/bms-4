@@ -35,8 +35,9 @@ async function requireStorePermission(user: SessionUser, storeId: string, allowe
     throw new ForbiddenError('You do not have permission to view this rack page.');
   }
   if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
-  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { isActive: true } });
+  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { isActive: true, deletedAt: true } });
   if (!store) throw new NotFoundError('Store');
+  if (store.deletedAt) throw new DomainError('The selected store has been deleted.', 'STORE_DELETED');
   if (!store.isActive) throw new DomainError('The selected store is inactive.', 'INACTIVE_STORE');
 }
 

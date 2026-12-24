@@ -75,7 +75,7 @@ export async function inboxFilterOptions(user: SessionUser): Promise<Pick<InboxP
   const storeIds = await communicationStoreIdsFor(user, 'communications.history.view');
   if (storeIds.length === 0) return { stores: [], accounts: [] };
   const [stores, accounts] = await Promise.all([
-    prisma.store.findMany({ where: { id: { in: storeIds }, isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    prisma.store.findMany({ where: { id: { in: storeIds }, isActive: true, deletedAt: null }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     prisma.communicationAccount.findMany({
       where: { storeId: { in: storeIds } },
       select: { id: true, displayName: true, platform: true, storeId: true },

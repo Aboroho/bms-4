@@ -126,7 +126,9 @@ export async function quoteStoreDeliveryCharge(
  */
 export async function listStoreDeliveryConfigs(storeIds?: readonly string[]): Promise<StoreDeliveryConfig[]> {
   const stores = await prisma.store.findMany({
-    where: storeIds ? { id: { in: [...storeIds] } } : undefined,
+    // Deleted stores keep their configuration rows but never appear in the
+    // settings list or in any store-scoped delivery selector.
+    where: { deletedAt: null, ...(storeIds ? { id: { in: [...storeIds] } } : {}) },
     orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
     select: configSelect,
   });
@@ -136,7 +138,7 @@ export async function listStoreDeliveryConfigs(storeIds?: readonly string[]): Pr
 /** Settings read model: every store with its rules and the sites that inherit them. */
 export async function listStoreDeliverySettings(): Promise<StoreDeliverySettingsView[]> {
   const [stores, sites] = await Promise.all([
-    prisma.store.findMany({ orderBy: [{ isActive: 'desc' }, { name: 'asc' }], select: { ...configSelect, code: true, type: true } }),
+    prisma.store.findMany({ where: { deletedAt: null }, orderBy: [{ isActive: 'desc' }, { name: 'asc' }], select: { ...configSelect, code: true, type: true } }),
     prisma.ecommerceSite.findMany({
       where: { configuration: { orderStoreId: { not: null } } },
       orderBy: { name: 'asc' },

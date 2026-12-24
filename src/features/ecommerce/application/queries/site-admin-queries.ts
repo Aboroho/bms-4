@@ -114,7 +114,7 @@ export async function getEcommerceSiteAdmin(user: SessionUser, siteId: string) {
 
 export async function listEcommerceStoreOptions(user: SessionUser) {
   assertPermission(user, 'ecommerce.manage');
-  return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true, code: true, type: true } });
+  return prisma.store.findMany({ where: { isActive: true, deletedAt: null }, orderBy: { name: 'asc' }, select: { id: true, name: true, code: true, type: true } });
 }
 
 export async function listEcommerceProductOptions(user: SessionUser, siteId: string) {

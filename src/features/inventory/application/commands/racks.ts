@@ -743,7 +743,7 @@ export async function setRackStorePreference(user: SessionUser, storeId: string)
     ] as const).some((permission) => can(user, permission));
   if (!hasRackAccess) throw new ForbiddenError('You do not have permission to use rack operations.');
   if (!hasStoreAccess(user, storeId)) throw new ForbiddenError('You do not have access to that store.');
-  const store = await prisma.store.findFirst({ where: { id: storeId, isActive: true }, select: { id: true } });
+  const store = await prisma.store.findFirst({ where: { id: storeId, isActive: true, deletedAt: null }, select: { id: true } });
   if (!store) throw new NotFoundError('Store');
   const current = await prisma.user.findUnique({ where: { id: user.id }, select: { metadata: true } });
   const metadata = current?.metadata && typeof current.metadata === 'object' && !Array.isArray(current.metadata)

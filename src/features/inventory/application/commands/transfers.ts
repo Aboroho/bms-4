@@ -43,7 +43,7 @@ export async function postTransferInTx(
   if (uniqueItems.size !== input.lines.length) throw new ValidationError('The same item appears twice. Combine the quantities.');
 
   const stores = await tx.store.findMany({
-    where: { id: { in: [input.fromStoreId, input.toStoreId] }, isActive: true },
+    where: { id: { in: [input.fromStoreId, input.toStoreId] }, isActive: true, deletedAt: null },
     select: { id: true },
   });
   if (stores.length !== 2) throw new ValidationError('Both stores must be active.');

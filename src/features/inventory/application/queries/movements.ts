@@ -223,7 +223,7 @@ export async function movementActors(stockItemId: string, storeId?: string | nul
 
 /** Stores a movement can be filtered by. */
 export async function movementStoreOptions() {
-  return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
+  return prisma.store.findMany({ where: { isActive: true, deletedAt: null }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
 }
 
 /** Per-variant history used by the inventory drill-down. */

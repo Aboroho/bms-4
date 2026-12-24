@@ -89,8 +89,8 @@ export async function scanBarcode(user: SessionUser, input: { barcode: string; s
     if (!user.isSuperAdmin && !assignedStoreIds(user).includes(input.storeId)) {
       throw new DomainError('You do not have access to this store.', 'FORBIDDEN');
     }
-    const store = await prisma.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true } });
-    if (!store || !store.isActive) throw new ValidationError('Selected store is not available.');
+    const store = await prisma.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, deletedAt: true } });
+    if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Selected store is not available.');
 
     // Available is a stored sellable bucket; Booked units are not sellable.
     const availableBalance = await prisma.inventoryBalance.findUnique({

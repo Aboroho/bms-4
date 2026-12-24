@@ -96,6 +96,7 @@ export default async function EmployeesPage() {
           { href: '/admin/users', label: 'Users' },
           { href: '/admin/roles', label: 'Roles' },
           { href: '/admin/employees', label: 'Employees' },
+          { href: '/admin/stores', label: 'Stores' },
           { href: '/settings/general', label: 'Settings' },
         ]}
       />

@@ -170,7 +170,9 @@ export async function createUser(
   await validateAssignmentPrerequisites(globalRole?.id ?? null, storeRoles.map((entry) => entry.role.id));
 
   if (storeIds.length > 0) {
-    const found = await prisma.store.count({ where: { id: { in: storeIds }, isActive: true } });
+    // Deleted stores can never receive new assignments: the option list already
+    // excludes them, and this re-check is the server-side authority.
+    const found = await prisma.store.count({ where: { id: { in: storeIds }, isActive: true, deletedAt: null } });
     if (found !== storeIds.length) throw new ValidationError('One of the chosen stores no longer exists or is inactive.');
     if (!actor.isSuperAdmin) {
       const allowed = new Set(actor.storeRoles.map((role) => role.storeId));
@@ -280,7 +282,9 @@ export async function updateUser(
   await validateAssignmentPrerequisites(globalRole?.id ?? null, storeRoles.map((entry) => entry.role.id));
 
   if (storeIds.length > 0) {
-    const found = await prisma.store.count({ where: { id: { in: storeIds }, isActive: true } });
+    // Deleted stores can never receive new assignments: the option list already
+    // excludes them, and this re-check is the server-side authority.
+    const found = await prisma.store.count({ where: { id: { in: storeIds }, isActive: true, deletedAt: null } });
     if (found !== storeIds.length) throw new ValidationError('One of the chosen stores no longer exists or is inactive.');
     if (!actor.isSuperAdmin) {
       const allowed = new Set(actor.storeRoles.map((role) => role.storeId));

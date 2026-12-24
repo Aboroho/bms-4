@@ -87,6 +87,11 @@ export async function loadUser(userId: string): Promise<SessionUser | null> {
         },
       },
       storeRoleAssignments: {
+        // Soft-deleted stores are excluded from every session: the assignment
+        // row itself is preserved (soft deletion never removes it), but it no
+        // longer grants a store scope, appears in the switcher, or resolves as
+        // the active store. Restoring the store brings the scope back.
+        where: { store: { deletedAt: null } },
         orderBy: { storeId: 'asc' },
         select: {
           storeId: true,
@@ -114,7 +119,7 @@ export async function loadUser(userId: string): Promise<SessionUser | null> {
   if (user.isSuperAdmin) {
     const held = new Set(storeRoles.map((role) => role.storeId));
     const activeStores = await prisma.store.findMany({
-      where: { isActive: true },
+      where: { isActive: true, deletedAt: null },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { id: true },
     });
@@ -170,7 +175,10 @@ export async function resolveActiveStore(user: SessionUser, storeId?: string | n
   }
 
   // The cookie is only honoured for a store the user actually holds a Store
-  // Role in — a forged cookie can never widen access.
+  // Role in — a forged cookie can never widen access. Soft-deleted stores hold
+  // no resolvable scope (their assignments are filtered out when the session is
+  // built), so a stale cookie pointing at a deleted store is safely ignored and
+  // the user's next permitted store resolves instead.
   if (fromCookie && assigned.has(fromCookie)) return fromCookie;
   return user.storeRoles[0]?.storeId ?? null;
 }
@@ -269,11 +277,18 @@ export async function requireStoreAccess(storeId: string, user?: SessionUser): P
   return current;
 }
 
-/** Store access guard that also refuses inactive stores. */
+/**
+ * Store access guard that also refuses inactive and soft-deleted stores.
+ * A deleted store is always inactive as well, so operational workflows can
+ * never open against one — the explicit `deletedAt` check keeps the error
+ * precise and the guard correct even if data is edited by hand.
+ */
 export async function requireActiveStore(storeId: string, user?: SessionUser): Promise<SessionUser> {
   const current = await requireStoreAccess(storeId, user);
-  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true } });
-  if (!store || !store.isActive) throw new DomainError('The selected store is inactive.', 'INACTIVE_STORE');
+  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true, deletedAt: true } });
+  if (!store) throw new DomainError('The selected store no longer exists.', 'STORE_NOT_FOUND');
+  if (store.deletedAt) throw new DomainError('The selected store has been deleted.', 'STORE_DELETED');
+  if (!store.isActive) throw new DomainError('The selected store is inactive.', 'INACTIVE_STORE');
   return current;
 }
 
@@ -295,7 +310,7 @@ export type StoreContext = {
 export async function getStoreContext(): Promise<StoreContext> {
   const user = await getPermittedUser();
   const stores = await prisma.store.findMany({
-    where: { isActive: true, ...(user.isSuperAdmin ? {} : { id: { in: assignedStoreIds(user) } }) },
+    where: { isActive: true, deletedAt: null, ...(user.isSuperAdmin ? {} : { id: { in: assignedStoreIds(user) } }) },
     select: { id: true, name: true, code: true, isActive: true },
     orderBy: { name: 'asc' },
   });

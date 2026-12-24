@@ -56,8 +56,8 @@ export async function createAccountingBatch(user: SessionUser, raw: unknown): Pr
 
   return prisma.$transaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'accounting-batch.create');
-    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
-    if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
+    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true, deletedAt: true } });
+    if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
 
     // Cross-store association is rejected here, before anything is written.
     if (input.paymentBatchIds.length > 0) {

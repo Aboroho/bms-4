@@ -26,6 +26,7 @@ export default async function RolesPage() {
           { href: '/admin/users', label: 'Users' },
           { href: '/admin/roles', label: 'Roles' },
           { href: '/admin/employees', label: 'Employees' },
+          { href: '/admin/stores', label: 'Stores' },
           { href: '/settings/general', label: 'Settings' },
         ]}
       />

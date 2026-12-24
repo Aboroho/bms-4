@@ -51,7 +51,9 @@ export async function listRoles() {
 }
 
 export async function listStores() {
-  return prisma.store.findMany({ where: { isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
+  // Store options for user assignment: deleted stores can never receive new
+  // assignments, so they are excluded here (and rejected again on save).
+  return prisma.store.findMany({ where: { isActive: true, deletedAt: null }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
 }
 
 export async function listEmployees() {

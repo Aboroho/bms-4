@@ -56,8 +56,8 @@ export async function createAdjustment(
   }
 
   return withTransaction(async (tx) => {
-    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, name: true, isActive: true } });
-    if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Store not found'] });
+    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, name: true, isActive: true, deletedAt: true } });
+    if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.', { storeId: ['Store not found'] });
 
     const items = await tx.stockItem.findMany({
       where: { id: { in: input.lines.map((line) => line.stockItemId) }, isActive: true },

@@ -200,7 +200,7 @@ export async function correctEcommerceOrderSiteAttribution(
 export async function updateEcommerceStores(user: SessionUser, siteId: string, stores: Array<{ storeId: string }>) {
   assertPermission(user, 'ecommerce.manage');
   const ids = stores.map((entry) => entry.storeId);
-  const existingStores = await prisma.store.findMany({ where: { id: { in: ids }, isActive: true }, select: { id: true } });
+  const existingStores = await prisma.store.findMany({ where: { id: { in: ids }, isActive: true, deletedAt: null }, select: { id: true } });
   if (existingStores.length !== ids.length) throw new ValidationError('One or more selected stores are missing or inactive.');
   const result = await withTransaction(async (tx) => {
     const site = await tx.ecommerceSite.findUnique({

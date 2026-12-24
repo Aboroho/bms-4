@@ -209,8 +209,8 @@ export type UpdateStorePaymentSettingsInput = {
 export async function updateStorePaymentSettings(user: SessionUser, input: UpdateStorePaymentSettingsInput): Promise<StorePaymentSettingsView> {
   assertStorePaymentsPermission(user);
   await withTransaction(async (tx) => {
-    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, name: true, isActive: true, ecommercePaymentConfig: true } });
-    if (!store) throw new NotFoundError('Store');
+    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, name: true, isActive: true, deletedAt: true, ecommercePaymentConfig: true } });
+    if (!store || store.deletedAt) throw new NotFoundError('Store');
     const existing = store.ecommercePaymentConfig;
 
     const resolve = (value: string | undefined, current: string | null | undefined) => (value?.trim() ? encryptEcommerceSecret(value.trim()) : current ?? null);

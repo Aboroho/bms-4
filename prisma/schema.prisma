@@ -492,6 +492,15 @@ model Store {
   /// Fallback delivery charge for this store. The store, not an Ecommerce site,
   /// owns delivery pricing; district groups may override this amount.
   defaultDeliveryCharge Decimal   @default(0) @db.Decimal(14, 2)
+  /// Soft-deletion marker (store management lifecycle). Set only for stores in
+  /// the Deleted view: the record and every associated row are preserved, but
+  /// the store disappears from every selector, scope and operational surface.
+  /// A deleted store is always inactive as well — deletion requires it.
+  deletedAt             DateTime? @db.Timestamptz(3)
+  /// Who moved the store to Deleted. Kept as plain audit columns (not a User
+  /// relation) so the trail survives the deleting account being removed.
+  deletedById           String?
+  deletedByName         String?   @db.VarChar(150)
   createdAt             DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime  @updatedAt @db.Timestamptz(3)
 
@@ -525,6 +534,8 @@ model Store {
   printDocumentSettings   StorePrintDocumentSetting[]
   storeRoleAssignments    UserStoreRole[]
   communicationAccounts   CommunicationAccount[]
+
+  @@index([deletedAt])
 }
 
 /// A named, priority-ordered delivery-charge rule owned by a store.

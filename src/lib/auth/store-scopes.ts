@@ -39,7 +39,10 @@ function dedupe(ids: readonly string[]): string[] {
  * picker, the Stock page and order creation all ask for the same lists.
  */
 export const resolveStoreScopes = cache(async (user: SessionUser): Promise<StoreScopes> => {
-  const active = await prisma.store.findMany({ where: { isActive: true }, select: { id: true } });
+  // Deleted stores never enter any scope: they are inactive AND carry a
+  // deletion marker, and both conditions are spelled out here so the scope can
+  // never silently include a store awaiting permanent deletion.
+  const active = await prisma.store.findMany({ where: { isActive: true, deletedAt: null }, select: { id: true } });
   const activeIds = active.map((store) => store.id);
 
   if (user.isSuperAdmin) {

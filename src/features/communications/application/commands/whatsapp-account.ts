@@ -48,8 +48,8 @@ export async function connectWhatsAppAccount(
   if (!accessToken) throw new ValidationError('A Cloud API access token is required.');
   if (!displayName) throw new ValidationError('Give this WhatsApp number a display name.');
 
-  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true } });
-  if (!store || !store.isActive) throw new NotFoundError('Store');
+  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true, deletedAt: true } });
+  if (!store || !store.isActive || store.deletedAt) throw new NotFoundError('Store');
 
   // The same phone number may belong to exactly one connected account.
   const existing = await prisma.communicationAccount.findUnique({

@@ -21,7 +21,7 @@ export async function listExpenses(user: SessionUser): Promise<ExpenseRecord[]> 
 export async function listExpenseStores(user: SessionUser): Promise<Array<{ id: string; name: string; code: string }>> {
   requireExpensePermission(user, 'expenses.view');
   return prisma.store.findMany({
-    where: { isActive: true, ...(user.isSuperAdmin ? {} : { id: { in: assignedStoreIds(user) } }) },
+    where: { isActive: true, deletedAt: null, ...(user.isSuperAdmin ? {} : { id: { in: assignedStoreIds(user) } }) },
     select: { id: true, name: true, code: true },
     orderBy: { name: 'asc' },
   });

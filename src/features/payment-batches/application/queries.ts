@@ -70,7 +70,7 @@ export async function listPaymentBatchStores(user: SessionUser) {
   requirePaymentBatchPermission(user, 'payments.batches.view');
   const storeIds = accessibleStoreIds(user);
   return prisma.store.findMany({
-    where: { isActive: true, ...(storeIds ? { id: { in: storeIds } } : {}) },
+    where: { isActive: true, deletedAt: null, ...(storeIds ? { id: { in: storeIds } } : {}) },
     select: { id: true, name: true, code: true },
     orderBy: { name: 'asc' },
   });

@@ -77,7 +77,7 @@ export async function communicationStoreIdsFor(
   user: SessionUser,
   key: 'communications.history.view' | 'communications.identity.manage' | 'meta.settings.view' | 'meta.settings.manage',
 ): Promise<string[]> {
-  const active = await prisma.store.findMany({ where: { isActive: true }, select: { id: true } });
+  const active = await prisma.store.findMany({ where: { isActive: true, deletedAt: null }, select: { id: true } });
   const activeIds = active.map((store) => store.id);
   if (user.isSuperAdmin) return activeIds;
   const allowed = new Set(activeIds);

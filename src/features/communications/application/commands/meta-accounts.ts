@@ -51,8 +51,8 @@ export async function connectMetaAccounts(
   if (selections.length === 0) throw new ValidationError('Select at least one Page or account to connect.');
   if (selections.length > 25) throw new ValidationError('Too many accounts selected in one request.');
 
-  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true } });
-  if (!store || !store.isActive) throw new NotFoundError('Store');
+  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true, deletedAt: true } });
+  if (!store || !store.isActive || store.deletedAt) throw new NotFoundError('Store');
 
   const graph = options.graphClient ?? createMetaGraphClient(metaGraphApiVersion());
   let connected = 0;

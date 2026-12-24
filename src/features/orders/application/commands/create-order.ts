@@ -52,8 +52,8 @@ export async function createOrder(
   const input = normalizeDeliveryLocation(rawInput);
   const create = async (tx: Tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.create');
-    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true } });
-    if (!store || !store.isActive) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
+    const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true, deletedAt: true } });
+    if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
     /*
      * The store has to be one this user may take orders from. The general
      * UserStore scope is deliberately not consulted: it drives inventory,
