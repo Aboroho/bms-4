@@ -55,7 +55,6 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
 
             const category = await tx.category.findUnique({ where: { id: input.categoryId }, select: { id: true, isActive: true } });
             if (!category || !category.isActive) throw new ValidationError('Choose an active category.', { categoryId: ['Choose an active category'] });
-            if (input.preferredSupplierId) await assertSupplier(tx, input.preferredSupplierId);
 
             const nextSlug =
               input.slug && input.slug !== current.slug ? await uniqueSlug(tx, slugifyProductTitle(input.slug)) : undefined;
@@ -81,7 +80,6 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
                 ...(nextSlug ? { slug: nextSlug } : {}),
                 categoryId: input.categoryId,
                 brandId: input.brandId || null,
-                shortDescription: input.shortDescription,
                 sellingPrice: new Prisma.Decimal(input.sellingPrice),
                 discountPrice: decOrNull(input.discountPrice),
                 lowStockThreshold: input.lowStockThreshold ?? null,
@@ -93,16 +91,6 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
                 socialTitle: input.socialTitle,
                 socialDescription: input.socialDescription,
                 socialImage: input.socialImage || null,
-                unitOfMeasure: input.unitOfMeasure,
-                preferredSupplierId: input.preferredSupplierId || null,
-                supplierSku: input.supplierSku,
-                reorderLevel: input.reorderLevel ?? null,
-                reorderQuantity: input.reorderQuantity ?? null,
-                leadTimeDays: input.leadTimeDays ?? null,
-                shippingWeightGrams: input.shippingWeightGrams ?? null,
-                packageLengthMm: input.packageLengthMm ?? null,
-                packageWidthMm: input.packageWidthMm ?? null,
-                packageHeightMm: input.packageHeightMm ?? null,
                 version: { increment: 1 },
               },
             });
@@ -210,12 +198,6 @@ export async function replaceTags(tx: Prisma.TransactionClient, productId: strin
   await tx.productTag.deleteMany({ where: { productId } });
   const tags = uniqueTags(labels);
   if (tags.length > 0) await tx.productTag.createMany({ data: tags.map((label) => ({ productId, label })) });
-}
-
-/** A preferred supplier must exist; an inactive one is still a valid historical fact. */
-export async function assertSupplier(tx: Prisma.TransactionClient, supplierId: string): Promise<void> {
-  const supplier = await tx.supplier.findUnique({ where: { id: supplierId }, select: { id: true } });
-  if (!supplier) throw new ValidationError('Supplier not found.', { preferredSupplierId: ['Supplier not found'] });
 }
 
 /** Re-exported so `server.ts` and the pricing commands share one barcode source. */

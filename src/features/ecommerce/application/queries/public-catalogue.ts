@@ -85,6 +85,7 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
     title: true,
     slug: true,
     shortDescription: true,
+    shortDescriptionHtml: true,
     description: true,
     descriptionHtml: true,
     primaryImage: true,
@@ -164,7 +165,12 @@ export async function listPublicEcommerceProducts(context: EcommerceApiContext, 
     slug: product.slug,
     // `description` stays the long text for existing callers; `shortDescription`
     // is the new summary and `longDescription` makes the pair explicit.
+    // `shortDescription` remains plain text (cards, search results and older
+    // integrations keep working unchanged); `shortDescriptionHtml` carries the
+    // server-rendered, allowlist-sanitized rich short description for product
+    // detail pages. Both are additive and backward compatible.
     shortDescription: product.shortDescription ?? null,
+    shortDescriptionHtml: product.shortDescriptionHtml ?? null,
     description: product.description,
     longDescription: product.description ?? null,
     // Server-rendered, allowlist-sanitized HTML for the rich description.
@@ -484,6 +490,7 @@ const publicProductListCacheSchema = z.object({
     title: z.string(),
     slug: z.string(),
     shortDescription: z.string().nullable(),
+    shortDescriptionHtml: z.string().nullable().optional(),
     description: z.string().nullable(),
     longDescription: z.string().nullable(),
     descriptionHtml: z.string().nullable(),

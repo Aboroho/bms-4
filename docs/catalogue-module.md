@@ -192,9 +192,15 @@ site.
 
 ### Form organization
 
-The product form is organized into nine numbered sections: 1 Basic
-information, 2 Primary image and gallery, 3 Short and long descriptions,
-4 Variants and options, 5 Pricing, 6 Product attributes, specifications and
-size guide, 7 Inventory and purchasing, 8 Shipping and package dimensions,
-9 SEO and social metadata — advanced/infrequent fields collapsible, usable on
-phones.
+The product form is organized into seven numbered, individually collapsible
+sections rendered through one shared `FormSection` component, with a sticky
+desktop section navigation (hidden on phones): 1 Basic information, 2 Primary
+image and gallery, 3 Short and long descriptions (both rich text, the short
+one capped at 400 plain-text characters), 4 Variants and options (including
+the Stock alert subsection with the default low-stock threshold), 5 Pricing,
+6 Product attributes, specifications and size guide (plus the Additional
+information subsection with the actual product weight in grams), 7 SEO and
+social metadata with a live search-result-style preview. The old
+product-level inventory, purchasing and shipping fields were removed — stock
+and supplier concerns live in the inventory and purchasing modules, not on
+the product.

@@ -91,6 +91,9 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
   'products/update': Catalogue.updateProductAction,
   'products/archive': Catalogue.archiveProductAction,
   'products/restore': Catalogue.restoreProductAction,
+  'products/duplicate': Catalogue.duplicateProductAction,
+  'products/activate': Catalogue.activateProductAction,
+  'products/deactivate': Catalogue.deactivateProductAction,
   'products/set-cost': Catalogue.setProductCostAction,
 
   'catalogue/search-stock-items': async (input, user) =>

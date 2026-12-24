@@ -175,7 +175,7 @@ export async function getInventorySummary(
     by: ['bucket'],
     where: {
       storeId: { in: storeIds },
-      stockItem: { isActive: true, product: { archivedAt: null } },
+      stockItem: { isActive: true, product: { archivedAt: null, status: 'ACTIVE' } },
     },
     _sum: { quantity: true },
   });
@@ -207,7 +207,7 @@ export async function getInventorySummary(
       WHERE "storeId" IN (${PrismaNs.join(storeIds)})
       GROUP BY "stockItemId"
     ) a ON a."stockItemId" = si.id
-    WHERE si."isActive" = TRUE AND p."archivedAt" IS NULL
+    WHERE si."isActive" = TRUE AND p."archivedAt" IS NULL AND p."status" = 'ACTIVE'
   `;
 
   const available = quantityOf('AVAILABLE');
@@ -356,6 +356,8 @@ export async function getInventoryOverview(params: {
 
   const productWhere: Prisma.ProductWhereInput = {
     archivedAt: null,
+    // Inactive products appear ONLY on the Product List — never in inventory views.
+    status: 'ACTIVE',
     stockItems: { some: itemFilters.length ? { AND: itemFilters } : {} },
   };
 

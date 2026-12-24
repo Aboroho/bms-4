@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { MAX_IMAGES_PER_PRODUCT, MAX_SKU_LENGTH, MAX_TITLE_LENGTH, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
 import { sizeGuideChartSchema, sizeGuideInputSchema } from '@/features/catalogue/domain/size-guide';
-import { idSchema, nonNegativeInt, optionalMoney, optionalText, requiredMoney } from '@/lib/validation/primitives';
+import { idSchema, optionalMoney, optionalText, requiredMoney } from '@/lib/validation/primitives';
 import { can } from '@/lib/auth/authorize';
 
 const skuSchema = z
@@ -69,24 +69,10 @@ export const productTagInputSchema = z.object({
   label: z.string().trim().min(1).max(60),
 });
 
-/** Replenishment / shipping facts. All optional: a product can be created without them. */
-const inventoryPolicyShape = {
-  unitOfMeasure: optionalText(20).optional(),
-  preferredSupplierId: z.string().trim().nullish(),
-  supplierSku: optionalText(120).optional(),
-  reorderLevel: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
-  reorderQuantity: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
-  leadTimeDays: z.coerce.number().int().min(0).max(3650).optional().nullable(),
-  shippingWeightGrams: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
-  packageLengthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
-  packageWidthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
-  packageHeightMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
-};
-
 /**
  * Additional customer-facing product details. Everything is optional so the
  * existing API contract keeps working unchanged; none of these duplicate the
- * inventory, cost, supplier, delivery, shipping-package or variant fields.
+ * inventory, cost, supplier, delivery or variant fields.
  */
 const productDetailsShape = {
   /**
@@ -96,7 +82,16 @@ const productDetailsShape = {
    * (absent) leaves the stored value untouched on update.
    */
   descriptionContent: z.unknown().optional(),
-  /** Customer-facing dimensions — distinct from packageLength/Width/HeightMm. */
+  /**
+   * Structured rich-text document (TipTap JSON) for the SHORT description.
+   * Same validation and sanitization rules as `descriptionContent`, with the
+   * existing 400-character plain-text limit. HTML is never accepted from
+   * clients. `null` clears it, absent leaves the stored value untouched.
+   */
+  shortDescriptionContent: z.unknown().optional(),
+  /** Actual weight of the product itself, in grams (not a shipping/parcel weight). */
+  weightGrams: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
+  /** Customer-facing dimensions. */
   productLengthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
   productWidthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
   productHeightMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
@@ -139,7 +134,12 @@ export const productBaseSchema = z.object({
   productType: z.enum(['REGULAR', 'VARIANT']),
   categoryId: z.string().min(1, 'Choose a category'),
   brandId: z.string().optional().nullable(),
-  /** Short summary for cards and search results. */
+  /**
+   * Short summary for cards and search results (plain text, max 400 chars).
+   * When `shortDescriptionContent` is sent, the server derives this plain-text
+   * projection from the rich document (an explicitly sent value still wins),
+   * so existing API consumers keep receiving plain text.
+   */
   shortDescription: optionalText(400).optional(),
   /** Full product description. */
   description: optionalText(10_000),
@@ -176,7 +176,6 @@ export const productBaseSchema = z.object({
   socialImage: z.string().trim().max(1000).optional().nullable(),
   specifications: z.array(productSpecificationInputSchema).max(30).default([]).optional(),
   tags: z.array(productTagInputSchema).max(20).default([]).optional(),
-  ...inventoryPolicyShape,
   ...productDetailsShape,
 });
 
@@ -243,6 +242,21 @@ export const updateProductSchema = productBaseSchema
 export const archiveProductSchema = z.object({
   productId: z.string().min(1),
   reason: z.string().trim().min(5, 'Provide a reason (5+ characters)').max(500),
+});
+
+/** Duplicate an existing product into a new, inactive catalogue record. */
+export const duplicateProductSchema = z.object({
+  productId: idSchema,
+});
+
+/**
+ * Activate/deactivate a product. Inactive products stay visible ONLY on the
+ * Product List; they are excluded from every picker, workflow and the public
+ * catalogue. This flips the existing RecordStatus (ACTIVE <-> INACTIVE).
+ */
+export const setProductActiveSchema = z.object({
+  productId: idSchema,
+  reason: z.string().trim().max(500).optional(),
 });
 
 /* -------------------------------------------------------------------------- */
@@ -319,7 +333,10 @@ export const updateProductClassificationSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 
-/** Threshold, replenishment and shipping facts. */
+/**
+ * Stock alert: the product's default low-stock threshold plus per-variant
+ * overrides. (Replenishment/shipping facts were removed from the product.)
+ */
 export const updateProductStockPolicySchema = z.object({
   productId: idSchema,
   lowStockThreshold: z.coerce.number().int().min(0).max(100000).optional().nullable(),
@@ -328,16 +345,6 @@ export const updateProductStockPolicySchema = z.object({
     .array(z.object({ variantId: idSchema, lowStockThreshold: z.coerce.number().int().min(0).max(100000).nullable() }))
     .max(MAX_VARIANTS_PER_PRODUCT)
     .optional(),
-  unitOfMeasure: optionalText(20).optional(),
-  preferredSupplierId: z.string().trim().nullish(),
-  supplierSku: optionalText(120).optional(),
-  reorderLevel: nonNegativeInt.optional().nullable(),
-  reorderQuantity: nonNegativeInt.optional().nullable(),
-  leadTimeDays: nonNegativeInt.optional().nullable(),
-  shippingWeightGrams: nonNegativeInt.optional().nullable(),
-  packageLengthMm: nonNegativeInt.optional().nullable(),
-  packageWidthMm: nonNegativeInt.optional().nullable(),
-  packageHeightMm: nonNegativeInt.optional().nullable(),
   reason: z.string().trim().max(500).optional(),
 });
 
@@ -349,6 +356,8 @@ export const updateProductContentSchema = z.object({
   description: optionalText(10_000).optional(),
   /** Rich editor document; null clears it. HTML is never accepted. */
   descriptionContent: z.unknown().optional(),
+  /** Rich editor document for the short description; null clears it. HTML is never accepted. */
+  shortDescriptionContent: z.unknown().optional(),
   seoTitle: optionalText(200).optional(),
   seoDescription: optionalText(400).optional(),
   socialTitle: optionalText(200).optional(),
@@ -416,6 +425,8 @@ export const quickEditReasonSchema = z.object({
 });
 
 export type CreateProductInput = z.infer<typeof createProductSchema>;
+export type DuplicateProductInput = z.infer<typeof duplicateProductSchema>;
+export type SetProductActiveInput = z.infer<typeof setProductActiveSchema>;
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type VariantInput = z.infer<typeof variantInputSchema>;
 export type UpdateProductPricingInput = z.infer<typeof updateProductPricingSchema>;

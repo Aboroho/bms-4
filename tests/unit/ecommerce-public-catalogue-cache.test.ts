@@ -33,6 +33,7 @@ function catalogueRow(options: { withVariant?: boolean } = {}) {
     title: 'Classic Shoe',
     slug: 'classic-shoe',
     shortDescription: 'Everyday leather shoe',
+    shortDescriptionHtml: '<p><strong>Everyday leather shoe</strong></p>',
     description: 'Long marketing copy.',
     primaryImage: 'https://cdn/product.jpg',
     isFeatured: true,
@@ -154,6 +155,7 @@ describe('public Ecommerce product catalogue cache policy', () => {
       // A storefront gets both texts and both slug forms explicitly, so it never
       // has to guess which description or which identifier to render.
       shortDescription: 'Everyday leather shoe',
+      shortDescriptionHtml: '<p><strong>Everyday leather shoe</strong></p>',
       description: 'Long marketing copy.',
       longDescription: 'Long marketing copy.',
       imageUrl: 'https://cdn/product.jpg',

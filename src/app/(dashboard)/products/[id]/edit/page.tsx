@@ -6,7 +6,6 @@ import { getCatalogueOptions, getProductAttributeAssignments } from '@/features/
 import { getProductDetail } from '@/features/catalogue/server';
 import { canEditCosts } from '@/features/catalogue/shared';
 import { loadOr404 } from '@/lib/not-found';
-import { activeSupplierOptions } from '@/features/suppliers/server';
 import { can } from '@/lib/auth/authorize';
 import { requireAnyPermission } from '@/lib/auth/authorize';
 
@@ -15,10 +14,9 @@ export const metadata: Metadata = { title: 'Edit product' };
 export default async function EditProductPage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requireAnyPermission('products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
   const { id } = await params;
-  const [options, product, suppliers] = await Promise.all([
+  const [options, product] = await Promise.all([
     getCatalogueOptions(),
     loadOr404(() => getProductDetail(id, user)),
-    activeSupplierOptions(),
   ]);
   const productAttributes = await getProductAttributeAssignments(id);
 
@@ -42,6 +40,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           shortDescription: product.shortDescription ?? '',
           description: product.description ?? '',
           descriptionContent: product.descriptionContent ?? null,
+          shortDescriptionContent: product.shortDescriptionContent ?? null,
           primaryImage: product.primaryImage ?? null,
           categoryAttributeValues: Object.fromEntries(product.categoryAttributes.map((entry) => [entry.categoryAttributeId, entry.value])),
           sizeGuideOverride: (() => {
@@ -83,6 +82,10 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
               cost: stockItem?.currentCost?.toString() ?? '',
               imageUrl: variant.imageUrl ?? undefined,
               isActive: variant.isActive,
+              // A variant with order/purchase/transfer/stock history can never
+              // be removed — the matrix disables its remove action and says why.
+              protected: product.variantProtection[variant.id]?.protected ?? false,
+              protectedReason: product.variantProtection[variant.id]?.reasons.join(', '),
             };
           }),
           images: product.images.length > 0
@@ -91,16 +94,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
               ? [{ url: product.primaryImage, alt: product.title }]
               : [],
           baseCost: product.stockItems.find((item) => item.variantId === null)?.currentCost?.toString() ?? '',
-          unitOfMeasure: product.unitOfMeasure ?? '',
-          preferredSupplierId: product.preferredSupplier?.id ?? '',
-          supplierSku: product.supplierSku ?? '',
-          reorderLevel: product.reorderLevel?.toString() ?? '',
-          reorderQuantity: product.reorderQuantity?.toString() ?? '',
-          leadTimeDays: product.leadTimeDays?.toString() ?? '',
-          shippingWeightGrams: product.shippingWeightGrams?.toString() ?? '',
-          packageLengthMm: product.packageLengthMm?.toString() ?? '',
-          packageWidthMm: product.packageWidthMm?.toString() ?? '',
-          packageHeightMm: product.packageHeightMm?.toString() ?? '',
+          weightGrams: product.weightGrams?.toString() ?? '',
           productLengthMm: product.productLengthMm?.toString() ?? '',
           productWidthMm: product.productWidthMm?.toString() ?? '',
           productHeightMm: product.productHeightMm?.toString() ?? '',
@@ -119,8 +113,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
         }}
         categories={options.categories}
         brands={options.brands}
-        attributes={options.attributes.map((attribute) => ({ id: attribute.id, name: attribute.name, values: attribute.values }))}
-        suppliers={suppliers.map((supplier) => ({ id: supplier.id, name: supplier.name }))}
+        attributes={options.attributes.map((attribute) => ({ id: attribute.id, name: attribute.name, supportsImages: attribute.supportsImages, values: attribute.values }))}
       />
     </div>
   );

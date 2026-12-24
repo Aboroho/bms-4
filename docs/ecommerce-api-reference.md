@@ -37,7 +37,8 @@ Use `read`, `write` and/or `customer` scopes as appropriate. Temporary test cred
 | Field | Meaning |
 |---|---|
 | `id`, `title`, `slug` | Stable product identity. `slug` is unique and URL-safe. |
-| `shortDescription`, `description`, `longDescription` | `shortDescription` is the summary for cards/search; `description` and `longDescription` are the same long text (both kept for compatibility). |
+| `shortDescription`, `description`, `longDescription` | `shortDescription` is the plain-text summary for cards/search (when a rich short description is authored, this is its plain-text projection, max 400 characters); `description` and `longDescription` are the same long text (both kept for compatibility). |
+| `shortDescriptionHtml`, `descriptionHtml` | Server-rendered, allowlist-sanitized HTML for the rich short and long descriptions. Product detail pages may render these; cards and search results keep using the plain-text fields. |
 | `imageUrl`, `images[]` | Primary image and the ordered gallery (`url`, `alt`, `position`). |
 | `category`, `categorySlug`, `brand`, `brandSlug` | Classification. `brand` may be null. |
 | `featured` | Merchandising flag set in BMS. |

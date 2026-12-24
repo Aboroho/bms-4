@@ -363,6 +363,8 @@ export async function getStockVisibilityPage(
 
   const where: Prisma.ProductWhereInput = {
     archivedAt: null,
+    // Inactive products appear ONLY on the Product List — never in stock views.
+    status: 'ACTIVE',
     stockItems: { some: itemFilters.length ? { AND: itemFilters } : {} },
   };
 

@@ -435,47 +435,34 @@ export function ClassificationDialog({
   );
 }
 
-/** Threshold inheritance plus replenishment/shipping facts. */
+/**
+ * Stock alert: the product's default low-stock threshold. Per-variant
+ * overrides keep working exactly as before (a variant's own threshold wins,
+ * then this default, then no warning). Product-level replenishment/shipping
+ * facts were removed from the product — stock management itself is unchanged.
+ */
 export function StockPolicyDialog({
   productId,
   lowStockThreshold,
-  unitOfMeasure,
-  supplierSku,
-  reorderLevel,
-  reorderQuantity,
-  leadTimeDays,
-  shippingWeightGrams,
 }: {
   productId: string;
   lowStockThreshold: string;
-  unitOfMeasure: string | null;
-  supplierSku: string | null;
-  reorderLevel: number | null;
-  reorderQuantity: number | null;
-  leadTimeDays: number | null;
-  shippingWeightGrams: number | null;
 }) {
   const [open, setOpen] = React.useState(false);
   const [threshold, setThreshold] = React.useState(lowStockThreshold);
-  const [uom, setUom] = React.useState(unitOfMeasure ?? '');
-  const [sku, setSku] = React.useState(supplierSku ?? '');
-  const [reorder, setReorder] = React.useState(reorderLevel?.toString() ?? '');
-  const [reorderQty, setReorderQty] = React.useState(reorderQuantity?.toString() ?? '');
-  const [lead, setLead] = React.useState(leadTimeDays?.toString() ?? '');
-  const [weight, setWeight] = React.useState(shippingWeightGrams?.toString() ?? '');
   const { pending, run } = useRun(() => setOpen(false));
 
   return (
     <>
       <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-        <Pencil className="size-3.5" /> Stock policy
+        <Pencil className="size-3.5" /> Stock alert
       </Button>
       <ResponsiveDialog
         open={open}
         onOpenChange={setOpen}
-        title="Stock policy"
-        description="An item-level threshold overrides this one. Clearing a field restores inheritance."
-        mobileDefaultHeight={0.8}
+        title="Stock alert"
+        description="The default low-stock threshold for this product. A variant's own threshold overrides it; clearing an override restores this default. Leave empty for no warning."
+        mobileDefaultHeight={0.4}
         footer={
           <>
             <Button variant="outline" onClick={() => setOpen(false)}>
@@ -488,12 +475,6 @@ export function StockPolicyDialog({
                   updateProductStockPolicyAction({
                     productId,
                     lowStockThreshold: threshold.trim() === '' ? null : Number(threshold),
-                    unitOfMeasure: uom.trim() || null,
-                    supplierSku: sku.trim() || null,
-                    reorderLevel: reorder.trim() === '' ? null : Number(reorder),
-                    reorderQuantity: reorderQty.trim() === '' ? null : Number(reorderQty),
-                    leadTimeDays: lead.trim() === '' ? null : Number(lead),
-                    shippingWeightGrams: weight.trim() === '' ? null : Number(weight),
                   }),
                 )
               }
@@ -503,48 +484,12 @@ export function StockPolicyDialog({
           </>
         }
       >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="space-y-1.5 sm:col-span-2">
+        <div className="grid gap-3">
+          <div className="space-y-1.5">
             <Label htmlFor="policy-threshold" className="text-xs">
               Low-stock threshold (product default)
             </Label>
             <Input id="policy-threshold" inputMode="numeric" value={threshold} onChange={(event) => setThreshold(event.target.value)} placeholder="No warning" />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="policy-uom" className="text-xs">
-              Unit of measure
-            </Label>
-            <Input id="policy-uom" value={uom} onChange={(event) => setUom(event.target.value)} placeholder="pcs, pair, kg" maxLength={20} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="policy-sku" className="text-xs">
-              Supplier SKU
-            </Label>
-            <Input id="policy-sku" value={sku} onChange={(event) => setSku(event.target.value)} maxLength={120} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="policy-reorder" className="text-xs">
-              Reorder level
-            </Label>
-            <Input id="policy-reorder" inputMode="numeric" value={reorder} onChange={(event) => setReorder(event.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="policy-reorder-qty" className="text-xs">
-              Reorder quantity
-            </Label>
-            <Input id="policy-reorder-qty" inputMode="numeric" value={reorderQty} onChange={(event) => setReorderQty(event.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="policy-lead" className="text-xs">
-              Lead time (days)
-            </Label>
-            <Input id="policy-lead" inputMode="numeric" value={lead} onChange={(event) => setLead(event.target.value)} />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="policy-weight" className="text-xs">
-              Shipping weight (g)
-            </Label>
-            <Input id="policy-weight" inputMode="numeric" value={weight} onChange={(event) => setWeight(event.target.value)} />
           </div>
         </div>
       </ResponsiveDialog>

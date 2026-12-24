@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildRichDescription,
+  buildRichShortDescription,
   isRichContentEmpty,
+  MAX_SHORT_DESCRIPTION_LENGTH,
   normalizeRichContent,
   renderRichContentToHtml,
   richContentToPlainText,
@@ -122,6 +124,108 @@ describe('legacy plain-text compatibility', () => {
     const built = buildRichDescription(doc([para('Line one.'), para('Line two.')]));
     expect(richContentToPlainText(built.descriptionContent)).toBe('Line one.\nLine two.');
     expect(built.plainText).toBe('Line one.\nLine two.');
+  });
+});
+
+describe('rich short description (same pipeline, 400-character limit)', () => {
+  it('uses the identical validation, rendering and sanitization rules as the long description', () => {
+    const built = buildRichShortDescription(doc([
+      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: 'Summary' }] },
+      para('Soft leather.', [{ type: 'bold' }]),
+      { type: 'image', attrs: { src: '/api/uploads/short.png', widthPct: 50 } },
+    ]));
+    expect(built.shortDescriptionHtml).toContain('<h2>Summary</h2>');
+    expect(built.shortDescriptionHtml).toContain('<strong>Soft leather.</strong>');
+    expect(built.shortDescriptionHtml).toContain('src="/api/uploads/short.png"');
+    expect(built.plainText).toContain('Summary');
+    expect(built.plainText).toContain('Soft leather.');
+  });
+
+  it('rejects a plain-text content beyond the existing 400-character limit with a field error', () => {
+    const longText = 'x'.repeat(MAX_SHORT_DESCRIPTION_LENGTH + 1);
+    try {
+      buildRichShortDescription(doc([para(longText)]));
+      throw new Error('expected the limit to be enforced');
+    } catch (error) {
+      expect(error).toBeInstanceOf(DomainError);
+      const domainError = error as DomainError;
+      expect(domainError.code).toBe('VALIDATION');
+      expect(JSON.stringify(domainError)).toContain('shortDescriptionContent');
+    }
+  });
+
+  it('accepts exactly 400 characters of plain text and never truncates before checking', () => {
+    const exact = buildRichShortDescription(doc([para('y'.repeat(MAX_SHORT_DESCRIPTION_LENGTH))]));
+    expect(exact.plainText.length).toBe(MAX_SHORT_DESCRIPTION_LENGTH);
+    // Marks and structure do not consume the plain-text budget.
+    const marked = buildRichShortDescription(doc([para('z'.repeat(300), [{ type: 'bold' }])]));
+    expect(marked.plainText).toBe('z'.repeat(300));
+  });
+
+  it('sanitizes unsafe content exactly like the long description: no data: images, no unsafe links', () => {
+    const built = buildRichShortDescription(doc([
+      { type: 'paragraph', content: [{ type: 'text', text: 'Bad link', marks: [{ type: 'link', attrs: { href: 'javascript:alert(1)' } }] }] },
+      { type: 'image', attrs: { src: 'data:image/png;base64,AAAA' } },
+    ]));
+    expect(built.shortDescriptionHtml).not.toContain('javascript:');
+    expect(built.shortDescriptionHtml).not.toContain('data:');
+    expect(built.shortDescriptionHtml).not.toContain('<img');
+    expect(built.plainText).toBe('Bad link');
+  });
+
+  it('points validation errors at the shortDescriptionContent field, not descriptionContent', () => {
+    try {
+      buildRichShortDescription({ type: 'not-a-doc' });
+      throw new Error('expected invalid documents to be rejected');
+    } catch (error) {
+      const domainError = error as DomainError;
+      expect(JSON.stringify(domainError)).toContain('shortDescriptionContent');
+      expect(JSON.stringify(domainError)).not.toContain('"descriptionContent"');
+    }
+  });
+});
+
+describe('hostile argument objects (React Flight decoder regression)', () => {
+  /*
+   * In production the rich document arrives as a server-action argument decoded
+   * by React's Flight machinery, which can return lazy proxy objects:
+   * JSON.stringify serves them correctly, but dotting into a property that was
+   * never serialized (an absent `attrs`, say) yields a "temporary client
+   * reference" proxy that throws on ANY access. The validator must therefore
+   * work on a plain JSON clone and never touch the original object's property
+   * accesses. This test reproduces that exact behaviour with a proxy.
+   */
+  const flightLike = (target: object): object =>
+    new Proxy(target, {
+      get(object, property, receiver) {
+        if (typeof property === 'string' && !(property in object)) {
+          return new Proxy({}, { get() { throw new Error(`Cannot access ${String(property)} on the server.`); } });
+        }
+        return Reflect.get(object, property, receiver);
+      },
+      ownKeys(object) { return Reflect.ownKeys(object); },
+      getOwnPropertyDescriptor(object, property) { return Reflect.getOwnPropertyDescriptor(object, property); },
+    });
+
+  it('normalizes a document whose property accesses throw Flight-style errors', () => {
+    const doc = flightLike({
+      type: 'doc',
+      content: [flightLike({ type: 'paragraph', content: [flightLike({ type: 'text', text: 'Decoded lazily' })] })],
+    });
+    const normalized = normalizeRichContent(doc);
+    expect(normalized.content).toHaveLength(1);
+    expect(normalized.content?.[0]?.type).toBe('paragraph');
+    expect(normalized.content?.[0]?.content?.[0]?.text).toBe('Decoded lazily');
+  });
+
+  it('derives HTML and plain text from a Flight-style document too', () => {
+    const doc = flightLike({
+      type: 'doc',
+      content: [flightLike({ type: 'paragraph', content: [flightLike({ type: 'text', text: 'Still bold', marks: [flightLike({ type: 'bold' })] })] })],
+    });
+    const built = buildRichShortDescription(doc);
+    expect(built.shortDescriptionHtml).toContain('<strong>Still bold</strong>');
+    expect(built.plainText).toBe('Still bold');
   });
 });
 

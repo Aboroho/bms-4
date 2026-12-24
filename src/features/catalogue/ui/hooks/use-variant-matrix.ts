@@ -7,6 +7,8 @@ import { can } from '@/lib/auth/authorize';
 export type AttributeOption = {
   id: string;
   name: string;
+  /** Whether this attribute can carry per-value photos (attribute image selector). */
+  supportsImages?: boolean;
   values: Array<{ id: string; value: string }>;
 };
 export type VariantRow = {
@@ -29,6 +31,16 @@ export type VariantRow = {
   isActive: boolean;
   /** Variant-specific photo; falls back to the product image when empty. */
   imageUrl?: string;
+  /**
+   * A saved variant with historical or inventory references (order lines,
+   * purchase lines, transfer lines, stock movements or a non-zero stock
+   * balance). Protected variants can never be removed — the server deactivates
+   * them instead — so the UI disables the remove action and explains why.
+   * Deactivation (the Active toggle) stays available.
+   */
+  protected?: boolean;
+  /** Concise reason shown when removal is blocked, e.g. "order history, stock on hand". */
+  protectedReason?: string;
 };
 
 export function cartesian(
@@ -206,16 +218,46 @@ axes: AttributeOption[];
         cost: existing?.cost ?? "",
         isActive: existing?.isActive ?? true,
         imageUrl: existing?.imageUrl,
+        // Deletion protection travels with the saved variant row.
+        protected: existing?.protected,
+        protectedReason: existing?.protectedReason,
       };
     });
+
+    /*
+     * A protected variant (one with order/purchase/transfer/stock history)
+     * must never disappear from the payload, even when its combination is
+     * deselected above — the server would only deactivate it, and silently
+     * dropping the row here would look like a deletion that never happened.
+     * Such rows are kept (deactivated) and the user is told why.
+     */
+    const keptProtected = rows.filter(
+      (row) => row.protected && !nextRows.some((next) => next.key === row.key),
+    );
+    if (keptProtected.length > 0) {
+      nextRows.push(...keptProtected.map((row) => ({ ...row, isActive: false })));
+      toast.info(
+        `${keptProtected.length === 1 ? 'One variant has' : `${keptProtected.length} variants have`} history and cannot be removed — kept and deactivated instead.`,
+      );
+    }
     publish(nextRows);
   };
 
   const updateRow = (key: string, patch: Partial<VariantRow>) =>
     publish(rows.map((row) => (row.key === key ? { ...row, ...patch } : row)));
 
-  const removeRow = (key: string) =>
+  const removeRow = (key: string) => {
+    const row = rows.find((entry) => entry.key === key);
+    if (row?.protected) {
+      // Defence in depth: the button is disabled for protected rows, but a
+      // protected variant must never leave the payload through any path.
+      toast.error(
+        `“${row.label || 'This variant'}” cannot be removed — it has ${row.protectedReason || 'historical or stock references'}. Deactivate it instead.`,
+      );
+      return;
+    }
     publish(rows.filter((row) => row.key !== key));
+  };
 
   /**
    * What this row will render when it has no photo of its own: its attribute

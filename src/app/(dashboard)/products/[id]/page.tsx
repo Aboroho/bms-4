@@ -129,12 +129,6 @@ export default async function ProductDetailPage({
               <StockPolicyDialog
                 productId={product.id}
                 lowStockThreshold={product.lowStockThreshold?.toString() ?? ''}
-                unitOfMeasure={product.unitOfMeasure}
-                supplierSku={product.supplierSku}
-                reorderLevel={product.reorderLevel}
-                reorderQuantity={product.reorderQuantity}
-                leadTimeDays={product.leadTimeDays}
-                shippingWeightGrams={product.shippingWeightGrams}
               />
             </div>
           ) : null}
@@ -146,26 +140,24 @@ export default async function ProductDetailPage({
           <Field label="Discount" value={product.discountPrice ? formatMoney(product.discountPrice) : 'None'} />
           <Field label="Low-stock threshold" value={productThreshold === null ? 'No warning' : `${productThreshold} units`} />
           <Field label="Stock on hand" value={`${totalStock} ${stockStores.length === 1 ? 'in this store' : 'across permitted stores'}`} />
-          <Field label="Unit of measure" value={product.unitOfMeasure ?? '—'} />
-          <Field label="Preferred supplier" value={product.preferredSupplier?.name ?? '—'} />
-          <Field label="Supplier SKU" value={product.supplierSku ?? '—'} />
-          <Field label="Reorder level" value={product.reorderLevel === null ? '—' : String(product.reorderLevel)} />
-          <Field label="Lead time" value={product.leadTimeDays === null ? '—' : `${product.leadTimeDays} day(s)`} />
-          <Field
-            label="Shipping weight"
-            value={product.shippingWeightGrams === null ? '—' : `${product.shippingWeightGrams} g`}
-          />
+          <Field label="Product weight" value={product.weightGrams === null ? '—' : `${product.weightGrams} g`} />
           <Field label="Updated" value={formatDateTime(product.updatedAt)} />
         </CardContent>
       </Card>
 
-      {product.shortDescription ? (
+      {product.shortDescriptionHtml || product.shortDescription ? (
         <Card>
           <CardHeader>
             <CardTitle className="text-base">Summary</CardTitle>
           </CardHeader>
           <CardContent>
-            <p className="whitespace-pre-line text-sm text-muted-foreground">{product.shortDescription}</p>
+            {product.shortDescriptionHtml ? (
+              // Server-rendered allowlist-sanitized HTML (rich-content domain);
+              // the ONLY HTML ever rendered for the short description.
+              <div className="prose-sm max-w-none space-y-2 text-sm text-muted-foreground [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_img]:rounded-lg [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: product.shortDescriptionHtml }} />
+            ) : (
+              <p className="whitespace-pre-line text-sm text-muted-foreground">{product.shortDescription}</p>
+            )}
           </CardContent>
         </Card>
       ) : null}
@@ -347,7 +339,12 @@ export default async function ProductDetailPage({
         <CardContent className="space-y-4">
           <div className="space-y-1">
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Short description</p>
-            <p className="whitespace-pre-line text-sm">{product.shortDescription ?? '—'}</p>
+            {product.shortDescriptionHtml ? (
+              // Same server-rendered sanitized HTML as the Summary card.
+              <div className="prose-sm max-w-none space-y-2 text-sm [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_img]:rounded-lg [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: product.shortDescriptionHtml }} />
+            ) : (
+              <p className="whitespace-pre-line text-sm">{product.shortDescription ?? '—'}</p>
+            )}
           </div>
           <div className="space-y-1">
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Description</p>

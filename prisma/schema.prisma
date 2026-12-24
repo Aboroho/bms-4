@@ -1337,7 +1337,15 @@ model Product {
   brandId                String?
   brand                  Brand?                 @relation(fields: [brandId], references: [id])
   /// Short summary for cards, search results and list views. Plain text.
+  /// When a rich short description exists this holds its plain-text projection
+  /// (at most 400 characters), so cards, search and integrations keep working.
   shortDescription       String?                @db.Text
+  /// Structured rich-text editor document (TipTap JSON) for the short
+  /// description. Same validation and sanitization rules as the long one.
+  shortDescriptionContent Json?
+  /// Server-rendered, allowlist-sanitized HTML generated from
+  /// shortDescriptionContent. Safe for the product detail page.
+  shortDescriptionHtml   String?                @db.Text
   /// Legacy long description (plain text). Preserved for backward compatibility;
   /// new rich content lives in descriptionContent/descriptionHtml.
   description            String?                @db.Text
@@ -1360,20 +1368,10 @@ model Product {
   socialDescription      String?                @db.VarChar(400)
   socialImage            String?                @db.VarChar(1000)
   primaryImage           String?                @db.VarChar(1000)
-  /// Replenishment and shipping facts used by stock management, not by orders.
-  unitOfMeasure          String?                @db.VarChar(20)
-  preferredSupplierId    String?
-  preferredSupplier      Supplier?              @relation("ProductPreferredSupplier", fields: [preferredSupplierId], references: [id], onDelete: SetNull)
-  supplierSku            String?                @db.VarChar(120)
-  reorderLevel           Int?
-  reorderQuantity        Int?
-  leadTimeDays           Int?
-  shippingWeightGrams    Int?
-  packageLengthMm        Int?
-  packageWidthMm         Int?
-  packageHeightMm        Int?
-  /// Customer-facing product dimensions (distinct from the package/shipping
-  /// dimensions above). Optional; informational for the storefront.
+  /// Actual weight of the product itself, in grams. Informational; distinct
+  /// from any courier/parcel weight.
+  weightGrams            Int?
+  /// Customer-facing product dimensions. Optional; informational for the storefront.
   productLengthMm        Int?
   productWidthMm         Int?
   productHeightMm        Int?
@@ -1410,7 +1408,6 @@ model Product {
   @@index([status])
   @@index([productType])
   @@index([title])
-  @@index([preferredSupplierId])
 }
 
 /// A structured product fact ("Material: Full-grain leather"). Separate from
@@ -1932,7 +1929,6 @@ model Supplier {
   note                String?    @db.VarChar(1000)
   isActive            Boolean    @default(true)
   purchases           Purchase[]
-  preferredByProducts Product[]  @relation("ProductPreferredSupplier")
   createdById         String?
   createdByName       String?    @db.VarChar(150)
   createdAt           DateTime   @default(now()) @db.Timestamptz(3)

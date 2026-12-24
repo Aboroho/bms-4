@@ -4,6 +4,7 @@ import 'server-only';
 
 export * from './application/commands/category-attributes';
 export * from './application/commands/create-product';
+export * from './application/commands/duplicate-product';
 export * from './application/commands/product-details-sync';
 export * from './application/commands/size-guides';
 export * from './application/commands/product-lifecycle';

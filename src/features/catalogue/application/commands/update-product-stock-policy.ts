@@ -7,12 +7,13 @@ import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ValidationError } from '@/lib/errors';
 
 import type { UpdateProductStockPolicyInput } from '@/features/catalogue/schemas/catalogue.schema';
-import { assertSupplier } from './update-product';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**
- * Low-stock thresholds and the replenishment/shipping facts.
+ * Stock alert: the product's default low-stock threshold and per-variant
+ * overrides. (Product-level replenishment/shipping facts were removed; stock
+ * management itself is unchanged and keeps reading these thresholds.)
  *
  * A null threshold means "inherit": an item override wins, then the product
  * default, then no warning at all. Clearing an override is therefore a real
@@ -22,22 +23,10 @@ import type { SessionUser } from '@/lib/auth/session';
 export async function updateProductStockPolicy(user: SessionUser, input: UpdateProductStockPolicyInput): Promise<{ id: string }> {
   await withTransaction(async (tx) => {
     const product = await loadProductForQuickEdit(tx, input.productId);
-    if (input.preferredSupplierId) await assertSupplier(tx, input.preferredSupplierId);
 
-    const data: Prisma.ProductUpdateInput = {
-      ...(input.lowStockThreshold !== undefined ? { lowStockThreshold: input.lowStockThreshold ?? null } : {}),
-      ...(input.unitOfMeasure !== undefined ? { unitOfMeasure: input.unitOfMeasure } : {}),
-      ...(input.preferredSupplierId !== undefined ? { preferredSupplier: input.preferredSupplierId ? { connect: { id: input.preferredSupplierId } } : { disconnect: true } } : {}),
-      ...(input.supplierSku !== undefined ? { supplierSku: input.supplierSku } : {}),
-      ...(input.reorderLevel !== undefined ? { reorderLevel: input.reorderLevel ?? null } : {}),
-      ...(input.reorderQuantity !== undefined ? { reorderQuantity: input.reorderQuantity ?? null } : {}),
-      ...(input.leadTimeDays !== undefined ? { leadTimeDays: input.leadTimeDays ?? null } : {}),
-      ...(input.shippingWeightGrams !== undefined ? { shippingWeightGrams: input.shippingWeightGrams ?? null } : {}),
-      ...(input.packageLengthMm !== undefined ? { packageLengthMm: input.packageLengthMm ?? null } : {}),
-      ...(input.packageWidthMm !== undefined ? { packageWidthMm: input.packageWidthMm ?? null } : {}),
-      ...(input.packageHeightMm !== undefined ? { packageHeightMm: input.packageHeightMm ?? null } : {}),
-    };
-    await tx.product.update({ where: { id: product.id }, data });
+    if (input.lowStockThreshold !== undefined) {
+      await tx.product.update({ where: { id: product.id }, data: { lowStockThreshold: input.lowStockThreshold ?? null } });
+    }
 
     if (input.variantThresholds && input.variantThresholds.length > 0) {
       const ids = input.variantThresholds.map((entry) => entry.variantId);

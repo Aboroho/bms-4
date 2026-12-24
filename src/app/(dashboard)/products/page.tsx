@@ -15,8 +15,10 @@ import { Package } from 'lucide-react';
 import { listProducts } from '@/features/catalogue/server';
 import { formatMoney } from '@/lib/money';
 import { getCatalogueOptions } from '@/features/catalogue/server';
+import { ProductRowActions } from '@/features/catalogue/ui/components/product-row-actions';
 import { can, requirePermission } from '@/lib/auth/authorize';
 import { getStoreContext } from '@/lib/auth/session';
+import { cn } from '@/lib/utils';
 
 export const metadata: Metadata = { title: 'Products' };
 
@@ -44,6 +46,20 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
     getCatalogueOptions(),
   ]);
   const showCosts = user.isSuperAdmin || can(user, 'costs.view');
+  // Row management actions follow the existing permission rules.
+  const canCreate = user.isSuperAdmin || can(user, 'products.create');
+  const canArchive = user.isSuperAdmin || can(user, 'products.archive');
+  const canRestore = user.isSuperAdmin || can(user, 'products.restore');
+  const rowActions = (row: (typeof rows)[number]) => (
+    <ProductRowActions
+      productId={row.id}
+      title={row.title}
+      status={row.status}
+      canCreate={canCreate}
+      canArchive={canArchive}
+      canRestore={canRestore}
+    />
+  );
   const hasFilters = Boolean(
     filters.q ||
       (filters.status && filters.status !== 'ALL') ||
@@ -71,18 +87,22 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
     {
       key: 'product',
       header: 'Product',
+      // Interactive: the cell owns its link, so the shell must not wrap it.
+      interactive: true,
       cell: (row) => (
         <div className="flex min-w-0 items-center gap-2.5">
           {row.primaryImage ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img loading="lazy" decoding="async" src={row.primaryImage} alt="" className="size-9 shrink-0 rounded-md border object-cover" />
+            <img loading="lazy" decoding="async" src={row.primaryImage} alt="" className={cn('size-9 shrink-0 rounded-md border object-cover', row.status === 'INACTIVE' && 'opacity-50')} />
           ) : (
             <span className="flex size-9 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
               <Package className="size-4" aria-hidden />
             </span>
           )}
           <div className="min-w-0">
-            <p className="truncate font-medium">{row.title}</p>
+            <Link href={`/products/${row.id}`} className={cn('block truncate font-medium hover:underline', row.status !== 'ACTIVE' && 'text-muted-foreground')}>
+              {row.title}
+            </Link>
             <p className="font-mono text-xs text-muted-foreground">{row.baseSku}</p>
           </div>
         </div>
@@ -90,12 +110,28 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
     },
     { key: 'type', header: 'Type', cell: (row) => <Badge variant="outline">{row.productType === 'REGULAR' ? 'Regular' : `Variant · ${row.variantCount}`}</Badge> },
     { key: 'category', header: 'Category', cell: (row) => <span className="text-sm">{row.categoryName}</span>, hideOnMobile: true, hideInCompact: true },
-    { key: 'status', header: 'Status', cell: (row) => <StatusBadge status={row.status} /> },
+    {
+      key: 'status',
+      header: 'Status',
+      cell: (row) => (
+        <span className="flex items-center gap-1.5">
+          <StatusBadge status={row.status} />
+          {row.status === 'INACTIVE' ? <span className="text-xs text-muted-foreground">only listed here</span> : null}
+        </span>
+      ),
+    },
     { key: 'available', header: 'Available', align: 'right', cell: (row) => <span className="tabular-nums">{row.availableStock}</span>, hideOnMobile: true },
     { key: 'price', header: 'Price', align: 'right', cell: (row) => <span className="tabular-nums">{formatMoney(row.sellingPrice)}</span> },
     ...(showCosts
       ? [{ key: 'cost', header: 'Cost from', align: 'right' as const, cell: (row: (typeof rows)[number]) => <span className="tabular-nums">{row.cost ? formatMoney(row.cost) : '—'}</span>, hideOnMobile: true, hideInCompact: true }]
       : []),
+    {
+      key: 'actions',
+      header: '',
+      align: 'right',
+      interactive: true,
+      cell: (row) => <div className="flex justify-end">{rowActions(row)}</div>,
+    },
   ];
 
   return (
@@ -183,7 +219,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
           <div className="flex items-start gap-3">
             {row.primaryImage ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img loading="lazy" decoding="async" src={row.primaryImage} alt="" className="size-12 shrink-0 rounded-lg border object-cover" />
+              <img loading="lazy" decoding="async" src={row.primaryImage} alt="" className={cn('size-12 shrink-0 rounded-lg border object-cover', row.status === 'INACTIVE' && 'opacity-50')} />
             ) : (
               <span className="flex size-12 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground">
                 <Package className="size-5" aria-hidden />
@@ -192,7 +228,9 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
             <div className="min-w-0 flex-1">
               <div className="flex items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="truncate font-medium leading-tight">{row.title}</p>
+                  <Link href={`/products/${row.id}`} className={cn('block truncate font-medium leading-tight hover:underline', row.status !== 'ACTIVE' && 'text-muted-foreground')}>
+                    {row.title}
+                  </Link>
                   <p className="mt-0.5 font-mono text-xs text-muted-foreground">{row.baseSku}</p>
                 </div>
                 <p className="shrink-0 text-sm font-semibold tabular-nums">{formatMoney(row.sellingPrice)}</p>
@@ -200,7 +238,11 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
               <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 <StatusBadge status={row.status} />
                 <Badge variant="outline">{row.productType === 'REGULAR' ? 'Regular' : `Variant · ${row.variantCount}`}</Badge>
-                <span className="ml-auto text-xs tabular-nums text-muted-foreground">Available {row.availableStock}</span>
+                {row.status === 'INACTIVE' ? <span className="text-xs text-muted-foreground">only listed here</span> : null}
+                <span className="ml-auto flex items-center gap-1">
+                  <span className="text-xs tabular-nums text-muted-foreground">Available {row.availableStock}</span>
+                  {rowActions(row)}
+                </span>
               </div>
             </div>
           </div>

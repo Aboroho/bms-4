@@ -2,7 +2,7 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { type Tx } from '@/lib/db';
 import { ValidationError } from '@/lib/errors';
-import { buildRichDescription } from '@/features/catalogue/domain/rich-content';
+import { buildRichDescription, buildRichShortDescription, MAX_SHORT_DESCRIPTION_LENGTH } from '@/features/catalogue/domain/rich-content';
 import { sizeGuideInputSchema } from '@/features/catalogue/domain/size-guide';
 import type { CreateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
 
@@ -16,8 +16,11 @@ import type { CreateProductInput } from '@/features/catalogue/schemas/catalogue.
 
 type ProductDetailsInput = Pick<
   CreateProductInput,
+  | 'shortDescription'
+  | 'shortDescriptionContent'
   | 'description'
   | 'descriptionContent'
+  | 'weightGrams'
   | 'productLengthMm'
   | 'productWidthMm'
   | 'productHeightMm'
@@ -46,11 +49,11 @@ type ProductDetailsInput = Pick<
 export function buildProductDetailsData(
   input: ProductDetailsInput,
   mode: 'create' | 'update',
-): Prisma.ProductUncheckedUpdateInput & { description?: string | null } {
+): Prisma.ProductUncheckedUpdateInput & { description?: string | null; shortDescription?: string | null } {
   const data: Record<string, unknown> = {};
   const has = (key: keyof ProductDetailsInput) => input[key] !== undefined;
 
-  // Rich description.
+  // Rich description (long).
   const richProvided = input.descriptionContent !== undefined;
   const richCleared = richProvided && input.descriptionContent === null;
   let derivedPlainText: string | null = null;
@@ -75,7 +78,34 @@ export function buildProductDetailsData(
     data.description = input.description ?? null;
   }
 
-  const numericFields = ['productLengthMm', 'productWidthMm', 'productHeightMm', 'capacityMl', 'strapDropMm', 'warrantyMonths'] as const;
+  // Rich short description: same pipeline as the long one, with the existing
+  // 400-character plain-text limit. The plain-text projection keeps cards,
+  // search and public-API consumers working unchanged.
+  const shortRichProvided = input.shortDescriptionContent !== undefined;
+  const shortRichCleared = shortRichProvided && input.shortDescriptionContent === null;
+  let derivedShortText: string | null = null;
+  if (shortRichProvided && !shortRichCleared) {
+    const built = buildRichShortDescription(input.shortDescriptionContent);
+    data.shortDescriptionContent = built.shortDescriptionContent as Prisma.InputJsonValue;
+    data.shortDescriptionHtml = built.shortDescriptionHtml;
+    derivedShortText = built.plainText ? built.plainText.slice(0, MAX_SHORT_DESCRIPTION_LENGTH) : null;
+  } else if (shortRichCleared || mode === 'create') {
+    data.shortDescriptionContent = Prisma.DbNull;
+    data.shortDescriptionHtml = null;
+  }
+
+  // Legacy short-description string: an explicitly sent value wins; a missing
+  // one falls back to the derived plain-text projection; otherwise untouched
+  // (update) / null (create) — identical semantics to `description` above.
+  if (input.shortDescription !== undefined && input.shortDescription !== null) {
+    data.shortDescription = input.shortDescription;
+  } else if (derivedShortText !== null) {
+    data.shortDescription = derivedShortText;
+  } else if (mode === 'create' || input.shortDescription === null) {
+    data.shortDescription = input.shortDescription ?? null;
+  }
+
+  const numericFields = ['weightGrams', 'productLengthMm', 'productWidthMm', 'productHeightMm', 'capacityMl', 'strapDropMm', 'warrantyMonths'] as const;
   for (const field of numericFields) {
     if (mode === 'create' || has(field)) data[field] = input[field] ?? null;
   }
@@ -100,7 +130,7 @@ export function buildProductDetailsData(
       } as unknown as Prisma.InputJsonValue;
     }
   }
-  return data as Prisma.ProductUncheckedUpdateInput & { description?: string | null };
+  return data as Prisma.ProductUncheckedUpdateInput & { description?: string | null; shortDescription?: string | null };
 }
 
 export type CategoryAttributeValueInput = { categoryAttributeId: string; value: string | null };

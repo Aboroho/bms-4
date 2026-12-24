@@ -2,8 +2,9 @@
 
 import { revalidatePath } from 'next/cache';
 
-import { archiveProduct, restoreProduct } from '@/features/catalogue/application/commands/product-lifecycle';
+import { activateProduct, archiveProduct, deactivateProduct, restoreProduct } from '@/features/catalogue/application/commands/product-lifecycle';
 import { createProduct } from '@/features/catalogue/application/commands/create-product';
+import { duplicateProduct } from '@/features/catalogue/application/commands/duplicate-product';
 import { setStockItemCost } from '@/features/catalogue/application/commands/set-stock-item-cost';
 import { setAttributeImagePriority } from '@/features/catalogue/application/commands/set-attribute-image-priority';
 import { updateProduct } from '@/features/catalogue/application/commands/update-product';
@@ -45,6 +46,8 @@ import {
   deleteCategoryAttributeDefinitionSchema,
   upsertCategorySizeGuideSchema,
   deleteCategorySizeGuideSchema,
+  duplicateProductSchema,
+  setProductActiveSchema,
 } from '@/features/catalogue/schemas/catalogue.schema';
 import { z } from 'zod';
 
@@ -95,6 +98,38 @@ export const archiveProductAction = globalAction({ permissions: ['products.archi
 export const restoreProductAction = globalAction({ permissions: ['products.restore'], schema: archiveProductSchema.pick({ productId: true }), module: 'products', action: 'RESTORE', entityType: 'Product' },
   async ({ input, user }) => {
     await restoreProduct(user, input.productId);
+    revalidateProduct(input.productId);
+    return { id: input.productId };
+  },
+);
+
+/**
+ * Duplicates a product directly from the Product List. The new record is
+ * created INACTIVE with fresh ids, SKUs and barcodes — the action stays on the
+ * list and simply returns the new product's id for the success notification.
+ */
+export const duplicateProductAction = globalAction({ permissions: ['products.create'], schema: duplicateProductSchema, module: 'products', action: 'DUPLICATE', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await duplicateProduct(user, input.productId);
+    revalidatePath('/products');
+    revalidatePath('/inventory');
+    return result;
+  },
+);
+
+/** Deactivate (ACTIVE -> INACTIVE) — same permission family as archiving. */
+export const deactivateProductAction = globalAction({ permissions: ['products.archive'], schema: setProductActiveSchema, module: 'products', action: 'DEACTIVATE', entityType: 'Product' },
+  async ({ input, user }) => {
+    await deactivateProduct(user, input.productId, input.reason);
+    revalidateProduct(input.productId);
+    return { id: input.productId };
+  },
+);
+
+/** Activate (INACTIVE -> ACTIVE) — same permission family as restoring. */
+export const activateProductAction = globalAction({ permissions: ['products.restore'], schema: setProductActiveSchema.pick({ productId: true }), module: 'products', action: 'ACTIVATE', entityType: 'Product' },
+  async ({ input, user }) => {
+    await activateProduct(user, input.productId);
     revalidateProduct(input.productId);
     return { id: input.productId };
   },

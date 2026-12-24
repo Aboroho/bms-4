@@ -12,16 +12,49 @@ import type { SessionUser } from '@/lib/auth/session';
 
 export type ProductDetail = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
 
+/**
+ * Whether a variant may be removed from the product form at all.
+ *
+ * A variant with ANY historical or inventory reference — order lines, purchase
+ * lines, transfer lines, stock movements or a non-zero stock balance — can
+ * never be physically deleted (the server enforces this too; see
+ * variant-sync). The UI uses this to disable the remove action and explain
+ * why, while deactivation stays available.
+ */
+export type VariantDeletionProtection = { protected: boolean; reasons: string[] };
+
+export type ProductDetailWithProtection = ProductDetail & {
+  /** Keyed by variant id; missing entries mean the variant has no protection. */
+  variantProtection: Record<string, VariantDeletionProtection>;
+};
+
+function buildVariantProtection(product: ProductDetail): Record<string, VariantDeletionProtection> {
+  const map: Record<string, VariantDeletionProtection> = {};
+  for (const variant of product.variants) {
+    const stock = variant.stockItem;
+    const reasons: string[] = [];
+    if (stock) {
+      if (stock._count.orderLines > 0) reasons.push('order history');
+      if (stock._count.purchaseLines > 0) reasons.push('purchase history');
+      if (stock._count.transferLines > 0) reasons.push('stock transfers');
+      if (stock._count.movements > 0) reasons.push('stock movements');
+      if (stock.balances.some((balance) => balance.quantity !== 0)) reasons.push('stock on hand');
+    }
+    if (reasons.length > 0) map[variant.id] = { protected: true, reasons };
+  }
+  return map;
+}
+
 /** Lightweight title lookup for route metadata (avoids loading the full detail). */
 export async function getProductTitle(id: string): Promise<string | null> {
   const product = await prisma.product.findUnique({ where: { id }, select: { title: true } });
   return product?.title ?? null;
 }
 
-export async function getProductDetail(id: string, user: Actor): Promise<ProductDetail> {
+export async function getProductDetail(id: string, user: Actor): Promise<ProductDetailWithProtection> {
   const product = await prisma.product.findUnique({ where: { id }, select: productSelect });
   if (!product) throw new NotFoundError('Product');
-  return redactCosts(product, requiresCostVisibility(user));
+  return { ...redactCosts(product, requiresCostVisibility(user)), variantProtection: buildVariantProtection(product) };
 }
 
 export async function buildVariantLabel(
@@ -51,9 +84,12 @@ const productSelect = {
   lowStockThreshold: true,
   isFeatured: true,
   shortDescription: true,
+  shortDescriptionContent: true,
+  shortDescriptionHtml: true,
   description: true,
   descriptionContent: true,
   descriptionHtml: true,
+  weightGrams: true,
   productLengthMm: true,
   productWidthMm: true,
   productHeightMm: true,
@@ -76,16 +112,6 @@ const productSelect = {
   socialTitle: true,
   socialDescription: true,
   socialImage: true,
-  unitOfMeasure: true,
-  supplierSku: true,
-  reorderLevel: true,
-  reorderQuantity: true,
-  leadTimeDays: true,
-  shippingWeightGrams: true,
-  packageLengthMm: true,
-  packageWidthMm: true,
-  packageHeightMm: true,
-  preferredSupplier: { select: { id: true, name: true } },
   specifications: { select: { id: true, label: true, value: true, position: true }, orderBy: { position: 'asc' } },
   tags: { select: { id: true, label: true } },
   archivedAt: true,
@@ -112,7 +138,16 @@ const productSelect = {
       imageUrl: true,
       isActive: true,
       position: true,
-      stockItem: { select: { id: true, sku: true, currentCost: true } },
+      stockItem: {
+        select: {
+          id: true,
+          sku: true,
+          currentCost: true,
+          // Deletion-protection evidence (see VariantDeletionProtection).
+          _count: { select: { movements: true, orderLines: true, purchaseLines: true, transferLines: true } },
+          balances: { select: { quantity: true } },
+        },
+      },
       attributes: {
         orderBy: { attributeValue: { attribute: { position: 'asc' } } },
         select: { attributeId: true, attributeValueId: true },

@@ -133,6 +133,9 @@ export async function getCatalogueOptions() {
       select: {
         id: true,
         name: true,
+        // The product form only offers the attribute-image selector for
+        // attributes that actually support images.
+        supportsImages: true,
         values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: { position: 'asc' } },
       },
       orderBy: { position: 'asc' },
@@ -224,9 +227,12 @@ export async function searchStockItems(query: string, storeId: string | null, li
   });
 }
 
-/** Active product count for the overview dashboard. */
+/**
+ * Active product count for the overview dashboard. Inactive products are NOT
+ * active — they only ever appear on the Product List, never on dashboards.
+ */
 export async function countActiveProducts(): Promise<number> {
-  return prisma.product.count({ where: { archivedAt: null } });
+  return prisma.product.count({ where: { status: 'ACTIVE' } });
 }
 
 /**

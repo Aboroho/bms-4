@@ -18,6 +18,11 @@ import { sanitizeRichHtml } from '@/lib/rich-text/sanitize';
 
 export const MAX_RICH_CONTENT_BYTES = 200_000;
 export const MAX_RICH_TEXT_LENGTH = 50_000;
+/** The existing short-description limit, applied to the plain-text content. */
+export const MAX_SHORT_DESCRIPTION_LENGTH = 400;
+
+/** Which content field an error should point at, and how much text it may hold. */
+export type RichContentFieldOptions = { field?: string; maxTextLength?: number; plainTextMaxLength?: number };
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export type RichNode = { type: string; attrs?: Record<string, Json>; content?: RichNode[]; marks?: Array<{ type: string; attrs?: Record<string, Json> }>; text?: string };
@@ -62,7 +67,9 @@ function sanitizeImageSrc(value: Json | undefined): string | null {
  * unsafe link/image URLs are rejected (images are dropped, links unwrapped).
  * Throws VALIDATION when the document is structurally unusable or oversized.
  */
-export function normalizeRichContent(input: unknown): RichNode {
+export function normalizeRichContent(input: unknown, options: RichContentFieldOptions = {}): RichNode {
+  const field = options.field ?? 'descriptionContent';
+  const maxTextLength = options.maxTextLength ?? MAX_RICH_TEXT_LENGTH;
   if (input === null || input === undefined) {
     throw new DomainError('Rich content is required.', 'VALIDATION');
   }
@@ -74,12 +81,30 @@ export function normalizeRichContent(input: unknown): RichNode {
   }
   if (serialized.length > MAX_RICH_CONTENT_BYTES) {
     throw new DomainError('Rich description content is too large.', 'VALIDATION', {
-      fieldErrors: { descriptionContent: ['Rich description content is too large.'] },
+      fieldErrors: { [field]: ['Rich description content is too large.'] },
     });
   }
-  if (typeof input !== 'object' || input === null || (input as RichNode).type !== 'doc') {
+  /*
+   * Everything below works on a plain JSON clone, never on `input` itself.
+   * Server-action arguments arrive through React's Flight decoder, which can
+   * hand back lazy proxy objects: `JSON.stringify` reads them correctly, but
+   * dotting into a non-enumerated property (an absent `attrs`, say) returns a
+   * "temporary client reference" proxy that throws on any access. Re-parsing
+   * the serialization this function already produced yields fully plain data
+   * and makes the validator immune to that behaviour — and to anything else
+   * exotic hiding behind an object's property accesses.
+   */
+  let plain: unknown;
+  try {
+    plain = JSON.parse(serialized);
+  } catch {
+    throw new DomainError('Rich content must be a JSON document.', 'VALIDATION', {
+      fieldErrors: { [field]: ['Rich content must be a document.'] },
+    });
+  }
+  if (typeof plain !== 'object' || plain === null || (plain as RichNode).type !== 'doc') {
     throw new DomainError('Rich content must be a document.', 'VALIDATION', {
-      fieldErrors: { descriptionContent: ['Rich content must be a document.'] },
+      fieldErrors: { [field]: ['Rich content must be a document.'] },
     });
   }
   let textLength = 0;
@@ -92,9 +117,9 @@ export function normalizeRichContent(input: unknown): RichNode {
     if (raw.type === 'text') {
       if (typeof raw.text !== 'string' || raw.text.length === 0) return null;
       textLength += raw.text.length;
-      if (textLength > MAX_RICH_TEXT_LENGTH) {
+      if (textLength > maxTextLength) {
         throw new DomainError('Rich description text is too long.', 'VALIDATION', {
-          fieldErrors: { descriptionContent: ['Rich description text is too long.'] },
+          fieldErrors: { [field]: ['Rich description text is too long.'] },
         });
       }
       const marks = Array.isArray(raw.marks)
@@ -144,7 +169,7 @@ export function normalizeRichContent(input: unknown): RichNode {
     return { type: raw.type, ...(Object.keys(attrs).length ? { attrs } : {}), ...(content.length ? { content } : {}) };
   };
 
-  const doc = input as RichNode;
+  const doc = plain as RichNode;
   const content = Array.isArray(doc.content)
     ? doc.content.map((child) => normalizeNode(child, 1)).filter((child): child is RichNode => child !== null)
     : [];
@@ -261,10 +286,48 @@ export type BuiltRichDescription = {
  * or rendered.
  */
 export function buildRichDescription(input: unknown): BuiltRichDescription {
-  const doc = normalizeRichContent(input);
+  return buildRichContent(input, {});
+}
+
+/**
+ * Shared pipeline behind both description fields: validate + normalize the
+ * editor document, render, sanitize, project plain text. One implementation —
+ * the short description uses exactly the same rules as the long one.
+ */
+function buildRichContent(input: unknown, options: RichContentFieldOptions): BuiltRichDescription {
+  const doc = normalizeRichContent(input, options);
   // The renderer already escaped every text node and attribute, so the
   // sanitizer must not escape a second time (preserveEntities) — it still
   // enforces the tag/attribute allowlists on the rendered output.
   const html = sanitizeRichHtml(renderRichContentToHtml(doc), { allowImages: true, preserveEntities: true });
-  return { descriptionContent: doc, descriptionHtml: html, plainText: richContentToPlainText(doc) };
+  return { descriptionContent: doc, descriptionHtml: html, plainText: richContentToPlainText(doc, options.plainTextMaxLength ?? 10_000) };
+}
+
+export type BuiltRichShortDescription = {
+  shortDescriptionContent: RichNode;
+  shortDescriptionHtml: string;
+  plainText: string;
+};
+
+/**
+ * Full server-side pipeline for a RICH SHORT description: exactly the same
+ * validation, sanitization and rendering rules as the long description, plus
+ * the existing 400-character limit applied to the plain-text content (the
+ * projection stored in `shortDescription` for cards, search and integrations).
+ * Throws VALIDATION when the plain-text content exceeds the limit.
+ */
+export function buildRichShortDescription(input: unknown): BuiltRichShortDescription {
+  // The raw document may carry some whitespace overhead; the authoritative
+  // limit is checked against the plain-text projection below.
+  const built = buildRichContent(input, {
+    field: 'shortDescriptionContent',
+    maxTextLength: MAX_SHORT_DESCRIPTION_LENGTH * 5,
+    plainTextMaxLength: Number.MAX_SAFE_INTEGER, // never truncate before the limit check
+  });
+  if (built.plainText.length > MAX_SHORT_DESCRIPTION_LENGTH) {
+    throw new DomainError(`Short description must be at most ${MAX_SHORT_DESCRIPTION_LENGTH} characters.`, 'VALIDATION', {
+      fieldErrors: { shortDescriptionContent: [`Short description must be at most ${MAX_SHORT_DESCRIPTION_LENGTH} characters.`] },
+    });
+  }
+  return { shortDescriptionContent: built.descriptionContent, shortDescriptionHtml: built.descriptionHtml, plainText: built.plainText };
 }

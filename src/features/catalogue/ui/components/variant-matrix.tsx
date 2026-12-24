@@ -13,6 +13,11 @@ import type { AttributeOption, VariantRow } from '@/features/catalogue/ui/hooks/
 import { can } from '@/lib/auth/authorize';
 export type { AttributeOption, VariantRow } from '@/features/catalogue/ui/hooks/use-variant-matrix';
 
+/** The concise explanation shown wherever a protected variant's removal is blocked. */
+export function protectedVariantMessage(row: Pick<VariantRow, 'protectedReason'>): string {
+  return `Cannot remove — this variant has ${row.protectedReason || 'order, purchase, transfer or stock history'}. Deactivate it instead (untick Active).`;
+}
+
 
 /** Variant builder matrix (delegates state to useVariantMatrix). */
 export function VariantMatrix({
@@ -298,13 +303,19 @@ axes: AttributeOption[];
                     size="icon-sm"
                     variant="ghost"
                     onClick={() => removeRow(row.key)}
-                    aria-label={`Delete variant ${row.label}`}
-                    title="Delete this variant"
-                    className="shrink-0 text-muted-foreground hover:text-destructive"
+                    disabled={row.protected}
+                    aria-label={row.protected ? `Cannot delete variant ${row.label}` : `Delete variant ${row.label}`}
+                    title={row.protected ? protectedVariantMessage(row) : 'Delete this variant'}
+                    className="shrink-0 text-muted-foreground hover:text-destructive disabled:opacity-40"
                   >
                     <Trash2 className="size-3.5" />
                   </Button>
                 </div>
+                {row.protected ? (
+                  <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground" role="note">
+                    {protectedVariantMessage(row)}
+                  </p>
+                ) : null}
                 <label className="block space-y-1">
                   <span className="text-xs uppercase tracking-wide text-muted-foreground">SKU</span>
                   <Input
@@ -511,11 +522,16 @@ axes: AttributeOption[];
                         size="icon-sm"
                         variant="ghost"
                         onClick={() => removeRow(row.key)}
-                        aria-label={`Delete variant ${row.label}`}
-                        title="Delete this variant"
+                        disabled={row.protected}
+                        aria-label={row.protected ? `Cannot delete variant ${row.label}` : `Delete variant ${row.label}`}
+                        title={row.protected ? protectedVariantMessage(row) : 'Delete this variant'}
+                        className="disabled:opacity-40"
                       >
                         <Trash2 className="size-3.5" />
                       </Button>
+                      {row.protected ? (
+                        <span className="sr-only">{protectedVariantMessage(row)}</span>
+                      ) : null}
                     </td>
                   </tr>
                 ))}
@@ -524,8 +540,9 @@ axes: AttributeOption[];
           </div>
           <p className="text-xs text-muted-foreground">
             {activeCount} of {rows.length} variants active. Deleting a row only
-            removes it from this save; a saved variant that already traded stock
-            is deactivated instead of deleted.
+            removes it from this save; a saved variant with order, purchase,
+            transfer or stock history can never be deleted — its remove action is
+            disabled and it can only be deactivated.
           </p>
         </div>
       ) : null}

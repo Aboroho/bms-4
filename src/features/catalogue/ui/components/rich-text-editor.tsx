@@ -17,7 +17,8 @@ import { cn } from '@/lib/utils';
 import { DEFAULT_MAX_UPLOAD_BYTES, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
 
 /**
- * Notion-style rich text editor for the long product description.
+ * Notion-style rich text editor shared by the LONG and SHORT product
+ * descriptions — one implementation, one feature set.
  *
  * - Formatting: headings, paragraphs, bold/italic/underline, bullet & numbered
  *   lists, blockquotes, links, dividers, undo/redo — all from the toolbar,
@@ -104,20 +105,38 @@ const SLASH_COMMANDS: Array<{ key: string; label: string; run: (editor: Editor, 
   { key: 'image', label: 'Image', run: (_editor, insertImage) => insertImage() },
 ];
 
-export function RichTextEditor({ value, onChange, legacyDescription }: {
+export function RichTextEditor({ value, onChange, legacyDescription, textLimit, onTextChange, ariaLabel, placeholder, compact = false }: {
   /** Stored TipTap JSON document (null when the product only has legacy text). */
   value: RichDoc;
   /** Called with the document on every edit, or null when emptied. */
   onChange: (doc: RichDoc) => void;
   /** The preserved legacy plain-text description, offered as a starting point. */
   legacyDescription?: string;
+  /**
+   * Optional plain-text character limit. The editor shows a live counter and
+   * turns it into an error state beyond the limit; the server enforces the
+   * same limit again (domain/rich-content.ts). Used by the short description
+   * (400 characters); the long description has none.
+   */
+  textLimit?: number;
+  /** Called with the current plain-text content on every edit (live counters). */
+  onTextChange?: (text: string) => void;
+  /** Accessible name for the editable area. */
+  ariaLabel?: string;
+  /** Placeholder shown while the document is empty. */
+  placeholder?: string;
+  /** Shorter editable area for summary fields (the short description). */
+  compact?: boolean;
 }) {
   const [uploading, setUploading] = React.useState(false);
   const [dragOver, setDragOver] = React.useState(false);
   const [slashOpen, setSlashOpen] = React.useState(false);
+  const [textLength, setTextLength] = React.useState(0);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const onChangeRef = React.useRef(onChange);
   onChangeRef.current = onChange;
+  const onTextChangeRef = React.useRef(onTextChange);
+  onTextChangeRef.current = onTextChange;
   const editorRef = React.useRef<Editor | null>(null);
 
   const insertUploadedImages = React.useCallback(async (files: File[]) => {
@@ -147,13 +166,16 @@ export function RichTextEditor({ value, onChange, legacyDescription }: {
       Link.configure({ openOnClick: false, autolink: true, protocols: ['http', 'https'] }),
       ProductImage.configure({ allowBase64: false }),
       TextAlign.configure({ types: ['heading', 'paragraph'] }),
-      Placeholder.configure({ placeholder: 'Describe the product… Type "/" for headings, lists, quotes, dividers and images.' }),
+      Placeholder.configure({ placeholder: placeholder ?? 'Describe the product… Type "/" for headings, lists, quotes, dividers and images.' }),
     ],
     content: (value as object | null) ?? '',
     editorProps: {
       attributes: {
-        class: 'min-h-40 w-full px-3 py-2 text-sm leading-6 focus:outline-none [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_figcaption]:text-center [&_figcaption]:text-xs [&_figcaption]:text-muted-foreground [&_figure]:my-2 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:text-base [&_h3]:font-semibold [&_hr]:my-3 [&_img]:rounded-lg [&_img]:inline-block [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5',
-        'aria-label': 'Long product description',
+        class: cn(
+          'w-full px-3 py-2 text-sm leading-6 focus:outline-none [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_figcaption]:text-center [&_figcaption]:text-xs [&_figcaption]:text-muted-foreground [&_figure]:my-2 [&_h1]:text-xl [&_h1]:font-semibold [&_h2]:text-lg [&_h2]:font-semibold [&_h3]:text-base [&_h3]:font-semibold [&_hr]:my-3 [&_img]:rounded-lg [&_img]:inline-block [&_ol]:list-decimal [&_ol]:pl-5 [&_p]:my-1.5 [&_ul]:list-disc [&_ul]:pl-5',
+          compact ? 'min-h-20' : 'min-h-40',
+        ),
+        'aria-label': ariaLabel ?? 'Long product description',
       },
       handlePaste: (_view, event) => {
         const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith('image/'));
@@ -180,11 +202,25 @@ export function RichTextEditor({ value, onChange, legacyDescription }: {
       const textBefore = $from.parent.textBetween(0, $from.parentOffset, undefined, '\ufffc');
       setSlashOpen($from.parent.type.name === 'paragraph' && textBefore === '/');
       const doc = current.getJSON() as Record<string, unknown>;
-      const empty = current.getText().trim() === '' && !current.state.doc.content.content.some((node) => node.type.name === 'image' || node.type.name === 'horizontalRule');
+      const text = current.getText();
+      setTextLength(text.length);
+      onTextChangeRef.current?.(text);
+      const empty = text.trim() === '' && !current.state.doc.content.content.some((node) => node.type.name === 'image' || node.type.name === 'horizontalRule');
       onChangeRef.current(empty ? null : doc);
     },
   });
   editorRef.current = editor ?? null;
+  // Report the initial plain-text length once the editor exists, so a restored
+  // document starts with a correct counter instead of 0.
+  React.useEffect(() => {
+    if (!editor) return;
+    const text = editor.getText();
+    setTextLength(text.length);
+    onTextChangeRef.current?.(text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editor]);
+
+  const overLimit = textLimit !== undefined && textLength > textLimit;
 
   const runSlashCommand = (command: (typeof SLASH_COMMANDS)[number]) => {
     if (!editor) return;
@@ -225,7 +261,7 @@ export function RichTextEditor({ value, onChange, legacyDescription }: {
   const imageAttrs = imageSelected ? (editor?.getAttributes('image') ?? {}) : {};
 
   return (
-    <div className="rounded-lg border bg-background">
+    <div className={cn('rounded-lg border bg-background', overLimit && 'border-destructive ring-1 ring-destructive')}>
       <div className="flex items-center gap-0.5 overflow-x-auto border-b p-1" role="toolbar" aria-label="Text formatting">
         <ToolbarButton label="Bold" active={editor?.isActive('bold')} onClick={() => editor?.chain().focus().toggleBold().run()}><Bold className="size-4" /></ToolbarButton>
         <ToolbarButton label="Italic" active={editor?.isActive('italic')} onClick={() => editor?.chain().focus().toggleItalic().run()}><Italic className="size-4" /></ToolbarButton>
@@ -346,11 +382,22 @@ export function RichTextEditor({ value, onChange, legacyDescription }: {
 
       <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-1.5 text-xs text-muted-foreground">
         <span>Images upload as regular assets — paste or drop them anywhere in the text.</span>
-        {legacyDescription && !value ? (
-          <button type="button" onClick={importLegacyText} className="font-medium text-primary underline-offset-2 hover:underline">
-            Start from the existing plain-text description
-          </button>
-        ) : null}
+        <span className="flex flex-wrap items-center gap-3">
+          {textLimit !== undefined ? (
+            <span
+              className={cn('tabular-nums', overLimit && 'font-medium text-destructive')}
+              role={overLimit ? 'alert' : undefined}
+              aria-label={`${textLength} of ${textLimit} characters used`}
+            >
+              {textLength}/{textLimit} characters{overLimit ? ' — too long' : ''}
+            </span>
+          ) : null}
+          {legacyDescription && !value ? (
+            <button type="button" onClick={importLegacyText} className="font-medium text-primary underline-offset-2 hover:underline">
+              Start from the existing plain-text description
+            </button>
+          ) : null}
+        </span>
       </div>
 
       <input

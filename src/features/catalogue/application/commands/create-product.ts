@@ -40,10 +40,6 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         const brand = await tx.brand.findUnique({ where: { id: input.brandId }, select: { id: true, isActive: true } });
         if (!brand) throw new ValidationError('Brand not found.', { brandId: ['Brand not found'] });
       }
-      if (input.preferredSupplierId) {
-        const supplier = await tx.supplier.findUnique({ where: { id: input.preferredSupplierId }, select: { id: true } });
-        if (!supplier) throw new ValidationError('Supplier not found.', { preferredSupplierId: ['Supplier not found'] });
-      }
 
       // Attribute axes and their allowed values
       const attributeIds = input.productType === 'VARIANT' ? input.attributeIds : [];
@@ -79,7 +75,6 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
           productType: input.productType,
           categoryId: input.categoryId,
           brandId: input.brandId || null,
-          shortDescription: input.shortDescription,
           sellingPrice: new Prisma.Decimal(input.sellingPrice),
           discountPrice: decOrNull(input.discountPrice),
           lowStockThreshold: input.lowStockThreshold ?? null,
@@ -91,16 +86,6 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
           socialTitle: input.socialTitle,
           socialDescription: input.socialDescription,
           socialImage: input.socialImage || null,
-          unitOfMeasure: input.unitOfMeasure,
-          preferredSupplierId: input.preferredSupplierId || null,
-          supplierSku: input.supplierSku,
-          reorderLevel: input.reorderLevel ?? null,
-          reorderQuantity: input.reorderQuantity ?? null,
-          leadTimeDays: input.leadTimeDays ?? null,
-          shippingWeightGrams: input.shippingWeightGrams ?? null,
-          packageLengthMm: input.packageLengthMm ?? null,
-          packageWidthMm: input.packageWidthMm ?? null,
-          packageHeightMm: input.packageHeightMm ?? null,
         },
         select: { id: true, title: true, baseSku: true, productType: true },
       });

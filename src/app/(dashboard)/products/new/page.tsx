@@ -3,7 +3,6 @@ import type { Metadata } from 'next';
 import { PageHeader } from '@/components/shared/page-header';
 import { ProductForm } from '@/features/catalogue/ui/components//product-form';
 import { getCatalogueOptions } from '@/features/catalogue/server';
-import { activeSupplierOptions } from '@/features/suppliers/server';
 import { canEditCosts } from '@/features/catalogue/shared';
 import { can, requirePermission } from '@/lib/auth/authorize';
 import { getStoreContext } from '@/lib/auth/session';
@@ -13,7 +12,7 @@ export const metadata: Metadata = { title: 'New product' };
 export default async function NewProductPage({ searchParams }: { searchParams: Promise<{ category?: string }> }) {
   const user = await requirePermission('products.create');
   const context = await getStoreContext();
-  const [{ categories, brands, attributes }, suppliers] = await Promise.all([getCatalogueOptions(), activeSupplierOptions()]);
+  const { categories, brands, attributes } = await getCatalogueOptions();
   const params = await searchParams;
   return (
     <div className="space-y-5">
@@ -48,8 +47,7 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
         }}
         categories={categories}
         brands={brands}
-        attributes={attributes.map((attribute) => ({ id: attribute.id, name: attribute.name, values: attribute.values }))}
-        suppliers={suppliers.map((supplier) => ({ id: supplier.id, name: supplier.name }))}
+        attributes={attributes.map((attribute) => ({ id: attribute.id, name: attribute.name, supportsImages: attribute.supportsImages, values: attribute.values }))}
       />
     </div>
   );

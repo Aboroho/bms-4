@@ -25,6 +25,8 @@ export async function searchPriceTagVariants(input: PriceTagSearchInput) {
     const q = (input.q ?? '').trim();
     const pageSize = 24;
     const where: Prisma.StockItemWhereInput = {
+      // Inactive products appear ONLY on the Product List — never in stock views.
+      product: { is: { status: 'ACTIVE' } },
       ...(q
         ? {
             OR: [

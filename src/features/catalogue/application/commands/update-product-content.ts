@@ -5,7 +5,7 @@ import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 
 import type { UpdateProductContentInput } from '@/features/catalogue/schemas/catalogue.schema';
-import { buildRichDescription } from '@/features/catalogue/domain/rich-content';
+import { buildRichDescription, buildRichShortDescription, MAX_SHORT_DESCRIPTION_LENGTH } from '@/features/catalogue/domain/rich-content';
 import { Prisma } from '@prisma/client';
 import { replaceSpecifications, replaceTags } from './update-product';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
@@ -22,6 +22,22 @@ export async function updateProductContent(user: SessionUser, input: UpdateProdu
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.shortDescription !== undefined ? { shortDescription: input.shortDescription } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.shortDescriptionContent !== undefined
+          ? input.shortDescriptionContent === null
+            ? { shortDescriptionContent: Prisma.DbNull, shortDescriptionHtml: null }
+            : (() => {
+                const built = buildRichShortDescription(input.shortDescriptionContent);
+                return {
+                  shortDescriptionContent: built.shortDescriptionContent as Prisma.InputJsonValue,
+                  shortDescriptionHtml: built.shortDescriptionHtml,
+                  // Keep the plain-text projection (cards, search, public API)
+                  // useful when the caller did not send its own string.
+                  ...(input.shortDescription === undefined && built.plainText
+                    ? { shortDescription: built.plainText.slice(0, MAX_SHORT_DESCRIPTION_LENGTH) }
+                    : {}),
+                };
+              })()
+          : {}),
         ...(input.descriptionContent !== undefined
           ? input.descriptionContent === null
             ? { descriptionContent: Prisma.DbNull, descriptionHtml: null }

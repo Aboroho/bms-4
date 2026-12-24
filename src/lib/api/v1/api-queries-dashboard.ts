@@ -17,7 +17,8 @@ export async function overviewQuery(url: URL, user: SessionUser) {
     prisma.order.count({ where: { ...scope, status: { in: ['PENDING', 'ON_HOLD', 'PRE_ORDER', 'CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED'] } } }),
     prisma.order.count({ where: { ...scope, status: { in: ['CONFIRMED', 'READY_TO_DISPATCH', 'PACKAGED'] } } }),
     prisma.order.count({ where: { ...scope, courierStatus: { in: ['BOOKED', 'IN_TRANSIT', 'DELIVERED'] }, settlementStatus: { notIn: ['SETTLED', 'NOT_APPLICABLE'] } } }),
-    prisma.product.count({ where: { archivedAt: null } }),
+    // Inactive products never appear on dashboards — only on the Product List.
+    prisma.product.count({ where: { status: 'ACTIVE' } }),
     prisma.order.findMany({
       where: scope,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],

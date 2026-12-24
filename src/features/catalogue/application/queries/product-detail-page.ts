@@ -2,7 +2,7 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 
-import { getProductDetail, type ProductDetail, type Actor } from './product-detail';
+import { getProductDetail, type ProductDetailWithProtection, type Actor } from './product-detail';
 import { costVisible } from '../../domain/policies/cost-visibility.policy';
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { getProductLedgerMovements } from '@/features/inventory/server';
@@ -36,7 +36,7 @@ export type ProductDetailPageData = {
   canViewMovements: boolean;
   /** Stores whose stock balances may be shown (inventory.stock.view per store). */
   stockStores: Array<{ id: string; name: string }>;
-  product: ProductDetail;
+  product: ProductDetailWithProtection;
   balances: StockBalanceRow[];
   scopedBalances: StockBalanceRow[];
   movements: ProductLedgerMovement[];
@@ -80,7 +80,7 @@ export async function buildProductDetailPage(user: SessionUser, id: string): Pro
   const movementStoreIds = getStoresWithPermission(user, 'inventory.movements.view');
   const canViewMovements = movementStoreIds.length > 0;
 
-  let product: ProductDetail;
+  let product: ProductDetailWithProtection;
   try {
     product = await getProductDetail(id, user as Actor);
   } catch (error) {
