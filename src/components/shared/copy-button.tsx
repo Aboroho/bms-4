@@ -84,7 +84,7 @@ export function CopyButton({
        * not grow.
        */
       className={cn(
-        'inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        'inline-flex size-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         compact && '-m-1.5 size-8 p-0 pointer-coarse:size-11',
         className,
       )}

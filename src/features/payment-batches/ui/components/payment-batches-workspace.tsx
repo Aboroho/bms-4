@@ -213,7 +213,7 @@ export function PaymentBatchesWorkspace({
         onOpenChange={setOpen}
         title="Create payment batch"
         description="Select settled orders from one store. Eligibility is re-validated on the server inside the transaction."
-        mobileDefaultHeight={0.92}
+        mobileDefaultHeight={0.8}
         maxWidth="max-w-4xl"
         contentClassName="space-y-4"
         footer={(

@@ -64,11 +64,18 @@ export function OrderDetailActivityTab({
                       <p className="font-medium text-foreground">{event.title}</p>
                       <p className="mt-0.5 text-xs text-muted-foreground">{event.actorName ?? 'System'} · {formatDateTime(event.createdAt)}</p>
                     </div>
-                    <Badge variant="outline" className="shrink-0 text-xs">{event.source}{event.isSystem ? ' · System' : ''}</Badge>
+                    <Badge variant="outline" className="shrink-0 text-xs">{event.sources.join(' + ')}{event.isSystem ? ' · System' : ''}</Badge>
                   </div>
                   {event.reference ? <p className="mt-2 text-xs text-muted-foreground"><span className="font-medium text-foreground/80">Reference:</span> {event.reference}</p> : null}
                   {event.detail ? <p className="mt-2 break-words text-xs text-muted-foreground">{event.detail}</p> : null}
-                  {event.reason ? <p className="mt-2 break-words text-xs"><span className="font-medium text-foreground/80">Reason:</span> <span className="text-muted-foreground">{event.reason}</span></p> : null}
+                  {/* The full Activity History keeps every reason — user and system
+                      alike. A merged cross-source event may carry more than one. */}
+                  {event.reasons.map((entry, index) => (
+                    <p key={index} className="mt-2 break-words text-xs">
+                      <span className="font-medium text-foreground/80">{index === 0 ? 'Reason:' : 'Also:'}</span>{' '}
+                      <span className="text-muted-foreground">{entry.reason}{entry.isSystem ? ' (system)' : ''}</span>
+                    </p>
+                  ))}
                   {event.beforeData ? <div className="mt-2 rounded-md bg-muted/40 p-2"><AuditDetails label="Before" value={event.beforeData} /></div> : null}
                   {event.afterData ? <div className="mt-2 rounded-md bg-muted/40 p-2"><AuditDetails label="After" value={event.afterData} /></div> : null}
                 </div>

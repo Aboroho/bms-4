@@ -190,7 +190,7 @@ export function AccountingBatchesWorkspace({
         onOpenChange={setOpen}
         title="Create accounting batch"
         description="Pick one store, then select its resolved payment batches and unaccounted expenses. The batch stores references and snapshots only."
-        mobileDefaultHeight={0.9}
+        mobileDefaultHeight={0.8}
         maxWidth="max-w-4xl"
         contentClassName="space-y-4"
         footer={(

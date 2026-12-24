@@ -67,9 +67,24 @@ function isKeyboardControl(element: Element | null): element is HTMLElement {
   return element instanceof HTMLElement && element.matches(FOCUSABLE_CONTROL_SELECTOR);
 }
 
-function assertDefaultHeight(defaultHeight: number): number {
-  if (!Number.isFinite(defaultHeight) || defaultHeight < MIN_DEFAULT_HEIGHT || defaultHeight > MAX_DEFAULT_HEIGHT) {
-    throw new RangeError(`DraggableBottomSheet defaultHeight must be a ratio from ${MIN_DEFAULT_HEIGHT} to ${MAX_DEFAULT_HEIGHT}.`);
+/**
+ * Resolves the sheet's configured default height.
+ *
+ * A misconfigured height used to throw during render, which blanked entire
+ * pages on mobile (the sheet renders even while closed) whenever any dialog
+ * instance passed a ratio outside the supported range. Configuration errors
+ * must never take a page down: clamp into the supported range instead and
+ * warn in development so the call site gets corrected.
+ */
+export function resolveDefaultHeight(defaultHeight: number): number {
+  if (!Number.isFinite(defaultHeight)) return MAX_DEFAULT_HEIGHT;
+  if (defaultHeight < MIN_DEFAULT_HEIGHT || defaultHeight > MAX_DEFAULT_HEIGHT) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.warn(
+        `DraggableBottomSheet defaultHeight ${defaultHeight} is outside ${MIN_DEFAULT_HEIGHT}–${MAX_DEFAULT_HEIGHT}; clamping.`,
+      );
+    }
+    return Math.min(MAX_DEFAULT_HEIGHT, Math.max(MIN_DEFAULT_HEIGHT, defaultHeight));
   }
   return defaultHeight;
 }
@@ -99,7 +114,7 @@ export function DraggableBottomSheet({
   className?: string;
   scrollClassName?: string;
 }) {
-  const defaultHeightRatio = assertDefaultHeight(defaultHeight);
+  const defaultHeightRatio = resolveDefaultHeight(defaultHeight);
   const [mode, setMode] = React.useState<SheetMode>('default');
   const [sheetElement, setSheetElement] = React.useState<HTMLDivElement | null>(null);
   const sheetRef = React.useRef<HTMLDivElement>(null);

@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Ban, CheckCircle2, MoreHorizontal, PackageCheck, Pencil, Printer, RotateCcw, Send, Tags, Trash2, X } from 'lucide-react';
+import { Ban, CheckCircle2, MoreHorizontal, NotebookPen, PackageCheck, Pencil, Printer, RotateCcw, Send, StickyNote, Tags, Trash2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -24,10 +24,11 @@ import { OrderLabelDialog } from './order-label-manager';
 import { ResolveAttentionDialog } from './resolve-attention-button';
 import { CancelExchangeOrderDialog } from '@/features/returns/ui/components/cancel-exchange-order-button';
 import { InvoicePrintDialog } from '@/features/pos/ui/components/invoice-print-button';
+import { OrderNoteEditor } from './order-note-editor';
 import type { OrderLabelDisplay } from './order-label-badges';
 import type { OrderStatus } from '@prisma/client';
 
-type ActionBarDialog = 'booking' | 'dispatch' | 'labels' | 'print' | 'attention' | 'cancel-exchange' | null;
+type ActionBarDialog = 'booking' | 'dispatch' | 'labels' | 'print' | 'attention' | 'cancel-exchange' | 'note-internal' | 'note-courier' | null;
 
 /**
  * The single order-level action bar below the order header.
@@ -71,6 +72,10 @@ export function OrderActionBar({
   showCancelExchangeAction,
   canManageOrderLabels,
   orderLabels,
+  canEditNotes,
+  internalNote,
+  courierNote,
+  isInStore,
 }: {
   orderId: string;
   orderCode: string;
@@ -104,6 +109,12 @@ export function OrderActionBar({
   showCancelExchangeAction: boolean;
   canManageOrderLabels: boolean;
   orderLabels: OrderLabelDisplay[];
+  /** Same gate as order edits: orders.edit plus the after-dispatch restriction. */
+  canEditNotes: boolean;
+  internalNote: string | null;
+  courierNote: string | null;
+  /** Counter sales have no courier note. */
+  isInStore: boolean;
 }) {
   const [dialog, setDialog] = React.useState<ActionBarDialog>(null);
   const [lifecycleMode, setLifecycleMode] = React.useState<OrderLifecycleMode | null>(null);
@@ -128,11 +139,13 @@ export function OrderActionBar({
   });
   const showOrderLabel = canManageOrderLabels || orderLabels.length > 0;
   const showResolveAttention = attentionNeeded && !isCancelledExchange && canResolveAttention;
+  const showEditInternalNote = canEditNotes;
+  const showEditCourierNote = canEditNotes && !isInStore;
   const hasDestructiveItems = lifecycle.canCancelNow || lifecycle.canRestoreNow || lifecycle.canDeleteNow || showCancelExchangeAction;
   const hasOverflow =
-    showOrderLabel || showEditOrder || canPrintInvoice || showResolveAttention || hasDestructiveItems;
+    showOrderLabel || showEditOrder || showResolveAttention || showEditInternalNote || showEditCourierNote || hasDestructiveItems;
 
-  const hasPrimaryActions = showSendToCourier || showMarkDispatched || showChangeStatus;
+  const hasPrimaryActions = showSendToCourier || showMarkDispatched || showChangeStatus || canPrintInvoice;
   if (!hasPrimaryActions && !hasOverflow) return null;
 
   return (
@@ -147,6 +160,11 @@ export function OrderActionBar({
       {showMarkDispatched ? (
         <Button type="button" size="sm" variant="secondary" onClick={() => setDialog('dispatch')}>
           <PackageCheck className="size-4" /> Mark dispatched
+        </Button>
+      ) : null}
+      {canPrintInvoice ? (
+        <Button type="button" size="sm" variant="outline" onClick={() => setDialog('print')}>
+          <Printer className="size-4" /> Print invoice
         </Button>
       ) : null}
       {showChangeStatus ? (
@@ -188,9 +206,14 @@ export function OrderActionBar({
                 </Link>
               </DropdownMenuItem>
             ) : null}
-            {canPrintInvoice ? (
-              <DropdownMenuItem onSelect={() => setDialog('print')}>
-                <Printer className="size-4" /> Print invoice
+            {showEditInternalNote ? (
+              <DropdownMenuItem onSelect={() => setDialog('note-internal')}>
+                <StickyNote className="size-4" /> Edit internal note
+              </DropdownMenuItem>
+            ) : null}
+            {showEditCourierNote ? (
+              <DropdownMenuItem onSelect={() => setDialog('note-courier')}>
+                <NotebookPen className="size-4" /> Edit courier note
               </DropdownMenuItem>
             ) : null}
             {showResolveAttention ? (
@@ -276,6 +299,26 @@ export function OrderActionBar({
         open={dialog === 'cancel-exchange'}
         onOpenChange={(open) => { if (!open) setDialog(null); }}
       />
+      <OrderNoteEditor
+        orderId={orderId}
+        orderCode={orderCode}
+        note="internal"
+        initialValue={internalNote}
+        version={version}
+        open={dialog === 'note-internal'}
+        onOpenChange={(open) => { if (!open) setDialog(null); }}
+      />
+      {showEditCourierNote ? (
+        <OrderNoteEditor
+          orderId={orderId}
+          orderCode={orderCode}
+          note="courier"
+          initialValue={courierNote}
+          version={version}
+          open={dialog === 'note-courier'}
+          onOpenChange={(open) => { if (!open) setDialog(null); }}
+        />
+      ) : null}
     </section>
   );
 }

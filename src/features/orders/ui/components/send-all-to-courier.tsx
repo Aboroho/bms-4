@@ -98,7 +98,7 @@ export function SendAllToCourier({
 
   return (
     <>
-      <Button type="button" size="sm" variant="success" className="h-8 min-h-9 gap-1 px-2 text-xs sm:h-8 sm:min-h-0 sm:gap-1.5 sm:px-2.5 sm:text-xs" onClick={openDialog}>
+      <Button type="button" size="sm" variant="success" className="h-8 gap-1.5 px-2.5 text-xs" onClick={openDialog}>
         <Truck className="size-3.5 sm:size-4" /> Send all to courier ({count})
       </Button>
 

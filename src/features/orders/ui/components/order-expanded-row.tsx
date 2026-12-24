@@ -16,11 +16,13 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
 
   return (
     <div className="grid min-w-0 grid-cols-1 gap-3 xl:grid-cols-2">
-      {/* The mobile reading order is store/channel first; desktop reverses the columns. */}
+      {/* The mobile reading order is store/channel first; desktop reverses the
+          columns. Sections sit directly on the tinted expanded background — no
+          nested bordered cards inside the already-bounded expanded area. */}
       <section
         data-order-expanded-section="store-channel"
         aria-labelledby={snapshotHeadingId}
-        className="order-1 min-w-0 rounded-lg border bg-background p-3 xl:order-2"
+        className="order-1 min-w-0 xl:order-2"
       >
         <h3 id={snapshotHeadingId} className="sr-only">Store and Channel</h3>
         <dl className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1">
@@ -32,7 +34,7 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
       <section
         data-order-expanded-section="line-items"
         aria-labelledby={linesHeadingId}
-        className="order-2 min-w-0 space-y-2 rounded-lg border bg-background p-3 xl:order-1"
+        className="order-2 min-w-0 space-y-2 xl:order-1"
       >
         <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
           <h3 id={linesHeadingId} className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
@@ -45,7 +47,7 @@ export function OrderExpandedRow({ order }: { order: OrderListRow }) {
         {order.lines.length === 0 ? (
           <p className="rounded-lg border px-3 py-2 text-sm text-muted-foreground">No line items</p>
         ) : (
-          <ul className="divide-y rounded-lg border">
+          <ul className="divide-y rounded-lg border bg-background/60">
             {order.lines.map((line) => (
               <li key={line.id} className="flex min-w-0 items-start gap-2 px-2 py-2 sm:gap-2.5 sm:px-2.5">
                 {line.stockItem?.imageUrl || line.stockItem?.product.primaryImage ? (

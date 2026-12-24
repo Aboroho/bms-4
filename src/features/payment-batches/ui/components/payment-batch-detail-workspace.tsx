@@ -353,7 +353,7 @@ export function PaymentBatchDetailWorkspace({
         onOpenChange={(next) => { if (!next && !pending) { setAddOpen(false); setSelectedOrders(new Set()); } }}
         title="Add orders to this batch"
         description={`Only ${batch.storeName} orders that are eligible for payment batching and not already in a batch can be added. Each one is snapshotted from its current financial records.`}
-        mobileDefaultHeight={0.86}
+        mobileDefaultHeight={0.8}
         footer={(
           <>
             <Button type="button" variant="outline" onClick={() => { setAddOpen(false); setSelectedOrders(new Set()); }} disabled={pending}>Cancel</Button>

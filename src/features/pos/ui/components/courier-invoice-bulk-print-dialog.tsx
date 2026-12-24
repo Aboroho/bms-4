@@ -392,8 +392,15 @@ export function CourierInvoiceBulkPrintDialog({
 
   return (
     <>
-      <Button type="button" variant="outline" onClick={() => setOpen(true)} disabled={!selectionStorageReady}>
-        <Printer className="size-4" /> Bulk print
+      <Button
+        type="button"
+        size="sm"
+        variant="outline"
+        className="h-8 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
+        onClick={() => setOpen(true)}
+        disabled={!selectionStorageReady}
+      >
+        <Printer className="size-3.5" /> Bulk print
       </Button>
       <Dialog open={open} onOpenChange={(nextOpen) => (nextOpen ? setOpen(true) : closeDialog())}>
         <DialogContent

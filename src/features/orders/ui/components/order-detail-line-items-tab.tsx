@@ -10,17 +10,13 @@ import { dec, formatMoney } from '@/lib/money';
 import { OrderLineEditor } from '@/features/orders/ui/components//order-line-editor';
 import { OrderActivityTimeline } from '@/features/orders/ui/components//order-activity-timeline';
 
-function linkLifecycleLabel(status: string) {
-  return status.replaceAll('_', ' ').toLowerCase().replace(/^./, (char) => char.toUpperCase());
-}
-
 /**
- * One item inside the Exchange relationship section, on either side. Compact
- * stacked layout: the item's own historical snapshot (image, title, variant,
- * SKU), its own historical effective selling price, the displayed quantity and
- * the price × quantity total. The status badge is always this order line's own
- * status; when the row represents an exchange link, the link lifecycle shows
- * separately and is never used as the item's status.
+ * One item inside the Exchange relationship section, on either side. The SKU is
+ * the item's primary identifier here — product titles and variant descriptions
+ * are deliberately not shown for relationship line items. The status badge is
+ * always this order line's own status; quantity, sold price and total come
+ * from the historical snapshot. The underlying exchange links and their
+ * lifecycle records are untouched — only this presentation is compact.
  */
 function ExchangeRelationshipItemRow({ item }: { item: ExchangeRelationshipItem }) {
   return (
@@ -36,19 +32,8 @@ function ExchangeRelationshipItemRow({ item }: { item: ExchangeRelationshipItem 
         )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-            <div className="min-w-0">
-              <p className="break-words text-xs font-medium text-foreground">{item.productTitle}</p>
-              {item.variantLabel ? <p className="break-words text-[11px] text-muted-foreground">{item.variantLabel}</p> : null}
-              <p className="break-all font-mono text-[11px] text-muted-foreground">{item.sku}</p>
-            </div>
-            <div className="flex shrink-0 flex-col items-end gap-1">
-              <StatusBadge status={item.status} />
-              {item.linkStatus ? (
-                <Badge variant="outline" className="px-1.5 py-0 text-[10px] font-medium">
-                  Link: {linkLifecycleLabel(item.linkStatus)}
-                </Badge>
-              ) : null}
-            </div>
+            <p className="min-w-0 break-all font-mono text-xs font-semibold text-foreground">{item.sku}</p>
+            <StatusBadge status={item.status} />
           </div>
           <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
             <div className="flex items-baseline gap-1">
@@ -117,14 +102,23 @@ export function OrderDetailLineItemsTab({
               {order.lines.map((line) => {
                 const effectiveUnit = line.quantity > 0 ? dec(line.lineTotal).div(line.quantity) : dec(line.unitPrice);
                 return (
-                  <div key={line.id} className="rounded-xl border bg-background p-3 shadow-sm sm:p-4">
-                    {/* (a) Product info: image beside SKU, variant, and line status. */}
-                    <div className="flex gap-3 sm:gap-4">
+                  /*
+                   * Desktop: one horizontal row per item — image+SKU, variant,
+                   * line status, unit price, quantity, total, as flexible aligned
+                   * columns with no horizontal scrolling. Below `lg` the proven
+                   * stacked phone layout is preserved unchanged.
+                   */
+                  <div key={line.id} data-order-line-item className="rounded-xl border bg-background p-3 shadow-sm sm:p-4 lg:flex lg:min-w-0 lg:items-center lg:gap-2 xl:gap-4">
+                    {/* (a) Product info: image beside SKU (and the split note).
+                        Widths stay flexible at `lg` (a 1024 viewport with the
+                        sidebar leaves ~640px of content) and widen at `xl`;
+                        the SKU wraps, so nothing is ever clipped. */}
+                    <div className="flex min-w-0 gap-3 sm:gap-4 lg:w-40 lg:shrink-0 xl:w-72">
                       {line.imageUrl ? (
                         // eslint-disable-next-line @next/next/no-img-element
-                        <img src={line.imageUrl} alt="" className="size-16 shrink-0 rounded-lg border object-cover sm:size-20" />
+                        <img src={line.imageUrl} alt="" className="size-16 shrink-0 rounded-lg border object-cover sm:size-20 lg:size-12" />
                       ) : (
-                        <span className="flex size-16 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground sm:size-20">
+                        <span className="flex size-16 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground sm:size-20 lg:size-12">
                           <PackageSearch className="size-5" aria-hidden />
                         </span>
                       )}
@@ -132,24 +126,36 @@ export function OrderDetailLineItemsTab({
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="break-all font-mono text-sm font-semibold text-foreground">{line.sku}</p>
-                            {line.variantLabel ? <p className="mt-0.5 break-words text-xs text-muted-foreground">{line.variantLabel}</p> : null}
+                            {line.variantLabel ? <p className="mt-0.5 break-words text-xs text-muted-foreground lg:hidden">{line.variantLabel}</p> : null}
                             {line.splitFromPosition ? <p className="mt-1 text-xs text-muted-foreground">Split from line {line.splitFromPosition}</p> : null}
                           </div>
-                          <StatusBadge status={line.status} />
+                          <div className="lg:hidden">
+                            <StatusBadge status={line.status} />
+                          </div>
                         </div>
                       </div>
                     </div>
-                    {/* (b) Values: one full-width row of three even columns. */}
-                    <dl className="mt-3 grid grid-cols-3 gap-x-3 gap-y-2 border-t border-dashed border-border/70 pt-3">
-                      <div className="min-w-0">
+                    {/* (b) Variant column (desktop) — flexes and wraps. */}
+                    <p data-line-variant-column className="hidden min-w-0 flex-1 break-words text-sm text-muted-foreground lg:block lg:min-w-24">
+                      {line.variantLabel ?? '—'}
+                    </p>
+                    {/* (c) The status column (desktop) — the badge wraps inside
+                        a bounded column rather than forcing the row wider. */}
+                    <div data-line-status-column className="hidden shrink-0 lg:block lg:w-24 xl:w-auto">
+                      <StatusBadge status={line.status} className="max-w-full whitespace-normal break-words" />
+                    </div>
+                    {/* (d) Values: one full-width row of three even columns on
+                        mobile; three right-aligned figures inside the desktop row. */}
+                    <dl className="mt-3 grid grid-cols-3 gap-x-3 gap-y-2 border-t border-dashed border-border/70 pt-3 lg:mt-0 lg:flex lg:w-64 lg:shrink-0 lg:items-center lg:justify-end lg:gap-2 lg:border-0 lg:pt-0 xl:w-80 xl:gap-4">
+                      <div className="min-w-0 lg:w-[4.75rem] lg:text-right xl:w-24">
                         <dt className="break-words text-xs uppercase tracking-wide text-muted-foreground">Unit price</dt>
                         <dd className="mt-0.5 whitespace-nowrap font-medium tabular-nums text-foreground">{formatMoney(effectiveUnit)}</dd>
                       </div>
-                      <div className="min-w-0">
+                      <div className="min-w-0 lg:w-10 lg:text-right xl:w-14">
                         <dt className="break-words text-xs uppercase tracking-wide text-muted-foreground">Quantity</dt>
                         <dd className="mt-0.5 whitespace-nowrap font-medium tabular-nums text-foreground">{line.quantity}</dd>
                       </div>
-                      <div className="min-w-0">
+                      <div className="min-w-0 lg:w-[4.75rem] lg:text-right xl:w-24">
                         <dt className="break-words text-xs uppercase tracking-wide text-muted-foreground">Total</dt>
                         <dd className="mt-0.5 whitespace-nowrap font-medium tabular-nums text-foreground">{formatMoney(line.lineTotal)}</dd>
                       </div>
@@ -157,6 +163,29 @@ export function OrderDetailLineItemsTab({
                   </div>
                 );
               })}
+
+              {/*
+                The one Order Notes section: directly below the line-item list,
+                each note exactly once on the page. A note with no value creates
+                no section at all.
+              */}
+              {order.internalNote || order.courierNote ? (
+                <section aria-label="Order notes" data-order-notes className="min-w-0 space-y-1.5 border-t border-dashed border-border/70 pt-3">
+                  <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Order notes</p>
+                  {order.internalNote ? (
+                    <p className="min-w-0 break-words text-sm leading-snug">
+                      <span className="font-medium text-foreground">Internal note:</span>{' '}
+                      <span className="text-muted-foreground">{order.internalNote}</span>
+                    </p>
+                  ) : null}
+                  {order.courierNote ? (
+                    <p className="min-w-0 break-words text-sm leading-snug">
+                      <span className="font-medium text-foreground">Courier note:</span>{' '}
+                      <span className="text-muted-foreground">{order.courierNote}</span>
+                    </p>
+                  ) : null}
+                </section>
+              ) : null}
             </CardContent>
           </Card>
 

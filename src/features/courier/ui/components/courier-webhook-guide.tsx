@@ -37,7 +37,7 @@ export function CourierWebhookGuide({
       title={<span className="flex items-center gap-2"><BookOpen className="size-4 shrink-0" aria-hidden /> {guide?.title ?? `${providerName} webhook guide`}</span>}
       description={guide?.summary ?? 'Generic webhook behaviour for this provider.'}
       maxWidth="max-w-3xl"
-      mobileDefaultHeight={0.85}
+      mobileDefaultHeight={0.8}
     >
       <div className="space-y-5 pb-4 text-sm">
         <section className="space-y-1.5 rounded-lg border bg-muted/30 p-3">

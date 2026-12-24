@@ -32,7 +32,10 @@ type ExchangeItem = {
 
 type RelatedOrder = { id: string; code: string; status: string; lines: LinkedLine[]; exchangeItems?: ExchangeItem[] };
 
-/** Direct parent and direct replacement orders only; no traversal of the wider exchange chain. */
+/**
+ * The tab lists only the order's own direct exchange relationships (the direct
+ * parent and the direct replacement) — never a traversal of the wider chain.
+ */
 export function ExchangeHistoryTab({
   previousOrder,
   createdOrders,
@@ -40,7 +43,6 @@ export function ExchangeHistoryTab({
   previousOrder: RelatedOrder | null;
   createdOrders: RelatedOrder[];
 }) {
-  const hasHistory = Boolean(previousOrder) || createdOrders.length > 0;
   return (
     <div className="space-y-4">
       <Card>
@@ -66,7 +68,6 @@ export function ExchangeHistoryTab({
           ) : createdOrders.map((order) => <RelatedOrderCard key={order.id} order={order} direction="replacement" />)}
         </CardContent>
       </Card>
-      {hasHistory ? <p className="text-xs text-muted-foreground">Only this order and its directly linked previous/created orders are listed. Open a linked order to see its own direct history.</p> : null}
     </div>
   );
 }
@@ -92,11 +93,8 @@ function RelatedOrderCard({ order, direction }: { order: RelatedOrder; direction
           <ul className="mt-1 space-y-1">
             {order.exchangeItems.map((item) => (
               <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-                <span className="min-w-0 break-words">
-                  {item.productTitle}
-                  {item.variantLabel ? <span className="text-muted-foreground"> · {item.variantLabel}</span> : null}
-                  <span className="ml-1 font-mono text-[11px] text-muted-foreground">{item.sku}</span>
-                </span>
+                {/* The SKU is the identifier here — no product titles or variants. */}
+                <span className="min-w-0 break-all font-mono font-medium">{item.sku}</span>
                 <span className="shrink-0 tabular-nums">
                   {formatMoney(item.unitPrice)} each
                   {item.quantity > 1 ? <span className="text-muted-foreground"> · {item.quantity} = {formatMoney(item.lineTotal)}</span> : null}
@@ -104,7 +102,6 @@ function RelatedOrderCard({ order, direction }: { order: RelatedOrder; direction
               </li>
             ))}
           </ul>
-          <p className="mt-1 text-muted-foreground">The replacement item&apos;s own selling price — not the original item&apos;s price or cost.</p>
         </div>
       ) : null}
       {order.lines.length === 0 ? (
@@ -120,7 +117,6 @@ function RelatedOrderCard({ order, direction }: { order: RelatedOrder; direction
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <Badge variant="outline">link {line.linkStatus.replaceAll('_', ' ').toLowerCase()}</Badge>
                 <StatusBadge status={line.sourceLineStatus} />
               </div>
             </li>

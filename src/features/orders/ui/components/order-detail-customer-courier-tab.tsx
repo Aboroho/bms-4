@@ -101,12 +101,8 @@ export function OrderDetailCustomerCourierTab({
                     <p className="mt-1 break-words text-foreground">{order.deliveryNote}</p>
                   </div>
                 ) : null}
-                {order.courierNote ? (
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Courier note</p>
-                    <p className="mt-1 break-words text-foreground">{order.courierNote}</p>
-                  </div>
-                ) : null}
+                {/* The courier note is shown exactly once on the page, in the
+                    Order Notes section under Overview and Items — not repeated here. */}
               </div>
             </CardContent>
           </Card>

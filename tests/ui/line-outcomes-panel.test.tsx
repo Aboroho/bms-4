@@ -139,17 +139,20 @@ describe('Return & Delivery line transitions', () => {
     expect(screen.getByRole('option', { name: 'Delivered' })).toBeInTheDocument();
   });
 
-  it('shows the exchange item sold price, not the returned item', async () => {
+  it('shows the exchange item sold price by SKU, not the returned item or product titles', async () => {
     const user = userEvent.setup();
     renderPanel();
-    // The history row carries the replacement item and its price while collapsed.
-    expect((await screen.findAllByText(/Leather boot/)).length).toBeGreaterThan(0);
+    // The history row carries the replacement SKU and its price while collapsed.
+    expect((await screen.findAllByText('LEATHER-BRN-42')).length).toBeGreaterThan(0);
+    expect(screen.queryByText(/Leather boot/)).not.toBeInTheDocument();
     expect(screen.getAllByText(/৳2,450\.00 each/).length).toBeGreaterThan(0);
     expect(screen.getByText(/Exchange item sold price/)).toBeInTheDocument();
 
-    // Opening the section adds the price beside the status choice, with the caveat.
+    // Opening the section adds the price beside the status choice — without
+    // repeated business-rule paragraphs.
     await user.click(screen.getByRole('button', { name: /Line status transitions/ }));
-    expect(screen.getByText(/What the replacement item was sold for/)).toBeInTheDocument();
+    expect(screen.queryByText(/What the replacement item was sold for/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/records the original goods arriving/)).not.toBeInTheDocument();
   });
 
   it('records Returned through the linked exchange receipt action', async () => {
@@ -186,7 +189,9 @@ describe('Return & Delivery line transitions', () => {
     const dialog = await screen.findByRole('dialog');
     const confirm = within(dialog).getByRole('button', { name: 'Confirm change' });
     expect(confirm).toBeDisabled();
-    expect(within(dialog).getByText(/at least 5 characters is required/)).toBeInTheDocument();
+    // The concise irreversible-action warning replaces the old paragraphs.
+    expect(within(dialog).getByText(/This cancels replacement order ORD-EXCHANGE-1 and cannot be undone/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Inventory effect/)).not.toBeInTheDocument();
 
     // A short reason still will not do.
     await user.type(within(dialog).getByLabelText(/Reason/), 'lost');

@@ -4,7 +4,7 @@ import * as React from 'react';
 import { ArrowLeftRight, Plus } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { SelectExchangeDialog, type ExchangeEligibleLine } from '@/features/returns/ui/components//exchange-dialogs';
 
 /** Replacement-order creation and summary of outstanding linked original goods. */
@@ -49,9 +49,6 @@ export function ExchangePanel({
             </span>
           ) : null}
         </CardTitle>
-        <CardDescription>
-          Select only currently Delivered quantities. The selection remains temporary until a normal, editable replacement order saves; source quantities, links and replacement creation commit together.
-        </CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
         {eligible.length === 0 ? (
@@ -84,7 +81,6 @@ export function ExchangePanel({
             ))}
           </div>
         ) : null}
-        <p className="text-xs text-muted-foreground">Exchange relationships and receipt history are also listed in Exchange History and Return &amp; Delivery.</p>
       </CardContent>
     </Card>
   );

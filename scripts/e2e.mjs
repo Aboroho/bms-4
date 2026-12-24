@@ -396,10 +396,10 @@ async function main() {
     const financialTabSource = readFileSync('src/features/orders/ui/components/order-detail-financial-tab.tsx', 'utf8');
     const activityTabSource = readFileSync('src/features/orders/ui/components/order-detail-activity-tab.tsx', 'utf8');
     const customerTabSource = readFileSync('src/features/orders/ui/components/order-detail-customer-courier-tab.tsx', 'utf8');
-    check('paid amount and courier collection are shown as separate figures', financialTabSource.includes('Total collected (every source)') && orderDetailSource.includes('Actual amount collected by the courier'));
+    check('paid amount and courier collection are shown as separate figures', financialTabSource.includes('Total collected (every source)') && orderDetailSource.includes('data-order-collection-row'));
     check(
       'the header distinguishes expected COD from actual collected amount',
-      pendingDetail.includes('Courier Collectable (COD)') && pendingDetail.includes('Amount the courier is expected to collect.') && pendingDetail.includes('Collected'),
+      pendingDetail.includes('COD due') && pendingDetail.includes('Collected') && !pendingDetail.includes('Amount the courier is expected to collect.'),
     );
     check('the order timeline is grouped under Related Activity', pendingDetail.includes('Related activity') && activityTabSource.includes('<TabsContent value="related-activity"'));
     check('the timeline records placed and created milestones', activityTabSource.includes("{ label: 'Placed'") && activityTabSource.includes("{ label: 'Created'"));

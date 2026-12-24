@@ -248,6 +248,15 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       excludedCount={printAllCounts.excluded}
     />
   ) : undefined;
+  // Bulk Print keeps its own dialog and its own selection behaviour; only its
+  // trigger moved from the page header into the shared bulk toolbar.
+  const bulkPrintNode = canPrintInvoices && courierLabelSettings ? (
+    <CourierInvoiceBulkPrintDialog
+      stores={context.stores}
+      settings={courierLabelSettings}
+      defaultStoreId={context.isAllStores ? null : context.activeStoreId}
+    />
+  ) : undefined;
 
   const emptyAction = hasActiveFilters ? (
     <Button asChild size="sm" variant="outline">
@@ -263,7 +272,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const storeLabel = context.isAllStores ? `All stores · ${context.stores.length}` : activeStore?.name ?? 'Active store';
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-4" data-compact-controls>
       <header className="flex min-w-0 items-center justify-between gap-3 border-b border-border/70 pb-3">
         <div className="min-w-0 space-y-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -274,14 +283,9 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
             </Badge>
           </div>
         </div>
+        {/* Bulk Print moved into the one desktop bulk toolbar below; the
+            header keeps only the page-level create action (phones use the FAB). */}
         <div className="hidden shrink-0 items-center gap-2 md:flex">
-          {canPrintInvoices && courierLabelSettings ? (
-            <CourierInvoiceBulkPrintDialog
-              stores={context.stores}
-              settings={courierLabelSettings}
-              defaultStoreId={context.isAllStores ? null : context.activeStoreId}
-            />
-          ) : null}
           {canCreate ? (
             <Button asChild size="sm" className="h-9 gap-1.5 px-3">
               <Link href="/orders/new">
@@ -334,8 +338,8 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         </div>
       ) : null}
 
+      {/* One horizontally scrollable chip row on phones; the desktop layout is unchanged. */}
       <StatusChips
-        className="hidden md:flex"
         statuses={statuses}
         counts={totalsByStatus}
         total={grandTotal}
@@ -371,6 +375,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
             />
           ) : undefined
         }
+        bulkPrint={bulkPrintNode}
         printAll={printAllNode}
         items={orderCards}
         gridLabel={`Orders, ${rows.length} displayed`}

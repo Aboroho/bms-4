@@ -24,6 +24,7 @@ import { RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/feat
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import { can, canAny, canInStore, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
 import { collapseDuplicateStatusEvents } from '@/features/orders/domain/activity-dedup';
+import { normalizeOrderActivityEvents, type RawActivityEvent } from '@/features/orders/domain/activity-events';
 import type { PermissionKey } from '@/lib/permissions';
 import { assignedStoreIds } from '@/lib/auth/session';
 
@@ -233,9 +234,21 @@ export async function loadOrderDetailPage(id: string) {
     note: refund.note,
     actorName: refund.actorName,
   }));
+  // The selector identifies items by image + SKU; the image URL travels in the
+  // existing read model (no extra query, no schema change).
+  const orderLineById = new Map(order.lines.map((line) => [line.id, line]));
   const exchangeEligibleLines = returns.lines
     .filter((line) => line.status === 'DELIVERED' && line.returnable > 0)
-    .map((line) => ({ id: line.id, productTitle: line.productTitle, variantLabel: line.variantLabel, sku: line.sku, eligible: line.returnable }));
+    .map((line) => ({
+      id: line.id,
+      productTitle: line.productTitle,
+      variantLabel: line.variantLabel,
+      sku: line.sku,
+      // The line's stored image URL, read from the already-loaded order lines —
+      // no extra query, no schema change.
+      imageUrl: (orderLineById.get(line.id)?.imageUrl ?? null) as string | null,
+      eligible: line.returnable,
+    }));
   const skuByLineId = Object.fromEntries(order.lines.map((line) => [line.id, line.sku]));
   const returnDeliveryStatuses = new Set<string>(Object.keys(RETURN_DELIVERY_STATUS_LABELS));
   const orderLinesById = new Map(order.lines.map((line) => [line.id, line]));
@@ -289,6 +302,9 @@ export async function loadOrderDetailPage(id: string) {
         reason: event.reason,
         note: event.note,
         actorName: event.actorName,
+        // The isSystem flag travels in the read model so the transition history
+        // can hide system-generated reasons without guessing from the text.
+        isSystem: event.isSystem,
         createdAt: event.createdAt.toISOString(),
       }));
   };
@@ -602,49 +618,70 @@ export async function loadOrderDetailPage(id: string) {
       };
     }),
   ];
-  const relatedActivity = [
+  /*
+   * Activity History: the three audit sources are first normalized into raw
+   * events with their identity evidence (event type, order/line reference,
+   * transition, quantity, actor, exact transaction timestamp) and then run
+   * through the unified deduplication layer — one displayed entry per logical
+   * event, supporting info (references, before/after, delivery details, user
+   * and system reasons) merged in. Pure in-memory work over rows already
+   * loaded: no additional database reads, no changes to the audit records.
+   */
+  const rawActivityEvents: RawActivityEvent[] = [
     ...statusHistoryForDisplay.map((entry) => ({
       id: `status:${entry.id}`,
+      sourceKind: 'status' as const,
       createdAt: entry.createdAt,
+      actorId: entry.actorId ?? null,
+      actorName: entry.actorName,
+      isSystem: entry.isSystem,
+      scope: entry.scope,
+      orderLineId: entry.orderLineId,
+      fromStatus: entry.fromStatus,
+      toStatus: entry.toStatus,
+      quantity: entry.quantity,
       title: `${entry.scope === 'ORDER' ? 'Order' : humanize(entry.scope)} status${entry.fromStatus ? `: ${humanize(entry.fromStatus)} → ${humanize(entry.toStatus)}` : `: ${humanize(entry.toStatus)}`}`,
       detail: entry.orderLineId
         ? `${entry.quantity ?? '—'} unit(s) · ${skuByLineId[entry.orderLineId] ?? 'Line history'}`
         : entry.quantity !== null ? `${entry.quantity} unit(s)` : null,
       reason: entry.reason ?? null,
-      actorName: entry.actorName,
-      isSystem: entry.isSystem,
-      source: 'Status history',
-      beforeData: null as unknown,
-      afterData: null as unknown,
-      reference: null as string | null,
+      reference: null,
+      beforeData: null,
+      afterData: null,
     })),
     ...order.deliveries.map((entry) => ({
       id: `delivery:${entry.id}`,
+      sourceKind: 'delivery' as const,
       createdAt: entry.createdAt,
-      title: humanize(entry.event),
-      detail: entry.detail ?? null,
-      reason: null as string | null,
+      actorId: entry.actorId ?? null,
       actorName: entry.actorName,
       isSystem: entry.isSystem,
-      source: 'Delivery log',
-      beforeData: null as unknown,
-      afterData: null as unknown,
-      reference: null as string | null,
+      event: entry.event,
+      title: humanize(entry.event),
+      detail: entry.detail ?? null,
+      reason: null,
+      reference: null,
+      beforeData: null,
+      afterData: null,
     })),
     ...order.activityLogs.map((entry) => ({
       id: `activity:${entry.id}`,
+      sourceKind: 'activity' as const,
       createdAt: entry.createdAt,
-      title: `${humanize(entry.module)} · ${humanize(entry.action)}`,
-      detail: null as string | null,
-      reason: entry.reason ?? null,
+      actorId: entry.actorId ?? null,
       actorName: entry.actorName,
       isSystem: entry.isSystem,
-      source: 'Activity log',
+      module: entry.module,
+      action: entry.action,
+      title: `${humanize(entry.module)} · ${humanize(entry.action)}`,
+      detail: null,
+      reason: entry.reason ?? null,
+      reference: entry.entityRef ?? null,
       beforeData: entry.beforeData ?? null,
       afterData: entry.afterData ?? null,
-      reference: entry.entityRef ?? null,
     })),
-  ].sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime());
+  ];
+  const relatedActivity = normalizeOrderActivityEvents(rawActivityEvents);
 
   /*
    * One combined timeline for the Overview and Items tab (spec 7.2): order-level

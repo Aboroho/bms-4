@@ -17,10 +17,12 @@ import {
   removeOrderLabelSchema,
   removeStoreTransferRequestedLabelSchema,
   transitionOrderLineAllocationSchema,
+  updateOrderNoteSchema,
   updateOrderSchema,
 } from '@/features/orders/schemas/orders.schema';
 import { addManualOrderLabel, removeManualOrderLabel, removeStoreTransferRequestedLabel } from '@/features/orders/application/commands/order-labels';
 import { assertOrderEditable, updateOrder } from '@/features/orders/application/commands/update-order';
+import { updateOrderNote } from '@/features/orders/application/commands/update-order-note';
 import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
 import { createOrder } from '@/features/orders/application/commands/create-order';
 import { markOrderDispatched } from '@/features/orders/application/commands/dispatch-order';
@@ -61,6 +63,24 @@ export const updateOrderAction = storeAction({ permissions: ['orders.edit'], sch
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/inventory');
     return { id: input.orderId };
+  },
+);
+
+/**
+ * Dedicated note update: writes exactly one of the two existing note fields
+ * (`internalNote` or `courierNote`) through its own command — never the whole
+ * order payload. Authorization reuses the store-scoped order-edit rules and
+ * the existing after-dispatch restriction; the optimistic version and the
+ * activity audit are enforced inside the command.
+ */
+export const updateOrderNoteAction = storeAction(
+  { permissions: ['orders.edit'], schema: updateOrderNoteSchema, module: 'orders', action: 'NOTE_UPDATE', entityType: 'Order' },
+  async ({ input, user }) => {
+    await assertOrderEditable(user, input.orderId);
+    const result = await updateOrderNote(user, input);
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/orders');
+    return result;
   },
 );
 

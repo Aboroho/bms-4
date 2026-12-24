@@ -33,6 +33,8 @@ type StatusEvent = {
   reason: string | null;
   note: string | null;
   actorName: string | null;
+  /** True when a system writer generated the record; only user reasons show. */
+  isSystem?: boolean;
   createdAt: string;
 };
 
@@ -167,11 +169,8 @@ function ExchangeItemPrices({ receipt, boxed = false }: { receipt: ExchangeRecei
       <ul className={boxed ? 'mt-1 space-y-1' : 'mt-0.5 space-y-0.5'}>
         {receipt.exchangeItems.map((item) => (
           <li key={item.id} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
-            <span className={`min-w-0 break-words ${boxed ? 'font-medium' : ''}`}>
-              {item.productTitle}
-              {item.variantLabel ? <span className="font-normal text-muted-foreground"> · {item.variantLabel}</span> : null}
-              <span className="ml-1 font-mono text-[11px] font-normal text-muted-foreground">{item.sku}</span>
-            </span>
+            {/* The SKU is the identifier here — no product titles or variants. */}
+            <span className={`min-w-0 break-all font-mono ${boxed ? 'font-medium' : ''}`}>{item.sku}</span>
             <span className="shrink-0 tabular-nums">
               {formatMoney(item.unitPrice)} each
               {item.quantity > 1 ? <span className="text-muted-foreground"> · {item.quantity} = {formatMoney(item.lineTotal)}</span> : null}
@@ -179,9 +178,6 @@ function ExchangeItemPrices({ receipt, boxed = false }: { receipt: ExchangeRecei
           </li>
         ))}
       </ul>
-      {boxed ? (
-        <p className="mt-1 text-muted-foreground">What the replacement item was sold for, not what the returned item cost or sold for.</p>
-      ) : null}
     </div>
   );
 }
@@ -489,14 +485,7 @@ export function LineOutcomesPanel({
                       </div>
                     )}
 
-                    {isExchangeRow && optionValues.length > 0 ? (
-                      <p className="mt-2 text-xs text-muted-foreground">
-                        <span className="font-medium text-foreground">Returned</span> records the original goods arriving
-                        {' '}({allocation.exchangeReceipt?.quantity ?? 0} unit(s) back into stock at {allocation.exchangeReceipt?.storeName}).
-                        {' '}<span className="font-medium text-foreground">Delivered</span> means they stayed with the customer:
-                        {' '}it cancels replacement order {allocation.exchangeReceipt?.exchangeOrderCode} and needs a reason.
-                      </p>
-                    ) : null}
+
                   </article>
                 );
               })}
@@ -510,11 +499,6 @@ export function LineOutcomesPanel({
           <CardTitle className="flex flex-wrap items-center gap-2 text-base">
             <Truck className="size-4" /> Product history &amp; quantity status
           </CardTitle>
-          <CardDescription>
-            Each row is an independently tracked quantity allocation, with its own status history. Status changes happen in
-            the section above; linked exchange goods are received there too, so the original line, link and inventory movement
-            settle together.
-          </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           {allocations.length === 0 ? (
@@ -588,7 +572,9 @@ export function LineOutcomesPanel({
                               <StatusBadge status={event.toStatus} label={labelFor(event.toStatus)} />
                               {event.quantity !== null ? <span className="text-muted-foreground">· {event.quantity} unit(s)</span> : null}
                             </p>
-                            {event.reason ? <p className="break-words text-muted-foreground">Reason: {event.reason}</p> : null}
+                            {/* Only a reason a person typed is shown here; system
+                                reasons stay visible in the full Activity History. */}
+                            {event.reason && !event.isSystem ? <p className="break-words text-muted-foreground">Reason: {event.reason}</p> : null}
                             {event.note ? <p className="break-words text-muted-foreground">Note: {event.note}</p> : null}
                           </div>
                           <p className="shrink-0 text-left text-muted-foreground sm:text-right">
@@ -611,9 +597,6 @@ export function LineOutcomesPanel({
         open={Boolean(activeAllocation && activeTarget)}
         onOpenChange={(open) => { if (!open) closeConfirmation(); }}
         title={activeTarget ? `Confirm change to ${labelFor(activeTarget)}` : 'Confirm quantity status change'}
-        description={activeExchange
-          ? 'This settles the linked exchange. The original line, the exchange link and the inventory movement stay in step.'
-          : 'Only this allocation and quantity will change. The status history and inventory ledger are recorded atomically.'}
         maxWidth="max-w-xl"
         footer={
           <>
@@ -633,25 +616,28 @@ export function LineOutcomesPanel({
               <div><dt className="text-xs text-muted-foreground">Current status</dt><dd><StatusBadge status={activeAllocation.status} label={labelFor(activeAllocation.status)} /></dd></div>
               <div><dt className="text-xs text-muted-foreground">Target status</dt><dd><StatusBadge status={activeTarget} label={labelFor(activeTarget)} /></dd></div>
               <div><dt className="text-xs text-muted-foreground">{activeExchange ? 'Units being returned' : 'Quantity being changed'}</dt><dd className="font-semibold tabular-nums">{activeQuantity}</dd></div>
-              <div className="sm:col-span-2">
-                <dt className="text-xs text-muted-foreground">Inventory effect</dt>
-                <dd className="mt-0.5 break-words">
-                  {activeExchange
-                    ? activeTarget === 'RETURNED'
-                      ? `${activeQuantity} unit(s) move from Incoming transit back to Available at ${exchangeReceiptStoreName || 'the receiving store'}, and the linked original quantity becomes Exchanged.`
-                      : `No goods are received. The original exchange movement is reversed, the original line returns to Delivered, and replacement order ${activeExchange.exchangeOrderCode} is cancelled.`
-                    : inventoryEffect(activeAllocation.status, activeTarget as ReturnDeliveryStatus, activeQuantity, activeStoreName)}
-                </dd>
-              </div>
+              {activeExchange && activeTarget === 'RETURNED' ? (
+                <div className="sm:col-span-2"><dt className="text-xs text-muted-foreground">Receiving store</dt><dd className="break-words">{exchangeReceiptStoreName || 'The receiving store'}</dd></div>
+              ) : null}
+              {activeExchange ? null : (
+                <div className="sm:col-span-2">
+                  <dt className="text-xs text-muted-foreground">Inventory effect</dt>
+                  <dd className="mt-0.5 break-words">
+                    {inventoryEffect(activeAllocation.status, activeTarget as ReturnDeliveryStatus, activeQuantity, activeStoreName)}
+                  </dd>
+                </div>
+              )}
             </dl>
 
             {activeExchange ? (
               <>
-                <p className="rounded-md border bg-muted/30 px-3 py-2 text-xs text-muted-foreground">
-                  {activeTarget === 'RETURNED'
-                    ? `Received at ${exchangeReceiptStoreName || 'the receiving store'} against replacement order ${activeExchange.exchangeOrderCode}.`
-                    : 'Cancelling the replacement order releases its reservation and restores the original line. This cannot be undone from here.'}
-                </p>
+                {/* One concise irreversible-action warning where it applies — no
+                    repeated inventory-effect or relationship paragraphs. */}
+                {activeTarget === 'DELIVERED' ? (
+                  <p role="alert" className="rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs font-medium">
+                    This cancels replacement order {activeExchange.exchangeOrderCode} and cannot be undone from here.
+                  </p>
+                ) : null}
                 <div className="space-y-1.5">
                   <Label htmlFor="return-delivery-reason">
                     Reason {reasonRequired ? <span className="text-destructive">*</span> : <span className="font-normal text-muted-foreground">(optional)</span>}
@@ -667,9 +653,7 @@ export function LineOutcomesPanel({
                       ? 'Why were the original goods not returned? (at least 5 characters)'
                       : 'Add a reason if helpful'}
                   />
-                  {reasonRequired && reason.trim().length < 5 ? (
-                    <p className="text-xs text-muted-foreground">A reason of at least 5 characters is required to record this as Delivered.</p>
-                  ) : null}
+
                 </div>
                 {activeTarget === 'RETURNED' ? (
                   <div className="space-y-1.5">

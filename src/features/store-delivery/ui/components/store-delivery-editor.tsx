@@ -344,7 +344,7 @@ export function StoreDeliveryEditor({ settings }: { settings: StoreDeliveryEdito
             <Button type="button" onClick={saveGroup} disabled={pending}>{pending ? 'Saving…' : 'Save group'}</Button>
           </>
         }
-        mobileDefaultHeight={0.85}
+        mobileDefaultHeight={0.8}
       >
         {draft ? (
           <div className="space-y-4">

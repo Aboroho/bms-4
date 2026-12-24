@@ -14,6 +14,8 @@ export type ExchangeEligibleLine = {
   productTitle: string;
   variantLabel: string | null;
   sku: string;
+  /** Snapshot image for the selector row; nullable for historical lines. */
+  imageUrl?: string | null;
   /** Delivered units that are not already in Exchange Processing or Exchanged. */
   eligible: number;
 };
@@ -87,7 +89,6 @@ export function SelectExchangeDialog({
         open={open}
         onOpenChange={setOpen}
         title={`Exchange items from ${orderCode}`}
-        description="Choose the original units. This selection is temporary and does not change the order until the replacement order saves successfully."
         maxWidth="max-w-xl"
         footer={
           <>
@@ -107,28 +108,35 @@ export function SelectExchangeDialog({
             eligible.map((line) => {
               const quantity = quantities[line.id] ?? 1;
               return (
-                <div key={line.id} className="rounded-md border p-2">
-                  <div className="grid min-w-0 grid-cols-[2.75rem_minmax(0,1fr)_5rem] items-start gap-2 md:grid-cols-[1rem_minmax(0,1fr)_5rem]">
-                    <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center md:mt-1 md:size-4">
+                /*
+                 * Each item: top row is the checkbox, the product image and the
+                 * SKU — no product title or variant description. Bottom row is
+                 * the quantity input beside the remaining eligible quantity.
+                 */
+                <div key={line.id} className="space-y-2 rounded-md border p-2">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center md:size-9">
                       <input
                         type="checkbox"
-                        aria-label={`Exchange ${line.productTitle}`}
+                        aria-label={`Exchange ${line.sku}`}
                         className="size-4 accent-primary"
                         checked={Boolean(checked[line.id])}
                         onChange={(event) => setChecked((current) => ({ ...current, [line.id]: event.target.checked }))}
                       />
                     </label>
-                    <div className="min-w-0">
-                      <p className="break-words text-sm font-medium">
-                        {line.productTitle}
-                        {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        <span className="break-all font-mono">{line.sku}</span> · {line.eligible} still eligible
-                      </p>
-                    </div>
+                    {line.imageUrl ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded-md border object-cover" />
+                    ) : (
+                      <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
+                        <ArrowLeftRight className="size-4" aria-hidden />
+                      </span>
+                    )}
+                    <p className="min-w-0 break-all font-mono text-sm font-medium">{line.sku}</p>
+                  </div>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2 pl-0 md:pl-11">
                     <Input
-                      aria-label={`Exchange quantity of ${line.productTitle}`}
+                      aria-label={`Exchange quantity of ${line.sku}`}
                       type="number"
                       min={0}
                       max={line.eligible}
@@ -139,8 +147,9 @@ export function SelectExchangeDialog({
                           [line.id]: Math.max(0, Math.min(line.eligible, Number(event.target.value) || 0)),
                         }))
                       }
-                      className="w-full"
+                      className="w-20"
                     />
+                    <p className="text-xs text-muted-foreground">{line.eligible} still eligible</p>
                   </div>
                 </div>
               );

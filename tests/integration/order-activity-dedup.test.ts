@@ -308,16 +308,26 @@ describe('order detail read model collapses provable duplicates only', () => {
     });
 
     const page = await loadOrderDetailPage(orderId);
-    const statusEntries = page.relatedActivity.filter((entry) => entry.source === 'Status history');
+    const statusEntries = page.relatedActivity.filter((entry) => entry.sources.includes('Status history'));
 
     // The reported pair appears once — the staff member's own record.
     const confirmEntries = statusEntries.filter((entry) => entry.title === 'Order status: Pending → Confirmed');
     expect(confirmEntries).toHaveLength(1);
     expect(confirmEntries[0]!.isSystem).toBe(false);
     expect(confirmEntries[0]!.actorName).toBe(admin.name);
-    expect(confirmEntries[0]!.reason).toBe('Confirmed by phone');
+    expect(confirmEntries[0]!.reasons[0]).toEqual({ reason: 'Confirmed by phone', isSystem: false });
     // No "· System" twin of that transition anywhere.
     expect(statusEntries.filter((entry) => entry.title === 'Order status: Pending → Confirmed' && entry.isSystem)).toHaveLength(0);
+
+    // The same logical confirm is ALSO recorded as the ORDER_STATUS_CHANGED
+    // audit envelope in the same transaction: the unified layer merges the two
+    // cross-source records into the ONE entry above — no separate
+    // "Orders · Order Status Changed" row, and the merged entry carries both
+    // sources plus the audit before/after values.
+    expect(page.relatedActivity.filter((entry) => entry.title === 'Orders · Order Status Changed' && entry.createdAt.getTime() === confirmEntries[0]!.createdAt.getTime())).toHaveLength(0);
+    expect(confirmEntries[0]!.sources).toEqual(['Status history', 'Activity log']);
+    expect(confirmEntries[0]!.beforeData).toMatchObject({ status: 'PENDING' });
+    expect(confirmEntries[0]!.afterData).toMatchObject({ status: 'CONFIRMED' });
 
     // The courier's genuine system event survives with its system stamp.
     const courierEntries = statusEntries.filter((entry) => entry.title === 'Courier status: Not Booked → Booked');
@@ -367,7 +377,7 @@ describe('order detail read model collapses provable duplicates only', () => {
     }
 
     const page = await loadOrderDetailPage(orderId);
-    const statusEntries = page.relatedActivity.filter((entry) => entry.source === 'Status history');
+    const statusEntries = page.relatedActivity.filter((entry) => entry.sources.includes('Status history'));
 
     const systemEntries = statusEntries.filter((entry) => entry.title === 'Order status: Confirmed → On Hold');
     expect(systemEntries).toHaveLength(1);

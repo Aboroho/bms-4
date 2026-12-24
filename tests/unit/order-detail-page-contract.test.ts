@@ -60,18 +60,21 @@ describe('order detail action bar placement', () => {
     expect(hold).toBeGreaterThan(bar);
   });
 
-  it('combines Courier Collectable (COD) and Collected into one card for non-IN_STORE orders only', () => {
+  it('shows COD and Collected as one compact horizontal row, with in-store keeping Total collected', () => {
     const page = read(PAGE);
-    // One card, both figures, two columns where there is room and stacked
-    // where there is not.
-    expect(page).toMatch(/<div className="rounded-xl border border-primary\/30 bg-primary\/5 px-4 py-3">\s*<div className="grid gap-4 sm:grid-cols-2">/);
-    expect(page).toContain('Courier Collectable (COD)');
+    // One compact row of small tabular figures — no stacked cards, no
+    // explanatory sentences (the breakdown lives in the Financial summary tab).
+    expect(page).toContain('data-order-collection-row');
+    expect(page).toContain('COD due');
     expect(page).toContain('formatMoney(codDue)');
     expect(page).toContain('formatMoney(financials.totalCollected)');
+    expect(page).not.toContain('Courier Collectable (COD)');
+    expect(page).not.toContain('Amount the courier is expected to collect.');
+    expect(page).not.toContain('Actual amount collected by the courier.');
     // The underlying formulas are untouched.
     expect(page).not.toContain('outstandingAfterCollections(');
-    // The IN_STORE presentation keeps its single counter card.
-    expect(page).toContain('In-store sale — amount collected at the counter.');
+    // The IN_STORE presentation keeps a compact single Total collected figure.
+    expect(page).toContain('Total collected');
   });
 });
 

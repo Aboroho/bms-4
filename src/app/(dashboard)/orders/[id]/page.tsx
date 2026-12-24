@@ -5,6 +5,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { OrderActionBar } from '@/features/orders/ui/components/order-action-bar';
+import { OrderLabelBadges } from '@/features/orders/ui/components/order-label-badges';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
@@ -89,7 +90,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     !exchangeGoodsAlreadyReceived &&
     (PRE_DISPATCH_STATUSES.includes(order.status) || (order.status === 'CANCELLED' && hasPendingExchangeLinksAsNew));
   return (
-    <div className="space-y-5">
+    <div className="space-y-5" data-compact-controls>
       <PageHeader
         title={
           /*
@@ -152,6 +153,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         breadcrumbs={[{ label: 'Orders', href: '/orders' }, { label: order.code }]}
       />
 
+      {/* Order → labels → actions: the order's labels sit immediately above
+          the action bar (the label dialog itself stays in the bar's menu). */}
+      {orderLabels.length > 0 ? <OrderLabelBadges labels={orderLabels} /> : null}
+
       {/*
         The single order-level action bar: courier booking, physical dispatch,
         the status workflow and the overflow menu of secondary operations all
@@ -190,6 +195,10 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         showCancelExchangeAction={showCancelExchangeAction}
         canManageOrderLabels={canManageOrderLabels}
         orderLabels={orderLabels}
+        canEditNotes={canEditOrder}
+        internalNote={order.internalNote}
+        courierNote={order.courierNote}
+        isInStore={order.channel === 'IN_STORE'}
       />
 
       {order.holdUntil ? (
@@ -203,37 +212,29 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       ) : null}
 
       {/*
-        Primary collection information (prominent, in the Order ID section).
-        In-store sales keep their single counter card; courier orders show COD
-        expected and actual collected in one card, side by side when there is
-        room and stacked when there is not.
+        Primary collection information: one compact horizontal row. In-store
+        sales keep their single Total collected figure; courier orders show COD
+        expected and amount collected side by side in small, tabular figures —
+        the full breakdown lives in the Financial summary tab.
       */}
-      <div className={order.channel === 'IN_STORE' ? 'grid gap-3' : 'grid gap-3'}>
-        {order.channel === 'IN_STORE' ? (
-          <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Total collected</p>
-            <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">
-              {formatMoney(financials.totalCollected)}
-            </p>
-            <p className="mt-1 text-xs text-muted-foreground">In-store sale — amount collected at the counter.</p>
-          </div>
-        ) : (
-          <div className="rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div className="min-w-0">
-                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Courier Collectable (COD)</p>
-                <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(codDue)}</p>
-                <p className="mt-1 text-xs text-muted-foreground">Amount the courier is expected to collect.</p>
-              </div>
-              <div className="min-w-0 border-t pt-3 sm:border-t-0 sm:border-l sm:pl-4 sm:pt-0">
-                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Collected</p>
-                <p className="mt-1 text-2xl font-semibold tabular-nums text-foreground">{formatMoney(financials.totalCollected)}</p>
-                <p className="mt-1 text-xs text-muted-foreground">Actual amount collected by the courier.</p>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+      {order.channel === 'IN_STORE' ? (
+        <p data-order-collection-row className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm">
+          <span className="font-medium text-muted-foreground">Total collected</span>
+          <span className="font-semibold tabular-nums text-foreground">{formatMoney(financials.totalCollected)}</span>
+        </p>
+      ) : (
+        <p data-order-collection-row className="flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-0.5 text-sm">
+          <span className="inline-flex items-baseline gap-2">
+            <span className="font-medium text-muted-foreground">COD due</span>
+            <span className="text-base font-semibold tabular-nums text-foreground">{formatMoney(codDue)}</span>
+          </span>
+          <span aria-hidden="true" className="text-muted-foreground">·</span>
+          <span className="inline-flex items-baseline gap-2">
+            <span className="font-medium text-muted-foreground">Collected</span>
+            <span className="text-base font-semibold tabular-nums text-foreground">{formatMoney(financials.totalCollected)}</span>
+          </span>
+        </p>
+      )}
 
       {/* Spec 7.5: persistent warnings are promoted above the tabs so nobody
           has to hunt for the reason an order is stuck. */}

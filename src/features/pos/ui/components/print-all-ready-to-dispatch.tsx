@@ -211,7 +211,7 @@ export function PrintAllReadyToDispatch({
         type="button"
         size="sm"
         variant="outline"
-        className="h-9 min-h-11 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
+        className="h-8 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
         onClick={() => {
           resetJob();
           setOpen(true);
@@ -222,7 +222,7 @@ export function PrintAllReadyToDispatch({
       </Button>
 
       <ResponsiveDialog
-        mobileDefaultHeight={0.85}
+        mobileDefaultHeight={0.8}
         mobilePresentation="dialog"
         open={open}
         onOpenChange={(next) => {

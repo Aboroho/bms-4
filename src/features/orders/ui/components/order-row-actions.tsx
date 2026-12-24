@@ -114,7 +114,7 @@ export function OrderRowActions({
           type="button"
           size="sm"
           variant="success"
-          className={cn('min-h-11 gap-1 px-2.5 text-xs leading-none sm:h-8 sm:min-h-0 sm:px-2.5', compact && 'max-w-full whitespace-normal break-words')}
+          className={cn('h-8 gap-1 px-2.5 text-xs leading-none', compact && 'max-w-full whitespace-normal break-words')}
           onClick={() => openFor(targets[0]!.status)}
         >
           <Check className="size-3 sm:size-3.5" /> {ORDER_ACTION_LABELS[targets[0]!.status]}
@@ -123,7 +123,7 @@ export function OrderRowActions({
       {targets.length > 1 ? (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button type="button" size="sm" variant="outline" className="min-h-11 px-2 sm:h-8 sm:min-h-0 sm:px-1.5" aria-label={`More actions for ${code}`}>
+            <Button type="button" size="sm" variant="outline" className="h-8 px-1.5" aria-label={`More actions for ${code}`}>
               <ChevronDown className="size-3 sm:size-3.5" />
             </Button>
           </DropdownMenuTrigger>
@@ -141,7 +141,7 @@ export function OrderRowActions({
         asChild
         size="sm"
         variant="outline"
-        className={cn('min-h-11 gap-1 px-2.5 text-xs leading-none sm:h-8 sm:min-h-0 sm:px-2.5', compact && 'max-w-full whitespace-normal break-words')}
+        className={cn('h-8 gap-1 px-2.5 text-xs leading-none', compact && 'max-w-full whitespace-normal break-words')}
       >
         <Link href={`/orders/${orderId}`}>
           <ExternalLink className="size-3 sm:size-3.5" /> View
@@ -159,12 +159,12 @@ export function OrderRowActions({
         description="Review what this does before it is applied."
         footer={
           <>
-            <Button type="button" variant="outline" className="h-9 min-h-9 sm:min-h-0" onClick={() => setOpen(false)} disabled={pending}>
+            <Button type="button" variant="outline" className="h-9" onClick={() => setOpen(false)} disabled={pending}>
               Cancel
             </Button>
             <Button
               type="button"
-              className="h-9 min-h-9 sm:min-h-0"
+              className="h-9"
               onClick={() => void confirm()}
               loading={pending}
               disabled={pending || (target === 'DISPATCHED' && status === 'READY_TO_DISPATCH' && !rackOutConfirmed)}

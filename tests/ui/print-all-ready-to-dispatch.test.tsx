@@ -221,3 +221,37 @@ describe('Print all (Ready to dispatch)', () => {
     expect(assembleOrderedRows(['a', 'missing', 'c'], rowsById).map((row) => row.id)).toEqual(['a', 'c']);
   });
 });
+
+describe('Print all on a phone (mobile crash regression)', () => {
+  const desktopMatchMedia = window.matchMedia;
+
+  afterEach(() => {
+    window.matchMedia = desktopMatchMedia;
+  });
+
+  it('renders with eligible orders at a phone viewport without crashing the page', async () => {
+    /*
+     * Root cause of the Orders page mobile crash: this component mounts its
+     * ResponsiveDialog (and therefore the mobile DraggableBottomSheet) even
+     * while closed. With a default height outside 0.4–0.8 the sheet threw a
+     * RangeError during render and took the whole Orders page down whenever
+     * the Ready-to-dispatch filter was active on a phone.
+     */
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width: 767px'),
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    })) as unknown as typeof window.matchMedia;
+
+    renderPrintAll({ eligibleCount: 3, excludedCount: 1 });
+
+    // Let the mobile breakpoint effect land — the crash happened on this render.
+    const button = await screen.findByRole('button', { name: 'Print all (3)' });
+    expect(button).toBeInTheDocument();
+  });
+});

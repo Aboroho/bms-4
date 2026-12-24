@@ -153,6 +153,17 @@ export const removeStoreTransferRequestedLabelSchema = z.object({
   orderId: z.string().min(1),
 });
 
+/**
+ * Dedicated single-note update: exactly one of the two existing note fields,
+ * nothing else from the order. An empty value clears that one note.
+ */
+export const updateOrderNoteSchema = z.object({
+  orderId: z.string().min(1),
+  note: z.enum(['internal', 'courier']),
+  value: z.string().trim().max(1000, 'Notes are limited to 1000 characters').nullish().transform((value) => (value ? value : null)),
+  expectedVersion: z.coerce.number().int().min(0),
+});
+
 export const cancelOrderSchema = z.object({
   orderId: z.string().min(1),
   reason: reasonField,

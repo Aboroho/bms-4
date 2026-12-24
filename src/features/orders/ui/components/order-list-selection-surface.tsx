@@ -30,6 +30,7 @@ export function OrderListSelectionSurface({
   allowedTargets,
   activeStatusLabel,
   sendAll,
+  bulkPrint,
   printAll,
   items,
   gridLabel,
@@ -45,6 +46,8 @@ export function OrderListSelectionSurface({
   activeStatusLabel: string;
   /** Confirmed-filter sweep rendered alongside the other bulk actions. */
   sendAll?: React.ReactNode;
+  /** Bulk Print trigger (its own dialog keeps its own selection behaviour). */
+  bulkPrint?: React.ReactNode;
   /** Print-all sweep for the Ready-to-dispatch filter; independent of selection. */
   printAll?: React.ReactNode;
   items: OrderCardGridItem[];
@@ -67,30 +70,33 @@ export function OrderListSelectionSurface({
   }, []);
 
   const showBulkBar = (canBookCourier || canChangeStatus) && orderIds.length > 0;
+  const showToolbar = showBulkBar || Boolean(sendAll) || Boolean(bulkPrint) || Boolean(printAll);
 
   return (
     <>
-      {showBulkBar || printAll ? (
-        <div className="rounded-xl border bg-card px-3 py-3 shadow-sm shadow-foreground/[0.025]">
-          {showBulkBar ? (
-            <OrderBulkBar
-              orderIds={orderIds}
-              currentStatuses={currentStatuses}
-              orderCodes={orderCodes}
-              demoCourierActive={demoCourierActive}
-              canBookCourier={canBookCourier}
-              canChangeStatus={canChangeStatus}
-              canOverride={canOverride}
-              allowedTargets={allowedTargets}
-              activeStatusLabel={activeStatusLabel}
-              sendAll={sendAll}
-              selected={selected}
-              onSelectedChange={setSelected}
-            />
-          ) : null}
-          {printAll ? (
-            <div className={showBulkBar ? 'mt-3 border-t border-border/70 pt-3' : ''}>{printAll}</div>
-          ) : null}
+      {/*
+        The whole bulk toolbar — selection, status, courier sweeps, Bulk Print
+        and Print All — is desktop-only. Phones keep the individual row actions
+        inside each card and none of the bulk selection or printing controls.
+      */}
+      {showToolbar ? (
+        <div className="hidden rounded-xl border bg-card px-3 py-3 shadow-sm shadow-foreground/[0.025] md:block">
+          <OrderBulkBar
+            orderIds={orderIds}
+            currentStatuses={currentStatuses}
+            orderCodes={orderCodes}
+            demoCourierActive={demoCourierActive}
+            canBookCourier={canBookCourier}
+            canChangeStatus={canChangeStatus}
+            canOverride={canOverride}
+            allowedTargets={allowedTargets}
+            activeStatusLabel={activeStatusLabel}
+            sendAll={sendAll}
+            bulkPrint={bulkPrint}
+            printAll={printAll}
+            selected={selected}
+            onSelectedChange={setSelected}
+          />
         </div>
       ) : null}
       {items.length > 0 ? (

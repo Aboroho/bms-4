@@ -41,6 +41,8 @@ export function OrderBulkBar({
   allowedTargets,
   activeStatusLabel,
   sendAll,
+  bulkPrint,
+  printAll,
   selected,
   onSelectedChange,
 }: {
@@ -60,6 +62,10 @@ export function OrderBulkBar({
   activeStatusLabel: string;
   /** Confirmed-filter sweep rendered alongside the other bulk actions. */
   sendAll?: React.ReactNode;
+  /** Bulk Print (courier invoice labels) — its own selection dialog, unchanged. */
+  bulkPrint?: React.ReactNode;
+  /** Print-all sweep for the Ready-to-dispatch filter; independent of selection. */
+  printAll?: React.ReactNode;
   /**
    * Shared selection state, owned by the list's client surface (not the DOM):
    * the card checkboxes and this bar read and write the same list of ids.
@@ -244,7 +250,9 @@ export function OrderBulkBar({
     }
   };
 
-  if ((!canBookCourier && !canChangeStatus) || orderIds.length === 0) return null;
+  const hasSelectionUi = (canBookCourier || canChangeStatus) && orderIds.length > 0;
+  const hasAnyAction = hasSelectionUi || Boolean(sendAll) || Boolean(bulkPrint) || Boolean(printAll);
+  if (!hasAnyAction) return null;
 
   /*
    * An action the current selection cannot perform stays on screen, disabled,
@@ -271,54 +279,70 @@ export function OrderBulkBar({
 
   return (
     <>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <input
-            type="checkbox"
-            id="orders-select-all"
-            checked={allSelected}
-            onChange={toggleAll}
-            className="size-4 shrink-0 rounded border-input accent-primary"
-            aria-label="Select every selectable order on this page"
-          />
-          <div className="min-w-0">
-            <label htmlFor="orders-select-all" className="block cursor-pointer select-none text-sm font-medium text-foreground">
-              {selected.length === 0 ? 'Select orders on this page' : `${selected.length} selected`}
-            </label>
-            <p className="mt-0.5 text-xs text-muted-foreground">Status filter: {activeStatusLabel}</p>
+      {/*
+        One toolbar for every bulk operation: selection actions, the courier
+        sweeps, Bulk Print and Print All together, so nobody hunts between the
+        page header and the selection bar. Hidden entirely on phones (the
+        selection surface wraps it) — individual row actions live on the cards.
+      */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" data-order-bulk-toolbar>
+        {hasSelectionUi ? (
+          <div className="flex min-w-0 items-center gap-2.5">
+            <input
+              type="checkbox"
+              id="orders-select-all"
+              checked={allSelected}
+              onChange={toggleAll}
+              className="size-4 shrink-0 rounded border-input accent-primary"
+              aria-label="Select every selectable order on this page"
+            />
+            <div className="min-w-0">
+              <label htmlFor="orders-select-all" className="block cursor-pointer select-none text-sm font-medium text-foreground">
+                {selected.length === 0 ? 'Select orders on this page' : `${selected.length} selected`}
+              </label>
+              <p className="mt-0.5 text-xs text-muted-foreground">Status filter: {activeStatusLabel}</p>
+            </div>
           </div>
-        </div>
+        ) : (
+          <p className="min-w-0 text-xs text-muted-foreground">Status filter: {activeStatusLabel}</p>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={Boolean(statusDisabledReason)}
-            title={statusDisabledReason ?? undefined}
-            className="h-9 min-h-11 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
-            onClick={() => {
-              setResult(null);
-              setStatusOpen(true);
-            }}
-          >
-            <Send className="size-3.5" /> Change Status
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={Boolean(courierDisabledReason) || booking}
-            title={courierDisabledReason ?? undefined}
-            className="h-9 min-h-11 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs sm:min-h-0"
-            onClick={startCourierBooking}
-          >
-            {booking ? <Loader2 className="size-3.5 animate-spin" /> : <Truck className="size-3.5" />}
-            Send to Courier <span className="tabular-nums">({bookableSelected})</span>
-          </Button>
+          {hasSelectionUi && canChangeStatus ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={Boolean(statusDisabledReason)}
+              title={statusDisabledReason ?? undefined}
+              className="h-8 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
+              onClick={() => {
+                setResult(null);
+                setStatusOpen(true);
+              }}
+            >
+              <Send className="size-3.5" /> Change Status
+            </Button>
+          ) : null}
+          {hasSelectionUi && canBookCourier ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={Boolean(courierDisabledReason) || booking}
+              title={courierDisabledReason ?? undefined}
+              className="h-8 shrink-0 gap-1.5 whitespace-nowrap px-2.5 text-xs"
+              onClick={startCourierBooking}
+            >
+              {booking ? <Loader2 className="size-3.5 animate-spin" /> : <Truck className="size-3.5" />}
+              Send to Courier <span className="tabular-nums">({bookableSelected})</span>
+            </Button>
+          ) : null}
           {sendAll}
+          {bulkPrint}
+          {printAll}
           {selected.length > 0 ? (
-            <Button type="button" size="sm" variant="ghost" className="h-9 min-h-11 px-2 text-xs sm:min-h-0" onClick={clearSelection}>
+            <Button type="button" size="sm" variant="ghost" className="h-8 px-2 text-xs" onClick={clearSelection}>
               Clear
             </Button>
           ) : null}

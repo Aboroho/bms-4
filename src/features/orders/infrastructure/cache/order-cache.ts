@@ -116,7 +116,7 @@ const ORDER_DETAIL_SELECT = {
   deliveries: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 250,
-    select: { id: true, event: true, detail: true, actorName: true, createdAt: true, isSystem: true },
+    select: { id: true, event: true, detail: true, actorId: true, actorName: true, createdAt: true, isSystem: true },
   },
   consignment: {
     select: {
@@ -497,6 +497,7 @@ export async function loadOrderActivityLogs(input: {
       reason: true,
       beforeData: true,
       afterData: true,
+      actorId: true,
       actorName: true,
       isSystem: true,
       createdAt: true,

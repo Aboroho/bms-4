@@ -82,11 +82,13 @@ describe('order card grid', () => {
     const toggle = screen.getByRole('button', { name: 'Show details for ORD-001' });
     expect(article).toHaveClass('w-full', 'min-w-0');
     expect(article).not.toHaveClass('overflow-x-auto');
-    // One readable column: order facts, customer, money/courier, actions.
+    // One readable column: order facts, customer, the two-column money/courier
+    // facts grid with full-width warnings, then the compact actions.
     expect(main).toHaveClass('divide-y');
     expect(main.children).toHaveLength(4);
     expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
-      .toEqual(['order', 'customer', 'payment', 'actions']);
+      .toEqual(['order', 'customer', 'facts', 'actions']);
+    expect(main.querySelector('[data-payment-summary]')).toHaveClass('grid', 'grid-cols-2');
 
     const identity = main.querySelector('[data-order-card-order-identity]')!;
     const identityCopy = screen.getByRole('button', { name: 'Copy order code' });
@@ -146,12 +148,14 @@ describe('order card grid', () => {
     const main = article.querySelector('[data-order-card-main]')!;
     expect(article).toHaveAttribute('data-order-list-card-ui', 'desktop');
     expect(article).toHaveClass('w-full', 'min-w-0');
-    // Four columns are only earned at `xl`; a 768–1023 px tablet would have to
-    // shrink this data to unreadable text to fit them.
-    expect(main).toHaveClass('grid-cols-2', 'xl:grid-cols-4');
+    // Two columns on tablet widths; four aligned flexible columns from `lg`
+    // (a practical desktop width) — not withheld until `xl`.
+    expect(main).toHaveClass('grid-cols-2', 'lg:grid-cols-4');
     expect(main.children).toHaveLength(4);
+    // Column 4 carries the payment summary together with the row actions.
     expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
-      .toEqual(['order', 'customer', 'courier-payment', 'actions']);
+      .toEqual(['order', 'customer', 'courier', 'actions']);
+    expect(main.querySelector('[data-order-card-section="actions"] [data-payment-summary]')).not.toBeNull();
     expect(article.children[1]).toBe(screen.getByRole('button', { name: 'Show details for ORD-002' }));
     expect(article).not.toHaveClass('overflow-x-auto');
     // A regular order carries no type badge; only exchanges are marked.

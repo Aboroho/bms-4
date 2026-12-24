@@ -37,7 +37,12 @@ export function StatusChips({
   className?: string;
 }) {
   return (
-    <div className={cn('scrollbar-thin flex flex-wrap items-center gap-1.5 pb-2 md:pb-0.5', className)}>
+    /*
+     * On a phone the chips stay one row that scrolls sideways inside its own
+     * container — never wrapping into a block, never widening the page. From
+     * the tablet breakpoint up the row wraps exactly as before.
+     */
+    <div className={cn('scrollbar-thin flex min-w-0 items-center gap-1.5 overflow-x-auto pb-2 md:flex-wrap md:overflow-x-visible md:pb-0.5', className)}>
       <Link
         href={hrefFor(null)}
         aria-current={statuses.length === 0 ? 'true' : undefined}

@@ -4,6 +4,7 @@ import { Tabs } from '@/components/ui/tabs';
 import { OrderDetailActivityTab } from '@/features/orders/ui/components/order-detail-activity-tab';
 import type { OrderDetailTabProps } from '@/features/orders/ui/components/order-detail-tab-props';
 import { collapseDuplicateStatusEvents, type StatusHistoryEventLike } from '@/features/orders/domain/activity-dedup';
+import { normalizeOrderActivityEvents, type RawActivityEvent } from '@/features/orders/domain/activity-events';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 
@@ -41,21 +42,31 @@ function historyEvent(overrides: Partial<HistoryFixture> = {}): HistoryFixture {
 const humanize = (status: string) =>
   status.replaceAll('_', ' ').toLowerCase().replace(/(^|\s)\S/g, (char) => char.toUpperCase());
 
-/** The same projection the order detail read model applies before display. */
-function relatedActivityFrom(events: HistoryFixture[]) {
-  return collapseDuplicateStatusEvents(events).map((entry) => ({
-    id: `status:${entry.id}`,
-    createdAt: entry.createdAt,
-    title: `${entry.scope === 'ORDER' ? 'Order' : humanize(entry.scope)} status${entry.fromStatus ? `: ${humanize(entry.fromStatus)} → ${humanize(entry.toStatus)}` : `: ${humanize(entry.toStatus)}`}`,
-    detail: entry.orderLineId ? `${entry.quantity ?? '—'} unit(s) · LINE-SKU` : null,
-    reason: entry.reason ?? null,
-    actorName: entry.actorName,
-    isSystem: entry.isSystem,
-    source: 'Status history',
-    beforeData: null,
-    afterData: null,
-    reference: null,
-  }));
+/** The same normalization + deduplication pipeline the order detail read model applies. */
+function relatedActivityFrom(events: HistoryFixture[], extra: RawActivityEvent[] = []) {
+  const raw: RawActivityEvent[] = [
+    ...collapseDuplicateStatusEvents(events).map((entry): RawActivityEvent => ({
+      id: `status:${entry.id}`,
+      sourceKind: 'status' as const,
+      createdAt: new Date(entry.createdAt),
+      actorId: entry.actorId ?? null,
+      actorName: entry.actorName,
+      isSystem: entry.isSystem,
+      scope: entry.scope,
+      orderLineId: entry.orderLineId,
+      fromStatus: entry.fromStatus,
+      toStatus: entry.toStatus,
+      quantity: entry.quantity,
+      title: `${entry.scope === 'ORDER' ? 'Order' : humanize(entry.scope)} status${entry.fromStatus ? `: ${humanize(entry.fromStatus)} → ${humanize(entry.toStatus)}` : `: ${humanize(entry.toStatus)}`}`,
+      detail: entry.orderLineId ? `${entry.quantity ?? '—'} unit(s) · LINE-SKU` : null,
+      reason: entry.reason ?? null,
+      reference: null,
+      beforeData: null,
+      afterData: null,
+    })),
+    ...extra,
+  ];
+  return normalizeOrderActivityEvents(raw);
 }
 
 function renderActivity(relatedActivity: ReturnType<typeof relatedActivityFrom>) {
@@ -146,24 +157,23 @@ describe('order detail activity history', () => {
 
   it('preserves courier and delivery-log entries untouched', () => {
     const courier = historyEvent({ id: 'courier-row', scope: 'COURIER', fromStatus: 'IN_TRANSIT', toStatus: 'DELIVERED', isSystem: true, actorId: null, actorName: 'Steadfast', reason: null });
-    const rows = relatedActivityFrom([courier]);
+    const booked: RawActivityEvent = {
+      id: 'delivery:1',
+      sourceKind: 'delivery',
+      createdAt: new Date('2026-02-02T10:00:00.000Z'),
+      actorId: 'user-1',
+      actorName: 'Rahim',
+      isSystem: false,
+      event: 'COURIER_BOOKED',
+      title: 'Courier booked',
+      detail: 'DEMO-123',
+      reason: null,
+      reference: null,
+      beforeData: null,
+      afterData: null,
+    };
 
-    renderActivity([
-      ...rows,
-      {
-        id: 'delivery:1',
-        createdAt: new Date('2026-02-02T10:00:00.000Z'),
-        title: 'Courier booked',
-        detail: 'DEMO-123',
-        reason: null,
-        actorName: 'Rahim',
-        isSystem: false,
-        source: 'Delivery log',
-        beforeData: null,
-        afterData: null,
-        reference: null,
-      },
-    ]);
+    renderActivity(relatedActivityFrom([courier], [booked]));
 
     const card = activityHistoryCard();
     expect(within(card).getByText('Status history · System')).toBeInTheDocument();
@@ -190,5 +200,67 @@ describe('order detail activity history', () => {
     const card = activityHistoryCard();
     expect(within(card).getByText('Status history')).toBeInTheDocument();
     expect(within(card).getByText('Status history · System')).toBeInTheDocument();
+  });
+
+  it('merges a cross-source duplicate into one entry carrying both sources', () => {
+    // One logical order status change, written to Status history AND as the
+    // ORDER_STATUS_CHANGED audit envelope in the same transaction.
+    const at = new Date('2026-02-05T10:00:00.000Z');
+    const statusRow = historyEvent({ id: 'order-row', createdAt: at });
+    const envelope: RawActivityEvent = {
+      id: 'activity:env-1',
+      sourceKind: 'activity',
+      createdAt: new Date(at.getTime()),
+      actorId: 'user-1',
+      actorName: 'Rahim',
+      isSystem: false,
+      module: 'orders',
+      action: 'ORDER_STATUS_CHANGED',
+      title: 'Orders · Order Status Changed',
+      detail: null,
+      reason: null,
+      reference: 'ORD-1',
+      beforeData: { status: 'PENDING' },
+      afterData: { status: 'CONFIRMED' },
+    };
+
+    renderActivity(relatedActivityFrom([statusRow], [envelope]));
+
+    const card = activityHistoryCard();
+    // The same transition renders once, and the single entry carries evidence
+    // from both sources plus the audit before/after and reference.
+    expect(within(card).getAllByText(/Order status: Pending → Confirmed/)).toHaveLength(1);
+    expect(within(card).queryByText('Orders · Order Status Changed')).not.toBeInTheDocument();
+    expect(within(card).getByText('Status history + Activity log')).toBeInTheDocument();
+    expect(within(card).getByText(/Reference:/)).toBeInTheDocument();
+    expect(within(card).getByText('Before')).toBeInTheDocument();
+    expect(within(card).getByText('After')).toBeInTheDocument();
+  });
+
+  it('keeps user and system reasons visible on one merged entry', () => {
+    const at = new Date('2026-02-06T10:00:00.000Z');
+    const statusRow = historyEvent({ id: 'order-row', createdAt: at, reason: 'Confirmed by phone' });
+    const envelope: RawActivityEvent = {
+      id: 'activity:env-2',
+      sourceKind: 'activity',
+      createdAt: new Date(at.getTime()),
+      actorId: 'user-1',
+      actorName: 'Rahim',
+      isSystem: true,
+      module: 'orders',
+      action: 'ORDER_STATUS_CHANGED',
+      title: 'Orders · Order Status Changed',
+      detail: null,
+      reason: 'Auto-derived order status',
+      reference: null,
+      beforeData: { status: 'PENDING' },
+      afterData: { status: 'CONFIRMED' },
+    };
+
+    renderActivity(relatedActivityFrom([statusRow], [envelope]));
+
+    const card = activityHistoryCard();
+    expect(within(card).getByText(/Confirmed by phone/)).toBeInTheDocument();
+    expect(within(card).getByText(/Auto-derived order status \(system\)/)).toBeInTheDocument();
   });
 });

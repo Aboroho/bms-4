@@ -42,16 +42,22 @@ const createdOrder = {
 };
 
 describe('exchange history tab', () => {
-  it('lists the exchange items at the price they were sold for', () => {
+  it('lists the exchange items by SKU at the price they were sold for', () => {
     render(<ExchangeHistoryTab previousOrder={null} createdOrders={[createdOrder]} />);
 
     expect(screen.getByText('Exchange items')).toBeInTheDocument();
-    expect(screen.getAllByText(/Leather boot/).length).toBe(2);
+    // SKU is the identifier — no product titles or variant descriptions here.
+    expect(screen.getByText('LEATHER-BRN-42')).toBeInTheDocument();
+    expect(screen.getByText('LEATHER-BRN-43')).toBeInTheDocument();
+    expect(screen.queryByText(/Leather boot/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Brown · 42/)).not.toBeInTheDocument();
     // Unit prices, and the line total when more than one unit was sold.
     expect(screen.getAllByText(/৳2,450\.00 each/).length).toBe(2);
     expect(screen.getByText(/2 = ৳4,900\.00/)).toBeInTheDocument();
-    // The returned item's line stays a separate, quantity-only summary.
+    // The returned item's line stays a separate, quantity-only summary with
+    // its own line status — and no link-lifecycle badge.
     expect(screen.getByText('CANVAS-BLK-42')).toBeInTheDocument();
+    expect(screen.queryByText(/^link /)).not.toBeInTheDocument();
   });
 
   it('omits the price block for a previous order and for children without priced items', () => {

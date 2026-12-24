@@ -416,7 +416,7 @@ function ManageCategoryFieldsDialog({ categoryId, categoryName, onClose }: { cat
   };
 
   return (
-    <ResponsiveDialog open mobileDefaultHeight={0.85} onOpenChange={(open) => (!open ? onClose(changed) : undefined)} title={`Attribute fields — ${categoryName ?? 'category'}`} description="Reusable fields every product in this category can fill in.">
+    <ResponsiveDialog open mobileDefaultHeight={0.8} onOpenChange={(open) => (!open ? onClose(changed) : undefined)} title={`Attribute fields — ${categoryName ?? 'category'}`} description="Reusable fields every product in this category can fill in.">
       <div className="space-y-4">
         {rows === null ? (
           <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading…</p>
@@ -546,7 +546,7 @@ function CategorySizeGuideDialog({ categoryId, categoryName, existing, onClose }
   };
 
   return (
-    <ResponsiveDialog open mobileDefaultHeight={0.85} onOpenChange={(open) => (!open ? onClose(false) : undefined)} title={`Size guide — ${categoryName ?? 'category'}`} description="Reusable chart for every product in this category. Informational only; purchasable sizes stay variant options.">
+    <ResponsiveDialog open mobileDefaultHeight={0.8} onOpenChange={(open) => (!open ? onClose(false) : undefined)} title={`Size guide — ${categoryName ?? 'category'}`} description="Reusable chart for every product in this category. Informational only; purchasable sizes stay variant options.">
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <FormField id="catguide-title" label="Title (optional)">

@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
   removeLabel: vi.fn(),
   resolveAttention: vi.fn(),
   cancelExchange: vi.fn(),
+  updateNote: vi.fn(),
 }));
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh, push: mocks.push }) }));
@@ -31,6 +32,7 @@ vi.mock('@/features/orders/server/actions', () => ({
   addOrderLabelAction: mocks.addLabel,
   removeOrderLabelAction: mocks.removeLabel,
   resolveDeliveryAttentionAction: mocks.resolveAttention,
+  updateOrderNoteAction: mocks.updateNote,
 }));
 vi.mock('@/features/returns/server/actions', () => ({ cancelExchangeOrderAction: mocks.cancelExchange }));
 
@@ -73,6 +75,10 @@ const baseProps: Props = {
   showCancelExchangeAction: false,
   canManageOrderLabels: true,
   orderLabels: [],
+  canEditNotes: false,
+  internalNote: null,
+  courierNote: null,
+  isInStore: false,
 };
 
 function renderBar(overrides: Partial<Props> = {}) {
@@ -93,6 +99,7 @@ beforeEach(() => {
   mocks.removeLabel.mockResolvedValue({ ok: true, data: {} });
   mocks.resolveAttention.mockResolvedValue({ ok: true, data: {} });
   mocks.cancelExchange.mockResolvedValue({ ok: true, data: {} });
+  mocks.updateNote.mockResolvedValue({ ok: true, data: { orderId: 'order-1', note: 'internal', value: null, version: 4 } });
 });
 
 describe('order action bar — primary actions', () => {
@@ -297,12 +304,15 @@ describe('order action bar — three-dot overflow menu', () => {
   it('offers secondary operations gated by state and permission, keeping each confirmation', async () => {
     const user = userEvent.setup();
     renderBar({ attentionNeeded: true, canResolveAttention: true, showCancelExchangeAction: true });
+    // Print invoice is a top-level bar button, not an overflow menu item.
+    expect(within(screen.getByRole('region', { name: 'Order actions' })).getByRole('button', { name: 'Print invoice' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'More order actions' }));
     const menu = await screen.findByRole('menu');
 
-    for (const name of ['Order label', 'Edit order', 'Print invoice', 'Resolve attention', 'Cancel order', 'Cancel exchange']) {
+    for (const name of ['Order label', 'Edit order', 'Resolve attention', 'Cancel order', 'Cancel exchange']) {
       expect(within(menu).getByRole('menuitem', { name })).toBeInTheDocument();
     }
+    expect(within(menu).queryByRole('menuitem', { name: 'Print invoice' })).not.toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: 'Delete order' })).not.toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: 'Reinstate order' })).not.toBeInTheDocument();
 
@@ -334,16 +344,55 @@ describe('order action bar — three-dot overflow menu', () => {
     expect(within(menu).getByRole('menuitem', { name: 'Edit order' })).toBeInTheDocument();
   });
 
-  it('prints through the shared invoice dialog', async () => {
+  it('prints through the shared invoice dialog from the top-level bar button', async () => {
     const user = userEvent.setup();
     renderBar({ courierLabelUnavailableReason: 'Book the courier and save a consignment ID before printing a label.' });
-    await user.click(screen.getByRole('button', { name: 'More order actions' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Print invoice' }));
+    await user.click(within(screen.getByRole('region', { name: 'Order actions' })).getByRole('button', { name: 'Print invoice' }));
 
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('button', { name: /Thermal invoice/ })).toBeInTheDocument();
     expect(within(dialog).getByRole('button', { name: /Normal invoice/ })).toBeInTheDocument();
     expect(within(dialog).getByText(/Courier label — unavailable/)).toBeInTheDocument();
+  });
+
+  it('offers the two note editors in the menu behind the order-edit permission, each with its own dialog', async () => {
+    const user = userEvent.setup();
+    renderBar({ canEditNotes: true, internalNote: 'Call before delivery', courierNote: 'Gate code 4321' });
+
+    await user.click(screen.getByRole('button', { name: 'More order actions' }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: 'Edit internal note' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'Edit courier note' })).toBeInTheDocument();
+
+    await user.click(within(menu).getByRole('menuitem', { name: 'Edit internal note' }));
+    const dialog = await screen.findByRole('dialog');
+    const textbox = within(dialog).getByRole('textbox', { name: /Internal note/ });
+    expect(textbox).toHaveValue('Call before delivery');
+    // The editor pre-fills only the internal note — never the courier one.
+    expect(within(dialog).queryByDisplayValue('Gate code 4321')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Save note' }));
+    await waitFor(() => expect(mocks.updateNote).toHaveBeenCalledWith({
+      orderId: 'order-1',
+      note: 'internal',
+      value: 'Call before delivery',
+      expectedVersion: 3,
+    }));
+  });
+
+  it('hides the note actions without the permission and the courier note for in-store orders', async () => {
+    const user = userEvent.setup();
+    renderBar({ canEditNotes: true, isInStore: true });
+    await user.click(screen.getByRole('button', { name: 'More order actions' }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: 'Edit internal note' })).toBeInTheDocument();
+    expect(within(menu).queryByRole('menuitem', { name: 'Edit courier note' })).not.toBeInTheDocument();
+
+    cleanup();
+    renderBar({ canEditNotes: false });
+    await user.click(screen.getByRole('button', { name: 'More order actions' }));
+    const secondMenu = await screen.findByRole('menu');
+    expect(within(secondMenu).queryByRole('menuitem', { name: 'Edit internal note' })).not.toBeInTheDocument();
+    expect(within(secondMenu).queryByRole('menuitem', { name: 'Edit courier note' })).not.toBeInTheDocument();
   });
 
   it('opens the resolve-attention dialog from the menu and resolves through the existing action', async () => {

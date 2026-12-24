@@ -418,3 +418,25 @@
     color: inherit !important;
   }
 }
+
+/*
+ * Compact controls (order list and order detail).
+ *
+ * These two action-dense screens keep the desktop button geometry on phones:
+ * a 44px-inflated toolbar costs a third of a phone screen and reads as a
+ * different product. `data-compact-controls` opts a whole screen out of the
+ * touch-inflation rules above and out of the shared Button's mobile min-height,
+ * so every control keeps its compact desktop height at every width. Focus
+ * rings, accessible names and hit comfort via padding are unaffected.
+ */
+[data-compact-controls] button:not([role="checkbox"]):not([role="radio"]):not([role="switch"]),
+[data-compact-controls] [role="button"]:not([data-compact]):not([data-mobile-compact]) {
+  min-height: 0;
+}
+[data-compact-controls] button[aria-label]:not([role="checkbox"]):not([role="radio"]):not([role="switch"]) {
+  min-width: 0;
+}
+[data-compact-controls] button[data-slot="button"] {
+  min-height: 0;
+  min-width: 0;
+}

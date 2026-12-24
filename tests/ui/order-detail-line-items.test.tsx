@@ -182,25 +182,30 @@ function tabProps() {
 }
 
 describe('order detail inline line items', () => {
-  it('shows each line as a product-info section plus a full-width three-column values row', () => {
+  it('keeps the stacked phone layout and adds one horizontal desktop row per line', () => {
     renderTab(tabProps());
 
     // Line 1: product info keeps image, SKU, variant, line status, split info.
     const shoeSku = screen.getAllByText('SHOE-RED-42')[0]!;
     expect(shoeSku).toBeInTheDocument();
     const shoeLine = shoeSku.closest('.rounded-xl') as HTMLElement;
-    expect(within(shoeLine).getByText('Red · 42')).toBeInTheDocument();
-    expect(screen.getByText('Split from line 3')).toBeInTheDocument();
-    // Values: one full-width row of three even columns per line.
+    // Variant renders in the phone block and the desktop variant column.
+    expect(within(shoeLine).getAllByText('Red · 42').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Split from line 3').length).toBeGreaterThan(0);
     expect(shoeLine.querySelector('img')).toHaveAttribute('src', 'https://example.test/shoe.jpg');
     // The image fallback stays for the line without an image.
     const bagLine = screen.getAllByText('BAG-BLK-01')[0]!.closest('.rounded-xl') as HTMLElement;
     expect(bagLine.querySelector('img')).not.toBeInTheDocument();
+    // Phone layout: one full-width row of three even columns per line…
     const values = shoeLine.querySelector('dl') as HTMLElement;
     expect(values.className).toContain('grid-cols-3');
     expect(values.parentElement).toBe(shoeLine);
     const columns = within(values).getAllByText(/^(Unit price|Quantity|Total)$/);
     expect(columns).toHaveLength(3);
+    // …and desktop: the same line becomes one horizontal, aligned row.
+    expect(shoeLine.className).toContain('lg:flex');
+    expect(shoeLine.querySelector('[data-line-variant-column]')).not.toBeNull();
+    expect(shoeLine.querySelector('[data-line-status-column]')).not.toBeNull();
     // Actual (discounted) figures: 1800 / 2 = 900 per unit.
     expect(values.textContent).toContain('৳900.00');
     expect(values.textContent).toContain('৳1,800.00');
@@ -219,17 +224,22 @@ describe('order detail inline line items', () => {
     expect(screen.getByText('ORD-NEW')).toBeInTheDocument();
   });
 
-  it('shows full item-level information on both sides of both directions', () => {
+  it('identifies relationship items by SKU only, keeping price, quantity and totals', () => {
     renderTab(tabProps());
 
-    // Product title and variant from the historical snapshot.
-    expect(screen.getAllByText('Canvas Shoe').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Red · 42').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Leather Bag').length).toBeGreaterThan(0);
-    // Sold price, quantity and total sell price on every row.
-    expect(screen.getAllByText('Sold price').length).toBeGreaterThanOrEqual(4);
-    expect(screen.getAllByText('৳900.00').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('৳1,800.00').length).toBeGreaterThan(0);
+    // The SKU is the primary identifier on both sides of both directions; no
+    // product titles or variant descriptions are shown for relationship items.
+    const section = screen.getByTestId('exchange-relationship');
+    expect(within(section).getAllByText('SHOE-RED-42').length).toBe(3);
+    expect(within(section).getAllByText('BAG-BLK-01').length).toBeGreaterThan(0);
+    expect(within(section).queryByText('Canvas Shoe')).not.toBeInTheDocument();
+    expect(within(section).queryByText('Leather Bag')).not.toBeInTheDocument();
+    expect(within(section).queryByText('Red · 42')).not.toBeInTheDocument();
+    // Sold price, quantity and total sell price on every row, and the actual
+    // order-line status stays visible.
+    expect(within(section).getAllByText('Sold price').length).toBeGreaterThanOrEqual(4);
+    expect(within(section).getAllByText('৳900.00').length).toBeGreaterThan(0);
+    expect(within(section).getAllByText('৳1,800.00').length).toBeGreaterThan(0);
     // The image renders from the historical snapshot where available.
     const images = document.querySelectorAll('img[src="https://example.test/shoe.jpg"]');
     expect(images.length).toBeGreaterThan(0);
@@ -239,14 +249,15 @@ describe('order detail inline line items', () => {
     renderTab(tabProps());
 
     // The item's own line status renders as its badge.
-    expect(screen.getAllByText('Delivered').length).toBeGreaterThan(0);
-    expect(screen.getByText('Packaged')).toBeInTheDocument();
-    // The link lifecycle shows separately, labelled as the link — not as the
-    // item's status.
-    expect(screen.getAllByText('Link: Processing').length).toBeGreaterThan(0);
-    expect(screen.getAllByText('Link: Exchanged').length).toBeGreaterThan(0);
-    // The order headers keep their own order badges beside, not instead.
+    const section = screen.getByTestId('exchange-relationship');
+    expect(within(section).getAllByText('Delivered').length).toBeGreaterThan(0);
+    expect(within(section).getByText('Packaged')).toBeInTheDocument();
+    // The 'Link: …' lifecycle badge is gone from the presentation (the link
+    // records themselves are untouched); the line's own status remains.
+    expect(within(section).queryByText(/Link:/)).not.toBeInTheDocument();
+    // The order headers keep their own order badges and navigation links.
     expect(screen.getByText('ORD-REPLACEMENT')).toBeInTheDocument();
+    expect(within(section).getAllByRole('link', { name: /ORD-/ }).length).toBeGreaterThan(0);
   });
 
   it('keeps separate rows with their own quantities for multiple links to the same original line', () => {

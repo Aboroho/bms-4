@@ -11,8 +11,6 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { DateRangeFilter } from '@/components/shared/date-range-filter';
 import { FilterField } from '@/components/shared/responsive-filters';
 import { cn } from '@/lib/utils';
-import { DraggableBottomSheet } from '@/components/shared/draggable-bottom-sheet';
-import { useIsMobile } from '@/components/shared/responsive-dialog';
 import { filterInputClass } from '@/components/shared/filters-bar';
 import { LINE_STATUS_FILTERS, LINE_STATUS_LABELS, STATUS_ORDER } from '@/features/orders/domain/policies/order-status.policy';
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/domain/status';
@@ -76,7 +74,6 @@ export function OrderFilters({
   const [term, setTerm] = React.useState(q);
   const [searching, setSearching] = React.useState(false);
   const [applying, setApplying] = React.useState(false);
-  const isMobile = useIsMobile();
   const currentStatus = statuses[0] ?? '';
   const hasAdvanced = activeCount > 0;
 
@@ -230,7 +227,7 @@ export function OrderFilters({
       size="sm"
       variant={hasAdvanced ? 'default' : 'outline'}
       aria-label={`Open filters${activeCount > 0 ? `, ${activeCount} active` : ''}`}
-      className="h-11 w-11 min-w-11 shrink-0 rounded-xl p-0 md:h-9 md:w-auto md:min-w-0 md:gap-2 md:px-3"
+      className="h-9 w-9 shrink-0 rounded-lg p-0 md:w-auto md:gap-2 md:px-3"
       onClick={() => setOpen(true)}
     >
       <SlidersHorizontal className="size-4" aria-hidden="true" />
@@ -298,51 +295,40 @@ export function OrderFilters({
         </Button>
       </form>
 
-      {isMobile ? (
-        <>
-          {filterTrigger}
-          <DraggableBottomSheet open={open} onOpenChange={setOpen} title={FILTER_TITLE} description={FILTER_DESCRIPTION} defaultHeight={0.64}>
-            <form
-              id={formId}
-              method="get"
-              action="/orders"
-              onSubmit={() => {
-                setApplying(true);
-                setOpen(false);
-              }}
-              className="space-y-4"
-            >
-              {q ? <input type="hidden" name="q" value={q} /> : null}
-              {filterFields}
-              <div className="border-t border-border/80 pt-4">{filterActions}</div>
-            </form>
-          </DraggableBottomSheet>
-        </>
-      ) : (
-        <Sheet open={open} onOpenChange={setOpen}>
-          {filterTrigger}
-          <SheetContent side="right" className="flex w-full max-w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
-            <SheetHeader className="shrink-0 border-b pr-12 text-left">
-              <SheetTitle>{FILTER_TITLE}</SheetTitle>
-              <SheetDescription>{FILTER_DESCRIPTION}</SheetDescription>
-            </SheetHeader>
-            <form
-              id={formId}
-              method="get"
-              action="/orders"
-              onSubmit={() => {
-                setApplying(true);
-                setOpen(false);
-              }}
-              className="flex min-h-0 flex-1 flex-col"
-            >
-              {q ? <input type="hidden" name="q" value={q} /> : null}
-              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">{filterFields}</div>
-              <SheetFooter className="shrink-0 border-t bg-background p-4">{filterActions}</SheetFooter>
-            </form>
-          </SheetContent>
-        </Sheet>
-      )}
+      {/*
+        One right-side sheet at every width. The previous build swapped a mobile
+        DraggableBottomSheet in for the desktop Sheet after mount, which
+        unmounted and rebuilt the whole drawer (trigger included) mid-tap — the
+        laggy transition came from that remount plus the sheet measuring and
+        animating its height by hand. A single Radix sheet slides in from the
+        right once, with a CSS transform only, on every viewport.
+      */}
+      <Sheet open={open} onOpenChange={setOpen}>
+        {filterTrigger}
+        <SheetContent
+          side="right"
+          className="flex w-[calc(100vw-2.5rem)] max-w-md flex-col gap-0 overflow-hidden p-0"
+        >
+          <SheetHeader className="shrink-0 border-b pr-12 text-left">
+            <SheetTitle>{FILTER_TITLE}</SheetTitle>
+            <SheetDescription>{FILTER_DESCRIPTION}</SheetDescription>
+          </SheetHeader>
+          <form
+            id={formId}
+            method="get"
+            action="/orders"
+            onSubmit={() => {
+              setApplying(true);
+              setOpen(false);
+            }}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            {q ? <input type="hidden" name="q" value={q} /> : null}
+            <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">{filterFields}</div>
+            <SheetFooter className="shrink-0 border-t bg-background p-4">{filterActions}</SheetFooter>
+          </form>
+        </SheetContent>
+      </Sheet>
     </div>
   );
 }

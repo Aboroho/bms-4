@@ -30,7 +30,9 @@ const readOrderDetailPage = () =>
   read('src/features/orders/ui/components/order-detail-line-items-tab.tsx') +
   read('src/features/orders/ui/components/order-detail-customer-courier-tab.tsx') +
   read('src/features/orders/ui/components/order-detail-financial-tab.tsx') +
-  read('src/features/orders/ui/components/order-detail-activity-tab.tsx');
+  read('src/features/orders/ui/components/order-detail-activity-tab.tsx') +
+  // The activity timeline is its own component since the vertical-stepper rework.
+  read('src/features/orders/ui/components/order-activity-timeline.tsx');
 
 /** The width available inside a 320px phone once the page's own padding is taken. */
 const PHONE_CONTENT = 288;
@@ -245,18 +247,27 @@ describe('responsive layout', () => {
     expect(page.match(/<RefundsPanel\b/g)).toHaveLength(1);
     expect(page).not.toContain('ExchangeChainTimeline');
     expect(page).not.toContain('getExchangeChainTimeline');
-    expect(page).toContain('left.createdAt.getTime() - right.createdAt.getTime()');
+    // Activity History ordering moved into the unified dedup layer: stable
+    // newest-first (`right - left`) before rendering.
+    expect(page).not.toContain('left.createdAt.getTime() - right.createdAt.getTime()');
+    expect(read('src/features/orders/domain/activity-events.ts')).toContain('ms(right.createdAt) - ms(left.createdAt)');
 
     const lineItems = page.split('<TabsContent value="line-items"')[1]?.split('</TabsContent>')[0] ?? '';
     expect(lineItems).toContain('>Unit price<');
     expect(lineItems).toContain('>Quantity<');
     expect(lineItems).toContain('>Total<');
-    // The values are one full-width row of three even columns, not a
-    // cramped second column beside the product info.
+    // On phones the values are one full-width row of three even columns; on
+    // desktop the same figures align right in one horizontal row per item.
     expect(lineItems).toContain('grid-cols-3');
-    // The line status is presented exactly once per line item (spec 7.1).
+    expect(lineItems).toContain('lg:flex');
+    expect(lineItems).toContain('data-line-variant-column');
+    expect(lineItems).toContain('data-line-status-column');
+    // The line status is presented exactly once per line item (spec 7.1) — the
+    // mobile badge and the desktop column render the same single status.
     expect(lineItems).not.toContain('Line status');
-    expect((lineItems.match(/<StatusBadge status=\{line\.status\}/g) ?? [])).toHaveLength(1);
+    expect((lineItems.match(/<StatusBadge status=\{line\.status\}/g) ?? [])).toHaveLength(2);
+    // One Order Notes section per tab directly below the line-item list.
+    expect((lineItems.match(/data-order-notes/g) ?? []).length).toBeGreaterThan(0);
     expect(lineItems).toContain('<OrderActivityTimeline entries={activityTimeline} />');
     expect(lineItems).not.toContain('line.productTitle');
     expect(lineItems).not.toContain('Each row is a persisted quantity split');
@@ -272,7 +283,7 @@ describe('responsive layout', () => {
     expect(exchange).toContain('SelectExchangeDialog');
     expect(exchange).not.toContain('StatusActions');
     expect(exchange).not.toContain('receiveExchangeGoodsAction');
-    expect(read('src/features/returns/ui/components//exchange-history-tab.tsx')).toContain('Direct parent and direct replacement orders only');
+    expect(read('src/features/returns/ui/components//exchange-history-tab.tsx')).not.toContain('Direct parent and direct replacement orders only');
   });
 
   it('makes a cancelled exchange read-only in detail and list views while allowing admin deletion', () => {
@@ -328,8 +339,9 @@ describe('responsive layout', () => {
     expect(desktopUi).toContain('aria-expanded={expanded}');
     expect(mobileUi).not.toContain('Expanded order details');
     expect(desktopUi).not.toContain('Expanded order details');
-    expect(mobileUi).toContain('border-dashed border-primary/25');
-    expect(desktopUi).toContain('border-t-2 border-dashed');
+    // Expanded order cards use one borderless, dashed-top container (task p/1H).
+    expect(mobileUi).toContain('border-t-2 border-dashed border-primary/40 bg-primary/[0.04]');
+    expect(desktopUi).toContain('border-t-2 border-dashed border-primary/40 bg-primary/[0.04]');
     expect(expanded).toContain('Line items');
     expect(expanded).toContain('Store and Channel');
     expect(expanded).toContain('xl:grid-cols-2');
@@ -362,12 +374,13 @@ describe('responsive layout', () => {
     expect(page).toContain('buildOrderListCardData(row, canSelectOrders, targetsForRow(row))');
     expect(mobileUi).toContain('data-order-list-card-ui="mobile"');
     expect(desktopUi).toContain('data-order-list-card-ui="desktop"');
-    // The phone summary is one readable column; the wide card earns four
-    // columns only at `xl` and uses two from `lg` up.
+    // The phone summary keeps its divided rows and pairs compact facts in a
+    // two-column grid; the desktop card runs four full-width columns from `lg`.
     expect(mobileUi).toContain('divide-y');
-    expect(mobileUi).not.toContain('grid-cols-2');
+    expect(mobileUi).toContain('grid-cols-2');
     expect(desktopUi).toContain('grid-cols-2');
-    expect(desktopUi).toContain('xl:grid-cols-4');
+    expect(desktopUi).toContain('lg:grid-cols-4');
+    expect(desktopUi).not.toContain('xl:grid-cols-4');
     expect(expanded).toContain('xl:grid-cols-2');
     expect(ui).not.toMatch(/grid-cols-(?:3|5|6)/);
     expect(ui).not.toContain('overflow-x-auto');
@@ -515,6 +528,32 @@ describe('responsive layout', () => {
     expect(offenders).toEqual([]);
     expect(read('src/lib/utils.ts')).toContain('getRandomValues');
     expect(read('src/lib/utils.ts')).toContain('fallbackIdempotencySequence');
+  });
+
+  it('keeps every bottom-sheet default height inside the supported range', () => {
+    /*
+     * A `mobileDefaultHeight` outside 0.4–0.8 once threw a RangeError during
+     * render, and because the mobile sheet mounts even while its dialog is
+     * closed, that blanked whole pages on phones (the Orders list with the
+     * Ready-to-dispatch filter crashed entirely). The sheet now clamps bad
+     * values instead of throwing, and this rule keeps every call site honest.
+     */
+    const offenders: string[] = [];
+    for (const file of files.filter((entry) => entry.endsWith('.tsx'))) {
+      read(file)
+        .split('\n')
+        .forEach((line, index) => {
+          for (const match of line.matchAll(/mobileDefaultHeight=\{([0-9]*\.[0-9]+|[0-9]+)\}/g)) {
+            const value = Number(match[1]);
+            if (value < 0.4 || value > 0.8) offenders.push(`${file}:${index + 1} ${match[0]}`);
+          }
+        });
+    }
+    expect(offenders).toEqual([]);
+    // The sheet itself must clamp rather than throw on a bad value.
+    const sheet = read('src/components/shared/draggable-bottom-sheet.tsx');
+    expect(sheet).not.toContain('throw new RangeError');
+    expect(sheet).toContain('resolveDefaultHeight');
   });
 
   it('sizes filter inputs fluidly on a phone', () => {

@@ -2,7 +2,7 @@
 
 import type { ReactNode } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, ChevronDown, MapPin, Phone, Truck } from 'lucide-react';
+import { AlertTriangle, ChevronDown, MapPin, Phone, UserRound } from 'lucide-react';
 import { CopyButton } from '@/components/shared/copy-button';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
@@ -37,7 +37,7 @@ type OrderListCardMobileUIProps = {
  * ones that are not needed to recognise the order sit below the disclosure so
  * the summary stays scannable. Secondary data is disclosed, never dropped.
  */
-export function OrderListCardMobileUI({ data, details, expanded, onToggle, selected, onSelectedChange }: OrderListCardMobileUIProps) {
+export function OrderListCardMobileUI({ data, details, expanded, onToggle }: OrderListCardMobileUIProps) {
   const detailsId = `order-details-${data.id}`;
   const toggleId = `order-details-toggle-${data.id}`;
   const courierReference = data.consignmentId ?? data.trackingCode;
@@ -48,7 +48,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
       className="w-full min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm shadow-foreground/[0.03]"
     >
       <div data-order-card-main className="min-w-0 divide-y divide-border/60">
-        <section data-order-card-section="order" aria-label={`Order information for ${data.code}`} className="min-w-0 space-y-1.5 p-3 pb-2.5">
+        <section data-order-card-section="order" aria-label={`Order information for ${data.code}`} className="min-w-0 space-y-1.5 px-3 pb-2 pt-2.5">
           <div className="flex min-w-0 items-start justify-between gap-2">
             <div data-order-card-order-identity className="flex min-w-0 flex-nowrap items-center gap-1">
               <Link
@@ -75,48 +75,26 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
             {data.holdUntil ? <span className="text-warning-foreground">· Hold until {data.holdUntil}</span> : null}
           </p>
 
-          {/* Courier state belongs with the order facts: it is not money, and on
-              the right-hand edge it sat underneath the create button. */}
-          <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs leading-snug text-muted-foreground">
-            <Truck className="size-3.5 shrink-0" aria-hidden="true" />
-            <span className="font-medium text-foreground">Courier</span>
-            <StatusBadge status={data.courierStatus} className="px-2 py-0.5 text-xs" />
-            {courierReference ? (
-              <span data-order-card-copy-group="consignment" className="inline-flex min-w-0 items-center gap-0">
-                <span className="min-w-0 break-all font-mono text-foreground">{courierReference}</span>
-                <CopyButton value={courierReference} label="Consignment ID" compact />
-              </span>
-            ) : null}
-            {data.dispatchedAtLabel ? <span className="tabular-nums">· Dispatched {data.dispatchedAtLabel}</span> : null}
-          </p>
-
-          {data.warnings.length > 0 ? (
-            <ul className="space-y-1 rounded-lg bg-warning/10 px-2 py-1.5 text-xs leading-snug text-warning-foreground">
-              {data.warnings.map((warning) => (
-                <li key={warning} className="flex min-w-0 items-start gap-1.5">
-                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
-                  <span className="min-w-0 break-words">{warning}</span>
-                </li>
-              ))}
-            </ul>
-          ) : null}
         </section>
 
-        <section data-order-card-section="customer" aria-label={`Customer for ${data.code}`} className="min-w-0 space-y-1 px-3 py-2.5">
-          <p className="min-w-0 break-words text-[15px] font-medium leading-snug text-foreground">{data.customerName}</p>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+        <section data-order-card-section="customer" aria-label={`Customer for ${data.code}`} className="min-w-0 space-y-0.5 px-3 py-2">
+          <p className="flex min-w-0 items-start gap-1.5 text-sm font-medium leading-snug text-foreground">
+            <UserRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="min-w-0 break-words">{data.customerName}</span>
+          </p>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 pl-5">
             <span data-order-card-copy-group="customer-phone" className="inline-flex min-w-0 items-center gap-0">
               {data.customerPhone ? (
                 <a
                   href={`tel:${data.customerPhone}`}
-                  className="inline-flex min-h-11 min-w-0 items-center gap-1.5 rounded text-sm tabular-nums text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-w-0 items-center gap-1.5 rounded py-1 text-sm tabular-nums text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={`Call ${data.customerName} on ${data.customerPhoneLabel}`}
                 >
                   <Phone className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="min-w-0 break-all">{data.customerPhoneLabel}</span>
                 </a>
               ) : (
-                <span className="inline-flex min-h-11 items-center gap-1.5 text-sm text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5 py-1 text-sm text-muted-foreground">
                   <Phone className="size-3.5 shrink-0" aria-hidden="true" />
                   No phone number
                 </span>
@@ -132,42 +110,63 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
           </div>
         </section>
 
+        {/*
+          One compact two-column facts grid: money and courier state share the
+          same rhythm instead of two stacked oversized blocks.
+        */}
         <section
-          data-order-card-section="payment"
-          aria-label={`Payment for ${data.code}`}
-          className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-1 px-3 py-2.5"
+          data-order-card-section="facts"
+          aria-label={`Payment and courier for ${data.code}`}
+          className="min-w-0 space-y-2 px-3 py-2"
         >
-          <div data-payment-summary className="flex min-w-0 flex-wrap items-end gap-x-4 gap-y-1">
+          <dl data-payment-summary className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1.5">
             <div className="min-w-0">
-              <p className="text-xs font-medium leading-tight text-muted-foreground">Collect (COD)</p>
-              <p className="whitespace-nowrap text-lg font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</p>
+              <dt className="text-xs font-medium leading-tight text-muted-foreground">Collect (COD)</dt>
+              <dd className="whitespace-nowrap text-sm font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</dd>
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium leading-tight text-muted-foreground">Collected</p>
-              <p className="whitespace-nowrap text-sm font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</p>
+              <dt className="text-xs font-medium leading-tight text-muted-foreground">Collected</dt>
+              <dd className="whitespace-nowrap text-sm font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</dd>
             </div>
-          </div>
+            <div className="min-w-0">
+              <dt className="text-xs font-medium leading-tight text-muted-foreground">Courier</dt>
+              <dd className="mt-0.5 min-w-0">
+                <StatusBadge status={data.courierStatus} className="max-w-full whitespace-normal break-words px-2 py-0.5 text-xs" />
+              </dd>
+            </div>
+            <div className="min-w-0">
+              <dt className="text-xs font-medium leading-tight text-muted-foreground">Consignment</dt>
+              <dd className="mt-0.5 flex min-w-0 items-start gap-0 text-xs leading-snug">
+                {courierReference ? (
+                  <span data-order-card-copy-group="consignment" className="inline-flex min-w-0 items-start gap-0">
+                    <span className="min-w-0 break-all font-mono text-foreground">{courierReference}</span>
+                    <CopyButton value={courierReference} label="Consignment ID" compact />
+                  </span>
+                ) : (
+                  <span className="text-muted-foreground">Not booked</span>
+                )}
+              </dd>
+            </div>
+          </dl>
 
+          {data.warnings.length > 0 ? (
+            <ul className="space-y-1 rounded-lg bg-warning/10 px-2 py-1.5 text-xs leading-snug text-warning-foreground">
+              {data.warnings.map((warning) => (
+                <li key={warning} className="flex min-w-0 items-start gap-1.5">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-warning" aria-hidden="true" />
+                  <span className="min-w-0 break-words">{warning}</span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </section>
 
-        <section data-order-card-section="actions" aria-label={`Actions for ${data.code}`} className="min-w-0 px-2.5 py-2">
+        <section data-order-card-section="actions" aria-label={`Actions for ${data.code}`} className="min-w-0 px-3 py-2">
           {/*
-            Bulk selection is only rendered where bulk actions are: the bar is
-            desktop-only, so a phone checkbox selected rows with nothing to act on.
+            No per-order checkbox on phones: the bulk toolbar is desktop-only,
+            so a phone checkbox selected rows with nothing to act on. Individual
+            row actions remain here on every device.
           */}
-          {data.canSelect ? (
-            <label className="mb-2 hidden min-h-11 cursor-pointer items-center gap-2 text-sm md:flex" title={`Select ${data.code}`}>
-              <input
-                type="checkbox"
-                value={data.id}
-                aria-label={`Select ${data.code}`}
-                checked={selected}
-                onChange={(event) => onSelectedChange(event.target.checked)}
-                className="size-4 rounded border-input accent-primary"
-              />
-              <span className="text-muted-foreground">Select this order</span>
-            </label>
-          ) : null}
           <OrderRowActions
             orderId={data.id}
             code={data.code}
@@ -190,7 +189,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
         aria-controls={expanded ? detailsId : undefined}
         aria-label={`${expanded ? 'Hide' : 'Show'} details for ${data.code}`}
         className={cn(
-          'flex min-h-11 w-full items-center justify-between gap-3 border-t border-border/60 bg-muted/30 px-3 py-2 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-primary/[0.05] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none',
+          'flex w-full items-center justify-between gap-3 border-t border-border/60 bg-muted/30 px-3 py-2 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-primary/[0.05] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none',
           expanded ? '' : 'rounded-b-2xl',
         )}
       >
@@ -199,7 +198,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
       </button>
 
       {expanded ? (
-        <div id={detailsId} role="region" aria-labelledby={toggleId} className="min-w-0 rounded-b-2xl border-t border-dashed border-primary/25 bg-primary/[0.025] p-3">
+        <div id={detailsId} role="region" aria-labelledby={toggleId} className="min-w-0 rounded-b-2xl border-t-2 border-dashed border-primary/40 bg-primary/[0.04] p-3">
           <dl className="mb-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 border-b border-border/60 pb-3 text-xs">
             <dt className="text-muted-foreground">Created by</dt>
             <dd className="min-w-0 break-words text-foreground">{data.creatorName}</dd>
@@ -211,6 +210,12 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
                 <dd className="min-w-0 break-all font-mono text-foreground">
                   {[data.courierProvider, courierReference].filter(Boolean).join(' · ')}
                 </dd>
+              </>
+            ) : null}
+            {data.dispatchedAtLabel ? (
+              <>
+                <dt className="text-muted-foreground">Dispatched</dt>
+                <dd className="min-w-0 break-words tabular-nums text-foreground">{data.dispatchedAtLabel}</dd>
               </>
             ) : null}
             {data.labels.length > 0 ? (

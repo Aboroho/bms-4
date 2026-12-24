@@ -115,36 +115,36 @@ describe('order list bulk selection (card + bulk bar integration)', () => {
     expect(screen.getByRole('checkbox', { name: 'Select ORD-002' })).not.toBeChecked();
   });
 
-  it('keeps selection across the responsive card swap and keeps the new checkbox wired', async () => {
+  it('keeps desktop selection across the responsive card swap and never offers checkboxes on phones', async () => {
     const breakpoint = createBreakpointController();
-    breakpoint.setDesktop(false);
+    breakpoint.setDesktop(true);
     const user = userEvent.setup();
     const props = surfaceProps([cardItem('order-1', 'ORD-001'), cardItem('order-2', 'ORD-002')]);
     const view = render(<OrderListSelectionSurface {...props} />);
 
-    // Select on the phone variant…
+    // Select on the desktop variant…
     await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
     await waitFor(() => expect(screen.getByText('1 selected')).toBeInTheDocument());
 
-    // …then cross the breakpoint: the variant is swapped after mount. The old
-    // design attached native listeners to the old nodes and lost the selection.
+    // …then cross to the phone variant: phones show no per-order checkboxes at
+    // all (the bulk toolbar is desktop-only), but the shared selection itself is
+    // preserved, never silently dropped.
+    act(() => breakpoint.setDesktop(false));
+    expect(screen.queryByRole('checkbox', { name: 'Select ORD-001' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: 'Select every selectable order on this page' })).not.toBeInTheDocument;
+
+    // Back on desktop the controlled checkbox reflects the same selection.
     act(() => breakpoint.setDesktop(true));
     expect(screen.getByText('1 selected')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Select ORD-001' })).toBeChecked();
 
-    // The replacement checkbox is controlled and updates the same state.
+    // The checkbox is controlled and updates the same state.
     await user.click(screen.getByRole('checkbox', { name: 'Select ORD-002' }));
     await waitFor(() => expect(screen.getByText('2 selected')).toBeInTheDocument());
 
-    // And back to the phone variant: still connected, still the same selection.
-    act(() => breakpoint.setDesktop(false));
-    expect(screen.getByText('2 selected')).toBeInTheDocument();
-    await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
-    await waitFor(() => expect(screen.getByText('1 selected')).toBeInTheDocument());
-
     // A rerender with the same list must not lose the selection.
     view.rerender(<OrderListSelectionSurface {...props} />);
-    expect(screen.getByText('1 selected')).toBeInTheDocument();
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
   });
 
   it('select-all and clear drive the same shared state', async () => {

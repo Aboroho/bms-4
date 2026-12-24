@@ -13,6 +13,7 @@ export * from './application/commands/order-lines';
 export * from './application/commands/order-payments';
 export * from './application/commands/order-transitions';
 export * from './application/commands/update-order';
+export * from './application/commands/update-order-note';
 export * from './application/queries/order-detail';
 export * from './application/queries/order-detail-page';
 export * from './application/queries/order-labels';
