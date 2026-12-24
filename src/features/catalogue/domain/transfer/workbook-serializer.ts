@@ -14,6 +14,7 @@ import {
   columnsFor,
   headersFor,
   WORKSHEET,
+  WORKSHEET_COLUMNS,
   type WorkbookColumn,
 } from './workbook-schema';
 import {
@@ -117,6 +118,8 @@ export type WorkbookStructureIssue = {
   severity: 'error' | 'warning';
   worksheet: string | null;
   message: string;
+  /** Set when the issue has a meaning beyond "this column is odd", e.g. COST_PERMISSION. */
+  code?: string;
 };
 
 export type ParsedWorksheet = {
@@ -179,7 +182,18 @@ export function readWorkbookSheets(sheets: Array<{ name: string; rows: XlsxCell[
     });
 
     const known = new Set(expected.map((column) => normalizeHeader(column.header)));
-    const unknownColumns = headerRow.filter((header) => header && !known.has(normalizeHeader(header)));
+    /*
+     * A cost column is a *declared* column that this reader deliberately does not
+     * read when the caller may not edit costs. It must never be reported as an
+     * "unrecognised column": that would imply the format is broken, when in fact
+     * the value was withheld on purpose and the user needs to be told why.
+     */
+    const withheldCostColumns = options.includeCosts
+      ? []
+      : WORKSHEET_COLUMNS[worksheet].filter((column) => column.cost).map((column) => column.header);
+    const withheldSet = new Set(withheldCostColumns.map(normalizeHeader));
+    const costColumnsPresent = headerRow.filter((header) => header && withheldSet.has(normalizeHeader(header)));
+    const unknownColumns = headerRow.filter((header) => header && !known.has(normalizeHeader(header)) && !withheldSet.has(normalizeHeader(header)));
     const missingColumns = expected
       // The cost column is optional: a workbook exported without costs is valid.
       .filter((column) => !column.cost)
@@ -198,6 +212,14 @@ export function readWorkbookSheets(sheets: Array<{ name: string; rows: XlsxCell[
         severity: 'warning',
         worksheet,
         message: `Ignored ${unknownColumns.length} unrecognised column(s): ${unknownColumns.slice(0, 6).join(', ')}${unknownColumns.length > 6 ? '…' : ''}.`,
+      });
+    }
+    if (costColumnsPresent.length > 0) {
+      issues.push({
+        severity: 'warning',
+        worksheet,
+        code: 'COST_PERMISSION',
+        message: `Cost values in this workbook were ignored: setting a cost needs the “Edit current cost” permission. The products will be imported without costs.`,
       });
     }
 

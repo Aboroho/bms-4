@@ -152,10 +152,16 @@ export async function buildImportPlan(
   const declaredCategoryIds = new Set<string>();
 
   for (const reference of workbook.categories) {
-    const plan = resolveCategoryReference(reference, resolutions, { categoryById, categoryBySlug, declaredCategoryIds, canManageCategories });
-    const entry = { ...plan, key: reference.key, parentKey: reference.parentKey, parentId: reference.parentId, hierarchy: reference.hierarchy };
+    const plan = resolveCategoryReference(reference, resolutions, {
+      categoryById,
+      categoryBySlug,
+      declaredCategoryIds,
+      canManageCategories,
+      candidates: existingCategories.map((category) => ({ id: category.id, label: category.name })),
+    });
+    const entry = { ...toPlanEntry(plan), key: reference.key, parentKey: reference.parentKey, parentId: reference.parentId, hierarchy: reference.hierarchy };
     plannedCategories.push(entry);
-    categoryTargetByKey.set(reference.key, plan);
+    categoryTargetByKey.set(reference.key, toPlanEntry(plan));
     if (reference.id) declaredCategoryIds.add(reference.id);
     if (plan.message && (plan.action === 'CONFLICT' || plan.action === 'MISSING')) {
       issues.push({ severity: plan.action === 'CONFLICT' ? 'error' : 'warning', productKey: null, code: `CATEGORY_${plan.action}`, message: plan.message, resolution: plan.resolutionFor ?? undefined });
@@ -165,9 +171,15 @@ export async function buildImportPlan(
   const plannedBrands: ImportPlan['brands'] = [];
   const brandTargetByKey = new Map<string, PlannedReference>();
   for (const reference of workbook.brands) {
-    const plan = resolveBrandReference(reference, resolutions, { brandById, brandBySlug, brandByName, canManageBrands });
-    plannedBrands.push({ ...plan, key: reference.key });
-    brandTargetByKey.set(reference.key, plan);
+    const plan = resolveBrandReference(reference, resolutions, {
+      brandById,
+      brandBySlug,
+      brandByName,
+      canManageBrands,
+      candidates: existingBrands.map((brand) => ({ id: brand.id, label: brand.name })),
+    });
+    plannedBrands.push({ ...toPlanEntry(plan), key: reference.key });
+    brandTargetByKey.set(reference.key, toPlanEntry(plan));
     if (plan.message && (plan.action === 'CONFLICT' || plan.action === 'MISSING')) {
       issues.push({ severity: plan.action === 'CONFLICT' ? 'error' : 'warning', productKey: null, code: `BRAND_${plan.action}`, message: plan.message, resolution: plan.resolutionFor ?? undefined });
     }
@@ -723,6 +735,7 @@ export async function buildImportPlan(
       hierarchy: category.hierarchy,
       requiresPermission: category.requiresPermission,
       message: category.message,
+      resolutionFor: category.resolutionFor,
     })),
     brands: plannedBrands.map((brand) => ({
       action: brand.action,
@@ -733,6 +746,7 @@ export async function buildImportPlan(
       key: brand.key,
       requiresPermission: brand.requiresPermission,
       message: brand.message,
+      resolutionFor: brand.resolutionFor,
     })),
     attributes: plannedAttributes,
     attributeValues: plannedAttributeValues,
@@ -745,12 +759,30 @@ export async function buildImportPlan(
 /* Helpers                                                                    */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * What a reference resolver returns: the plan entry itself, plus the resolution
+ * offered to the user. The two are returned together but stored separately — the
+ * resolution must survive into the plan entry as `resolutionFor` so the preview
+ * UI can render the control next to the reference it belongs to.
+ */
 type ReferencePlan = PlannedReference & { resolutionFor?: ImportIssue['resolution'] };
+
+/** Splits a resolver result into the stored plan entry and its resolution. */
+function toPlanEntry(plan: ReferencePlan): PlannedReference {
+  const { resolutionFor, ...rest } = plan;
+  return resolutionFor ? { ...rest, resolutionFor } : { ...rest };
+}
 
 function resolveCategoryReference(
   reference: TransferWorkbook['categories'][number],
   resolutions: ResolutionIndex,
-  context: { categoryById: Map<string, { id: string; name: string; slug: string }>; categoryBySlug: Map<string, { id: string; name: string; slug: string }>; declaredCategoryIds: Set<string>; canManageCategories: boolean },
+  context: {
+    categoryById: Map<string, { id: string; name: string; slug: string }>;
+    categoryBySlug: Map<string, { id: string; name: string; slug: string }>;
+    declaredCategoryIds: Set<string>;
+    canManageCategories: boolean;
+    candidates: Array<{ id: string; label: string }>;
+  },
 ): ReferencePlan {
   const base = { sourceId: reference.id, name: reference.name, slug: reference.slug || slugifyProductTitle(reference.name) };
   if (reference.id && context.categoryById.has(reference.id)) {
@@ -767,7 +799,7 @@ function resolveCategoryReference(
       targetId: null,
       requiresPermission: 'catalog.categories.manage',
       message: `The category “${reference.name}” does not exist here. Creating a category needs the “Manage categories” permission — map it to an existing category instead.`,
-      resolutionFor: { kind: 'MAP_CATEGORY', label: `Choose an existing category for “${reference.name}”`, targetKey: reference.key, choices: [] },
+      resolutionFor: { kind: 'MAP_CATEGORY', label: `Choose an existing category for “${reference.name}”`, targetKey: reference.key, choices: context.candidates },
     };
   }
   return { ...base, action: 'CREATE', targetId: null, requiresPermission: 'catalog.categories.manage', message: `The category “${reference.name}” will be created.` };
@@ -776,7 +808,13 @@ function resolveCategoryReference(
 function resolveBrandReference(
   reference: TransferWorkbook['brands'][number],
   resolutions: ResolutionIndex,
-  context: { brandById: Map<string, { id: string; name: string; slug: string }>; brandBySlug: Map<string, { id: string; name: string; slug: string }>; brandByName: Map<string, { id: string; name: string; slug: string }>; canManageBrands: boolean },
+  context: {
+    brandById: Map<string, { id: string; name: string; slug: string }>;
+    brandBySlug: Map<string, { id: string; name: string; slug: string }>;
+    brandByName: Map<string, { id: string; name: string; slug: string }>;
+    canManageBrands: boolean;
+    candidates: Array<{ id: string; label: string }>;
+  },
 ): ReferencePlan {
   const base = { sourceId: reference.id, name: reference.name, slug: reference.slug || slugifyProductTitle(reference.name) };
   if (reference.id && context.brandById.has(reference.id)) {
@@ -794,7 +832,7 @@ function resolveBrandReference(
       targetId: null,
       requiresPermission: 'catalog.brands.manage',
       message: `The brand “${reference.name}” does not exist here. Creating a brand needs the “Manage brands” permission — map it to an existing brand instead.`,
-      resolutionFor: { kind: 'MAP_BRAND', label: `Choose an existing brand for “${reference.name}”`, targetKey: reference.key, choices: [] },
+      resolutionFor: { kind: 'MAP_BRAND', label: `Choose an existing brand for “${reference.name}”`, targetKey: reference.key, choices: context.candidates },
     };
   }
   return { ...base, action: 'CREATE', targetId: null, requiresPermission: 'catalog.brands.manage', message: `The brand “${reference.name}” will be created.` };

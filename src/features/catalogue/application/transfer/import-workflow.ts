@@ -119,7 +119,14 @@ function indexEmbeddedImages(images: XlsxReadImage[], workbook: TransferWorkbook
 }
 
 function structureIssuesAsPlanIssues(issues: WorkbookStructureIssue[]): ImportIssue[] {
-  return issues.map((issue) => ({ severity: issue.severity, productKey: null, code: 'WORKBOOK_STRUCTURE', message: issue.message, worksheet: issue.worksheet } as ImportIssue & { worksheet: string | null }));
+  return issues.map((issue) => ({
+    severity: issue.severity,
+    productKey: null,
+    // A withheld cost column keeps its own code so the preview can explain the
+    // permission, rather than burying it as a generic structure warning.
+    code: issue.code ?? 'WORKBOOK_STRUCTURE',
+    message: issue.message,
+  }));
 }
 
 /** Steps 2–5: parse, resolve, and produce the preview. Read-only. */
@@ -170,8 +177,17 @@ export async function commitProductImport(
     { user, embeddedImageKeys: new Set(parsed.embeddedImages.keys()) },
     structureIssuesAsPlanIssues(parsed.structureIssues),
   );
-  if (plan.summary.toImport === 0) {
-    throw new ValidationError('There is nothing to import. Resolve the reported problems or select at least one valid product.');
+  /*
+   * "Create-only import" includes the case where every product is already here:
+   * the requirement is that such a product is *skipped rather than updated*, and
+   * the user must be told that per product in the final result. So a plan whose
+   * products are all skipped still runs, and reports them. A plan with nothing
+   * at all to do — no importable, skipped or blocked product — is a mistake
+   * worth reporting plainly instead of pretending an import happened.
+   */
+  const anythingToReport = plan.products.length > 0;
+  if (!anythingToReport) {
+    throw new ValidationError('There is nothing to import. The workbook contains no products that could be read.');
   }
   return commitImportPlan(parsed.workbook, plan, options, { user, embeddedImages: parsed.embeddedImages });
 }
