@@ -47,21 +47,6 @@ async function exchangeOrderStores(exchangeOrderId: unknown): Promise<string[]> 
   return [order.storeId, order.originalOrder?.storeId ?? null].filter((value): value is string => Boolean(value));
 }
 
-/**
- * The granular line-outcome permission a requested target status needs. Used by
- * the action guard so the exact permission is enforced before the command runs.
- */
-export function lineOutcomePermission(targetStatus: string | null | undefined): PermissionKey {
-  switch (targetStatus) {
-    case 'RETURNED': return 'returns.lines.mark_returned';
-    case 'DAMAGED': return 'returns.lines.mark_damaged';
-    case 'LOST': return 'returns.lines.mark_lost';
-    case 'RETURN_PROCESSING': return 'returns.lines.start_processing';
-    case 'DELIVERED': return 'orders.lines.mark_delivered';
-    default: return 'orders.view';
-  }
-}
-
 const orderRefresh = (orderId: string) => {
   revalidatePath(`/orders/${orderId}`);
   revalidatePath('/orders');
@@ -122,6 +107,21 @@ export const cancelExchangeAction = resourceStoreAction({
  * caller who may mark quantities Returned can never write stock off as Damaged
  * or Lost through the same request.
  */
+/**
+ * The granular line-outcome permission a requested target status needs. Used by
+ * the action guard so the exact permission is enforced before the command runs.
+ */
+function lineOutcomePermission(targetStatus: string | null | undefined): PermissionKey {
+  switch (targetStatus) {
+    case 'RETURNED': return 'returns.lines.mark_returned';
+    case 'DAMAGED': return 'returns.lines.mark_damaged';
+    case 'LOST': return 'returns.lines.mark_lost';
+    case 'RETURN_PROCESSING': return 'returns.lines.start_processing';
+    case 'DELIVERED': return 'orders.lines.mark_delivered';
+    default: return 'orders.view';
+  }
+}
+
 export const markReturnedAction = resourceStoreAction({
     permissions: [],
     schema: markReturnedSchema,

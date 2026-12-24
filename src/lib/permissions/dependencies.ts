@@ -71,6 +71,15 @@ export type GrantExpansion = {
   effective: PermissionKey[];
   /** Automatically included keys with the permissions that require them. */
   automatic: AutomaticGrant[];
+  /**
+   * Every effective key → the direct selections whose closure requires it,
+   * including keys that were *also* selected directly. `automatic` deliberately
+   * excludes direct selections (they must never look merely automatic), but the
+   * Role Editor still needs to know that a directly selected permission is
+   * required by something else, so it can say so and so the release rules stay
+   * visible to the administrator.
+   */
+  requiredBy: Record<string, PermissionKey[]>;
   /** Cross-scope prerequisites this role can never grant itself. */
   external: ExternalRequirement[];
   /** `anyOf` groups that are not yet satisfied by a selection or a stored choice. */
@@ -252,6 +261,11 @@ export function expandGrants(
   }
   automatic.sort((a, b) => a.key.localeCompare(b.key));
 
+  // The full source map, direct selections included: this is what the Role
+  // Editor reads to explain "you selected this, and X requires it too".
+  const requiredByMap: Record<string, PermissionKey[]> = {};
+  for (const [key, sources] of requiredBy) requiredByMap[key] = [...sources].sort();
+
   const staleChoices = choiceKeys.filter((key) => {
     const chosen = choices[key as keyof DependencyChoices];
     if (!chosen) return false;
@@ -271,6 +285,7 @@ export function expandGrants(
     direct,
     effective: [...effective],
     automatic,
+    requiredBy: requiredByMap,
     external,
     unsatisfiedAnyOf,
     usedChoices,

@@ -103,8 +103,8 @@ export function buildSelectionModel(
   const automaticByKey = new Map(expansion.automatic.map((entry) => [entry.key, entry.requiredBy]));
 
   const requiredByLabel: Record<string, string> = {};
-  for (const entry of expansion.automatic) {
-    requiredByLabel[entry.key] = entry.requiredBy.map((key) => permissionLabel(key)).join(', ');
+  for (const [key, sources] of Object.entries(expansion.requiredBy)) {
+    requiredByLabel[key] = sources.map((source) => permissionLabel(source)).join(', ');
   }
 
   const external = expansion.external.map((entry) => {
@@ -144,7 +144,9 @@ export function buildSelectionModel(
     isDirect: (key) => directSet.has(key),
     isAutomatic: (key) => automaticByKey.has(key) && !directSet.has(key),
     isEffective: (key) => effectiveSet.has(key),
-    requiredByOf: (key) => automaticByKey.get(key) ?? [],
+    // Full source map: a directly selected permission still reports what else
+    // requires it, which is exactly what the "selected + required" label shows.
+    requiredByOf: (key) => (expansion.requiredBy[key] ?? []) as PermissionKey[],
   };
 }
 
@@ -210,6 +212,5 @@ export function pruneChoices(state: SelectionState, roleScope: RoleScope): Selec
  */
 export function dependencySourcesOf(state: SelectionState, key: PermissionKey, roleScope: RoleScope): PermissionKey[] {
   const expansion = expandGrants(state.direct, roleScope, state.choices as DependencyChoices);
-  const entry = expansion.automatic.find((candidate) => candidate.key === key);
-  return entry ? entry.requiredBy : [];
+  return (expansion.requiredBy[key] ?? []) as PermissionKey[];
 }

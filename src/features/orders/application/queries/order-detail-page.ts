@@ -13,7 +13,6 @@ import { dec } from '@/lib/money';
 import {
   effectiveUnitSellingPrice,
   relationshipItemFromHistoricalLine,
-  type ExchangeRelationshipItem,
   type HistoricalExchangeLine,
 } from '@/features/orders/domain/exchange-relationship';
 import { computeOrderFinancials, outstandingAfterCollections } from '@/features/financials/shared';
@@ -26,7 +25,6 @@ import { can, canAny, canInStore, hasStoreAccess, requirePermission } from '@/li
 import { collapseDuplicateStatusEvents } from '@/features/orders/domain/activity-dedup';
 import { normalizeOrderActivityEvents, type RawActivityEvent } from '@/features/orders/domain/activity-events';
 import type { PermissionKey } from '@/lib/permissions';
-import { assignedStoreIds } from '@/lib/auth/session';
 
 /**
  * A replacement item on the linked exchange order, with the price it was sold

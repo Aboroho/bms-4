@@ -14,7 +14,7 @@ import { recalculateOrderFinancials } from '@/features/financials/server';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { ORDER_WORKFLOW_TARGETS, assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 import { PRE_DISPATCH_LINE_STATUSES } from '@/features/orders/domain/status';
-import { loadOrderForTransition, readyParcelMovementIds, requireOrderPermission } from './order-transitions';
+import { loadOrderForTransition, readyParcelMovementIds } from './order-transitions';
 import { dispatchOrderTx } from './dispatch-order';
 import { can, canInStore, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
