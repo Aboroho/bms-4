@@ -118,6 +118,26 @@ operations:
 The existing order-level permissions (`orders.cancel`, `orders.confirm`,
 `orders.hold`) are unchanged and never imply any line-level permission.
 
+## Regenerating the client and reseeding
+
+The permission architecture keeps `anyOf` dependency choices in their own
+`RoleDependencyChoice` table, so both seeds need a Prisma Client generated from
+the current `prisma/schema.prisma`. After pulling changes that touch the schema,
+regenerate before seeding:
+
+```bash
+npm run db:generate   # regenerate Prisma Client from prisma/schema.prisma
+npm run db:migrate    # apply pending migrations to the target database
+npm run db:seed       # development seed (alias for db:seed:dev)
+npm run db:seed:prod  # production bootstrap
+```
+
+If the generated client is older than the schema, the seed stops immediately
+with a message naming the missing model delegate and these two commands, before
+writing any rows. Previously it died part-way through with
+`Cannot read properties of undefined (reading 'deleteMany')` after the catalogue
+and some role templates had already been written.
+
 ## Migrating from the broad keys
 
 The migration `20270102120000_granular_exchange_and_line_permissions` replaced the

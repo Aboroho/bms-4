@@ -270,12 +270,16 @@ measurement-led index selection remains a deployment-side step.
 
 ### Seeding
 
-- **Development:** `npm run db:seed:dev` synchronizes permissions and roles,
+- **Development:** `npm run db:seed` (an alias for `npm run db:seed:dev`)
+  synchronizes permissions and roles,
   creates demo stores/catalogue/opening stock and creates demo accounts if absent.
   It is disabled when `NODE_ENV=production`. Fresh accounts are
   `admin@bms.local` / `Admin@12345` and `staff@bms.local` / `Staff@12345`; use
   them only in a disposable development database. The seed is repeatable and
-  does not reset an existing user's password.
+  does not reset an existing user's password. `exchange@bms.local` /
+  `Staff@12345` is a third demo account holding only the granular
+  `exchanges.create` Store Role, for checking that exchange creation does not
+  also grant cancellation or receipt.
 - **Production:** `npm run db:seed:prod` synchronizes roles/permissions and
   bootstraps one store and the first administrator. It requires
   `NODE_ENV=production` and `SEED_ADMIN_EMAIL`; on first creation it also

@@ -229,6 +229,34 @@ export function validateTemplate(template: RoleTemplate): void {
   }
 }
 
+/**
+ * Fails early, and readably, when the generated Prisma Client is older than the
+ * schema.
+ *
+ * The permission architecture stores `anyOf` dependency choices in their own
+ * table, so this module needs the `roleDependencyChoice` delegate. A client
+ * generated before that model existed has no such delegate and would otherwise
+ * die half-way through the seed with a bare
+ * `TypeError: Cannot read properties of undefined (reading 'deleteMany')` —
+ * *after* the catalogue and part of the role templates had already been written.
+ * That is almost always a stale `node_modules/.prisma/client` left behind by
+ * `git pull` rather than a broken schema, so say exactly that and how to fix it.
+ */
+export function assertClientSupportsPermissionSchema(prisma: PrismaClient): void {
+  const client = prisma as unknown as Record<string, unknown>;
+  const requiredDelegates = ['permission', 'role', 'rolePermission', 'roleDependencyChoice'] as const;
+  const missing = requiredDelegates.filter((delegate) => client[delegate] == null);
+  if (!missing.length) return;
+  throw new Error(
+    [
+      `The generated Prisma Client is out of date: it has no ${missing.map((name) => `\`${name}\``).join(', ')} model delegate.`,
+      '',
+      'Run `npm run db:generate` to regenerate the client from prisma/schema.prisma, then run the seed again.',
+      'If the database itself is behind, apply migrations first with `npm run db:migrate`.',
+    ].join('\n'),
+  );
+}
+
 /** The effective permissions a template actually grants, for logging and review. */
 export function effectiveKeysOfTemplate(template: RoleTemplate): PermissionKey[] {
   return effectiveRolePermissions(template.permissions, template.scope as RoleScope, (template.dependencyChoices ?? {}) as DependencyChoices);
@@ -253,6 +281,7 @@ export async function synchronizeRolePermissions(
   directKeys: readonly string[],
   dependencyChoices: Record<string, string> = {},
 ): Promise<void> {
+  assertClientSupportsPermissionSchema(prisma);
   const keys = [...new Set(directKeys)];
   const permissions = await prisma.permission.findMany({ where: { key: { in: keys } }, select: { id: true, key: true } });
   const found = new Set(permissions.map((permission) => permission.key));
@@ -287,6 +316,7 @@ export async function synchronizeRolePermissions(
  * the role editor can never offer a key that no longer exists.
  */
 export async function seedPermissions(prisma: PrismaClient): Promise<{ removed: number }> {
+  assertClientSupportsPermissionSchema(prisma);
   for (const permission of PERMISSIONS) {
     const metadata = {
       label: permission.label,
@@ -319,6 +349,7 @@ export async function seedPermissions(prisma: PrismaClient): Promise<{ removed: 
  * and dependency choices. Returns a name → roleId map for the caller to assign.
  */
 export async function seedRoleTemplates(prisma: PrismaClient): Promise<Map<string, string>> {
+  assertClientSupportsPermissionSchema(prisma);
   const ids = new Map<string, string>();
   for (const template of roleTemplates()) {
     validateTemplate(template);
