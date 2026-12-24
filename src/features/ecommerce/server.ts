@@ -25,6 +25,7 @@ export * from './application/queries/analytics';
 export * from './application/queries/customer-account';
 export * from './application/queries/meta-feed';
 export * from './application/queries/order-tracking';
+export * from './application/queries/product-reviews-admin';
 export * from './application/queries/public-catalogue';
 export * from './application/queries/public-content';
 export * from './application/queries/public-offers';

@@ -2,7 +2,10 @@
 // workflows, infrastructure, actions). Regenerate with scripts/refactor/barrels.mjs --generate.
 import 'server-only';
 
+export * from './application/commands/category-attributes';
 export * from './application/commands/create-product';
+export * from './application/commands/product-details-sync';
+export * from './application/commands/size-guides';
 export * from './application/commands/product-lifecycle';
 export * from './application/commands/quick-edit';
 export * from './application/commands/set-attribute-image-priority';
@@ -20,6 +23,7 @@ export * from './application/commands/variant-sync';
 export * from './application/pricing-sync';
 export * from './application/queries';
 export * from './application/queries/product-detail';
+export * from './application/queries/product-extras';
 export * from './application/queries/product-detail-page';
 export * from './server/actions';
 export * from './server/picker.actions';

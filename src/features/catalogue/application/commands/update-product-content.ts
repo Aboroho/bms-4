@@ -5,6 +5,8 @@ import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 
 import type { UpdateProductContentInput } from '@/features/catalogue/schemas/catalogue.schema';
+import { buildRichDescription } from '@/features/catalogue/domain/rich-content';
+import { Prisma } from '@prisma/client';
 import { replaceSpecifications, replaceTags } from './update-product';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
 import type { SessionUser } from '@/lib/auth/session';
@@ -20,6 +22,20 @@ export async function updateProductContent(user: SessionUser, input: UpdateProdu
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.shortDescription !== undefined ? { shortDescription: input.shortDescription } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.descriptionContent !== undefined
+          ? input.descriptionContent === null
+            ? { descriptionContent: Prisma.DbNull, descriptionHtml: null }
+            : (() => {
+                const built = buildRichDescription(input.descriptionContent);
+                return {
+                  descriptionContent: built.descriptionContent as Prisma.InputJsonValue,
+                  descriptionHtml: built.descriptionHtml,
+                  // Keep the legacy plain-text column useful when the caller
+                  // did not send its own description string.
+                  ...(input.description === undefined && built.plainText ? { description: built.plainText } : {}),
+                };
+              })()
+          : {}),
         ...(input.seoTitle !== undefined ? { seoTitle: input.seoTitle } : {}),
         ...(input.seoDescription !== undefined ? { seoDescription: input.seoDescription } : {}),
         ...(input.socialTitle !== undefined ? { socialTitle: input.socialTitle } : {}),

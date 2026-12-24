@@ -43,6 +43,8 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
           // Editing a cost needs `costs.edit`; seeing it is a separate permission.
           canEditCost: canEditCosts(user),
           canCreate: user.isSuperAdmin || can(user, 'products.create'),
+          canManageAttributes: user.isSuperAdmin || can(user, 'catalog.attributes.manage'),
+          canManageSizeGuide: user.isSuperAdmin || can(user, 'catalog.categories.manage'),
         }}
         categories={categories}
         brands={brands}

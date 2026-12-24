@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { MAX_SKU_LENGTH, MAX_TITLE_LENGTH, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
+import { MAX_IMAGES_PER_PRODUCT, MAX_SKU_LENGTH, MAX_TITLE_LENGTH, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
+import { sizeGuideChartSchema, sizeGuideInputSchema } from '@/features/catalogue/domain/size-guide';
 import { idSchema, nonNegativeInt, optionalMoney, optionalText, requiredMoney } from '@/lib/validation/primitives';
 import { can } from '@/lib/auth/authorize';
 
@@ -82,6 +83,48 @@ const inventoryPolicyShape = {
   packageHeightMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
 };
 
+/**
+ * Additional customer-facing product details. Everything is optional so the
+ * existing API contract keeps working unchanged; none of these duplicate the
+ * inventory, cost, supplier, delivery, shipping-package or variant fields.
+ */
+const productDetailsShape = {
+  /**
+   * Structured rich-text document (TipTap JSON) for the long description.
+   * Validated and normalized by the rich-content domain module server-side;
+   * HTML is never accepted from clients. `null` clears it, `undefined`
+   * (absent) leaves the stored value untouched on update.
+   */
+  descriptionContent: z.unknown().optional(),
+  /** Customer-facing dimensions — distinct from packageLength/Width/HeightMm. */
+  productLengthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  productWidthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  productHeightMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  /** e.g. bag capacity in ml. */
+  capacityMl: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
+  /** e.g. bag strap drop / handle height in mm. */
+  strapDropMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  /** Made-in country — distinct from the brand's country and the supplier. */
+  countryOfOrigin: optionalText(80).optional(),
+  /** Optional warranty duration (months) and details. No tax/policy is implied. */
+  warrantyMonths: z.coerce.number().int().min(0).max(600).optional().nullable(),
+  warrantyDetails: optionalText(500).optional(),
+  /**
+   * Product-level size-guide override. `null` removes the override (category
+   * guide applies again); absent leaves the stored value untouched.
+   */
+  sizeGuideOverride: sizeGuideInputSchema.nullable().optional(),
+  /**
+   * Values for the category's reusable product attributes (e.g. Material,
+   * Closure). Validated against the category's definitions server-side;
+   * `null` clears a value. Absent leaves stored values untouched on update.
+   */
+  categoryAttributes: z
+    .array(z.object({ categoryAttributeId: z.string().min(1), value: z.string().trim().max(200).nullable() }))
+    .max(50)
+    .optional(),
+};
+
 export const productBaseSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title').max(MAX_TITLE_LENGTH),
   /** Optional: left blank, the title is used. Kept as typed when provided. */
@@ -110,6 +153,12 @@ export const productBaseSchema = z.object({
   baseCost: optionalMoney.optional(),
   lowStockThreshold: z.coerce.number().int().min(0).max(100000).optional().nullable(),
   isFeatured: z.boolean().default(false),
+  /**
+   * Explicit primary image. `undefined`/absent on update = caller did not
+   * touch the primary (the stored one is kept while it remains in the
+   * gallery); `null` = explicit removal. The primary is never auto-picked
+   * from the gallery. See domain/media.ts.
+   */
   primaryImage: z.string().trim().max(1000).optional().nullable(),
   images: z
     .array(
@@ -118,7 +167,7 @@ export const productBaseSchema = z.object({
         alt: z.string().trim().max(200).nullish(),
       }),
     )
-    .max(12)
+    .max(MAX_IMAGES_PER_PRODUCT, `A product may have at most ${MAX_IMAGES_PER_PRODUCT} gallery images`)
     .default([]),
   seoTitle: optionalText(200).optional(),
   seoDescription: optionalText(400).optional(),
@@ -128,6 +177,7 @@ export const productBaseSchema = z.object({
   specifications: z.array(productSpecificationInputSchema).max(30).default([]).optional(),
   tags: z.array(productTagInputSchema).max(20).default([]).optional(),
   ...inventoryPolicyShape,
+  ...productDetailsShape,
 });
 
 export const createProductSchema = productBaseSchema
@@ -297,6 +347,8 @@ export const updateProductContentSchema = z.object({
   title: z.string().trim().min(2).max(MAX_TITLE_LENGTH).optional(),
   shortDescription: optionalText(400).optional(),
   description: optionalText(10_000).optional(),
+  /** Rich editor document; null clears it. HTML is never accepted. */
+  descriptionContent: z.unknown().optional(),
   seoTitle: optionalText(200).optional(),
   seoDescription: optionalText(400).optional(),
   socialTitle: optionalText(200).optional(),
@@ -375,3 +427,43 @@ export type UpdateProductContentInput = z.infer<typeof updateProductContentSchem
 export type UpdateProductMediaInput = z.infer<typeof updateProductMediaSchema>;
 export type UpdateVariantMediaInput = z.infer<typeof updateVariantMediaSchema>;
 export type SetStockItemCostInput = z.infer<typeof setStockItemCostSchema>;
+
+
+/* -------------------------------------------------------------------------- */
+/* Category-scoped product attributes and size guides                         */
+/* -------------------------------------------------------------------------- */
+
+export const upsertCategoryAttributeDefinitionSchema = z
+  .object({
+    categoryId: z.string().min(1, 'Choose a category'),
+    attributeId: z.string().min(1).optional().nullable(),
+    name: z.string().trim().min(1, 'Give the attribute a name').max(100),
+    inputType: z.enum(['TEXT', 'SELECT']).default('TEXT'),
+    isFilterable: z.boolean().default(true),
+    options: z.array(z.string().trim().min(1).max(100)).max(50).optional(),
+  })
+  .superRefine((value, ctx) => {
+    if (value.inputType === 'SELECT' && (value.options ?? []).length === 0) {
+      ctx.addIssue({ code: 'custom', path: ['options'], message: 'A select attribute needs at least one option.' });
+    }
+  });
+
+export const setCategoryAttributeActiveSchema = z.object({
+  attributeId: z.string().min(1),
+  isActive: z.boolean(),
+});
+
+export const deleteCategoryAttributeDefinitionSchema = z.object({
+  attributeId: z.string().min(1),
+});
+
+export const upsertCategorySizeGuideSchema = z.object({
+  categoryId: z.string().min(1, 'Choose a category'),
+  title: z.string().trim().max(150).optional().nullable(),
+  notes: z.string().trim().max(500).optional().nullable(),
+  chart: sizeGuideChartSchema,
+});
+
+export const deleteCategorySizeGuideSchema = z.object({
+  categoryId: z.string().min(1),
+});

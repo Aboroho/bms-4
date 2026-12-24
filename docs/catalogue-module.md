@@ -115,3 +115,86 @@ Verified on a production build in a real browser at 320, 390, 768 and 1280 px:
 zero horizontal overflow, no text below 12 px, no error boundary on any catalogue
 route. Test suites: 427 unit (1 skipped), 398 integration, 90 UI, 83 browser E2E
 (1 skipped) plus 2 courier specs.
+
+## F. Catalogue improvements (rich content, media rules, attributes, size guides, site-scoped reviews)
+
+### Rich descriptions
+
+- `Product.descriptionContent` (Json) stores the structured TipTap document the
+  editor produces; `Product.descriptionHtml` (Text) stores the HTML rendered
+  **server-side** by `features/catalogue/domain/rich-content.ts` from an
+  allowlist of nodes/marks and passed through `src/lib/rich-text/sanitize.ts`.
+  Clients never send HTML and the sanitized `descriptionHtml` is the only HTML
+  ever rendered (product detail page and the public API).
+- The legacy plain-text `Product.description` is preserved: updates that omit
+  it leave it untouched, and when rich content is saved without one, a
+  plain-text projection is derived into it. Storefronts render
+  `descriptionHtml` when present, else fall back to `description`.
+- Images inside rich content are regular uploaded assets (`/api/uploads/…`)
+  or http(s) URLs. `data:` URLs are rejected — base64 is never embedded.
+
+### Primary image and gallery
+
+`features/catalogue/domain/media.ts` owns one rule, applied by every write
+path (`createProduct`, `updateProduct`, `updateProductMedia`): the primary
+image is explicit and always a member of the gallery. An explicit primary
+missing from the gallery is added to it; `null` removes the primary; an
+**absent** primary keeps the stored one only while it remains in the gallery.
+A gallery image is **never** silently promoted to primary. The gallery order is
+the submitted array order and the shared limit is `MAX_IMAGES_PER_PRODUCT` (12,
+`domain/constants.ts`) — the same constant the zod schema and the form use.
+Variant → attribute → product image inheritance is unchanged.
+
+### Category-scoped product attributes
+
+Separate concepts, deliberately:
+
+1. **Variant attributes** (`Attribute`/`AttributeValue`) — purchasable axes.
+2. **Product attributes** (`CategoryAttribute` + `CategoryAttributeOption` +
+   `ProductCategoryAttribute`) — reusable, category-specific, filterable fields
+   like Material/Closure/Sole, managed with `catalog.attributes.manage` (the
+   product form has a "Manage fields" dialog) and validated server-side against
+   the product's own category. Moving a product to another category prunes the
+   old category's values.
+3. **Specifications** (`ProductSpecification`) — free-form label/value, not
+   filterable.
+
+### Size guides
+
+`CategorySizeGuide` holds a reusable chart (`{columns, rows}` JSON) per
+category (`catalog.categories.manage`); `Product.sizeGuideOverride` overrides
+it per product with the same validated shape (`domain/size-guide.ts`, incl. a
+footwear EU/UK/US/foot-length-cm preset). Guides are informational — the
+purchasable sizes remain variant attributes and are never affected.
+`resolveEffectiveSizeGuide` resolves override → category → none and tolerates
+invalid stored JSON.
+
+### Additional product information
+
+Customer-facing dimensions (`productLengthMm/WidthMm/HeightMm`, `capacityMl`,
+`strapDropMm`) are separate from the shipping package dimensions;
+`countryOfOrigin` (made-in, distinct from brand country and supplier) and
+optional warranty (`warrantyMonths`, `warrantyDetails`) are informational — no
+tax rates or statutory policy are stored on products.
+
+### Site-scoped product reviews (BMS)
+
+The product details page has a **Reviews** tab (`ecommerce.view`, enforced
+server-side in `getProductReviewsAcrossSites`). It reuses the existing
+`EcommerceProductReview` system and renders one fully separated section per
+storefront: figures (average, approved count, distribution) are scoped to the
+(product, site) pair and computed from **approved reviews only**, never
+combined across sites. Pending/rejected entries and per-status counts are
+staff-only moderation state; each section links to the existing per-site
+moderation page `/cms/[siteId]/reviews`. The public API keeps its
+approved-only summaries and rejects products not published on the requesting
+site.
+
+### Form organization
+
+The product form is organized into nine numbered sections: 1 Basic
+information, 2 Primary image and gallery, 3 Short and long descriptions,
+4 Variants and options, 5 Pricing, 6 Product attributes, specifications and
+size guide, 7 Inventory and purchasing, 8 Shipping and package dimensions,
+9 SEO and social metadata — advanced/infrequent fields collapsible, usable on
+phones.

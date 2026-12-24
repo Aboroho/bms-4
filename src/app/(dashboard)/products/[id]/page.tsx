@@ -19,6 +19,9 @@ import {
   StockPolicyDialog,
 } from '@/features/catalogue/ui/components//quick-edit-dialogs';
 import { getCatalogueOptions, getProductTitle, loadProductDetailPage } from '@/features/catalogue/server';
+import { ProductReviewsPanel } from '@/features/catalogue/ui/components/product-reviews-panel';
+import { getProductReviewsAcrossSites } from '@/features/ecommerce/server';
+import { resolveEffectiveSizeGuide } from '@/features/catalogue/domain/size-guide';
 import { BUCKET_LABELS } from '@/features/inventory/shared';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { resolveEffectivePricing } from '@/features/catalogue/domain/pricing';
@@ -50,6 +53,14 @@ export default async function ProductDetailPage({
   const options = await getCatalogueOptions();
   const attributeImages = attributeImageMap(product.attributes);
   const mayEditCosts = canEditCosts(user);
+  // Reviews are strictly site-scoped; loading them requires ecommerce.view and
+  // the query enforces that server-side as well.
+  const canViewReviews = user.isSuperAdmin || can(user, 'ecommerce.view');
+  const productReviews = canViewReviews ? await getProductReviewsAcrossSites(user, product.id) : null;
+  const effectiveSizeGuide = resolveEffectiveSizeGuide({
+    productOverride: product.sizeGuideOverride ?? null,
+    categoryGuide: product.category.sizeGuide ? { ...product.category.sizeGuide, categoryName: product.category.name } : null,
+  });
   const canEdit = user.isSuperAdmin || canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
 
   // `?variant=<stockItemId>` preserves variant context when arriving from a
@@ -340,7 +351,13 @@ export default async function ProductDetailPage({
           </div>
           <div className="space-y-1">
             <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Description</p>
-            <p className="whitespace-pre-line text-sm text-muted-foreground">{product.description ?? '—'}</p>
+            {product.descriptionHtml ? (
+              // Server-rendered allowlist-sanitized HTML (rich-content domain);
+              // this is the ONLY HTML ever rendered for a description.
+              <div className="prose-sm max-w-none space-y-2 text-sm text-muted-foreground [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_img]:rounded-lg [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: product.descriptionHtml }} />
+            ) : (
+              <p className="whitespace-pre-line text-sm text-muted-foreground">{product.description ?? '—'}</p>
+            )}
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="SEO title" value={product.seoTitle ?? '—'} />
@@ -357,6 +374,51 @@ export default async function ProductDetailPage({
               ))}
             </div>
           ) : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Additional information</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {product.categoryAttributes.length > 0 ? (
+            <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+              {product.categoryAttributes.map((attribute) => (
+                <div key={attribute.categoryAttributeId} className="flex justify-between gap-3 border-b pb-1.5 last:border-0">
+                  <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{attribute.categoryAttribute.name}</dt>
+                  <dd className="text-right text-sm">{attribute.value}</dd>
+                </div>
+              ))}
+            </dl>
+          ) : (
+            <p className="text-xs text-muted-foreground">No category attributes set. Category attributes (Material, Closure, …) are reusable fields defined per category in the product form.</p>
+          )}
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+            <Field
+              label="Product dimensions (L×W×H)"
+              value={
+                product.productLengthMm === null && product.productWidthMm === null && product.productHeightMm === null
+                  ? '—'
+                  : `${product.productLengthMm ?? '—'} × ${product.productWidthMm ?? '—'} × ${product.productHeightMm ?? '—'} mm`
+              }
+            />
+            <Field label="Capacity" value={product.capacityMl === null ? '—' : `${product.capacityMl} ml`} />
+            <Field label="Strap drop / handle height" value={product.strapDropMm === null ? '—' : `${product.strapDropMm} mm`} />
+            <Field label="Country of origin" value={product.countryOfOrigin ?? '—'} />
+            <Field
+              label="Warranty"
+              value={
+                product.warrantyMonths === null && !product.warrantyDetails
+                  ? '—'
+                  : `${product.warrantyMonths !== null ? `${product.warrantyMonths} month(s)` : 'No duration'}${product.warrantyDetails ? ` · ${product.warrantyDetails}` : ''}`
+              }
+            />
+            <Field
+              label="Size guide"
+              value={effectiveSizeGuide ? `${effectiveSizeGuide.source === 'PRODUCT' ? 'Product override' : `Category guide (${product.category.name})`}${effectiveSizeGuide.title ? ` · ${effectiveSizeGuide.title}` : ''}` : 'None'}
+            />
+          </div>
         </CardContent>
       </Card>
 
@@ -597,6 +659,7 @@ export default async function ProductDetailPage({
           { id: 'inventory', label: 'Inventory', content: inventoryTab },
           { id: 'content', label: 'Content & media', content: contentTab },
           { id: 'ecommerce', label: 'Ecommerce', content: ecommerceTab },
+          ...(productReviews ? [{ id: 'reviews', label: `Reviews (${productReviews.sites.length} site${productReviews.sites.length === 1 ? '' : 's'})`, content: <ProductReviewsPanel data={productReviews} /> }] : []),
           { id: 'activity', label: 'Activity', content: activityTab },
         ]}
       />

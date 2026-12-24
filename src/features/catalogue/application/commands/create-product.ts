@@ -11,6 +11,8 @@ import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { decOrNull } from '@/lib/money';
 import { DEFAULT_VARIANT_LABEL, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
+import { normalizeProductMedia } from '@/features/catalogue/domain/media';
+import { buildProductDetailsData, syncProductCategoryAttributes } from './product-details-sync';
 import type { CreateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
 
 import { canEditCosts } from '../../domain/policies/cost-visibility.policy';
@@ -59,6 +61,16 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       const baseSlug = slugifyProductTitle(input.slug || input.title);
       const slug = await uniqueSlug(tx, baseSlug);
 
+      // Primary/gallery rule: the primary is explicit — never auto-picked from
+      // the gallery (see domain/media.ts). Rich descriptions are validated,
+      // rendered and sanitized server-side (domain/rich-content.ts).
+      const media = normalizeProductMedia({ primaryImage: input.primaryImage, images: input.images });
+      const detailsData = buildProductDetailsData(input, 'create');
+      // Image-inheritance product fallback keeps its existing priority:
+      // primary image, then the first gallery image (variant -> attribute ->
+      // product). Only Product.primaryImage itself is never auto-derived.
+      const inheritedProductImage = media.primaryImage ?? media.images[0]?.url ?? null;
+
       const product = await tx.product.create({
         data: {
           title: input.title,
@@ -68,12 +80,12 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
           categoryId: input.categoryId,
           brandId: input.brandId || null,
           shortDescription: input.shortDescription,
-          description: input.description,
           sellingPrice: new Prisma.Decimal(input.sellingPrice),
           discountPrice: decOrNull(input.discountPrice),
           lowStockThreshold: input.lowStockThreshold ?? null,
           isFeatured: input.isFeatured,
-          primaryImage: input.primaryImage || input.images[0]?.url || null,
+          primaryImage: media.primaryImage,
+          ...(detailsData as Record<string, unknown>),
           seoTitle: input.seoTitle,
           seoDescription: input.seoDescription,
           socialTitle: input.socialTitle,
@@ -93,11 +105,14 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         select: { id: true, title: true, baseSku: true, productType: true },
       });
 
-      if (input.images.length > 0) {
+      if (media.images.length > 0) {
         await tx.productImage.createMany({
-          data: input.images.map((image, index) => ({ productId: product.id, url: image.url, alt: image.alt ?? null, position: index })),
+          data: media.images.map((image, index) => ({ productId: product.id, url: image.url, alt: image.alt ?? null, position: index })),
         });
       }
+
+      // Reusable category-scoped product attributes (Material, Closure, ...).
+      await syncProductCategoryAttributes(tx, product.id, input.categoryId, input.categoryAttributes ?? []);
 
       const specifications = input.specifications ?? [];
       if (specifications.length > 0) {
@@ -154,7 +169,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
             listPrice: new Prisma.Decimal(input.sellingPrice),
             sellingPrice: new Prisma.Decimal(input.sellingPrice),
             discountPrice: decOrNull(input.discountPrice),
-            imageUrl: input.primaryImage || input.images[0]?.url || null,
+            imageUrl: inheritedProductImage,
             lowStockThreshold: input.lowStockThreshold ?? null,
             currentCost: mayEditCosts ? decOrNull(input.baseCost ?? input.variants[0]?.cost) : null,
           },
@@ -208,7 +223,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
             tx,
             product.id,
             resolved.rows.map((row) => row.attributeValueId),
-            input.primaryImage || input.images[0]?.url || null,
+            inheritedProductImage,
             variantInput.imageUrl,
           );
           const pricing = resolveEffectivePricing(

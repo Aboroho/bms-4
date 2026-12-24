@@ -8,6 +8,8 @@ import { DomainError, NotFoundError, ValidationError, VersionConflictError } fro
 import { recordActivity } from '@/lib/activity';
 import { decOrNull } from '@/lib/money';
 import type { UpdateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
+import { normalizeProductMedia } from '@/features/catalogue/domain/media';
+import { buildProductDetailsData, pruneCategoryAttributesForCategory, syncProductCategoryAttributes } from './product-details-sync';
 
 import { nextSellableBarcode, translateProductError, uniqueSlug, uniqueTags } from './create-product';
 import { syncStockItemProjections } from '../pricing-sync';
@@ -42,6 +44,8 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
                 productType: true,
                 title: true,
                 slug: true,
+                categoryId: true,
+                primaryImage: true,
                 stockItems: { where: { variantId: null }, select: { id: true } },
               },
             });
@@ -56,6 +60,20 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
             const nextSlug =
               input.slug && input.slug !== current.slug ? await uniqueSlug(tx, slugifyProductTitle(input.slug)) : undefined;
 
+            /*
+             * Primary/gallery rule (domain/media.ts): an explicitly provided
+             * primary wins (and is added to the gallery if missing); null is
+             * an explicit removal; an absent primary keeps the stored one only
+             * while it is still in the gallery. Saving NEVER promotes an
+             * arbitrary gallery image to primary.
+             */
+            const media = normalizeProductMedia({
+              primaryImage: input.primaryImage,
+              images: input.images,
+              previousPrimary: current.primaryImage,
+            });
+            const detailsData = buildProductDetailsData(input, 'update');
+
             await tx.product.update({
               where: { id: current.id },
               data: {
@@ -64,12 +82,12 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
                 categoryId: input.categoryId,
                 brandId: input.brandId || null,
                 shortDescription: input.shortDescription,
-                description: input.description,
                 sellingPrice: new Prisma.Decimal(input.sellingPrice),
                 discountPrice: decOrNull(input.discountPrice),
                 lowStockThreshold: input.lowStockThreshold ?? null,
                 isFeatured: input.isFeatured,
-                primaryImage: input.primaryImage || input.images[0]?.url || null,
+                primaryImage: media.primaryImage,
+                ...(detailsData as Record<string, unknown>),
                 seoTitle: input.seoTitle,
                 seoDescription: input.seoDescription,
                 socialTitle: input.socialTitle,
@@ -89,13 +107,25 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
               },
             });
 
-            // Images are replaced wholesale (positions are recomputed).
+            // Gallery order is exactly the submitted order (positions recomputed).
             await tx.productImage.deleteMany({ where: { productId: current.id } });
-            if (input.images.length > 0) {
+            if (media.images.length > 0) {
               await tx.productImage.createMany({
-                data: input.images.map((image, index) => ({ productId: current.id, url: image.url, alt: image.alt ?? null, position: index })),
+                data: media.images.map((image, index) => ({ productId: current.id, url: image.url, alt: image.alt ?? null, position: index })),
               });
             }
+
+            /*
+             * Category-scoped product attribute values. When the product moved
+             * to another category, values belonging to the old category's
+             * definitions are removed — never left dangling against a foreign
+             * category. Submitted values are validated against the product's
+             * (new) category.
+             */
+            if (current.categoryId !== input.categoryId) {
+              await pruneCategoryAttributesForCategory(tx, current.id, input.categoryId);
+            }
+            await syncProductCategoryAttributes(tx, current.id, input.categoryId, input.categoryAttributes ?? []);
 
             await replaceSpecifications(tx, current.id, input.specifications ?? []);
             await replaceTags(tx, current.id, (input.tags ?? []).map((tag) => tag.label));

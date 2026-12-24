@@ -7,6 +7,7 @@ import { ValidationError } from '@/lib/errors';
 
 import type { UpdateProductClassificationInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { replaceTags } from './update-product';
+import { pruneCategoryAttributesForCategory } from './product-details-sync';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
 import type { SessionUser } from '@/lib/auth/session';
 
@@ -34,6 +35,9 @@ export async function updateProductClassification(
         ...(input.isFeatured !== undefined ? { isFeatured: input.isFeatured } : {}),
       },
     });
+    // Moving to another category invalidates values of the old category's
+    // attribute definitions — they are removed, never left dangling.
+    if (input.categoryId) await pruneCategoryAttributesForCategory(tx, product.id, input.categoryId);
     if (input.tags !== undefined) await replaceTags(tx, product.id, input.tags.map((tag) => tag.label));
     await bumpProductVersion(tx, product.id);
     await recordActivity(tx, user, {

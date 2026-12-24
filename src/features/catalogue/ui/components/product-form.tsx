@@ -6,15 +6,16 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
-import { Save, Trash2 } from 'lucide-react';
+import { ChevronDown, Save, Trash2 } from 'lucide-react';
 import { ImagePicker } from '@/components/shared/image-picker';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { FormSection } from '@/features/catalogue/ui/components//form-section';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { FormSection } from '@/features/catalogue/ui/components/form-section';
 import { Switch } from '@/components/ui/switch';
 import { FormField } from '@/components/shared/form-field';
 import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
@@ -22,12 +23,31 @@ import { FormBanner } from '@/components/shared/form-banner';
 import { FormErrorSummary } from '@/components/shared/form-error-summary';
 import { applyServerFieldErrors, focusField, focusOnInvalid } from '@/lib/forms/focus';
 import { createProductAction, updateProductAction } from '@/features/catalogue/server/actions';
-import type { AttributeOption, VariantRow } from '@/features/catalogue/ui/components//variant-matrix';
-import { VariantMatrix } from '@/features/catalogue/ui/components//variant-matrix';
-import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
+import type { AttributeOption, VariantRow } from '@/features/catalogue/ui/components/variant-matrix';
+import { VariantMatrix } from '@/features/catalogue/ui/components/variant-matrix';
+import { ProductMediaManager } from '@/features/catalogue/ui/components/product-media-manager';
+import { RichTextEditor } from '@/features/catalogue/ui/components/rich-text-editor';
+import {
+  CategoryAttributesAndSizeGuide,
+  type SizeGuideOverride,
+} from '@/features/catalogue/ui/components/product-details-section';
+import { DEFAULT_VARIANT_LABEL, MAX_IMAGES_PER_PRODUCT } from '@/features/catalogue/domain/constants';
 import { slugifyProductTitle } from '@/features/catalogue/domain/slug';
 import { generateIdempotencyKey } from '@/lib/utils';
-import { can } from '@/lib/auth/authorize';
+
+/**
+ * The product create/edit form, organized into the ordered catalogue
+ * sections: 1 Basic information · 2 Primary image and gallery · 3 Short and
+ * long descriptions · 4 Variants and options · 5 Pricing · 6 Product
+ * attributes, specifications and size guide · 7 Inventory and purchasing ·
+ * 8 Shipping and package dimensions · 9 SEO and social metadata.
+ *
+ * Business rules (primary-image handling, rich-description rendering and
+ * sanitization, attribute/size-guide validation) live in the catalogue
+ * domain/application layers — this component only collects input and
+ * forwards it. The server enforces every rule again regardless of what the
+ * client sends.
+ */
 
 const formSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title'),
@@ -36,7 +56,6 @@ const formSchema = z.object({
   productType: z.enum(['REGULAR', 'VARIANT']),
   categoryId: z.string().min(1, 'Choose a category'),
   brandId: z.string(),
-  description: z.string(),
   sellingPrice: z.string().min(1, 'Enter a selling price'),
   discountPrice: z.string(),
   lowStockThreshold: z.string(),
@@ -57,6 +76,15 @@ const formSchema = z.object({
   packageLengthMm: z.string(),
   packageWidthMm: z.string(),
   packageHeightMm: z.string(),
+  // Customer-facing details (distinct from the shipping package dimensions).
+  productLengthMm: z.string(),
+  productWidthMm: z.string(),
+  productHeightMm: z.string(),
+  capacityMl: z.string(),
+  strapDropMm: z.string(),
+  countryOfOrigin: z.string().trim().max(80),
+  warrantyMonths: z.string(),
+  warrantyDetails: z.string().trim().max(500),
 });
 type FormValues = z.infer<typeof formSchema>;
 
@@ -70,6 +98,8 @@ export type ProductFormInitial = {
   categoryId: string;
   brandId: string;
   description: string;
+  /** Stored TipTap JSON document, when the product has rich content. */
+  descriptionContent?: unknown;
   sellingPrice: string;
   discountPrice: string;
   lowStockThreshold: string;
@@ -96,13 +126,67 @@ export type ProductFormInitial = {
   packageLengthMm?: string;
   packageWidthMm?: string;
   packageHeightMm?: string;
+  /** Customer-facing dimensions (distinct from the package dimensions). */
+  productLengthMm?: string;
+  productWidthMm?: string;
+  productHeightMm?: string;
+  capacityMl?: string;
+  strapDropMm?: string;
+  countryOfOrigin?: string;
+  warrantyMonths?: string;
+  warrantyDetails?: string;
+  /** categoryAttributeId -> value, restored when editing. */
+  categoryAttributeValues?: Record<string, string>;
+  /** Stored product-level size-guide override. */
+  sizeGuideOverride?: SizeGuideOverride;
+  /** The explicit primary image (null/absent = none selected). */
+  primaryImage?: string | null;
   specifications?: Array<{ label: string; value: string }>;
   tags?: string[];
   variants: VariantRow[];
-  images: Array<{ url: string; alt?: string }>;
+  images: Array<{ url: string; alt?: string | null }>;
   canEditCost: boolean;
   canCreate: boolean;
+  /** May manage the category's reusable attribute definitions. */
+  canManageAttributes?: boolean;
+  /** May manage the category's reusable size guide. */
+  canManageSizeGuide?: boolean;
 };
+
+/** Numbered section heading used across the form. */
+function SectionCard({ number, title, description, children }: { number: number; title: string; description?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <Card>
+      <div className="space-y-1 p-6 pb-0">
+        <h2 className="text-base font-semibold">
+          <span className="mr-1.5 text-muted-foreground tabular-nums">{number}.</span>
+          {title}
+        </h2>
+        {description ? <p className="text-sm text-muted-foreground">{description}</p> : null}
+      </div>
+      <CardContent className="space-y-4 pt-4">{children}</CardContent>
+    </Card>
+  );
+}
+
+/** Collapsible sub-block for advanced / infrequent fields inside a section. */
+function AdvancedBlock({ title, description, children, defaultOpen = false }: { title: string; description?: string; children: React.ReactNode; defaultOpen?: boolean }) {
+  const [open, setOpen] = React.useState(defaultOpen);
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="rounded-lg border">
+      <CollapsibleTrigger className="flex w-full items-center gap-2 p-3 text-left">
+        <ChevronDown className={`size-4 shrink-0 text-muted-foreground transition-transform ${open ? '' : '-rotate-90'}`} />
+        <span>
+          <span className="block text-sm font-medium">{title}</span>
+          {description ? <span className="block text-xs text-muted-foreground">{description}</span> : null}
+        </span>
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <div className="space-y-4 border-t p-3">{children}</div>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
 
 export function ProductForm({
   initial,
@@ -121,10 +205,9 @@ export function ProductForm({
   const router = useRouter();
   const isEdit = Boolean(initial.id);
   /*
-   * One definition of "can this be saved", used by the sidebar button and the
-   * phone action bar. Two copies of the condition would let one of them offer a
-   * submit that the server rejects. This is the original condition, unchanged:
-   * disabled only when the person can neither create nor edit.
+   * One definition of "can this be saved", used by the desktop button and the
+   * phone action bar. Disabled only when the person can neither create nor
+   * edit — the server re-checks every permission on submit.
    */
   const canSubmit = initial.canCreate || isEdit || initial.canEditCost;
   const [serverError, setServerError] = React.useState<string | null>(null);
@@ -132,12 +215,22 @@ export function ProductForm({
   const [attributeIds, setAttributeIds] = React.useState<string[]>(initial.attributeIds);
   /*
    * Photos attached to individual attribute values, keyed by attributeValueId.
-   * Held as its own map so that regenerating variants (which rebuilds every row)
-   * never loses them: the photos belong to the axis values, not to the rows.
+   * Held as its own map so that regenerating variants (which rebuilds every
+   * row) never loses them: the photos belong to the axis values, not to the
+   * rows. The inheritance priority (variant -> attribute -> product) is
+   * unchanged from before.
    */
   const [attributeImages, setAttributeImages] = React.useState<Record<string, string>>(initial.attributeImages ?? {});
   const [variants, setVariants] = React.useState<VariantRow[]>(initial.variants);
-  const [images, setImages] = React.useState(initial.images);
+  /* Explicit primary + ordered gallery. Never auto-derived from each other. */
+  const [primaryImage, setPrimaryImage] = React.useState<string | null>(initial.primaryImage ?? null);
+  const [images, setImages] = React.useState<Array<{ url: string; alt?: string | null }>>(initial.images);
+  /* Rich description document (TipTap JSON); null = no rich content. */
+  const [descriptionContent, setDescriptionContent] = React.useState<unknown>((initial.descriptionContent as unknown) ?? null);
+  /* Category-scoped product attribute values, keyed by definition id. */
+  const [categoryAttributeValues, setCategoryAttributeValues] = React.useState<Record<string, string>>(initial.categoryAttributeValues ?? {});
+  /* Product-level size-guide override; null = inherit the category guide. */
+  const [sizeGuideOverride, setSizeGuideOverride] = React.useState<SizeGuideOverride>(initial.sizeGuideOverride ?? null);
   const [variantError, setVariantError] = React.useState<string | undefined>();
   /* Product-specific attribute image priority, keyed by attribute id. */
   // Read-only here: the priority is edited from the product detail page's
@@ -158,7 +251,6 @@ export function ProductForm({
       productType: initial.productType,
       categoryId: initial.categoryId,
       brandId: initial.brandId || 'none',
-      description: initial.description,
       sellingPrice: initial.sellingPrice,
       discountPrice: initial.discountPrice,
       lowStockThreshold: initial.lowStockThreshold,
@@ -179,14 +271,24 @@ export function ProductForm({
       packageLengthMm: initial.packageLengthMm ?? '',
       packageWidthMm: initial.packageWidthMm ?? '',
       packageHeightMm: initial.packageHeightMm ?? '',
+      productLengthMm: initial.productLengthMm ?? '',
+      productWidthMm: initial.productWidthMm ?? '',
+      productHeightMm: initial.productHeightMm ?? '',
+      capacityMl: initial.capacityMl ?? '',
+      strapDropMm: initial.strapDropMm ?? '',
+      countryOfOrigin: initial.countryOfOrigin ?? '',
+      warrantyMonths: initial.warrantyMonths ?? '',
+      warrantyDetails: initial.warrantyDetails ?? '',
     },
   });
 
   const title = form.watch('title');
   const productType = form.watch('productType');
+  const categoryId = form.watch('categoryId');
   const selectedAxes = attributes.filter((attribute) => attributeIds.includes(attribute.id));
   const [slugManuallyEdited, setSlugManuallyEdited] = React.useState(false);
   const previousTitle = React.useRef(initial.title);
+  const categoryName = categories.find((category) => category.id === categoryId)?.name ?? null;
 
   React.useEffect(() => {
     if (previousTitle.current === title) return;
@@ -196,23 +298,24 @@ export function ProductForm({
     }
   }, [form, slugManuallyEdited, title]);
 
-  const toggleAxis = (attributeId: string) => {
-    setAttributeIds((previous) => (previous.includes(attributeId) ? previous.filter((id) => id !== attributeId) : [...previous, attributeId]));
-  };
-
-  /** Both uploads and pasted URLs become one product gallery image. */
-  const addImageUrl = (url: string | null) => {
-    if (!url) return;
+  /** A pasted image URL joins the gallery — the original picker behavior, kept. */
+  const addImageUrl = (url: string) => {
     if (images.some((image) => image.url === url)) {
       toast.error('That image is already attached.');
       return;
     }
-    if (images.length >= 8) {
-      toast.error('You can attach up to 8 images.');
+    if (images.length >= MAX_IMAGES_PER_PRODUCT) {
+      toast.error(`You can attach up to ${MAX_IMAGES_PER_PRODUCT} images.`);
       return;
     }
     setImages((previous) => [...previous, { url }]);
   };
+
+  const toggleAxis = (attributeId: string) => {
+    setAttributeIds((previous) => (previous.includes(attributeId) ? previous.filter((id) => id !== attributeId) : [...previous, attributeId]));
+  };
+
+  const numberOrNull = (value: string) => (value.trim() === '' ? null : Number(value));
 
   const onSubmit = form.handleSubmit(async (values) => {
     setServerError(null);
@@ -266,16 +369,28 @@ export function ProductForm({
       productType: values.productType,
       categoryId: values.categoryId,
       brandId: values.brandId === 'none' ? null : values.brandId,
-      description: values.description || null,
       sellingPrice: values.sellingPrice,
       discountPrice: values.discountPrice || null,
       lowStockThreshold: values.lowStockThreshold ? Number(values.lowStockThreshold) : null,
       isFeatured: values.isFeatured,
-      primaryImage: images[0]?.url ?? null,
-      images: images.map((image) => ({ url: image.url, alt: image.alt })),
+      /*
+       * Explicit primary image (null = the product has none). The server rule
+       * (domain/media.ts) guarantees the primary is part of the gallery and
+       * never silently picks one — this form never did anymore either.
+       */
+      primaryImage,
+      images: images.map((image) => ({ url: image.url, alt: image.alt ?? null })),
+      /*
+       * Rich description: only the structured document is sent; the server
+       * renders and sanitizes the stored HTML. The legacy plain-text
+       * `description` field is intentionally NOT sent — an update leaves the
+       * existing text untouched, and when rich content exists the server
+       * derives a plain-text projection for it.
+       */
+      descriptionContent: descriptionContent ?? null,
+      shortDescription: values.shortDescription || null,
       seoTitle: values.seoTitle || null,
       seoDescription: values.seoDescription || null,
-      shortDescription: values.shortDescription || null,
       socialTitle: values.socialTitle || null,
       socialDescription: values.socialDescription || null,
       socialImage: values.socialImage.trim() || null,
@@ -284,13 +399,30 @@ export function ProductForm({
       unitOfMeasure: values.unitOfMeasure.trim() || null,
       preferredSupplierId: preferredSupplierId || null,
       supplierSku: values.supplierSku.trim() || null,
-      reorderLevel: values.reorderLevel.trim() === '' ? null : Number(values.reorderLevel),
-      reorderQuantity: values.reorderQuantity.trim() === '' ? null : Number(values.reorderQuantity),
-      leadTimeDays: values.leadTimeDays.trim() === '' ? null : Number(values.leadTimeDays),
-      shippingWeightGrams: values.shippingWeightGrams.trim() === '' ? null : Number(values.shippingWeightGrams),
-      packageLengthMm: values.packageLengthMm.trim() === '' ? null : Number(values.packageLengthMm),
-      packageWidthMm: values.packageWidthMm.trim() === '' ? null : Number(values.packageWidthMm),
-      packageHeightMm: values.packageHeightMm.trim() === '' ? null : Number(values.packageHeightMm),
+      reorderLevel: numberOrNull(values.reorderLevel),
+      reorderQuantity: numberOrNull(values.reorderQuantity),
+      leadTimeDays: numberOrNull(values.leadTimeDays),
+      shippingWeightGrams: numberOrNull(values.shippingWeightGrams),
+      packageLengthMm: numberOrNull(values.packageLengthMm),
+      packageWidthMm: numberOrNull(values.packageWidthMm),
+      packageHeightMm: numberOrNull(values.packageHeightMm),
+      // Customer-facing details (informational; no tax/policy implied).
+      productLengthMm: numberOrNull(values.productLengthMm),
+      productWidthMm: numberOrNull(values.productWidthMm),
+      productHeightMm: numberOrNull(values.productHeightMm),
+      capacityMl: numberOrNull(values.capacityMl),
+      strapDropMm: numberOrNull(values.strapDropMm),
+      countryOfOrigin: values.countryOfOrigin.trim() || null,
+      warrantyMonths: numberOrNull(values.warrantyMonths),
+      warrantyDetails: values.warrantyDetails.trim() || null,
+      // Category-scoped product attributes and the size-guide override.
+      categoryAttributes: Object.entries(categoryAttributeValues).map(([categoryAttributeId, value]) => ({
+        categoryAttributeId,
+        value: value.trim() || null,
+      })),
+      sizeGuideOverride: sizeGuideOverride
+        ? { title: sizeGuideOverride.title ?? null, notes: sizeGuideOverride.notes ?? null, chart: sizeGuideOverride.chart }
+        : null,
       specifications,
       tags: tags.map((label) => ({ label })),
       attributePriorities: attributeIds
@@ -342,13 +474,27 @@ export function ProductForm({
   const FIELD_LABELS: Record<string, string> = {
     title: 'Title', slug: 'Slug', baseSku: 'Base SKU', categoryId: 'Category', sellingPrice: 'Selling price',
     discountPrice: 'Discount price', lowStockThreshold: 'Low stock threshold',
-    description: 'Description', seoTitle: 'SEO title', seoDescription: 'SEO description',
+    seoTitle: 'SEO title', seoDescription: 'SEO description',
     shortDescription: 'Short description', baseCost: 'Current cost', unitOfMeasure: 'Unit of measure',
     socialTitle: 'Social title', socialDescription: 'Social description', socialImage: 'Social image',
+    countryOfOrigin: 'Country of origin', warrantyMonths: 'Warranty (months)', warrantyDetails: 'Warranty details',
+    productLengthMm: 'Product length', productWidthMm: 'Product width', productHeightMm: 'Product height',
+    capacityMl: 'Capacity', strapDropMm: 'Strap drop / handle height',
   };
 
+  const saveButtons = (
+    <>
+      <Button type="submit" loading={pending} disabled={!canSubmit}>
+        <Save className="size-4" /> {isEdit ? 'Save changes' : 'Create product'}
+      </Button>
+      <Button type="button" variant="outline" onClick={() => router.back()}>
+        Cancel
+      </Button>
+    </>
+  );
+
   return (
-    <form onSubmit={onSubmit} className={`space-y-5 ${FORM_ACTION_BAR_SPACE}`} noValidate>
+    <form onSubmit={onSubmit} className={`mx-auto max-w-4xl space-y-5 ${FORM_ACTION_BAR_SPACE}`} noValidate>
       {serverError ? <FormBanner title="Could not save product" description={serverError} /> : null}
       <FormErrorSummary
         count={errorEntries.length + (variantError ? 1 : 0)}
@@ -359,472 +505,493 @@ export function ProductForm({
         <FormBanner tone="error" title="Variants need attention" description={variantError} />
       ) : null}
 
-      <div className="grid gap-5 lg:grid-cols-[1fr_340px]">
-        <div className="space-y-5">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Product details</CardTitle>
-            </CardHeader>
-            <CardContent className="grid gap-4 sm:grid-cols-2">
-              <FormField id="title" label="Title" required error={form.formState.errors.title?.message} className="sm:col-span-2">
-                <Input id="title" {...form.register('title')} />
-              </FormField>
-              <FormField
-                id="slug"
-                label="Slug"
-                error={form.formState.errors.slug?.message}
-                className="sm:col-span-2"
-                hint={
-                  slugManuallyEdited
-                    ? 'Used in product links and exports. Your manual value is kept when the title changes.'
-                    : isEdit
-                      ? 'Used in product links and exports. Follows title changes until you edit it manually.'
-                      : 'Generated from the title. You can edit it manually at any time.'
-                }
-              >
-                <Input
-                  id="slug"
-                  placeholder="auto-from-title"
-                  className="font-mono text-xs"
-                  {...form.register('slug')}
-                  onChange={(event) => {
-                    setSlugManuallyEdited(true);
-                    void form.setValue('slug', event.target.value, { shouldDirty: true, shouldValidate: true });
-                  }}
-                />
-              </FormField>
-              <FormField id="productType" label="Product type" required description={isEdit ? 'Type cannot be changed after creation.' : 'Regular: one SKU. Variant: one SKU per variant.'}>
-                <Select
-                  value={productType}
-                  onValueChange={(value) => form.setValue('productType', value as 'REGULAR' | 'VARIANT')}
-                  disabled={isEdit}
-                >
-                  <SelectTrigger id="productType">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="REGULAR">Regular</SelectItem>
-                    <SelectItem value="VARIANT">Variant</SelectItem>
-                  </SelectContent>
-                </Select>
-              </FormField>
-              <FormField id="baseSku" label="Base SKU" required error={form.formState.errors.baseSku?.message}>
-                <Input id="baseSku" className="font-mono uppercase" {...form.register('baseSku')} />
-              </FormField>
-              <FormField id="categoryId" label="Category" required error={form.formState.errors.categoryId?.message}>
-                <Select value={form.watch('categoryId')} onValueChange={(value) => form.setValue('categoryId', value, { shouldValidate: true })}>
-                  <SelectTrigger id="categoryId">
-                    <SelectValue placeholder="Choose category" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {categories.map((category) => (
-                      <SelectItem key={category.id} value={category.id}>
-                        {category.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
-              <FormField id="brandId" label="Brand">
-                <Select value={form.watch('brandId')} onValueChange={(value) => form.setValue('brandId', value)}>
-                  <SelectTrigger id="brandId">
-                    <SelectValue placeholder="No brand" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">No brand</SelectItem>
-                    {brands.map((brand) => (
-                      <SelectItem key={brand.id} value={brand.id}>
-                        {brand.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
-              <FormField
-                id="shortDescription"
-                label="Short description"
-                hint="One or two lines for cards, search results and the storefront listing."
-                className="sm:col-span-2"
-              >
-                <Textarea id="shortDescription" rows={2} maxLength={400} {...form.register('shortDescription')} />
-              </FormField>
-              <FormField id="description" label="Description" className="sm:col-span-2">
-                <Textarea id="description" rows={5} {...form.register('description')} />
-              </FormField>
-              <div className="space-y-3 border-t pt-4 sm:col-span-2">
-                <div className="flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium">Product images</p>
-                    <p className="text-xs text-muted-foreground">The first image is the base photo inherited by variants.</p>
-                  </div>
-                  {images.length < 8 ? (
-                    <ImagePicker
-                      value={null}
-                      onChange={addImageUrl}
-                      label="product"
-                      size="sm"
-                      className="shrink-0"
-                    />
-                  ) : null}
-                </div>
-                {images.length > 0 ? (
-                  <div className="flex flex-wrap gap-2">
-                    {images.map((image, index) => (
-                      <div key={`${image.url}-${index}`} className="group relative size-20 overflow-hidden rounded-lg border bg-muted">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={image.url} alt={image.alt ?? ''} className="size-full object-cover" />
-                        <Button
-                          type="button"
-                          size="icon-sm"
-                          variant="destructive"
-                          className="absolute right-0.5 top-0.5 size-6 opacity-0 transition-opacity group-hover:opacity-100 focus:opacity-100"
-                          onClick={() => setImages((previous) => previous.filter((_, i) => i !== index))}
-                          aria-label={`Remove product image ${index + 1}`}
-                        >
-                          <Trash2 className="size-3" />
-                        </Button>
-                        {index === 0 ? (
-                          <Badge variant="secondary" className="absolute bottom-0.5 left-0.5 px-1 py-0 text-xs">
-                            Primary
-                          </Badge>
-                        ) : null}
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-muted-foreground">No product images selected.</p>
-                )}
-                <p className="text-xs text-muted-foreground">JPEG, PNG, WEBP, GIF or AVIF up to 5 MB. Upload a file or paste an image URL.</p>
-              </div>
-            </CardContent>
-          </Card>
-
-          {productType === 'VARIANT' ? (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">Variants</CardTitle>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <p className="text-sm font-medium">Attributes used for this product</p>
-                  <div className="flex flex-wrap gap-1.5">
-                    {attributes.map((attribute) => (
-                      <button
-                        key={attribute.id}
-                        type="button"
-                        onClick={() => toggleAxis(attribute.id)}
-                        aria-pressed={attributeIds.includes(attribute.id)}
-                        className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                          attributeIds.includes(attribute.id) ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-accent'
-                        }`}
-                      >
-                        {attribute.name}
-                      </button>
-                    ))}
-                    {attributes.length === 0 ? <p className="text-sm text-muted-foreground">No attributes configured yet.</p> : null}
-                  </div>
-                </div>
-                <VariantMatrix
-                  axes={selectedAxes.map((axis) => ({ id: axis.id, name: axis.name, values: axis.values }))}
-                  baseSku={form.watch('baseSku')}
-                  defaultPrice={form.watch('sellingPrice')}
-                  showCosts={initial.canEditCost}
-                  /* Lets each row preview the photo it would inherit. */
-                  attributeImages={attributeImages}
-                  productImage={images[0]?.url ?? null}
-                  initialRows={variants}
-                  onChange={(rows) => {
-                    setVariants(rows);
-                    setVariantError(undefined);
-                  }}
-                  error={variantError}
-                />
-                {selectedAxes.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    Without attributes the product is saved with a single “{DEFAULT_VARIANT_LABEL}” variant using the base SKU.
-                  </p>
-                ) : null}
-                {selectedAxes.length > 0 ? (
-                  <div className="space-y-3 border-t pt-4">
-                    <div>
-                      <p className="text-sm font-medium">Attribute images</p>
-                      <p className="text-xs text-muted-foreground">
-                        Product-specific photos assigned to each value. A variant photo wins, then its attribute photo, then the base product image.
-                      </p>
-                    </div>
-                    {selectedAxes.map((axis) => (
-                      <div key={axis.id} className="space-y-2">
-                        <p className="text-xs font-medium text-muted-foreground">{axis.name}</p>
-                        <div className="grid gap-2 sm:grid-cols-2">
-                          {axis.values.map((value) => (
-                            <div key={value.id} className="flex items-center justify-between gap-2 rounded-md border p-2">
-                              <span className="min-w-0 flex-1 break-words text-sm">{value.value}</span>
-                              <ImagePicker
-                                value={attributeImages[value.id]}
-                                onChange={(url) =>
-                                  setAttributeImages((previous) => {
-                                    const next = { ...previous };
-                                    if (url) next[value.id] = url;
-                                    else delete next[value.id];
-                                    return next;
-                                  })
-                                }
-                                label={`${axis.name} ${value.value}`}
-                                size="sm"
-                                className="shrink-0"
-                              />
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-              </CardContent>
-            </Card>
-          ) : null}
-
-          <FormSection
-            title="Specifications & tags"
-            description="Structured facts for this product (material, warranty, care). These belong to the product, not to a variant."
+      {/* 1 — Basic information */}
+      <SectionCard number={1} title="Basic information" description="Identity and classification of the product.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField id="title" label="Title" required error={form.formState.errors.title?.message} className="sm:col-span-2">
+            <Input id="title" {...form.register('title')} />
+          </FormField>
+          <FormField
+            id="slug"
+            label="Slug"
+            error={form.formState.errors.slug?.message}
+            className="sm:col-span-2"
+            hint={
+              slugManuallyEdited
+                ? 'Used in product links and exports. Your manual value is kept when the title changes.'
+                : isEdit
+                  ? 'Used in product links and exports. Follows title changes until you edit it manually.'
+                  : 'Generated from the title. You can edit it manually at any time.'
+            }
           >
-            <div className="space-y-2">
-              {specifications.length === 0 ? <p className="text-xs text-muted-foreground">No specifications yet.</p> : null}
-              {specifications.map((specification, index) => (
-                <div key={index} className="flex flex-col gap-2 sm:flex-row">
-                  <Input
-                    value={specification.label}
-                    onChange={(event) =>
-                      setSpecifications((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, label: event.target.value } : row)))
-                    }
-                    placeholder="Label (e.g. Material)"
-                    aria-label={`Specification ${index + 1} label`}
-                    maxLength={80}
-                  />
-                  <Input
-                    value={specification.value}
-                    onChange={(event) =>
-                      setSpecifications((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, value: event.target.value } : row)))
-                    }
-                    placeholder="Value (e.g. Full-grain leather)"
-                    aria-label={`Specification ${index + 1} value`}
-                    maxLength={400}
-                  />
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    aria-label={`Remove specification ${index + 1}`}
-                    onClick={() => setSpecifications((current) => current.filter((_, rowIndex) => rowIndex !== index))}
-                  >
-                    <Trash2 className="size-4" />
-                  </Button>
-                </div>
-              ))}
-              {specifications.length < 30 ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setSpecifications((current) => [...current, { label: '', value: '' }])}
-                >
-                  Add specification
-                </Button>
-              ) : null}
+            <Input
+              id="slug"
+              placeholder="auto-from-title"
+              className="font-mono text-xs"
+              {...form.register('slug')}
+              onChange={(event) => {
+                setSlugManuallyEdited(true);
+                void form.setValue('slug', event.target.value, { shouldDirty: true, shouldValidate: true });
+              }}
+            />
+          </FormField>
+          <FormField id="productType" label="Product type" required description={isEdit ? 'Type cannot be changed after creation.' : 'Regular: one SKU. Variant: one SKU per variant.'}>
+            <Select
+              value={productType}
+              onValueChange={(value) => form.setValue('productType', value as 'REGULAR' | 'VARIANT')}
+              disabled={isEdit}
+            >
+              <SelectTrigger id="productType">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="REGULAR">Regular</SelectItem>
+                <SelectItem value="VARIANT">Variant</SelectItem>
+              </SelectContent>
+            </Select>
+          </FormField>
+          <FormField id="baseSku" label="Base SKU" required error={form.formState.errors.baseSku?.message}>
+            <Input id="baseSku" className="font-mono uppercase" {...form.register('baseSku')} />
+          </FormField>
+          <FormField id="categoryId" label="Category" required error={form.formState.errors.categoryId?.message}>
+            <Select value={categoryId} onValueChange={(value) => form.setValue('categoryId', value, { shouldValidate: true })}>
+              <SelectTrigger id="categoryId">
+                <SelectValue placeholder="Choose category" />
+              </SelectTrigger>
+              <SelectContent>
+                {categories.map((category) => (
+                  <SelectItem key={category.id} value={category.id}>
+                    {category.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+          <FormField id="brandId" label="Brand">
+            <Select value={form.watch('brandId')} onValueChange={(value) => form.setValue('brandId', value)}>
+              <SelectTrigger id="brandId">
+                <SelectValue placeholder="No brand" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">No brand</SelectItem>
+                {brands.map((brand) => (
+                  <SelectItem key={brand.id} value={brand.id}>
+                    {brand.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+          <div className="flex items-center justify-between gap-3 rounded-lg border p-3 sm:col-span-2">
+            <div>
+              <p className="text-sm font-medium">Featured product</p>
+              <p className="text-xs text-muted-foreground">Highlighted on reports and pickers.</p>
             </div>
-            <div className="space-y-2 border-t pt-3">
-              <p className="text-sm font-medium">Tags</p>
+            <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
+              <Switch checked={form.watch('isFeatured')} onCheckedChange={(checked) => form.setValue('isFeatured', checked)} aria-label="Featured product" />
+            </label>
+          </div>
+        </div>
+      </SectionCard>
+
+      {/* 2 — Primary image and gallery */}
+      <SectionCard number={2} title="Primary image and gallery" description="One explicit primary image plus an ordered gallery. Never chosen automatically.">
+        <ProductMediaManager
+          primaryImage={primaryImage}
+          images={images}
+          onChange={(next) => {
+            setPrimaryImage(next.primaryImage);
+            setImages(next.images);
+          }}
+          onAddUrl={addImageUrl}
+        />
+      </SectionCard>
+
+      {/* 3 — Short and long descriptions */}
+      <SectionCard number={3} title="Short and long descriptions" description="A plain-text summary for cards, plus the formatted description for the product page.">
+        <FormField id="shortDescription" label="Short description" hint="Plain text. One or two lines for cards, search results and the storefront listing.">
+          <Textarea id="shortDescription" rows={2} maxLength={400} {...form.register('shortDescription')} />
+        </FormField>
+        <FormField
+          id="description"
+          label="Long description"
+          hint="Headings, lists, links, quotes and images — type “/” to insert blocks, paste or drop images to upload them. The formatted content is stored as structured data and rendered safely on the storefront."
+        >
+          <RichTextEditor value={descriptionContent as Record<string, unknown> | null} onChange={setDescriptionContent} legacyDescription={initial.description || undefined} />
+        </FormField>
+      </SectionCard>
+
+      {/* 4 — Variants and options */}
+      <SectionCard number={4} title="Variants and options" description="Purchasable options (e.g. Size, Colour) and the generated variants with their own SKUs.">
+        {productType === 'VARIANT' ? (
+          <>
+            <div className="space-y-2">
+              <p className="text-sm font-medium">Attributes used for this product</p>
+              <p className="text-xs text-muted-foreground">These define what customers pick when buying — they are separate from the informational product attributes in section 6.</p>
               <div className="flex flex-wrap gap-1.5">
-                {tags.map((tag) => (
-                  <Badge key={tag} variant="outline" className="gap-1">
-                    {tag}
-                    <button type="button" aria-label={`Remove tag ${tag}`} onClick={() => setTags((current) => current.filter((entry) => entry !== tag))}>
-                      <Trash2 className="size-3" />
-                    </button>
-                  </Badge>
+                {attributes.map((attribute) => (
+                  <button
+                    key={attribute.id}
+                    type="button"
+                    onClick={() => toggleAxis(attribute.id)}
+                    aria-pressed={attributeIds.includes(attribute.id)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                      attributeIds.includes(attribute.id) ? 'border-primary bg-primary text-primary-foreground' : 'hover:bg-accent'
+                    }`}
+                  >
+                    {attribute.name}
+                  </button>
+                ))}
+                {attributes.length === 0 ? <p className="text-sm text-muted-foreground">No attributes configured yet.</p> : null}
+              </div>
+            </div>
+            <VariantMatrix
+              axes={selectedAxes.map((axis) => ({ id: axis.id, name: axis.name, values: axis.values }))}
+              baseSku={form.watch('baseSku')}
+              defaultPrice={form.watch('sellingPrice')}
+              showCosts={initial.canEditCost}
+              /* Lets each row preview the photo it would inherit (variant -> attribute -> product). */
+              attributeImages={attributeImages}
+              productImage={primaryImage ?? images[0]?.url ?? null}
+              initialRows={variants}
+              onChange={(rows) => {
+                setVariants(rows);
+                setVariantError(undefined);
+              }}
+              error={variantError}
+            />
+            {selectedAxes.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                Without attributes the product is saved with a single “{DEFAULT_VARIANT_LABEL}” variant using the base SKU.
+              </p>
+            ) : null}
+            {selectedAxes.length > 0 ? (
+              <div className="space-y-3 border-t pt-4">
+                <div>
+                  <p className="text-sm font-medium">Attribute images</p>
+                  <p className="text-xs text-muted-foreground">
+                    Product-specific photos assigned to each value. A variant photo wins, then its attribute photo, then the product image — unchanged
+                    inheritance rules.
+                  </p>
+                </div>
+                {selectedAxes.map((axis) => (
+                  <div key={axis.id} className="space-y-2">
+                    <p className="text-xs font-medium text-muted-foreground">{axis.name}</p>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {axis.values.map((value) => (
+                        <div key={value.id} className="flex items-center justify-between gap-2 rounded-md border p-2">
+                          <span className="min-w-0 flex-1 break-words text-sm">{value.value}</span>
+                          <ImagePicker
+                            value={attributeImages[value.id]}
+                            onChange={(url) =>
+                              setAttributeImages((previous) => {
+                                const next = { ...previous };
+                                if (url) next[value.id] = url;
+                                else delete next[value.id];
+                                return next;
+                              })
+                            }
+                            label={`${axis.name} ${value.value}`}
+                            size="sm"
+                            className="shrink-0"
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
-              <div className="flex gap-2">
-                <Input
-                  value={tagDraft}
-                  onChange={(event) => setTagDraft(event.target.value)}
-                  placeholder="e.g. new-arrival"
-                  aria-label="New tag"
-                  maxLength={60}
-                  onKeyDown={(event) => {
-                    if (event.key !== 'Enter') return;
-                    event.preventDefault();
-                    const label = tagDraft.trim();
-                    if (!label) return;
-                    setTags((current) => (current.includes(label) ? current : [...current, label]));
-                    setTagDraft('');
-                  }}
-                />
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={!tagDraft.trim() || tags.length >= 20}
-                  onClick={() => {
-                    const label = tagDraft.trim();
-                    if (!label) return;
-                    setTags((current) => (current.includes(label) ? current : [...current, label]));
-                    setTagDraft('');
-                  }}
-                >
-                  Add tag
-                </Button>
-              </div>
-            </div>
-          </FormSection>
+            ) : null}
+          </>
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            This is a regular product — it is sold as a single item with SKU <span className="font-mono">{form.watch('baseSku') || '—'}</span>. Switch the
+            product type in section 1 (before the first save) to sell it in options.
+          </p>
+        )}
+      </SectionCard>
 
-          <FormSection
-            title="Replenishment & shipping"
-            description="Used by purchasing suggestions, price tags and the shipping weight the storefront shows."
+      {/* 5 — Pricing */}
+      <SectionCard number={5} title="Pricing" description="Base prices for the product. Variant price overrides are edited in section 4.">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField id="sellingPrice" label="Selling price (৳)" required error={form.formState.errors.sellingPrice?.message}>
+            <Input id="sellingPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('sellingPrice')} />
+          </FormField>
+          <FormField
+            id="discountPrice"
+            label="Discount price (৳)"
+            hint="Optional. Must be lower than the selling price."
+            error={form.formState.errors.discountPrice?.message}
           >
-            <div className="grid gap-4 sm:grid-cols-2">
-              <FormField id="unitOfMeasure" label="Unit of measure" hint="pcs, pair, kg…">
-                <Input id="unitOfMeasure" maxLength={20} {...form.register('unitOfMeasure')} />
-              </FormField>
-              <FormField id="preferredSupplierId" label="Preferred supplier">
-                <Select value={preferredSupplierId || 'none'} onValueChange={(value) => setPreferredSupplierId(value === 'none' ? '' : value)}>
-                  <SelectTrigger id="preferredSupplierId">
-                    <SelectValue placeholder="No preferred supplier" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="none">No preferred supplier</SelectItem>
-                    {suppliers.map((supplier) => (
-                      <SelectItem key={supplier.id} value={supplier.id}>
-                        {supplier.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </FormField>
-              <FormField id="supplierSku" label="Supplier SKU">
-                <Input id="supplierSku" className="font-mono" maxLength={120} {...form.register('supplierSku')} />
-              </FormField>
-              <FormField id="leadTimeDays" label="Lead time (days)">
-                <Input id="leadTimeDays" inputMode="numeric" className="text-right tabular-nums" {...form.register('leadTimeDays')} />
-              </FormField>
-              <FormField id="reorderLevel" label="Reorder level">
-                <Input id="reorderLevel" inputMode="numeric" className="text-right tabular-nums" {...form.register('reorderLevel')} />
-              </FormField>
-              <FormField id="reorderQuantity" label="Reorder quantity">
-                <Input id="reorderQuantity" inputMode="numeric" className="text-right tabular-nums" {...form.register('reorderQuantity')} />
-              </FormField>
-              <FormField id="shippingWeightGrams" label="Shipping weight (g)">
-                <Input id="shippingWeightGrams" inputMode="numeric" className="text-right tabular-nums" {...form.register('shippingWeightGrams')} />
-              </FormField>
-              <div className="grid grid-cols-3 gap-2 sm:col-span-2">
-                <FormField id="packageLengthMm" label="Length (mm)">
-                  <Input id="packageLengthMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageLengthMm')} />
+            <Input id="discountPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('discountPrice')} />
+          </FormField>
+          {initial.canEditCost ? (
+            <div className="sm:col-span-2">
+              <AdvancedBlock title="Cost" description="Internal only — never shown on the storefront.">
+                <FormField
+                  id="baseCost"
+                  label={productType === 'REGULAR' ? 'Current cost (৳)' : 'Default cost (৳)'}
+                  hint={
+                    productType === 'REGULAR'
+                      ? 'The one authoritative cost of this product. Receipts and orders keep their own snapshots.'
+                      : 'Optional starting cost for the Default variant. Variant costs are set in the variant grid.'
+                  }
+                >
+                  <Input id="baseCost" inputMode="decimal" className="text-right tabular-nums" {...form.register('baseCost')} />
                 </FormField>
-                <FormField id="packageWidthMm" label="Width (mm)">
-                  <Input id="packageWidthMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageWidthMm')} />
-                </FormField>
-                <FormField id="packageHeightMm" label="Height (mm)">
-                  <Input id="packageHeightMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageHeightMm')} />
-                </FormField>
-              </div>
+                <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">
+                  Changing a cost writes no stock movement and never re-prices past orders or purchase receipts.
+                </p>
+              </AdvancedBlock>
             </div>
-          </FormSection>
+          ) : (
+            <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground sm:col-span-2">Cost fields are hidden for your role.</p>
+          )}
+        </div>
+      </SectionCard>
+
+      {/* 6 — Product attributes, specifications and size guide */}
+      <SectionCard
+        number={6}
+        title="Product attributes, specifications and size guide"
+        description="Additional information about the product — separate from variants, inventory and shipping."
+      >
+        <CategoryAttributesAndSizeGuide
+          categoryId={categoryId}
+          categoryName={categoryName}
+          values={categoryAttributeValues}
+          onValuesChange={setCategoryAttributeValues}
+          sizeGuideOverride={sizeGuideOverride}
+          onSizeGuideOverrideChange={setSizeGuideOverride}
+          canManageAttributes={Boolean(initial.canManageAttributes)}
+          canManageSizeGuide={Boolean(initial.canManageSizeGuide)}
+        />
+
+        <div className="space-y-2 border-t pt-4">
+          <p className="text-sm font-medium">Specifications</p>
+          <p className="text-xs text-muted-foreground">Free-form label/value facts shown on the product page. Not filterable — use category attributes above for filterable data.</p>
+          {specifications.length === 0 ? <p className="text-xs text-muted-foreground">No specifications yet.</p> : null}
+          {specifications.map((specification, index) => (
+            <div key={index} className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                value={specification.label}
+                onChange={(event) =>
+                  setSpecifications((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, label: event.target.value } : row)))
+                }
+                placeholder="Label (e.g. Care instructions)"
+                aria-label={`Specification ${index + 1} label`}
+                maxLength={80}
+              />
+              <Input
+                value={specification.value}
+                onChange={(event) =>
+                  setSpecifications((current) => current.map((row, rowIndex) => (rowIndex === index ? { ...row, value: event.target.value } : row)))
+                }
+                placeholder="Value (e.g. Wipe with a dry cloth)"
+                aria-label={`Specification ${index + 1} value`}
+                maxLength={400}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label={`Remove specification ${index + 1}`}
+                onClick={() => setSpecifications((current) => current.filter((_, rowIndex) => rowIndex !== index))}
+              >
+                <Trash2 className="size-4" />
+              </Button>
+            </div>
+          ))}
+          {specifications.length < 30 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setSpecifications((current) => [...current, { label: '', value: '' }])}
+            >
+              Add specification
+            </Button>
+          ) : null}
         </div>
 
-        <div className="space-y-5">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Pricing</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <FormField id="sellingPrice" label="Selling price (৳)" required error={form.formState.errors.sellingPrice?.message}>
-                <Input id="sellingPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('sellingPrice')} />
-              </FormField>
-              <FormField
-                id="discountPrice"
-                label="Discount price (৳)"
-                hint="Optional. Must be lower than the selling price."
-                error={form.formState.errors.discountPrice?.message}
-              >
-                <Input id="discountPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('discountPrice')} />
-              </FormField>
-              {initial.canEditCost ? (
-                <>
-                  <FormField
-                    id="baseCost"
-                    label={productType === 'REGULAR' ? 'Current cost (৳)' : 'Default cost (৳)'}
-                    hint={
-                      productType === 'REGULAR'
-                        ? 'The one authoritative cost of this product. Receipts and orders keep their own snapshots.'
-                        : 'Optional starting cost for the Default variant. Variant costs are set in the variant grid.'
-                    }
-                  >
-                    <Input id="baseCost" inputMode="decimal" className="text-right tabular-nums" {...form.register('baseCost')} />
-                  </FormField>
-                  <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground sm:col-span-2">
-                    Changing a cost writes no stock movement and never re-prices past orders or purchase receipts.
-                  </p>
-                </>
-              ) : (
-                <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground">Cost fields are hidden for your role.</p>
-              )}
-              <FormField id="lowStockThreshold" label="Low stock threshold" hint="Overrides the global threshold for this product.">
-                <Input id="lowStockThreshold" inputMode="numeric" className="text-right tabular-nums" {...form.register('lowStockThreshold')} />
-              </FormField>
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Visibility</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-medium">Featured product</p>
-                  <p className="text-xs text-muted-foreground">Highlighted on reports and pickers.</p>
-                </div>
-                <label className="flex size-11 shrink-0 cursor-pointer items-center justify-center">
-                  <Switch checked={form.watch('isFeatured')} onCheckedChange={(checked) => form.setValue('isFeatured', checked)} aria-label="Featured product" />
-                </label>
-              </div>
-              <FormField id="seoTitle" label="SEO title">
-                <Input id="seoTitle" {...form.register('seoTitle')} />
-              </FormField>
-              <FormField id="seoDescription" label="SEO description">
-                <Textarea id="seoDescription" rows={3} {...form.register('seoDescription')} />
-              </FormField>
-            </CardContent>
-          </Card>
-
-          <FormSection title="Social sharing" description="What a link preview shows. Empty fields fall back to the SEO values on most storefronts.">
-            <FormField id="socialTitle" label="Social title">
-              <Input id="socialTitle" maxLength={200} {...form.register('socialTitle')} />
-            </FormField>
-            <FormField id="socialDescription" label="Social description">
-              <Textarea id="socialDescription" rows={3} maxLength={400} {...form.register('socialDescription')} />
-            </FormField>
-            <FormField id="socialImage" label="Social image URL">
-              <Input id="socialImage" className="font-mono text-xs" {...form.register('socialImage')} />
-            </FormField>
-          </FormSection>
-
-          <div className="hidden flex-col gap-2 lg:flex">
-            <Button type="submit" loading={pending} disabled={!canSubmit}>
-              <Save className="size-4" /> {isEdit ? 'Save changes' : 'Create product'}
-            </Button>
-            <Button type="button" variant="outline" onClick={() => router.back()}>
-              Cancel
+        <div className="space-y-2 border-t pt-4">
+          <p className="text-sm font-medium">Tags</p>
+          <div className="flex flex-wrap gap-1.5">
+            {tags.map((tag) => (
+              <Badge key={tag} variant="outline" className="gap-1">
+                {tag}
+                <button type="button" aria-label={`Remove tag ${tag}`} onClick={() => setTags((current) => current.filter((entry) => entry !== tag))}>
+                  <Trash2 className="size-3" />
+                </button>
+              </Badge>
+            ))}
+          </div>
+          <div className="flex gap-2">
+            <Input
+              value={tagDraft}
+              onChange={(event) => setTagDraft(event.target.value)}
+              placeholder="e.g. new-arrival"
+              aria-label="New tag"
+              maxLength={60}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                const label = tagDraft.trim();
+                if (!label) return;
+                setTags((current) => (current.includes(label) ? current : [...current, label]));
+                setTagDraft('');
+              }}
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={!tagDraft.trim() || tags.length >= 20}
+              onClick={() => {
+                const label = tagDraft.trim();
+                if (!label) return;
+                setTags((current) => (current.includes(label) ? current : [...current, label]));
+                setTagDraft('');
+              }}
+            >
+              Add tag
             </Button>
           </div>
         </div>
-      </div>
 
-      {/*
-       * The catalogue form is the longest in the app — details, pricing, images,
-       * the variant matrix and attribute photos. Its save button sat at the end
-       * of all of that, so on a phone it was a full screen below the last field.
-       */}
+        <AdvancedBlock
+          title="Additional information"
+          description="Customer-facing dimensions, country of origin and warranty — all optional."
+          defaultOpen={Boolean(
+            initial.productLengthMm || initial.productWidthMm || initial.productHeightMm || initial.capacityMl || initial.strapDropMm || initial.countryOfOrigin || initial.warrantyMonths || initial.warrantyDetails,
+          )}
+        >
+          <p className="text-xs font-medium text-muted-foreground">Product dimensions — what the customer sees (the shipping package dimensions are in section 8)</p>
+          <div className="grid grid-cols-3 gap-2">
+            <FormField id="productLengthMm" label="Length (mm)">
+              <Input id="productLengthMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('productLengthMm')} />
+            </FormField>
+            <FormField id="productWidthMm" label="Width (mm)">
+              <Input id="productWidthMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('productWidthMm')} />
+            </FormField>
+            <FormField id="productHeightMm" label="Height (mm)">
+              <Input id="productHeightMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('productHeightMm')} />
+            </FormField>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField id="capacityMl" label="Capacity (ml)" hint="e.g. bag capacity. Leave empty when it does not apply.">
+              <Input id="capacityMl" inputMode="numeric" className="text-right tabular-nums" {...form.register('capacityMl')} />
+            </FormField>
+            <FormField id="strapDropMm" label="Strap drop / handle height (mm)" hint="e.g. bag strap drop. Leave empty when it does not apply.">
+              <Input id="strapDropMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('strapDropMm')} />
+            </FormField>
+            <FormField id="countryOfOrigin" label="Country of origin" hint="Where this product was made — distinct from the brand's country and the supplier.">
+              <Input id="countryOfOrigin" maxLength={80} placeholder="e.g. Bangladesh" {...form.register('countryOfOrigin')} />
+            </FormField>
+            <FormField id="warrantyMonths" label="Warranty (months)" hint="Optional. Leave empty when no warranty applies.">
+              <Input id="warrantyMonths" inputMode="numeric" className="text-right tabular-nums" {...form.register('warrantyMonths')} />
+            </FormField>
+            <FormField id="warrantyDetails" label="Warranty details" className="sm:col-span-2" hint="What the warranty covers, in plain words.">
+              <Textarea id="warrantyDetails" rows={2} maxLength={500} {...form.register('warrantyDetails')} />
+            </FormField>
+          </div>
+        </AdvancedBlock>
+      </SectionCard>
+
+      {/* 7 — Inventory and purchasing */}
+      <FormSection
+        title="7 · Inventory and purchasing"
+        description="Replenishment facts used by purchasing suggestions and stock warnings."
+        defaultOpen={Boolean(isEdit)}
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField id="unitOfMeasure" label="Unit of measure" hint="pcs, pair, kg…">
+            <Input id="unitOfMeasure" maxLength={20} {...form.register('unitOfMeasure')} />
+          </FormField>
+          <FormField id="preferredSupplierId" label="Preferred supplier">
+            <Select value={preferredSupplierId || 'none'} onValueChange={(value) => setPreferredSupplierId(value === 'none' ? '' : value)}>
+              <SelectTrigger id="preferredSupplierId">
+                <SelectValue placeholder="No preferred supplier" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">No preferred supplier</SelectItem>
+                {suppliers.map((supplier) => (
+                  <SelectItem key={supplier.id} value={supplier.id}>
+                    {supplier.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </FormField>
+          <FormField id="supplierSku" label="Supplier SKU">
+            <Input id="supplierSku" className="font-mono" maxLength={120} {...form.register('supplierSku')} />
+          </FormField>
+          <FormField id="leadTimeDays" label="Lead time (days)">
+            <Input id="leadTimeDays" inputMode="numeric" className="text-right tabular-nums" {...form.register('leadTimeDays')} />
+          </FormField>
+          <FormField id="reorderLevel" label="Reorder level">
+            <Input id="reorderLevel" inputMode="numeric" className="text-right tabular-nums" {...form.register('reorderLevel')} />
+          </FormField>
+          <FormField id="reorderQuantity" label="Reorder quantity">
+            <Input id="reorderQuantity" inputMode="numeric" className="text-right tabular-nums" {...form.register('reorderQuantity')} />
+          </FormField>
+          <FormField id="lowStockThreshold" label="Low stock threshold" hint="Overrides the global threshold for this product.">
+            <Input id="lowStockThreshold" inputMode="numeric" className="text-right tabular-nums" {...form.register('lowStockThreshold')} />
+          </FormField>
+        </div>
+      </FormSection>
+
+      {/* 8 — Shipping and package dimensions */}
+      <FormSection
+        title="8 · Shipping and package dimensions"
+        description="What the parcel weighs and measures — distinct from the customer-facing product dimensions in section 6."
+        defaultOpen={Boolean(isEdit)}
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField id="shippingWeightGrams" label="Shipping weight (g)">
+            <Input id="shippingWeightGrams" inputMode="numeric" className="text-right tabular-nums" {...form.register('shippingWeightGrams')} />
+          </FormField>
+          <div className="grid grid-cols-3 gap-2 sm:col-span-2">
+            <FormField id="packageLengthMm" label="Length (mm)">
+              <Input id="packageLengthMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageLengthMm')} />
+            </FormField>
+            <FormField id="packageWidthMm" label="Width (mm)">
+              <Input id="packageWidthMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageWidthMm')} />
+            </FormField>
+            <FormField id="packageHeightMm" label="Height (mm)">
+              <Input id="packageHeightMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('packageHeightMm')} />
+            </FormField>
+          </div>
+        </div>
+      </FormSection>
+
+      {/* 9 — SEO and social metadata */}
+      <FormSection
+        title="9 · SEO and social metadata"
+        description="How the product appears in search results and link previews. Empty social fields fall back to the SEO values on most storefronts."
+      >
+        <div className="grid gap-4 sm:grid-cols-2">
+          <FormField id="seoTitle" label="SEO title">
+            <Input id="seoTitle" {...form.register('seoTitle')} />
+          </FormField>
+          <FormField id="socialTitle" label="Social title">
+            <Input id="socialTitle" maxLength={200} {...form.register('socialTitle')} />
+          </FormField>
+          <FormField id="seoDescription" label="SEO description">
+            <Textarea id="seoDescription" rows={3} {...form.register('seoDescription')} />
+          </FormField>
+          <FormField id="socialDescription" label="Social description">
+            <Textarea id="socialDescription" rows={3} maxLength={400} {...form.register('socialDescription')} />
+          </FormField>
+          <FormField id="socialImage" label="Social image URL" className="sm:col-span-2">
+            <Input id="socialImage" className="font-mono text-xs" {...form.register('socialImage')} />
+          </FormField>
+        </div>
+      </FormSection>
+
+      <div className="hidden items-center gap-2 lg:flex">{saveButtons}</div>
+
+      {/* Phone action bar — the catalogue form is long; keep save reachable. */}
       <MobileFormActions>
         <Button type="button" variant="outline" onClick={() => router.back()} className="shrink-0">
           Cancel

@@ -5,6 +5,7 @@ import { recordActivity } from '@/lib/activity';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 
 import type { UpdateProductMediaInput } from '@/features/catalogue/schemas/catalogue.schema';
+import { normalizeProductMedia } from '@/features/catalogue/domain/media';
 import { syncStockItemProjections } from '../pricing-sync';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
 import type { SessionUser } from '@/lib/auth/session';
@@ -19,15 +20,26 @@ import type { SessionUser } from '@/lib/auth/session';
 export async function updateProductMedia(user: SessionUser, input: UpdateProductMediaInput): Promise<{ id: string }> {
   await withTransaction(async (tx) => {
     const product = await loadProductForQuickEdit(tx, input.productId);
-    const primaryImage = input.primaryImage || input.images[0]?.url || null;
+    const stored = await tx.product.findUnique({ where: { id: product.id }, select: { primaryImage: true } });
+    /*
+     * Same rule as the whole-form save (domain/media.ts): an explicit primary
+     * wins, null removes it, an absent primary keeps the stored one only while
+     * it remains in the gallery — never "first gallery image".
+     */
+    const media = normalizeProductMedia({
+      primaryImage: input.primaryImage,
+      images: input.images,
+      previousPrimary: stored?.primaryImage ?? null,
+    });
 
-    await tx.product.update({ where: { id: product.id }, data: { primaryImage } });
+    await tx.product.update({ where: { id: product.id }, data: { primaryImage: media.primaryImage } });
     await tx.productImage.deleteMany({ where: { productId: product.id } });
-    if (input.images.length > 0) {
+    if (media.images.length > 0) {
       await tx.productImage.createMany({
-        data: input.images.map((image, index) => ({ productId: product.id, url: image.url, alt: image.alt ?? null, position: index })),
+        data: media.images.map((image, index) => ({ productId: product.id, url: image.url, alt: image.alt ?? null, position: index })),
       });
     }
+    const primaryImage = media.primaryImage;
     await syncStockItemProjections(tx, product.id);
     await bumpProductVersion(tx, product.id);
     await recordActivity(tx, user, {

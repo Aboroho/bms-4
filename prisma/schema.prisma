@@ -1203,8 +1203,85 @@ model Category {
   createdAt DateTime   @default(now()) @db.Timestamptz(3)
   updatedAt DateTime   @updatedAt @db.Timestamptz(3)
   products  Product[]
+  attributes CategoryAttribute[]
+  sizeGuide CategorySizeGuide?
 
   @@index([parentId])
+}
+
+/// A reusable, category-scoped product-detail field (e.g. Material, Closure,
+/// Sole type). This is the "product attributes" concept — structured,
+/// category-specific and filterable — kept deliberately separate from variant
+/// attributes (Attribute/AttributeValue define purchasable variants) and from
+/// free-form ProductSpecification label/value pairs.
+model CategoryAttribute {
+  id         String                    @id @default(cuid())
+  categoryId String
+  category   Category                  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  name       String                    @db.VarChar(100)
+  inputType  CategoryAttributeInputType @default(TEXT)
+  /// Whether this field is meant for storefront filtering.
+  isFilterable Boolean                 @default(true)
+  position   Int                       @default(0)
+  isActive   Boolean                   @default(true)
+  options    CategoryAttributeOption[]
+  values     ProductCategoryAttribute[]
+  createdAt  DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime                  @updatedAt @db.Timestamptz(3)
+
+  @@unique([categoryId, name])
+  @@index([categoryId, position])
+}
+
+enum CategoryAttributeInputType {
+  TEXT
+  SELECT
+}
+
+model CategoryAttributeOption {
+  id                  String           @id @default(cuid())
+  categoryAttributeId String
+  categoryAttribute   CategoryAttribute @relation(fields: [categoryAttributeId], references: [id], onDelete: Cascade)
+  value               String           @db.VarChar(100)
+  position            Int              @default(0)
+  productValues       ProductCategoryAttribute[]
+
+  @@unique([categoryAttributeId, value])
+  @@index([categoryAttributeId])
+}
+
+/// One product's value for its category's reusable attribute. The value string
+/// is always stored (TEXT fields and denormalized SELECT labels) so filtering
+/// never needs a join through options.
+model ProductCategoryAttribute {
+  id                  String            @id @default(cuid())
+  productId           String
+  product             Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  categoryAttributeId String
+  categoryAttribute   CategoryAttribute @relation(fields: [categoryAttributeId], references: [id], onDelete: Cascade)
+  optionId            String?
+  option              CategoryAttributeOption? @relation(fields: [optionId], references: [id], onDelete: SetNull)
+  value               String            @db.VarChar(200)
+  createdAt           DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime          @updatedAt @db.Timestamptz(3)
+
+  @@unique([productId, categoryAttributeId])
+  @@index([categoryAttributeId, value])
+}
+
+/// A reusable category-level size chart (informational — purchasable sizes
+/// remain variant attributes). Charts are structured { columns, rows } JSON,
+/// which covers apparel charts and footwear EU/UK/US/foot-length tables alike.
+model CategorySizeGuide {
+  id            String   @id @default(cuid())
+  categoryId    String   @unique
+  category      Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  title         String?  @db.VarChar(150)
+  notes         String?  @db.VarChar(500)
+  chart         Json
+  updatedByName String?  @db.VarChar(150)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
 }
 
 model Brand {
@@ -1259,10 +1336,17 @@ model Product {
   category               Category               @relation(fields: [categoryId], references: [id])
   brandId                String?
   brand                  Brand?                 @relation(fields: [brandId], references: [id])
-  /// Short summary for cards, search results and list views.
+  /// Short summary for cards, search results and list views. Plain text.
   shortDescription       String?                @db.Text
-  /// Full description for the product detail page.
+  /// Legacy long description (plain text). Preserved for backward compatibility;
+  /// new rich content lives in descriptionContent/descriptionHtml.
   description            String?                @db.Text
+  /// Structured rich-text editor document (TipTap JSON). The source of truth
+  /// for the formatted long description written by the product editor.
+  descriptionContent     Json?
+  /// Server-rendered, allowlist-sanitized HTML generated from
+  /// descriptionContent. Safe for storefront rendering; never client HTML.
+  descriptionHtml        String?                @db.Text
   status                 RecordStatus           @default(ACTIVE)
   isFeatured             Boolean                @default(false)
   sellingPrice           Decimal                @db.Decimal(14, 2)
@@ -1288,6 +1372,23 @@ model Product {
   packageLengthMm        Int?
   packageWidthMm         Int?
   packageHeightMm        Int?
+  /// Customer-facing product dimensions (distinct from the package/shipping
+  /// dimensions above). Optional; informational for the storefront.
+  productLengthMm        Int?
+  productWidthMm         Int?
+  productHeightMm        Int?
+  /// e.g. bag capacity in millilitres.
+  capacityMl             Int?
+  /// e.g. bag strap drop / handle height in millimetres.
+  strapDropMm            Int?
+  /// Where the product was made (distinct from brand and supplier country).
+  countryOfOrigin        String?                @db.VarChar(80)
+  /// Optional warranty: duration in months and coverage details.
+  warrantyMonths         Int?
+  warrantyDetails        String?                @db.VarChar(500)
+  /// Product-level size-guide override (same chart shape as CategorySizeGuide).
+  /// When null the category's size guide applies, if one exists.
+  sizeGuideOverride      Json?
   specifications         ProductSpecification[]
   tags                   ProductTag[]
   images                 ProductImage[]
@@ -1296,6 +1397,7 @@ model Product {
   ecommerceReviews       EcommerceProductReview[]
   ecommerceWishlistItems EcommerceWishlistItem[]
   attributes             ProductAttribute[]
+  categoryAttributes     ProductCategoryAttribute[]
   metadata               Json?
   version                Int                    @default(0)
   createdAt              DateTime               @default(now()) @db.Timestamptz(3)

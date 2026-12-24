@@ -15,6 +15,14 @@ import { updateProductStockPolicy } from '@/features/catalogue/application/comma
 import { updateVariantBulk } from '@/features/catalogue/application/commands/update-variant-bulk';
 import { updateVariantMedia } from '@/features/catalogue/application/commands/update-variant-media';
 import { updateVariantPricing } from '@/features/catalogue/application/commands/update-variant-pricing';
+import {
+  deleteCategoryAttributeDefinition,
+  listCategoryAttributeDefinitions,
+  setCategoryAttributeActive,
+  upsertCategoryAttributeDefinition,
+} from '@/features/catalogue/application/commands/category-attributes';
+import { deleteCategorySizeGuide, upsertCategorySizeGuide } from '@/features/catalogue/application/commands/size-guides';
+import { getCategorySizeGuide, listCategoryAttributeFields } from '@/features/catalogue/application/queries/product-extras';
 import { globalAction } from '@/lib/action-guard';
 import { can } from '@/lib/auth/authorize';
 import {
@@ -32,7 +40,15 @@ import {
   updateProductStockPolicySchema,
   updateVariantMediaSchema,
   updateVariantPricingSchema,
+  upsertCategoryAttributeDefinitionSchema,
+  setCategoryAttributeActiveSchema,
+  deleteCategoryAttributeDefinitionSchema,
+  upsertCategorySizeGuideSchema,
+  deleteCategorySizeGuideSchema,
 } from '@/features/catalogue/schemas/catalogue.schema';
+import { z } from 'zod';
+
+const categoryFieldsLookupSchema = z.object({ categoryId: z.string().min(1) });
 
 /**
  * Server actions for the catalogue.
@@ -175,5 +191,82 @@ export const setAttributeImagePriorityAction = globalAction({ permissions: ['pro
     const result = await setAttributeImagePriority(user, input);
     revalidateProduct(input.productId);
     return result;
+  },
+);
+
+/* -------------------------------------------------------------------------- */
+/* Category-scoped product attributes and size guides                         */
+/*                                                                            */
+/* Reusable "additional information" definitions. Managing them reuses the   */
+/* existing catalog.attributes.manage / catalog.categories.manage             */
+/* permissions; the product form only READS them (products.view).             */
+/* -------------------------------------------------------------------------- */
+
+export const upsertCategoryAttributeAction = globalAction(
+  { permissions: ['catalog.attributes.manage'], schema: upsertCategoryAttributeDefinitionSchema, module: 'products', action: 'CATEGORY_ATTRIBUTE_SAVED', entityType: 'CategoryAttribute' },
+  async ({ input, user }) => {
+    const result = await upsertCategoryAttributeDefinition(user, input);
+    revalidatePath('/products/new');
+    revalidatePath('/products');
+    return result;
+  },
+);
+
+export const setCategoryAttributeActiveAction = globalAction(
+  { permissions: ['catalog.attributes.manage'], schema: setCategoryAttributeActiveSchema, module: 'products', action: 'CATEGORY_ATTRIBUTE_STATUS_CHANGED', entityType: 'CategoryAttribute' },
+  async ({ input, user }) => {
+    const result = await setCategoryAttributeActive(user, input);
+    revalidatePath('/products/new');
+    return result;
+  },
+);
+
+export const deleteCategoryAttributeAction = globalAction(
+  { permissions: ['catalog.attributes.manage'], schema: deleteCategoryAttributeDefinitionSchema, module: 'products', action: 'CATEGORY_ATTRIBUTE_DELETED', entityType: 'CategoryAttribute' },
+  async ({ input, user }) => {
+    const result = await deleteCategoryAttributeDefinition(user, input);
+    revalidatePath('/products/new');
+    return result;
+  },
+);
+
+export const upsertCategorySizeGuideAction = globalAction(
+  { permissions: ['catalog.categories.manage'], schema: upsertCategorySizeGuideSchema, module: 'products', action: 'CATEGORY_SIZE_GUIDE_SAVED', entityType: 'Category' },
+  async ({ input, user }) => {
+    const result = await upsertCategorySizeGuide(user, input);
+    revalidatePath('/products/new');
+    return result;
+  },
+);
+
+export const deleteCategorySizeGuideAction = globalAction(
+  { permissions: ['catalog.categories.manage'], schema: deleteCategorySizeGuideSchema, module: 'products', action: 'CATEGORY_SIZE_GUIDE_DELETED', entityType: 'Category' },
+  async ({ input, user }) => {
+    const result = await deleteCategorySizeGuide(user, input);
+    revalidatePath('/products/new');
+    return result;
+  },
+);
+
+/**
+ * Editor support for the product form: the selected category's attribute
+ * definitions and size guide, plus the definition list for the manage dialog.
+ * Read-only — writing goes through the manage actions above.
+ */
+export const getCategoryAttributeFieldsAction = globalAction(
+  { permissions: ['products.view'], schema: categoryFieldsLookupSchema, module: 'products', action: 'CATEGORY_FIELDS_READ', entityType: 'Category' },
+  async ({ input, user }) => {
+    const fields = await listCategoryAttributeFields(user, input.categoryId);
+    const sizeGuide = await getCategorySizeGuide(user, input.categoryId);
+    return { fields, sizeGuide };
+  },
+);
+
+export const listCategoryAttributeDefinitionsAction = globalAction(
+  { permissions: ['catalog.attributes.manage'], schema: categoryFieldsLookupSchema, module: 'products', action: 'CATEGORY_ATTRIBUTE_LIST_READ', entityType: 'Category' },
+  async ({ input, user }) => {
+    const definitions = await listCategoryAttributeDefinitions(user, input.categoryId);
+    const sizeGuide = await getCategorySizeGuide(user, input.categoryId);
+    return { definitions, sizeGuide };
   },
 );

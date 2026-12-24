@@ -41,6 +41,14 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           brandId: product.brand?.id ?? '',
           shortDescription: product.shortDescription ?? '',
           description: product.description ?? '',
+          descriptionContent: product.descriptionContent ?? null,
+          primaryImage: product.primaryImage ?? null,
+          categoryAttributeValues: Object.fromEntries(product.categoryAttributes.map((entry) => [entry.categoryAttributeId, entry.value])),
+          sizeGuideOverride: (() => {
+            const raw = product.sizeGuideOverride as { title?: string | null; notes?: string | null; chart?: unknown } | null;
+            if (!raw || typeof raw !== 'object' || !raw.chart) return null;
+            return { title: raw.title ?? null, notes: raw.notes ?? null, chart: raw.chart as never };
+          })(),
           socialTitle: product.socialTitle ?? '',
           socialDescription: product.socialDescription ?? '',
           socialImage: product.socialImage ?? '',
@@ -93,11 +101,21 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
           packageLengthMm: product.packageLengthMm?.toString() ?? '',
           packageWidthMm: product.packageWidthMm?.toString() ?? '',
           packageHeightMm: product.packageHeightMm?.toString() ?? '',
+          productLengthMm: product.productLengthMm?.toString() ?? '',
+          productWidthMm: product.productWidthMm?.toString() ?? '',
+          productHeightMm: product.productHeightMm?.toString() ?? '',
+          capacityMl: product.capacityMl?.toString() ?? '',
+          strapDropMm: product.strapDropMm?.toString() ?? '',
+          countryOfOrigin: product.countryOfOrigin ?? '',
+          warrantyMonths: product.warrantyMonths?.toString() ?? '',
+          warrantyDetails: product.warrantyDetails ?? '',
           specifications: product.specifications.map((specification) => ({ label: specification.label, value: specification.value })),
           tags: product.tags.map((tag) => tag.label),
           // Cost fields appear only with `costs.edit`; the UI never decides alone.
           canEditCost: canEditCosts(user),
           canCreate: user.isSuperAdmin || can(user, 'products.create'),
+          canManageAttributes: user.isSuperAdmin || can(user, 'catalog.attributes.manage'),
+          canManageSizeGuide: user.isSuperAdmin || can(user, 'catalog.categories.manage'),
         }}
         categories={options.categories}
         brands={options.brands}
