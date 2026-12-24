@@ -75,6 +75,8 @@ export type PermissionKey =
   | 'products.archive'
   | 'products.restore'
   | 'products.delete'
+  | 'products.export'
+  | 'products.import'
   | 'catalog.categories.manage'
   | 'catalog.brands.manage'
   | 'catalog.attributes.manage'
@@ -287,6 +289,18 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'products.archive', label: 'Archive products', description: 'Hide products from the active catalogue.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
   { key: 'products.restore', label: 'Restore archived products', description: 'Bring archived products back into the catalogue.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
   { key: 'products.delete', label: 'Permanently delete products', description: 'Delete products that have no inventory or sales history.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL' },
+  /*
+   * Import and export are deliberately separate from `products.create` and from
+   * each other. Being able to create one product by hand must not imply the
+   * ability to write hundreds from a workbook, and reading the whole catalogue
+   * out of the system is a data-egress decision of its own — so neither key
+   * implies the other, and neither is implied by any existing catalogue key.
+   * Import additionally does NOT grant the right to create shared catalogue
+   * definitions (categories, brands, attributes) or to set costs: those stay
+   * behind `catalog.*​.manage` and `costs.edit`.
+   */
+  { key: 'products.export', label: 'Export products', description: 'Download the catalogue, or a selection of it, as a spreadsheet. Cost columns are only included when the holder also has costs.view.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL' },
+  { key: 'products.import', label: 'Import products', description: 'Create products from a product workbook. Does not allow editing existing products, creating shared catalogue definitions, or setting costs.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL' },
   { key: 'catalog.categories.manage', label: 'Manage categories', description: 'Create, edit and reorder categories.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
   { key: 'catalog.brands.manage', label: 'Manage brands', description: 'Create and edit brands.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
   { key: 'catalog.attributes.manage', label: 'Manage attributes', description: 'Create attributes and their values.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },

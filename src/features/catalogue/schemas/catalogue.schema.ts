@@ -17,6 +17,17 @@ export const variantInputSchema = z.object({
   id: z.string().nullish(),
   sku: skuSchema,
   /**
+   * Optional pre-existing EAN-13 barcode. Only the import workflow supplies
+   * one; the normal create form and browser duplication leave it absent and the
+   * server generates a fresh barcode. Validated server-side (13 digits, valid
+   * check digit, unused) before it is accepted — see create-product.ts.
+   */
+  barcode: z
+    .string()
+    .trim()
+    .regex(/^\d{13}$/, 'A barcode must be exactly 13 digits')
+    .nullish(),
+  /**
    * A cleared label arrives as null, which is accepted and normalised away. The
    * service derives the stored label from the attribute values.
    */
@@ -151,6 +162,17 @@ export const productBaseSchema = z.object({
    * a caller without it sends null and the stored cost is left untouched.
    */
   baseCost: optionalMoney.optional(),
+  /**
+   * Optional pre-existing EAN-13 barcode for the product-level stock item
+   * (products without variants). Import-only; validated server-side. Absent
+   * for ordinary creation and for browser duplication, which always generate a
+   * fresh barcode.
+   */
+  barcode: z
+    .string()
+    .trim()
+    .regex(/^\d{13}$/, 'A barcode must be exactly 13 digits')
+    .nullish(),
   lowStockThreshold: z.coerce.number().int().min(0).max(100000).optional().nullable(),
   isFeatured: z.boolean().default(false),
   /**
@@ -192,6 +214,13 @@ export const createProductSchema = productBaseSchema
     attributePriorities: z.array(attributePriorityInputSchema).max(10).optional(),
     variants: z.array(variantInputSchema).max(MAX_VARIANTS_PER_PRODUCT, `A product may not have more than ${MAX_VARIANTS_PER_PRODUCT} variants`).default([]),
     idempotencyKey: z.string().min(8).max(120).optional(),
+    /**
+     * Create-time status. Omitted means ACTIVE, exactly as before. Browser
+     * duplication and product import pass INACTIVE so the new record starts in
+     * the existing inactive state — visible on the Product List only — until
+     * someone activates it. Nothing else may set this.
+     */
+    status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.productType === 'VARIANT') {

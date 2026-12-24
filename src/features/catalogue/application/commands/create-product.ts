@@ -5,7 +5,7 @@ import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { attributeImageCandidates, resolveVariantImageDetailed } from '@/features/catalogue/domain/image-inheritance';
 import { slugifyProductTitle } from '@/features/catalogue/domain/slug';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
-import { allocateUniqueVariantBarcode, isBarcodeUniqueConflict } from '@/lib/barcode';
+import { allocateUniqueVariantBarcode, assertValidEan13, isBarcodeUniqueConflict } from '@/lib/barcode';
 import { ConflictError, DomainError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
@@ -67,12 +67,21 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       // product). Only Product.primaryImage itself is never auto-derived.
       const inheritedProductImage = media.primaryImage ?? media.images[0]?.url ?? null;
 
+      /*
+       * Create-time status. `undefined` keeps the previous behaviour exactly
+       * (the column default, ACTIVE). Browser duplication and product import
+       * pass INACTIVE so the new record starts in the existing inactive state.
+       * An inactive product's sellable items are deactivated with it, which is
+       * what the archive/deactivate lifecycle already does.
+       */
+      const createInactive = input.status === 'INACTIVE';
       const product = await tx.product.create({
         data: {
           title: input.title,
           slug,
           baseSku: input.baseSku,
           productType: input.productType,
+          status: createInactive ? 'INACTIVE' : 'ACTIVE',
           categoryId: input.categoryId,
           brandId: input.brandId || null,
           sellingPrice: new Prisma.Decimal(input.sellingPrice),
@@ -143,7 +152,12 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
       await applyAttributeImages(tx, product.id, input.attributeImages ?? []);
 
       if (input.productType === 'REGULAR') {
-        const barcode = await nextSellableBarcode(tx);
+        /*
+         * A supplied barcode (import only) is validated and accepted; ordinary
+         * creation and browser duplication supply none and get a freshly
+         * allocated one, exactly as before.
+         */
+        const barcode = await resolveSellableBarcode(tx, input.barcode);
         await tx.stockItem.create({
           data: {
             sku: input.baseSku,
@@ -155,6 +169,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
             sellingPrice: new Prisma.Decimal(input.sellingPrice),
             discountPrice: decOrNull(input.discountPrice),
             imageUrl: inheritedProductImage,
+            isActive: !createInactive,
             lowStockThreshold: input.lowStockThreshold ?? null,
             currentCost: mayEditCosts ? decOrNull(input.baseCost ?? input.variants[0]?.cost) : null,
           },
@@ -174,7 +189,8 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
 
           const resolved = await resolveVariantValues(tx, variantInput.attributeValueIds ?? {}, productAttributeRows);
           const label = attributeIds.length === 0 ? DEFAULT_VARIANT_LABEL : resolved.label;
-          const barcode = await nextSellableBarcode(tx);
+          // Imported barcodes are validated and accepted; otherwise generated.
+          const barcode = await resolveSellableBarcode(tx, variantInput.barcode);
           const variant = await tx.productVariant.create({
             data: {
               productId: product.id,
@@ -229,6 +245,9 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               // The stock item carries the picture a document would print, so it
               // follows the same variant -> attribute -> product order as the UI.
               imageUrl: inheritedImage,
+              // An inactive product's sellable items start deactivated too,
+              // mirroring the archive/deactivate lifecycle.
+              isActive: createInactive ? false : true,
               lowStockThreshold: variantInput.lowStockThreshold ?? input.lowStockThreshold ?? null,
               currentCost: mayEditCosts ? decOrNull(variantInput.cost) : null,
             },
@@ -260,6 +279,38 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
   } catch (error) {
     throw translateProductError(error, input.baseSku);
   }
+}
+
+/**
+ * The barcode a sellable item is created with.
+ *
+ * Without a supplied value this allocates a brand-new one — the behaviour
+ * ordinary product creation and browser duplication have always had. With a
+ * supplied value (only product import sends one) it is accepted only after
+ * server-side validation: it must be a structurally valid EAN-13 and must not
+ * already be used by another stock item or variant. A conflict is reported,
+ * never silently overwritten.
+ */
+export async function resolveSellableBarcode(tx: Tx, supplied?: string | null): Promise<string> {
+  const candidate = typeof supplied === 'string' ? supplied.trim() : '';
+  if (!candidate) return nextSellableBarcode(tx);
+  try {
+    assertValidEan13(candidate);
+  } catch (error) {
+    throw new ValidationError(error instanceof Error ? error.message : 'The supplied barcode is not a valid EAN-13.', {
+      barcode: ['A barcode must be 13 digits with a valid check digit.'],
+    });
+  }
+  const [stockItem, variant] = await Promise.all([
+    tx.stockItem.findFirst({ where: { barcode: candidate }, select: { id: true } }),
+    tx.productVariant.findFirst({ where: { barcode: candidate }, select: { id: true } }),
+  ]);
+  if (stockItem || variant) {
+    throw new ValidationError(`The barcode ${candidate} is already used by another item.`, {
+      barcode: ['That barcode is already used by another item.'],
+    });
+  }
+  return candidate;
 }
 
 export async function nextSellableBarcode(tx: Tx): Promise<string> {
