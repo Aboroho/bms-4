@@ -167,7 +167,7 @@ export const ECOMMERCE_OPENAPI_VERSION = '1.2.0';
  * list, from the OpenAPI document and from the playground, and the dispatcher
  * no longer resolves them.
  */
-export const ECOMMERCE_API_OPERATIONS: readonly EcommerceOperation[] = [
+const DECLARED_OPERATIONS: readonly EcommerceOperation[] = [
   // ------------------------------------------------------------- System
   {
     id: 'GET /openapi.json',
@@ -1652,7 +1652,52 @@ export const ECOMMERCE_API_OPERATIONS: readonly EcommerceOperation[] = [
     response: { description: 'A Meta Commerce CSV document.', example: { contentType: 'text/csv', body: 'id,title,description,availability,condition,price,link,image_link,additional_image_link,brand' }, successStatus: 200 },
     errors: [{ status: 401, code: 'UNAUTHENTICATED', when: 'The feed token is missing, malformed or not enabled for any site.' }, { status: 404, code: 'NOT_FOUND', when: 'The Meta feed is disabled for this site, or the site has no configured storefront URL.' }],
   },
-] as const;
+];
+
+/**
+ * Every operation, with its externally observable error responses filled in.
+ *
+ * A declaration only lists the errors that are *specific* to it. The errors
+ * every request can produce — 400 INVALID_JSON, 413, 415, 429 RATE_LIMITED and
+ * 500 INTERNAL — are added here so that no operation can be published without a
+ * documented failure contract. Entries are de-duplicated by status+code, with
+ * operation-specific wording winning.
+ *
+ * Authentication failures are added according to the operation's own security
+ * model, which is also what the dispatcher enforces.
+ */
+function withDocumentedErrors(operation: EcommerceOperation): EcommerceOperation {
+  const unauthenticated: Array<{ status: number; code: string; when: string }> =
+    operation.auth === 'none' || operation.auth === 'provider'
+      ? []
+      : [{ status: 401, code: 'UNAUTHENTICATED', when: 'The credential is missing, malformed, revoked, expired, or belongs to a deactivated site.' }];
+  const forbidden: Array<{ status: number; code: string; when: string }> =
+    operation.scopes.length || operation.auth === 'apiKeyCustomer' || operation.auth === 'publicTracking'
+      ? [{
+          status: 403,
+          code: 'FORBIDDEN',
+          when: operation.scopes.length
+            ? `The credential does not carry the required ${operation.scopes.map((scope) => `\`${scope}\``).join(' and ')} scope.`
+            : 'The credential may not perform this operation.',
+        }]
+      : [];
+  const notFound: Array<{ status: number; code: string; when: string }> =
+    operation.path.includes('{') || operation.customerOwnsResource
+      ? [{ status: 404, code: 'NOT_FOUND', when: 'The resource does not exist, or does not belong to this site or to the authenticated customer.' }]
+      : [];
+
+  const merged = [...operation.errors, ...unauthenticated, ...forbidden, ...notFound, ...ECOMMERCE_COMMON_ERRORS];
+  const seen = new Set<string>();
+  const errors = merged.filter((error) => {
+    const key = `${error.status} ${error.code}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return { ...operation, errors };
+}
+
+export const ECOMMERCE_API_OPERATIONS: readonly EcommerceOperation[] = DECLARED_OPERATIONS.map(withDocumentedErrors);
 
 /** Operations the playground may execute: documented public storefront calls. */
 export function executableEcommerceOperations(): EcommerceOperation[] {
@@ -1703,6 +1748,16 @@ export type EcommerceResolvedRoute = {
   params: Record<string, string>;
 };
 
+/**
+ * True when every literal position in the pattern equals the supplied segment and
+ * the pattern contains at least as many literals as parameters. Used to prefer a
+ * fixed route over a parameterised one that happens to match the same path.
+ */
+function matchesLiterally(segments: EcommercePathSegment[], path: string[]): boolean {
+  if (segments.length !== path.length) return false;
+  return segments.every((segment, index) => ('literal' in segment ? segment.literal === path[index] : false));
+}
+
 function matchSegments(segments: EcommercePathSegment[], path: string[]): Record<string, string> | null {
   if (segments.length !== path.length) return null;
   const params: Record<string, string> = {};
@@ -1728,16 +1783,46 @@ function matchSegments(segments: EcommercePathSegment[], path: string[]): Record
  * `GET /reviews/eligibility/{productId}` and `POST /catalog/ratings` resolve to
  * null: they are not declared and are therefore not served.
  */
-export function resolveEcommerceOperation(method: string, path: readonly string[]): EcommerceResolvedRoute | null {
+/**
+ * Split a caller-supplied path into segments.
+ *
+ * The dispatcher already receives `path: string[]` from the Next.js catch-all
+ * route, but the playground proxy, tests and any other caller naturally hold a
+ * string. Both forms are accepted so there is exactly one resolver and no second
+ * implementation to drift.
+ */
+export function ecommercePathSegments(path: string | readonly string[]): string[] {
+  const raw = Array.isArray(path) ? path : String(path).split('/');
+  return raw.filter((segment) => segment.length > 0);
+}
+
+/**
+ * Resolve an incoming request to a declared operation.
+ *
+ * Returns `null` for anything that is not declared — including the removed
+ * operations `GET /reviews/eligibility/{productId}` and `POST /catalog/ratings`
+ * — so the dispatcher can answer 404 without consulting any handler.
+ */
+export function resolveEcommerceOperation(method: string, path: string | readonly string[]): EcommerceResolvedRoute | null {
   const upper = method.toUpperCase() as EcommerceHttpMethod;
-  const segments = [...path];
-  for (const operation of ECOMMERCE_API_OPERATIONS) {
-    if (operation.method !== upper) continue;
-    const direct = matchSegments(operation.match.segments, segments);
-    if (direct) return { operation, params: direct };
-    for (const alias of operation.match.aliases ?? []) {
-      const aliased = matchSegments(alias, segments);
-      if (aliased) return { operation, params: aliased };
+  const segments = ecommercePathSegments(path);
+  if (!segments.length) return null;
+  /*
+   * Two passes, so a literal segment always beats a parameter segment.
+   * `GET /orders/track` and `GET /orders/{orderId}` both match the path
+   * `orders/track`; without this ordering the parameterised route would shadow
+   * the fixed one and guest order tracking would be unreachable. The same rule
+   * keeps `/carts/{cartId}` from swallowing any fixed sub-path.
+   */
+  for (const literalOnly of [true, false]) {
+    for (const operation of ECOMMERCE_API_OPERATIONS) {
+      if (operation.method !== upper) continue;
+      const candidates = [operation.match.segments, ...(operation.match.aliases ?? [])];
+      for (const candidate of candidates) {
+        if (literalOnly && candidate.every((segment) => 'literal' in segment) === false && !matchesLiterally(candidate, segments)) continue;
+        const matched = matchSegments(candidate, segments);
+        if (matched) return { operation, params: matched };
+      }
     }
   }
   return null;

@@ -171,7 +171,11 @@ export function getEcommercePlaygroundRoutes(): EcommercePlaygroundRoute[] {
       scopes: [...operation.scopes],
       customerOwnsResource: operation.customerOwnsResource,
       stateChanging: operation.stateChanging,
-      requiresConfirmation: operation.requiresConfirmation === true,
+      // Every request that is not a plain GET asks for explicit confirmation in
+      // the console — including the few read-only POSTs, because a staff user
+      // cannot tell intent from the method alone — and provider callbacks always
+      // confirm as well.
+      requiresConfirmation: operation.requiresConfirmation === true || operation.method !== 'GET' || operation.stateChanging || operation.auth === 'provider',
       unavailableWithTestCredential: operation.unavailableWithTestCredential === true,
       requiresIdempotencyKey: operation.idempotencyKey === true,
       originChecked: operation.originChecked === true,
