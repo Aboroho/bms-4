@@ -34,6 +34,7 @@ let categoryId: string;
 let storeId: string;
 let activeProductId: string;
 let inactiveProductId: string;
+let duplicateSourceProductId: string;
 let context: EcommerceApiContext;
 
 const baseInput = (overrides: Record<string, unknown> = {}) => ({
@@ -107,8 +108,12 @@ beforeEach(async () => {
    * product is therefore created here the same way that form creates one — the
    * create command with `status: 'INACTIVE'`.
    */
-  const inactiveSource = await createProduct(admin, baseInput({ title: 'Sleeping bag', baseSku: 'SLEEPING-BG', status: 'INACTIVE' }) as never);
-  inactiveProductId = inactiveSource.id;
+  // The source product stays ACTIVE and visible — exactly what the duplication
+  // draft is built from — and the duplicate created from it is INACTIVE.
+  const duplicateSource = await createProduct(admin, baseInput({ title: 'Sleeping bag', baseSku: 'SLEEPING-BG' }) as never);
+  duplicateSourceProductId = duplicateSource.id;
+  const inactiveDuplicate = await createProduct(admin, baseInput({ title: 'Sleeping bag copy', baseSku: 'SLEEPING-BG-527', status: 'INACTIVE' }) as never);
+  inactiveProductId = inactiveDuplicate.id;
   // Give the inactive duplicate stock and an ACTIVE stock item flag would be
   // wrong — reactivation state is irrelevant here: even an isActive stock item
   // under an inactive product must stay invisible in every workflow.
@@ -173,8 +178,10 @@ describe('purchasing workflows', () => {
 
 describe('dashboards', () => {
   it('the active product count ignores inactive products', async () => {
-    // activeProduct + the inactive duplicate's source = 2 active; the duplicate is not counted.
+    // 'Active backpack' + the duplicate's source 'Sleeping bag' = 2 active; the
+    // inactive duplicate created from that source is not counted.
     expect(await countActiveProducts()).toBe(2);
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: duplicateSourceProductId } })).status).toBe('ACTIVE');
   });
 });
 

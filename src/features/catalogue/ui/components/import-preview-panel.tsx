@@ -4,7 +4,7 @@ import * as React from 'react';
 import { AlertTriangle, CheckCircle2, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { importOptionsSchema, type ImportResolution } from '@/features/catalogue/schemas/transfer.schema';
+import type { ImportResolution } from '@/features/catalogue/schemas/transfer.schema';
 
 type Preview = {
   previewToken: string;
@@ -154,7 +154,6 @@ export function ImportPreviewPanel({
           </Button>
         </div>
       </div>
-      <input type="hidden" value={importOptionsSchema ? preview.previewToken : ''} readOnly />
     </div>
   );
 }

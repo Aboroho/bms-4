@@ -36,7 +36,7 @@ const IMAGE_EXTENSIONS: Record<string, string> = { jpeg: 'jpeg', jpg: 'jpeg', pn
 const DEFAULT_COLUMN_WIDTH = 18;
 
 export function normalizeSheetName(name: string, index: number, taken: Set<string>): string {
-  let base = name.replace(SHEET_NAME_INVALID, ' ').trim().slice(0, MAX_SHEET_NAME_LENGTH) || `Sheet ${index + 1}`;
+  const base = name.replace(SHEET_NAME_INVALID, ' ').trim().slice(0, MAX_SHEET_NAME_LENGTH) || `Sheet ${index + 1}`;
   let candidate = base;
   let counter = 2;
   const lower = (value: string) => value.toLowerCase();

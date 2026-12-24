@@ -219,7 +219,10 @@ describe('what a draft contains and what it must never contain', () => {
     expect(JSON.stringify(draft.values.descriptionContent)).toContain('Full-grain leather tote.');
 
     // No database identity of the product, its variants or its stock items.
-    const serialised = JSON.stringify(draft);
+    // The source product id survives only as `sourceProductId`, which labels
+    // the banner; it is never an identity of the record the draft will create.
+    const serialised = JSON.stringify({ ...draft, sourceProductId: undefined });
+    expect(draft.sourceProductId).toBe(source.id);
     expect(serialised).not.toContain(source.id);
     expect(serialised).not.toContain(sourceItem.id);
     expect(serialised).not.toContain(sourceItem.barcode!);

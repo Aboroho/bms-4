@@ -342,6 +342,19 @@ export function ProductForm({
   }, [baseSkuValue, draftEnabled]);
 
   /*
+   * Serialised forms of the collection state. They are computed during render so
+   * the autosave effect can list plain values in its dependency array: a draft
+   * is written only when the content actually changed, not on every render.
+   */
+  const imagesKey = JSON.stringify(images);
+  const specificationsKey = JSON.stringify(specifications);
+  const tagsKey = JSON.stringify(tags);
+  const attributeIdsKey = JSON.stringify(attributeIds);
+  const attributeImagesKey = JSON.stringify(attributeImages);
+  const categoryAttributeValuesKey = JSON.stringify(categoryAttributeValues);
+  const variantsKey = JSON.stringify(variants);
+
+  /*
    * Autosave the draft. The suffix and the draft identity are taken from the
    * stored draft and never regenerated here, so reloading, typing or a failed
    * save can never change the slug suffix or the base SKU suffix.
@@ -415,8 +428,6 @@ export function ProductForm({
       void saveProductDraft(updated).then(() => setDraftSavedAt(updated.updatedAt));
     }, 600);
     return () => clearTimeout(handle);
-    // Serialised dependencies keep the effect from firing on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     draftEnabled,
     draft,
@@ -429,13 +440,13 @@ export function ProductForm({
     descriptionContent,
     shortDescriptionContent,
     primaryImage,
-    JSON.stringify(images),
-    JSON.stringify(specifications),
-    JSON.stringify(tags),
-    JSON.stringify(attributeIds),
-    JSON.stringify(attributeImages),
-    JSON.stringify(categoryAttributeValues),
-    JSON.stringify(variants),
+    imagesKey,
+    specificationsKey,
+    tagsKey,
+    attributeIdsKey,
+    attributeImagesKey,
+    categoryAttributeValuesKey,
+    variantsKey,
   ]);
 
   const discardDraft = async () => {

@@ -29,7 +29,6 @@ import {
 import { deleteCategorySizeGuide, upsertCategorySizeGuide } from '@/features/catalogue/application/commands/size-guides';
 import { getCategorySizeGuide, listCategoryAttributeFields } from '@/features/catalogue/application/queries/product-extras';
 import { globalAction } from '@/lib/action-guard';
-import { can } from '@/lib/auth/authorize';
 import {
   archiveProductSchema,
   bulkVariantUpdateSchema,
