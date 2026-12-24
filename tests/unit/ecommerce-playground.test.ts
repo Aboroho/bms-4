@@ -21,6 +21,7 @@ const mocks = vi.hoisted(() => {
     requireApiPermission: vi.fn(),
     createCredential: vi.fn(async () => ({ secret: `ec_test_${'T'.repeat(43)}`, credentialId: 'temporary-credential' })),
     deleteCredential: vi.fn(async () => undefined),
+    getSiteAdmin: vi.fn(async () => ({ id: 'site-1', name: 'Test site', slug: 'test-site', isActive: true })),
     handleApi: vi.fn(),
   };
 });
@@ -38,6 +39,7 @@ vi.mock('@/lib/ecommerce/api', () => ({ handleEcommerceApiRequest: mocks.handleA
 vi.mock('@/features/ecommerce/server', () => ({
   createShortLivedPlaygroundCredential: mocks.createCredential,
   deleteShortLivedPlaygroundCredential: mocks.deleteCredential,
+  getEcommerceSiteAdmin: mocks.getSiteAdmin,
 }));
 
 let post: (request: Request) => Promise<Response>;
@@ -91,7 +93,7 @@ describe('Ecommerce admin API playground safety', () => {
         ...(route.parameters.some((parameter) => parameter.in === 'header' && parameter.name.toLowerCase() === 'idempotency-key') ? { idempotencyKey: 'openapi-playground-key' } : {}),
         ...(route.template === '/feeds/meta' ? { feedToken: `ec_feed_${'F'.repeat(43)}` } : {}),
         ...(route.template.startsWith('/tracking/') && route.method === 'POST' ? { publicTrackingKey: `ec_track_${'T'.repeat(43)}`, storefrontOrigin: 'https://shop.example.test' } : {}),
-        ...(route.template === '/payments/bkash' ? { apiKey: `ec_live_${'L'.repeat(43)}` } : {}),
+        ...(route.unavailableWithTestCredential ? { apiKey: `ec_live_${'L'.repeat(43)}` } : {}),
         confirmedWrite: route.method !== 'GET' || route.requiresConfirmation,
       }));
       expect(response.status, `${route.id} through playground proxy`).toBe(200);
@@ -141,7 +143,7 @@ describe('Ecommerce admin API playground safety', () => {
       siteId: 'site-1',
       path: 'payments/bkash',
       method: 'POST',
-      body: { paymentMethod: 'BKASH' },
+      body: JSON.parse(getEcommercePlaygroundRoutes().find((route) => route.id === 'POST /payments/bkash')!.body) as unknown,
       idempotencyKey: 'playground-idempotency-key',
       apiKey: `ec_live_${'L'.repeat(43)}`,
       confirmedWrite: true,
@@ -166,10 +168,14 @@ describe('Ecommerce admin API playground safety', () => {
     expect(forwarded[3]?.headers.get('x-ecommerce-public-tracking-key')).toBe(`ec_track_${'T'.repeat(43)}`);
     expect(forwarded[3]?.headers.get('origin')).toBe('https://shop.example.test');
     expect(new URL(forwarded[4]!.url).searchParams.get('signature')).toBe('provider-signature');
-    expect(forwarded[4]?.headers.get('authorization')).toMatch(/^Bearer ec_test_/);
+    // A provider callback is never given an API key — it is not API-key authenticated,
+    // so the proxy must not attach one.
+    expect(forwarded[4]?.headers.get('authorization')).toBeNull();
     expect(forwarded[5]?.headers.get('idempotency-key')).toBe('playground-idempotency-key');
     expect(forwarded[5]?.headers.get('authorization')).toBe(`Bearer ec_live_${'L'.repeat(43)}`);
-    expect(mocks.createCredential).toHaveBeenCalledTimes(5);
+    // Four, not five: the provider callback is not API-key authenticated, so no
+    // temporary credential is created for it.
+    expect(mocks.createCredential).toHaveBeenCalledTimes(4);
   });
 
   it('routes OpenAPI-listed feed and public visitor operations with dedicated credentials and safe headers', async () => {
@@ -205,7 +211,7 @@ describe('Ecommerce admin API playground safety', () => {
         nested: { apiKey: 'api-secret', password: 'plain-password' },
       },
     }), { headers: { 'content-type': 'application/json' } }));
-    const response = await post(request({ siteId: 'site-1', path: 'customers/login', method: 'POST', body: { login: 'user@example.test' }, confirmedWrite: true }));
+    const response = await post(request({ siteId: 'site-1', path: 'customers/login', method: 'POST', body: { login: 'user@example.test', password: 'ChangeThisPassword123' }, confirmedWrite: true }));
     const payload = await response.json() as { ok: boolean; data: { status: number; usedTemporaryTestCredential: boolean; customerSessionActive: boolean; customerToken: string; body: { data: Record<string, unknown> } } };
     expect(response.status).toBe(200);
     expect(payload.data.usedTemporaryTestCredential).toBe(true);
