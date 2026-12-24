@@ -32,6 +32,8 @@ import {
   type SizeGuideOverride,
 } from '@/features/catalogue/ui/components/product-details-section';
 import { DEFAULT_VARIANT_LABEL, MAX_IMAGES_PER_PRODUCT } from '@/features/catalogue/domain/constants';
+import { duplicateVariantSku, type ProductDraft } from '@/features/catalogue/domain/product-draft';
+import { deleteProductDraft, saveProductDraft } from '@/features/catalogue/ui/drafts/product-draft-store';
 import { MAX_SHORT_DESCRIPTION_LENGTH } from '@/features/catalogue/domain/rich-content';
 import { slugifyProductTitle } from '@/features/catalogue/domain/slug';
 import { cn, generateIdempotencyKey } from '@/lib/utils';
@@ -137,6 +139,11 @@ export type ProductFormInitial = {
   primaryImage?: string | null;
   specifications?: Array<{ label: string; value: string }>;
   tags?: string[];
+  /**
+   * Create-time status. Only a duplication draft sets this: a duplicated
+   * product is created INACTIVE, exactly as the old server-side duplicate did.
+   */
+  status?: 'ACTIVE' | 'INACTIVE';
   variants: VariantRow[];
   images: Array<{ url: string; alt?: string | null }>;
   canEditCost: boolean;
@@ -145,6 +152,13 @@ export type ProductFormInitial = {
   canManageAttributes?: boolean;
   /** May manage the category's reusable size guide. */
   canManageSizeGuide?: boolean;
+  /**
+   * Browser-only duplication draft this form was opened with, if any. The form
+   * autosaves back to it and removes it only after the product is created.
+   */
+  draft?: ProductDraft | null;
+  /** Signed-in user's id, used to namespace draft storage. */
+  userId?: string;
 };
 
 /** The ordered form sections, shared by the sections themselves and the navigation. */
@@ -203,6 +217,16 @@ export function ProductForm({
   const router = useRouter();
   const isEdit = Boolean(initial.id);
   /*
+   * Duplication drafts live only in this browser. `draftId` is set when the
+   * form was opened from a draft; it is autosaved while editing, kept when the
+   * save fails, and deleted only once the product actually exists.
+   */
+  const [draft] = React.useState<ProductDraft | null>(initial.draft ?? null);
+  const draftId = draft?.draftId ?? null;
+  const draftUserId = initial.userId ?? draft?.userId ?? '';
+  const [draftSavedAt, setDraftSavedAt] = React.useState<string | null>(draft?.updatedAt ?? null);
+  const draftEnabled = Boolean(draftId && draftUserId && !isEdit);
+  /*
    * One definition of "can this be saved", used by the desktop button and the
    * phone action bar. Disabled only when the person can neither create nor
    * edit — the server re-checks every permission on submit.
@@ -242,7 +266,7 @@ export function ProductForm({
   const [specifications, setSpecifications] = React.useState<Array<{ label: string; value: string }>>(initial.specifications ?? []);
   const [tags, setTags] = React.useState(initial.tags ?? []);
   const [tagDraft, setTagDraft] = React.useState('');
-  const [idempotencyKey] = React.useState(() => initial.id ?? generateIdempotencyKey());
+  const [idempotencyKey] = React.useState(() => initial.id ?? initial.draft?.idempotencyKey ?? generateIdempotencyKey());
 
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
@@ -296,6 +320,131 @@ export function ProductForm({
 
   const setSectionOpen = (id: SectionId, open: boolean) => setOpenSections((previous) => ({ ...previous, [id]: open }));
 
+  /*
+   * A duplication draft has no independent per-variant SKU override: variant
+   * SKUs always follow the base SKU. Renaming the base SKU therefore renames
+   * every variant SKU — the same rule the draft was built with.
+   */
+  const baseSkuValue = form.watch('baseSku');
+  React.useEffect(() => {
+    if (!draftEnabled) return;
+    setVariants((previous) => {
+      if (previous.length === 0) return previous;
+      let changed = false;
+      const next = previous.map((row) => {
+        const sku = duplicateVariantSku(baseSkuValue, row.label || DEFAULT_VARIANT_LABEL);
+        if (sku === row.sku) return row;
+        changed = true;
+        return { ...row, sku };
+      });
+      return changed ? next : previous;
+    });
+  }, [baseSkuValue, draftEnabled]);
+
+  /*
+   * Autosave the draft. The suffix and the draft identity are taken from the
+   * stored draft and never regenerated here, so reloading, typing or a failed
+   * save can never change the slug suffix or the base SKU suffix.
+   */
+  React.useEffect(() => {
+    if (!draftEnabled || !draft) return;
+    const handle = setTimeout(() => {
+      const values = form.getValues();
+      const updated: ProductDraft = {
+        ...draft,
+        updatedAt: new Date().toISOString(),
+        status: 'INACTIVE',
+        values: {
+          title: values.title,
+          // The suffix is part of the stored slug; only the editable stem is
+          // re-derived when the person edits the slug or the title.
+          slug: values.slug.trim() || draft.values.slug,
+          baseSku: values.baseSku,
+          productType: values.productType,
+          categoryId: values.categoryId,
+          brandId: values.brandId === 'none' ? '' : values.brandId,
+          shortDescription: shortDescriptionText,
+          description: draft.values.description,
+          descriptionContent: descriptionContent ?? null,
+          shortDescriptionContent: shortDescriptionContent ?? null,
+          sellingPrice: values.sellingPrice,
+          discountPrice: values.discountPrice,
+          lowStockThreshold: values.lowStockThreshold,
+          isFeatured: values.isFeatured,
+          seoTitle: values.seoTitle,
+          seoDescription: values.seoDescription,
+          socialTitle: values.socialTitle,
+          socialDescription: values.socialDescription,
+          socialImage: values.socialImage,
+          baseCost: values.baseCost,
+          weightGrams: values.weightGrams,
+          productLengthMm: values.productLengthMm,
+          productWidthMm: values.productWidthMm,
+          productHeightMm: values.productHeightMm,
+          capacityMl: values.capacityMl,
+          strapDropMm: values.strapDropMm,
+          countryOfOrigin: values.countryOfOrigin,
+          warrantyMonths: values.warrantyMonths,
+          warrantyDetails: values.warrantyDetails,
+        },
+        primaryImage,
+        images: images.map((image) => ({ url: image.url, alt: image.alt ?? null })),
+        specifications,
+        tags,
+        attributeIds,
+        attributePriorities,
+        attributeImages,
+        categoryAttributeValues,
+        sizeGuideOverride: sizeGuideOverride ? { title: sizeGuideOverride.title ?? null, notes: sizeGuideOverride.notes ?? null, chart: sizeGuideOverride.chart } : null,
+        variants: variants.map((row) => ({
+          key: row.key,
+          sku: row.sku,
+          label: row.label,
+          attributeValueIds: row.attributeValueIds,
+          sellingPrice: row.sellingPrice,
+          discountPrice: row.discountPrice,
+          discountDisabled: row.discountDisabled,
+          lowStockThreshold: row.lowStockThreshold,
+          cost: row.cost,
+          imageUrl: row.imageUrl ?? '',
+          isActive: row.isActive,
+          // Drafts never carry a barcode; the server generates one on create.
+          barcode: '' as const,
+        })),
+      };
+      void saveProductDraft(updated).then(() => setDraftSavedAt(updated.updatedAt));
+    }, 600);
+    return () => clearTimeout(handle);
+    // Serialised dependencies keep the effect from firing on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    draftEnabled,
+    draft,
+    title,
+    slugValue,
+    baseSkuValue,
+    productType,
+    categoryId,
+    shortDescriptionText,
+    descriptionContent,
+    shortDescriptionContent,
+    primaryImage,
+    JSON.stringify(images),
+    JSON.stringify(specifications),
+    JSON.stringify(tags),
+    JSON.stringify(attributeIds),
+    JSON.stringify(attributeImages),
+    JSON.stringify(categoryAttributeValues),
+    JSON.stringify(variants),
+  ]);
+
+  const discardDraft = async () => {
+    if (!draftId || !draftUserId) return;
+    await deleteProductDraft(draftUserId, draftId);
+    toast.success('Draft discarded. Nothing was created.');
+    router.push('/products');
+  };
+
   /** Section navigation: open the section, then scroll it into view. */
   const goToSection = (id: SectionId) => {
     setOpenSections((previous) => ({ ...previous, [id]: true }));
@@ -347,6 +496,9 @@ export function ProductForm({
       values.productType === 'VARIANT'
         ? variants.length > 0
           ? variants.map((row) => ({
+              // A draft variant has no `id` (its `key` is client-side only), so
+              // the server always creates a new variant — never re-attaching
+              // an existing one.
               id: row.id,
               sku: row.sku,
               label: row.label,
@@ -382,6 +534,8 @@ export function ProductForm({
 
     const payload = {
       ...(isEdit ? { productId: initial.id, expectedVersion: initial.version ?? 0 } : {}),
+      // A duplicated product is created inactive; ordinary creation omits it.
+      ...(!isEdit && initial.status === 'INACTIVE' ? { status: 'INACTIVE' as const } : {}),
       title: values.title,
       slug: values.slug.trim() || null,
       baseSku: values.baseSku,
@@ -461,7 +615,14 @@ export function ProductForm({
     const result = isEdit ? await updateProductAction(payload) : await createProductAction(payload);
     setPending(false);
     if (result.ok) {
-      toast.success(isEdit ? 'Product updated.' : 'Product created.');
+      /*
+       * The draft is removed only now, after the product exists. A failed save
+       * falls through below and leaves the draft exactly as it was.
+       */
+      if (draftEnabled && draftId && draftUserId) {
+        await deleteProductDraft(draftUserId, draftId);
+      }
+      toast.success(isEdit ? 'Product updated.' : draftEnabled ? 'Product created from draft. The draft was removed.' : 'Product created.');
       router.push(`/products/${result.data.id}`);
       router.refresh();
       return;
@@ -523,6 +684,21 @@ export function ProductForm({
   return (
     <form onSubmit={onSubmit} className={`mx-auto max-w-5xl space-y-5 ${FORM_ACTION_BAR_SPACE}`} noValidate>
       {serverError ? <FormBanner title="Could not save product" description={serverError} /> : null}
+      {draftEnabled && draft ? (
+        <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
+          <div className="min-w-0">
+            <p className="text-sm font-medium">Duplicating “{draft.sourceProductTitle}”</p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              This is a draft stored in this browser only — no product exists yet. It will be created inactive, with fresh barcodes,
+              when you save. If saving fails the draft is kept.
+              {draftSavedAt ? ` Draft autosaved ${new Date(draftSavedAt).toLocaleTimeString()}.` : ''}
+            </p>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={() => void discardDraft()}>
+            <Trash2 className="size-4" /> Discard draft
+          </Button>
+        </div>
+      ) : null}
       <FormErrorSummary
         count={errorEntries.length + (variantError ? 1 : 0) + (shortDescriptionError ? 1 : 0)}
         fields={[

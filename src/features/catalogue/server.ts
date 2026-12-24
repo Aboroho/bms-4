@@ -4,7 +4,6 @@ import 'server-only';
 
 export * from './application/commands/category-attributes';
 export * from './application/commands/create-product';
-export * from './application/commands/duplicate-product';
 export * from './application/commands/product-details-sync';
 export * from './application/commands/size-guides';
 export * from './application/commands/product-lifecycle';
@@ -26,5 +25,8 @@ export * from './application/queries';
 export * from './application/queries/product-detail';
 export * from './application/queries/product-extras';
 export * from './application/queries/product-detail-page';
+export * from './application/queries/product-duplication-source';
+export * from './application/transfer/export-products';
+export * from './application/transfer/import-workflow';
 export * from './server/actions';
 export * from './server/picker.actions';

@@ -6,7 +6,6 @@ import {
   activateProduct,
   countActiveProducts,
   createProduct,
-  duplicateProduct,
   listProducts,
   searchStockItems,
 } from '@/features/catalogue/server';
@@ -102,9 +101,14 @@ beforeEach(async () => {
   const activeItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: active.id } });
   await stockIn(prisma, { storeId, stockItemId: activeItem.id, quantity: 10 });
 
-  const inactiveSource = await createProduct(admin, baseInput({ title: 'Sleeping bag', baseSku: 'SLEEPING-BG' }) as never);
-  const duplicated = await duplicateProduct(admin, inactiveSource.id);
-  inactiveProductId = duplicated.id;
+  /*
+   * The old server-side `duplicateProduct` command is gone: duplication is now
+   * a browser draft that is saved through the normal create form. An inactive
+   * product is therefore created here the same way that form creates one — the
+   * create command with `status: 'INACTIVE'`.
+   */
+  const inactiveSource = await createProduct(admin, baseInput({ title: 'Sleeping bag', baseSku: 'SLEEPING-BG', status: 'INACTIVE' }) as never);
+  inactiveProductId = inactiveSource.id;
   // Give the inactive duplicate stock and an ACTIVE stock item flag would be
   // wrong — reactivation state is irrelevant here: even an isActive stock item
   // under an inactive product must stay invisible in every workflow.
@@ -208,16 +212,17 @@ describe('activation restores normal visibility everywhere', () => {
 
   it('an inactive variant product is excluded just the same', async () => {
     const colour = await createAttribute(prisma, 'Colour', ['Green'], {});
-    const variantSource = await createProduct(admin, baseInput({
+    const inactiveVariant = await createProduct(admin, baseInput({
       title: 'Variant tent',
       baseSku: 'TENT-1',
       productType: 'VARIANT',
+      status: 'INACTIVE',
       attributeIds: [colour.id],
       variants: [
         { sku: 'TENT-1-GREEN', label: null, attributeValueIds: { [colour.id]: colour.values[0].id }, sellingPrice: null, discountPrice: null, discountDisabled: false, lowStockThreshold: null, cost: null, imageUrl: null, isActive: true },
       ],
     }) as never);
-    const { id: inactiveVariantProductId } = await duplicateProduct(admin, variantSource.id);
+    const inactiveVariantProductId = inactiveVariant.id;
 
     const picker = await listOrderPickerProducts({ q: '', storeId, page: 1, pageSize: 50 });
     expect(picker.rows.every((row) => row.id !== inactiveVariantProductId)).toBe(true);

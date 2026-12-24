@@ -4,7 +4,11 @@ import { revalidatePath } from 'next/cache';
 
 import { activateProduct, archiveProduct, deactivateProduct, restoreProduct } from '@/features/catalogue/application/commands/product-lifecycle';
 import { createProduct } from '@/features/catalogue/application/commands/create-product';
-import { duplicateProduct } from '@/features/catalogue/application/commands/duplicate-product';
+import { getProductDuplicationSource } from '@/features/catalogue/application/queries/product-duplication-source';
+import { buildProductExport } from '@/features/catalogue/application/transfer/export-products';
+import { previewProductImport, commitProductImport } from '@/features/catalogue/application/transfer/import-workflow';
+import { serializeWorkbook } from '@/features/catalogue/domain/transfer/workbook-serializer';
+import { writeXlsx } from '@/lib/xlsx';
 import { setStockItemCost } from '@/features/catalogue/application/commands/set-stock-item-cost';
 import { setAttributeImagePriority } from '@/features/catalogue/application/commands/set-attribute-image-priority';
 import { updateProduct } from '@/features/catalogue/application/commands/update-product';
@@ -49,6 +53,7 @@ import {
   duplicateProductSchema,
   setProductActiveSchema,
 } from '@/features/catalogue/schemas/catalogue.schema';
+import { productExportFilterSchema, importWorkbookPayloadSchema, importCommitPayloadSchema } from '@/features/catalogue/schemas/transfer.schema';
 import { z } from 'zod';
 
 const categoryFieldsLookupSchema = z.object({ categoryId: z.string().min(1) });
@@ -104,15 +109,64 @@ export const restoreProductAction = globalAction({ permissions: ['products.resto
 );
 
 /**
- * Duplicates a product directly from the Product List. The new record is
- * created INACTIVE with fresh ids, SKUs and barcodes — the action stays on the
- * list and simply returns the new product's id for the success notification.
+ * Returns everything the browser needs to build a **duplication draft**.
+ *
+ * This action creates nothing. Duplication is now browser-only: the client
+ * stores the draft in IndexedDB, opens the normal product create form prefilled
+ * with it, and the product is only written to the database when that form is
+ * submitted through `createProductAction` — the existing creation pipeline.
+ * The old database-level `duplicateProduct` command has been removed; see
+ * application/queries/product-duplication-source.ts.
  */
-export const duplicateProductAction = globalAction({ permissions: ['products.create'], schema: duplicateProductSchema, module: 'products', action: 'DUPLICATE', entityType: 'Product' },
+export const getProductDuplicationSourceAction = globalAction(
+  { permissions: ['products.create'], schema: duplicateProductSchema, module: 'products', action: 'DUPLICATE_DRAFT_READ', entityType: 'Product' },
   async ({ input, user }) => {
-    const result = await duplicateProduct(user, input.productId);
-    revalidatePath('/products');
-    revalidatePath('/inventory');
+    return getProductDuplicationSource(user, input.productId);
+  },
+);
+
+/**
+ * Builds a product export workbook.
+ *
+ * The bytes are produced on the server from the caller's own permissions:
+ * `products.export` is required, and cost columns exist in the file only when
+ * the caller also holds `costs.view`. The client receives base64 and never sees
+ * a cost it was not entitled to.
+ */
+export const exportProductsAction = globalAction(
+  { permissions: ['products.export'], schema: productExportFilterSchema, module: 'products', action: 'PRODUCTS_EXPORTED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await buildProductExport(user, input);
+    const serialized = serializeWorkbook(result.workbook, { includeCosts: result.includeCosts });
+    const bytes = writeXlsx({ sheets: serialized.sheets, images: result.images });
+    return {
+      fileName: `products-${new Date().toISOString().slice(0, 10)}.xlsx`,
+      contentBase64: Buffer.from(bytes).toString('base64'),
+      productCount: result.productCount,
+      includeCosts: result.includeCosts,
+      imageWarnings: result.imageWarnings,
+      missingProductIds: result.missingProductIds,
+    };
+  },
+);
+
+/** Parses and validates an uploaded workbook and returns the import preview. */
+export const previewProductImportAction = globalAction(
+  { permissions: ['products.import'], schema: importWorkbookPayloadSchema, module: 'products', action: 'PRODUCT_IMPORT_PREVIEWED', entityType: 'Product' },
+  async ({ input, user }) => {
+    return previewProductImport(user, input.contentBase64, input.options);
+  },
+);
+
+/** Imports the previewed workbook. Create-only; never updates an existing product. */
+export const commitProductImportAction = globalAction(
+  { permissions: ['products.import'], schema: importCommitPayloadSchema, module: 'products', action: 'PRODUCTS_IMPORTED', entityType: 'Product' },
+  async ({ input, user }) => {
+    const result = await commitProductImport(user, input.contentBase64, input.options, input.previewToken);
+    if (result.summary.imported > 0) {
+      revalidatePath('/products');
+      revalidatePath('/inventory');
+    }
     return result;
   },
 );

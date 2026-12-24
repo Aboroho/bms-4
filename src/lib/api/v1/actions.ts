@@ -91,7 +91,13 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
   'products/update': Catalogue.updateProductAction,
   'products/archive': Catalogue.archiveProductAction,
   'products/restore': Catalogue.restoreProductAction,
-  'products/duplicate': Catalogue.duplicateProductAction,
+  // Duplication no longer creates a record server-side; it only returns the
+  // source data for a browser-side draft. The old `products/duplicate` create
+  // action has been removed.
+  'products/duplication-source': Catalogue.getProductDuplicationSourceAction,
+  'products/export': Catalogue.exportProductsAction,
+  'products/import/preview': Catalogue.previewProductImportAction,
+  'products/import/commit': Catalogue.commitProductImportAction,
   'products/activate': Catalogue.activateProductAction,
   'products/deactivate': Catalogue.deactivateProductAction,
   'products/set-cost': Catalogue.setProductCostAction,

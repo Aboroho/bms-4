@@ -13,14 +13,19 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { activateProductAction, deactivateProductAction, duplicateProductAction } from '@/features/catalogue/server/actions';
+import { activateProductAction, deactivateProductAction, getProductDuplicationSourceAction } from '@/features/catalogue/server/actions';
+import { buildProductDraft } from '@/features/catalogue/domain/product-draft';
+import { saveProductDraft } from '@/features/catalogue/ui/drafts/product-draft-store';
 
 /**
  * Row actions on the Product List.
  *
- * Duplicate is a DIRECT action: one click creates the duplicated product
- * record (inactive, fresh SKUs and barcodes) without any separate page or
- * URL, and the user stays on the list with a success/failure notification.
+ * **Duplicate is browser-only.** Clicking it reads the product's catalogue data
+ * and writes a *draft* into this browser's IndexedDB — nothing is created in
+ * the database. The person is then taken to the existing product creation form
+ * with the draft prefilled, and the record is written only when they submit it.
+ * That is why Duplicate navigates away instead of staying on the list.
+ *
  * Activate/Deactivate manage the existing ACTIVE/INACTIVE record status —
  * inactive products are only ever visible on this list, so their management
  * actions live here.
@@ -29,6 +34,7 @@ export function ProductRowActions({
   productId,
   title,
   status,
+  userId,
   canCreate,
   canArchive,
   canRestore,
@@ -36,6 +42,8 @@ export function ProductRowActions({
   productId: string;
   title: string;
   status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  /** Drafts are namespaced by user, so the list passes the signed-in user's id. */
+  userId: string;
   /** May duplicate/create products (products.create). */
   canCreate: boolean;
   /** May make products unavailable (products.archive) — gates Deactivate. */
@@ -58,11 +66,28 @@ export function ProductRowActions({
     });
   };
 
-  const duplicate = () =>
-    run(async () => {
-      const result = await duplicateProductAction({ productId });
-      return result.ok ? { ok: true } : { ok: false, error: result.error };
-    }, `“${title}” duplicated as inactive.`);
+  /*
+   * Duplication: fetch the source, build a draft, store it, open the create
+   * form. A failure anywhere here leaves the catalogue untouched — no record is
+   * created at any point in this flow.
+   */
+  const duplicate = () => {
+    startTransition(async () => {
+      const result = await getProductDuplicationSourceAction({ productId });
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      try {
+        const draft = buildProductDraft(result.data, { userId });
+        await saveProductDraft(draft);
+        toast.success(`Draft created from “${title}”. Nothing is saved until you create the product.`);
+        router.push(`/products/new?draft=${encodeURIComponent(draft.draftId)}`);
+      } catch {
+        toast.error('This browser could not store the draft. Check that site storage is allowed and try again.');
+      }
+    });
+  };
 
   const deactivate = () =>
     run(async () => {
