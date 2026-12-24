@@ -67,6 +67,40 @@ function renderList(overrides: Partial<React.ComponentProps<typeof EcommerceSite
 }
 
 describe('Ecommerce site directory', () => {
+  it('opens the consolidated site dashboard in a new tab through a proper link', () => {
+    renderList();
+
+    const manage = screen.getByRole('link', { name: /manage site/i });
+    expect(manage).toHaveAttribute('href', '/ecommerce/site/site-1');
+    expect(manage).toHaveAttribute('target', '_blank');
+    expect(manage).toHaveAttribute('rel', 'noopener noreferrer');
+  });
+
+  it('links only to the consolidated dashboard, never to a legacy one', () => {
+    renderList();
+
+    for (const link of screen.getAllByRole('link')) {
+      const href = link.getAttribute('href') ?? '';
+      expect(href.startsWith('/cms/')).toBe(false);
+      expect(/^\/ecommerce\/site-1(\/|$)/.test(href)).toBe(false);
+    }
+  });
+
+  it('returns to the site directory after creating a site instead of opening a duplicate dashboard', async () => {
+    const user = userEvent.setup();
+    const actions = await import('@/features/ecommerce/server/actions');
+    vi.mocked(actions.createEcommerceSiteAction).mockResolvedValue({ ok: true, data: { id: 'new-site', name: 'New shop' } } as never);
+    renderList();
+
+    await user.type(screen.getByRole('textbox', { name: 'Site name' }), 'New shop');
+    await user.type(screen.getByRole('textbox', { name: 'Site slug' }), 'new-shop');
+    await user.click(screen.getByRole('button', { name: /create site/i }));
+
+    await waitFor(() => expect(mocks.router.push).toHaveBeenCalledWith('/ecommerce'));
+    expect(mocks.router.push).not.toHaveBeenCalledWith('/ecommerce/new-site');
+    expect(mocks.router.push).not.toHaveBeenCalledWith('/cms/new-site');
+  });
+
   it('shows server-provided search, status, totals and pagination state', () => {
     renderList();
 

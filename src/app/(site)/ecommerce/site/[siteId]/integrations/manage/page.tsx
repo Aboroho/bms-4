@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { requirePermission } from '@/lib/auth/authorize';
-import { getEcommerceSiteAdmin } from '@/features/ecommerce/application/queries/site-admin-queries';
+import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
 import { EcommerceApiManagerDocs } from '@/features/ecommerce/ui/docs/api-manager-docs';
 
 export const metadata: Metadata = { title: 'Managing the Ecommerce API' };

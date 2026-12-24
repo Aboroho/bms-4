@@ -4,7 +4,7 @@ import { ArrowLeft, ExternalLink, Globe, Store } from 'lucide-react';
 import type { Metadata } from 'next';
 import { getPermittedUser } from '@/lib/auth/session';
 import { can } from '@/lib/auth/authorize';
-import { getEcommerceSiteAdmin } from '@/features/ecommerce/application/queries/site-admin-queries';
+import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
 import { ECOMMERCE_SITE_NAV } from '@/features/ecommerce/ui/site-dashboard/site-nav-config';
 import { SiteDashboardNav } from '@/features/ecommerce/ui/site-dashboard/site-dashboard-nav';
 import { Badge } from '@/components/ui/badge';
