@@ -107,7 +107,7 @@ stripped server-side), guest-friendly (display name, no account required).
 `verifiedPurchase` is derived server-side from the account's DELIVERED order
 lines. One review per account per product per site (DB unique). All reviews
 land `PENDING`; only `APPROVED` reviews are public and counted in summaries
-(`GET /catalog/products/:id/reviews`, `POST /catalog/ratings`). Moderation UI
+(`GET /catalog/products/{productId}/reviews`). Moderation UI
 lives in the CMS. Rate limited (5/hour per identity).
 
 ## Wishlist

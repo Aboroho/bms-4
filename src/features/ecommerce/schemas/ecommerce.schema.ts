@@ -328,10 +328,6 @@ export const ecommerceReviewQuerySchema = z.object({
   pageSize: z.coerce.number().int().min(1).max(50).default(10),
 }).strict();
 
-export const ecommerceRatingSummariesSchema = z.object({
-  productIds: z.array(z.string().min(1).max(60)).min(1).max(100),
-}).strict();
-
 export const ecommerceWishlistItemSchema = z.object({
   productId: z.string().min(1).max(60),
 }).strict();

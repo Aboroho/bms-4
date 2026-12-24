@@ -161,21 +161,3 @@ export async function listEcommerceProductReviews(
     pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
   };
 }
-
-/** Whether the authenticated customer may review this product now (delivered purchase or plain yes). */
-export async function getEcommerceReviewEligibility(context: EcommerceApiContext, productId: string, identity: EcommerceCustomerIdentity | null) {
-  if (!identity) return { canReview: true, verifiedPurchase: false, alreadyReviewed: false };
-  const [existing, verified] = await Promise.all([
-    prisma.ecommerceProductReview.findUnique({
-      where: { siteId_productId_customerAccountId: { siteId: context.siteId, productId, customerAccountId: identity.accountId } },
-      select: { id: true, status: true },
-    }),
-    findVerifiedDeliveredOrderLine(context.siteId, productId, identity.customerId),
-  ]);
-  return {
-    canReview: !existing,
-    alreadyReviewed: Boolean(existing),
-    existingStatus: existing?.status ?? null,
-    verifiedPurchase: Boolean(verified),
-  };
-}

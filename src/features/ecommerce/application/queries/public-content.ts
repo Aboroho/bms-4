@@ -3,7 +3,6 @@ import 'server-only';
 import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
 import { type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
-import { getEcommerceProductRatingSummary } from '../commands/reviews';
 
 /**
  * Public storefront content (§8 pages, §9 banners, §5 review display).
@@ -66,29 +65,3 @@ export async function listEcommerceActiveBanners(context: EcommerceApiContext, p
   return { banners };
 }
 
-/** Rating summaries for many products at once (catalogue cards). */
-export async function getEcommerceRatingSummaries(context: EcommerceApiContext, productIds: string[]) {
-  const ids = [...new Set(productIds)].slice(0, 100);
-  const grouped = await prisma.ecommerceProductReview.groupBy({
-    by: ['productId', 'rating'],
-    where: { siteId: context.siteId, productId: { in: ids }, status: 'APPROVED' },
-    _count: { rating: true },
-  });
-  const map = new Map<string, { total: number; count: number }>();
-  for (const row of grouped) {
-    const current = map.get(row.productId) ?? { total: 0, count: 0 };
-    current.total += row.rating * row._count.rating;
-    current.count += row._count.rating;
-    map.set(row.productId, current);
-  }
-  return ids.map((productId) => {
-    const entry = map.get(productId);
-    return {
-      productId,
-      averageRating: entry && entry.count ? Math.round((entry.total / entry.count) * 100) / 100 : 0,
-      reviewCount: entry?.count ?? 0,
-    };
-  });
-}
-
-export { getEcommerceProductRatingSummary };

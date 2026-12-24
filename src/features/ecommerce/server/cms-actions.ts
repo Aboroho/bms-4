@@ -128,7 +128,7 @@ export const updateStorePaymentSettingsAction = storeAction({
 },
   async ({ input, user }) => {
     const settings = await updateStorePaymentSettings(user, input);
-    revalidatePath(`/cms/store-payments/${input.storeId}`);
+    revalidatePath(`/ecommerce/site/store-payments/${input.storeId}`);
     revalidatePath('/cms');
     return settings;
   },

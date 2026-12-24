@@ -76,8 +76,11 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Ecommerce',
     items: [
+      // One entry point for Ecommerce site management. Individual sites are
+      // opened from this directory through a "Manage site" link that opens the
+      // site's own dashboard in a new tab, so there is no second dashboard in
+      // this navigation and no per-site navigation inside the BMS shell.
       { label: 'Storefront sites', href: '/ecommerce', icon: 'ShoppingBag', permission: 'ecommerce.view', exact: true },
-      { label: 'Ecommerce CMS', href: '/cms', icon: 'LayoutTemplate', permission: 'ecommerce.view' },
       { label: 'API documentation', href: '/ecommerce/docs', icon: 'FileText', permission: 'ecommerce.view' },
     ],
   },

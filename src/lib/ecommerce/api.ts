@@ -6,15 +6,15 @@ import { DomainError } from '@/lib/errors';
 import { ApiRequestError, apiFailure, apiSuccess, statusForApiCode } from '@/lib/api/http';
 import { isUniqueConstraintError } from '@/lib/db-utils';
 import { authenticateEcommerceFeedRequest, authenticateEcommercePublicTrackingRequest, authenticateEcommerceRequest, requireEcommerceScope, type EcommerceApiContext } from '@/features/ecommerce/server';
-import { ECOMMERCE_OPENAPI } from '@/features/ecommerce/shared';
-import { ecommerceAddressSchema, ecommerceBkashCheckoutSchema, ecommercePaymentStatusSchema, ecommerceSslcommerzCheckoutSchema, ecommerceVisitorHeartbeatSchema, ecommerceCartMergeSchema, ecommerceCartPatchSchema, ecommerceCartQuoteSchema, ecommerceCouponValidateSchema, ecommerceCustomerPasswordSchema, ecommerceGuestTrackingSchema, ecommerceInventoryBulkSchema, ecommerceInventoryQuerySchema, ecommerceLoginSchema, ecommerceOrderQuerySchema, ecommercePasswordResetConfirmSchema, ecommercePasswordResetRequestSchema, ecommercePathIdSchema, ecommercePlaceOrderSchema, ecommerceProfilePatchSchema, ecommerceRatingSummariesSchema, ecommerceRegisterSchema, ecommerceReviewQuerySchema, ecommerceReviewSubmitSchema, ecommerceTrackingBatchSchema, ecommerceTrackingEventSchema, ecommerceWishlistItemSchema, ecommerceWishlistMergeSchema } from '@/features/ecommerce/shared';
+import { ECOMMERCE_API_OPERATIONS, ECOMMERCE_OPENAPI, resolveEcommerceOperation, type EcommerceOperation } from '@/features/ecommerce/shared';
+import { ecommerceAddressSchema, ecommerceBkashCheckoutSchema, ecommercePaymentStatusSchema, ecommerceSslcommerzCheckoutSchema, ecommerceVisitorHeartbeatSchema, ecommerceCartMergeSchema, ecommerceCartPatchSchema, ecommerceCartQuoteSchema, ecommerceCouponValidateSchema, ecommerceCustomerPasswordSchema, ecommerceGuestTrackingSchema, ecommerceInventoryBulkSchema, ecommerceInventoryQuerySchema, ecommerceLoginSchema, ecommerceOrderQuerySchema, ecommercePasswordResetConfirmSchema, ecommercePasswordResetRequestSchema, ecommercePathIdSchema, ecommercePlaceOrderSchema, ecommerceProfilePatchSchema, ecommerceRegisterSchema, ecommerceReviewQuerySchema, ecommerceReviewSubmitSchema, ecommerceTrackingBatchSchema, ecommerceTrackingEventSchema, ecommerceWishlistItemSchema, ecommerceWishlistMergeSchema } from '@/features/ecommerce/shared';
 import { DISTRICTS, DIVISIONS, upazilasOf } from '@/lib/geo/bd-locations';
 import { addEcommerceCustomerAddress, buildMetaCommerceFeed, cancelEcommerceCustomerOrder, changeEcommerceCustomerPassword, createEcommerceCart, deleteEcommerceCart, deleteEcommerceCustomerAddress, getEcommerceCart, getEcommerceCustomerIdentity, getEcommerceCustomerOrder, getEcommerceCustomerOrderTracking, getEcommerceGuestOrderTracking, getEcommerceCustomerProfile, getEcommerceShippingQuote, getPublicEcommerceConfig, getPublicEcommerceInventory, getPublicEcommerceInventoryBulk, getPublicEcommerceProduct, getPublicEcommerceRelatedProducts, getPublicEcommerceSearchSuggestions, listPublicEcommerceBrands, listPublicEcommerceCategories, listPublicEcommerceCoupons, listEcommerceCustomerOrders, listPublicEcommerceProducts, loginEcommerceCustomer, logoutEcommerceCustomer, mergeEcommerceCart, placeEcommerceOrder, quoteEcommerceCart, registerEcommerceCustomer, updateEcommerceCart, updateEcommerceCustomerProfile, validateEcommerceCart, validatePublicEcommerceCoupon } from '@/features/ecommerce/server';
 import { getPublicEcommerceTrackingConfig, storeEcommerceTrackingEvent, storeEcommerceTrackingEvents } from '@/features/ecommerce/server';
 import { assertEcommerceStorefrontOrigin, connectedStoreRateCard, recordEcommerceVisitorHeartbeat } from '@/features/ecommerce/server';
 import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEcommercePaymentMethods, startEcommerceBkashCheckout } from '@/features/ecommerce/server';
 import { completeEcommerceSslcommerzCallback, getEcommerceSslcommerzPaymentStatus, handleEcommerceSslcommerzIpn, startEcommerceSslcommerzCheckout } from '@/features/ecommerce/server';
-import { confirmEcommercePasswordReset, requestEcommercePasswordReset, submitEcommerceReview, getEcommerceReviewEligibility, listEcommerceProductReviews, getEcommerceRatingSummaries, getEcommerceWishlist, addEcommerceWishlistItem, removeEcommerceWishlistItem, mergeEcommerceGuestWishlist, listEcommerceActiveBanners, listEcommercePublishedPages, getEcommercePublishedPage } from '@/features/ecommerce/server';
+import { confirmEcommercePasswordReset, requestEcommercePasswordReset, submitEcommerceReview, listEcommerceProductReviews, getEcommerceWishlist, addEcommerceWishlistItem, removeEcommerceWishlistItem, mergeEcommerceGuestWishlist, listEcommerceActiveBanners, listEcommercePublishedPages, getEcommercePublishedPage } from '@/features/ecommerce/server';
 import { recordRuntimeOperation } from '@/lib/db-query-profiler';
 import { can } from '@/lib/auth/authorize';
 
@@ -148,10 +148,21 @@ function domainErrorResponse(error: unknown): Response {
   return apiFailure('INTERNAL', 'Something went wrong. Please try again.', 500);
 }
 
-async function dispatch(context: EcommerceApiContext, request: Request, path: string[]): Promise<Response> {
+async function dispatch(context: EcommerceApiContext, request: Request, path: string[], operation: EcommerceOperation): Promise<Response> {
   const method = request.method.toUpperCase();
   const url = new URL(request.url);
   const body = () => readJson(request);
+
+  /*
+   * Declared-scope enforcement, applied once for every operation.
+   *
+   * Each operation declares the API-key scopes it needs; enforcing them from
+   * the declaration means a handler can never forget a scope check, and two
+   * similar operations can never end up with inconsistent authorization.
+   * Handlers keep their own narrower checks where the requirement depends on
+   * the request (for example a customer session token being present).
+   */
+  for (const scope of operation.scopes) requireEcommerceScope(context, scope);
 
   if (path.length === 1 && path[0] === 'health' && method === 'GET') {
     requireRead(context);
@@ -494,12 +505,6 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
 
   // ---------------------------------------------------- reviews & ratings (§5)
 
-  if (path.length === 3 && path[0] === 'catalog' && path[1] === 'ratings' && method === 'POST') {
-    requireRead(context);
-    const input = ecommerceRatingSummariesSchema.parse(await body());
-    return apiSuccess({ summaries: await getEcommerceRatingSummaries(context, input.productIds) });
-  }
-
   if (path.length === 4 && path[0] === 'catalog' && path[1] === 'products' && path[3] === 'reviews') {
     const productId = ecommercePathIdSchema.parse(path[2]);
     if (method === 'GET') {
@@ -514,18 +519,6 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
       const input = ecommerceReviewSubmitSchema.parse(await body());
       return apiSuccess(await submitEcommerceReview(context, { productId, ...input }, identity), 201);
     }
-  }
-
-  if (path.length === 4 && path[0] === 'catalog' && path[1] === 'products' && path[3] === 'reviews' && method === 'GET') {
-    // handled above; kept for clarity
-  }
-
-  if (path.length === 4 && path[0] === 'reviews' && path[1] === 'eligibility' && method === 'GET') {
-    requireRead(context);
-    if (request.headers.has('x-ecommerce-customer-token')) requireCustomer(context);
-    const productId = ecommercePathIdSchema.parse(path[2]);
-    const identity = await getEcommerceCustomerIdentity(context, request, false);
-    return apiSuccess(await getEcommerceReviewEligibility(context, productId, identity));
   }
 
   // ------------------------------------------------------------- wishlist (§6)
@@ -619,32 +612,73 @@ export async function handleEcommerceApiRequest(request: Request, path: string[]
   const startedAt = performance.now();
   const profilingEnabled = process.env.DATABASE_QUERY_PROFILING?.trim().toLowerCase() === 'true';
   try {
-    if (path.length === 1 && path[0] === 'openapi.json' && request.method === 'GET') {
-      return new Response(JSON.stringify(ECOMMERCE_OPENAPI), { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' } });
-    }
-    try {
-      const method = request.method.toUpperCase();
-      const isBkashCallback = path.length === 3 && path[0] === 'payments' && path[1] === 'bkash' && path[2] === 'callback' && method === 'GET';
-      if (isBkashCallback) return await completeEcommerceBkashCallback(request);
-      // SSLCommerz redirects the customer (GET/POST) and calls the IPN
-      // server-to-server (POST form). Both are unauthenticated; the callback
-      // state hash plus server-side validation with the provider is the guard.
-      const isSslcommerzCallback = path.length === 3 && path[0] === 'payments' && path[1] === 'sslcommerz' && path[2] === 'callback' && (method === 'GET' || method === 'POST');
-      if (isSslcommerzCallback) return await completeEcommerceSslcommerzCallback(request);
-      const isSslcommerzIpn = path.length === 3 && path[0] === 'payments' && path[1] === 'sslcommerz' && path[2] === 'ipn' && method === 'POST';
-      if (isSslcommerzIpn) return await handleEcommerceSslcommerzIpn(request);
+    const method = request.method.toUpperCase();
+    /*
+     * Contract-first routing. Every request is resolved against the canonical
+     * route contract before anything else happens, so:
+     *
+     *   • an operation that is not declared is never served, whatever the
+     *     handler body happens to contain; and
+     *   • the authentication model enforced below is the one the operation
+     *     itself declares, so a route can never accidentally inherit a weaker
+     *     (or stronger) credential path than its contract states.
+     *
+     * This is also what keeps the removed operations removed:
+     * `GET /reviews/eligibility/{productId}` and `POST /catalog/ratings` are not
+     * declared, so they answer 404 without ever reaching a handler.
+     */
+    const resolved = resolveEcommerceOperation(method, path);
+    if (!resolved) return apiFailure('NOT_FOUND', 'Ecommerce API route not found.', 404);
+    const { operation } = resolved;
 
-      const isMetaFeed = path.length === 2 && path[0] === 'feeds' && path[1] === 'meta' && method === 'GET';
-      const isPublicTrackingRequest = request.headers.has('x-ecommerce-public-tracking-key') && method === 'POST' && (
-        path.length === 2 && path[0] === 'tracking' && ['heartbeat', 'events'].includes(path[1]) ||
-        path.length === 3 && path[0] === 'tracking' && path[1] === 'events' && path[2] === 'batch'
-      );
-      const context = isMetaFeed
-        ? await authenticateEcommerceFeedRequest(request)
-        : isPublicTrackingRequest
-          ? await authenticateEcommercePublicTrackingRequest(request)
-          : await authenticateEcommerceRequest(request);
-      return await dispatch(context, request, path);
+    try {
+      switch (operation.auth) {
+        case 'none':
+          // The public OpenAPI document. No site data, no credential required.
+          return new Response(JSON.stringify(ECOMMERCE_OPENAPI), {
+            status: 200,
+            headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'public, max-age=300' },
+          });
+        case 'provider':
+          /*
+           * Payment provider callbacks. These are deliberately NOT authenticated
+           * with an API key or a customer session — the provider cannot supply
+           * either — but they are NOT treated as trusted unauthenticated
+           * requests. Each one is guarded by the per-payment callback state
+           * (stored only as a hash) plus provider-specific verification:
+           * bKash additionally requires a matching provider signature and
+           * executes/queries the payment with bKash; SSLCommerz always
+           * re-validates val_id/tran_id/amount/currency against the stored
+           * payment with the provider's validation API. Browser-supplied
+           * parameters alone can never settle an order.
+           */
+          if (operation.id === 'GET /payments/bkash/callback') return await completeEcommerceBkashCallback(request);
+          if (operation.id === 'GET /payments/sslcommerz/callback') return await completeEcommerceSslcommerzCallback(request);
+          if (operation.id === 'POST /payments/sslcommerz/ipn') return await handleEcommerceSslcommerzIpn(request);
+          return apiFailure('NOT_FOUND', 'Ecommerce API route not found.', 404);
+        case 'feedToken': {
+          const context = await authenticateEcommerceFeedRequest(request);
+          return await dispatch(context, request, path, operation);
+        }
+        case 'publicTracking': {
+          /*
+           * Two credentials are legitimate here. A publishable browser tracking
+           * key authenticates the browser; anything else must be a full API key,
+           * which is authenticated normally and then checked for the `write`
+           * scope. Deciding from the header the caller actually sent — rather
+           * than from the path — means a browser key can never be used to reach
+           * any other operation.
+           */
+          const context = request.headers.has('x-ecommerce-public-tracking-key')
+            ? await authenticateEcommercePublicTrackingRequest(request)
+            : await authenticateEcommerceRequest(request);
+          return await dispatch(context, request, path, operation);
+        }
+        default: {
+          const context = await authenticateEcommerceRequest(request);
+          return await dispatch(context, request, path, operation);
+        }
+      }
     } catch (error) {
       return domainErrorResponse(error);
     }

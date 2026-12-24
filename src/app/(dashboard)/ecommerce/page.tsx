@@ -22,7 +22,7 @@ export default async function EcommerceSitesPage({ searchParams }: { searchParam
   return <div className="space-y-5">
     <PageHeader
       title="Ecommerce"
-      description="Manage isolated storefront sites, site-bound API credentials, catalogue visibility, fulfilment stores and tracking. Select a site before changing its settings."
+      description="Create and find storefront sites. Each site has its own dashboard — open it with “Manage site”, which opens in a new tab and covers catalogue, stores, delivery, payments, content, SEO, reviews, customers, integrations, tracking, analytics and the API playground for that site only."
       breadcrumbs={[{ label: 'Administration' }, { label: 'Ecommerce' }]}
       actions={<div className="flex flex-wrap gap-2"><Button asChild variant="outline"><Link href="/ecommerce/docs">API documentation</Link></Button>{user.isSuperAdmin || can(user, 'ecommerce.attribution.correct') ? <Button asChild variant="outline"><Link href="/ecommerce/attribution">Attribution corrections</Link></Button> : null}</div>}
     />
