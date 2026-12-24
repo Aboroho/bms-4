@@ -11,7 +11,7 @@ import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/
 import { recalculateOrderFinancials } from '@/features/financials/server';
 import { applyLineTransitions } from '@/features/orders/server';
 import type { CreateExchangeOrderInput } from '@/features/returns/schemas/returns.schema';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
@@ -26,7 +26,6 @@ export async function createExchangeOrder(
   user: SessionUser,
   input: CreateExchangeOrderInput,
 ): Promise<{ orderId: string; code: string; collectable: string; originalOrderId: string; originalOrderCode: string }> {
-  requireExchangePermissions(user, 'orders.create', 'exchanges.manage');
   if (input.selections.length === 0) throw new ValidationError('Select the original items being exchanged.');
   if (new Set(input.selections.map((selection) => selection.orderLineId)).size !== input.selections.length) {
     throw new ValidationError('The same original line was selected more than once.');
@@ -50,6 +49,15 @@ export async function createExchangeOrder(
     });
     if (!original) throw new NotFoundError('Original order');
     if (!hasStoreAccess(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
+    /*
+     * Authoritative exchange authorization, checked against the stores this
+     * exchange actually touches: the original order's own store and the store
+     * that will own the replacement order. The globally selected store never
+     * decides this — an exchange may legitimately be created from a different
+     * store than the one the header happens to show.
+     */
+    requireResourceStorePermission(user, original.storeId, 'exchanges.view', 'exchanges.create');
+    requireResourceStorePermission(user, input.storeId, 'orders.create');
     const selectedLines: Array<{ selection: CreateExchangeOrderInput['selections'][number]; line: (typeof original.lines)[number] }> = [];
     for (const selection of input.selections) {
       const line = original.lines.find((candidate) => candidate.id === selection.orderLineId);
@@ -210,11 +218,18 @@ export async function createExchangeOrder(
   });
 }
 
-export function requireExchangePermissions(user: SessionUser, ...permissions: PermissionKey[]): void {
-  if (user.isSuperAdmin) return;
-  for (const permission of permissions) {
-    if (!can(user, permission)) {
-      throw new ForbiddenError(`You need the "${permission}" permission for this action.`);
-    }
-  }
+/**
+ * Exchange permissions are always checked against the store that owns the
+ * record being touched — never against the globally selected store. Kept as a
+ * named helper so every exchange command states the same rule the same way.
+ */
+export function requireExchangePermissionsIn(user: SessionUser, storeIds: readonly string[], ...permissions: PermissionKey[]): void {
+  const unique = [...new Set(storeIds.filter(Boolean))];
+  if (unique.length === 0) throw new ForbiddenError('A store is required for this operation.');
+  for (const storeId of unique) requireResourceStorePermission(user, storeId, ...permissions);
+}
+
+/** True when the user may read exchange history and relationships in that store. */
+export function canViewExchangesIn(user: SessionUser, storeId: string): boolean {
+  return canInStore(user, storeId, 'exchanges.view');
 }

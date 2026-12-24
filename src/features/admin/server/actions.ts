@@ -62,6 +62,8 @@ export const resetPasswordAction = globalAction(
 export const createRoleAction = globalAction(
   { permissions: ['roles.manage'], schema: roleSchema, module: 'roles', action: 'CREATE', entityType: 'Role' },
   async ({ input, user }) => {
+    // The server independently re-derives the effective set from these direct
+    // selections and choices; nothing the browser computed is trusted.
     const result = await createRole(user, input);
     refreshAdmin();
     return result;

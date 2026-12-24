@@ -12,7 +12,7 @@ import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { hashPassword } from 'better-auth/crypto';
 import { config } from 'dotenv';
-import { PERMISSIONS } from '../src/lib/permissions';
+import { effectiveKeysOfTemplate, externalRequirementsOfTemplate, roleTemplates, seedPermissions, seedRoleTemplates } from '../scripts/seed-permissions';
 
 config({ path: '.env.local' });
 config({ path: '.env' });
@@ -39,137 +39,43 @@ const prisma = new PrismaClient({
 
 const DEC = (v: string | number) => v.toString();
 
-async function synchronizeRolePermissions(roleId: string, keys: string[]) {
-  const permissions = await prisma.permission.findMany({
-    where: { key: { in: keys } },
-    select: { id: true, key: true },
-  });
-  const found = new Set(permissions.map((permission) => permission.key));
-  const missing = keys.filter((key) => !found.has(key));
-  if (missing.length) throw new Error(`Cannot seed role ${roleId}; missing permission keys: ${missing.join(', ')}`);
-
-  await prisma.$transaction(async (tx) => {
-    await tx.rolePermission.deleteMany({ where: { roleId } });
-    if (permissions.length) {
-      await tx.rolePermission.createMany({
-        data: permissions.map((permission) => ({ roleId, permissionId: permission.id })),
-        skipDuplicates: true,
-      });
-    }
-  });
-}
-
-/** Same-store prerequisites must be inside the template; global ones are checked at assignment. */
-function assertTemplateDependencies(scope: 'GLOBAL' | 'STORE', keys: string[]) {
-  const held = new Set(keys);
-  for (const key of keys) {
-    const definition = PERMISSIONS.find((permission) => permission.key === key);
-    for (const requirement of definition?.dependencies?.requires ?? []) {
-      if (requirement.scope === 'GLOBAL' && scope === 'STORE') continue;
-      if (!held.has(requirement.key)) {
-        throw new Error(`Role template "${key}" (${scope}) is missing prerequisite "${requirement.key}".`);
-      }
-    }
-  }
-}
-
 const templateIds = new Map<string, string>();
 
 async function main() {
   const { applyMovements } = await import('../src/features/inventory/application/movement.service');
   console.log('• permissions');
-  for (const permission of PERMISSIONS) {
-    const metadata = {
-      label: permission.label,
-      group: permission.group,
-      description: permission.description,
-      scope: permission.scope,
-      riskLevel: permission.riskLevel,
-    };
-    await prisma.permission.upsert({
-      where: { key: permission.key },
-      create: { key: permission.key, ...metadata },
-      update: metadata,
-    });
-  }
-  // The catalogue is the single source of truth: drop permission rows whose
-  // keys no longer exist so the role editor cannot offer retired keys.
-  const catalogueKeys = PERMISSIONS.map((permission) => permission.key);
-  const stale = await prisma.permission.findMany({
-    where: { key: { notIn: catalogueKeys } },
-    select: { id: true, key: true },
-  });
-  if (stale.length) {
-    await prisma.$transaction([
-      prisma.rolePermission.deleteMany({ where: { permissionId: { in: stale.map((permission) => permission.id) } } }),
-      prisma.permission.deleteMany({ where: { id: { in: stale.map((permission) => permission.id) } } }),
-    ]);
-    console.log(`  removed ${stale.length} retired permission key(s)`);
-  }
+  /*
+   * The catalogue is the single source of truth for every permission: its key,
+   * label, group, description, scope and risk level. Dependencies are NOT stored
+   * in the database — they live in the source-controlled catalogue, so the role
+   * editor can never be talked into relaxing one. Retired keys are removed here
+   * so they can never be offered again.
+   */
+  const { removed } = await seedPermissions(prisma);
+  if (removed) console.log(`  removed ${removed} retired permission key(s)`);
+
   console.log('• role templates');
   /*
-   * Reusable role templates (spec 10). Every template is scope-pure: Global
-   * roles hold only GLOBAL-scope permissions, Store roles only STORE-scope
-   * ones. Prerequisite dependencies live in the source-controlled catalogue and
-   * are validated here before any grant is written; global prerequisites of
-   * Store templates are satisfied by the user's Global Role at assignment time.
+   * Reusable role templates. Each template is scope-pure — a Global Role holds
+   * only GLOBAL-scope permissions, a Store Role only STORE-scope ones — and its
+   * `permissions` are DIRECT selections only. The automatic prerequisites the
+   * catalogue declares are derived every time an effective set is built, so they
+   * are deliberately absent from `RolePermission`; an `anyOf` dependency is
+   * satisfied by one recorded choice rather than by granting every alternative.
+   * A Store Role never gains a Global permission: cross-scope prerequisites are
+   * printed below and must come from the user's Global Role at assignment time.
    */
-  const globalKeys = PERMISSIONS.filter((permission) => permission.scope === 'GLOBAL').map((permission) => permission.key);
-  const storeStandardKeys = PERMISSIONS
-    .filter((permission) => permission.scope === 'STORE' && permission.riskLevel === 'STANDARD')
-    .map((permission) => permission.key);
-
-  const templates: Array<{ name: string; description: string; scope: 'GLOBAL' | 'STORE'; keys: string[] }> = [
-    {
-      name: 'Business Administrator',
-      description: 'Full global administration. Store operations come from a Store Role assigned per store.',
-      scope: 'GLOBAL',
-      keys: globalKeys.filter((key) => key !== 'roles.elevated.manage'),
-    },
-    {
-      name: 'Catalog & Party Manager',
-      description: 'Runs the catalogue, costs, customers and suppliers without administration or elevated deletes.',
-      scope: 'GLOBAL',
-      keys: globalKeys.filter(
-        (key) =>
-          /^(products\.|catalog\.|costs\.|customers\.|suppliers\.)/.test(key) &&
-          !['products.delete', 'customers.delete', 'suppliers.delete'].includes(key),
-      ),
-    },
-    {
-      name: 'Counter Assistant',
-      description: 'Looks up products and customers to serve counter sales.',
-      scope: 'GLOBAL',
-      keys: ['products.lookup', 'products.view', 'customers.lookup', 'customers.view'],
-    },
-    {
-      name: 'Store Manager',
-      description: 'Runs day-to-day store operations without elevated overrides.',
-      scope: 'STORE',
-      keys: storeStandardKeys,
-    },
-    {
-      name: 'Order Staff',
-      description: 'Processes orders, courier results, and dispatch handovers.',
-      scope: 'STORE',
-      keys: [
-        'inventory.view', 'inventory.stock.view', 'orders.view', 'orders.create', 'orders.edit', 'orders.confirm',
-        'orders.mark_dispatched', 'courier.booking.create', 'courier.booking.manual', 'courier.status.sync',
-        'returns.view', 'returns.process', 'returns.delivery_result', 'transfers.view',
-      ],
-    },
-  ];
-
-  for (const template of templates) {
-    assertTemplateDependencies(template.scope, template.keys);
-    const role = await prisma.role.upsert({
-      where: { name: template.name },
-      create: { name: template.name, description: template.description, scope: template.scope, isSystem: true },
-      update: { description: template.description, scope: template.scope, isSystem: true },
-    });
-    await synchronizeRolePermissions(role.id, template.keys);
-    templateIds.set(template.name, role.id);
+  for (const template of roleTemplates()) {
+    const effective = effectiveKeysOfTemplate(template);
+    const external = externalRequirementsOfTemplate(template);
+    const derived = effective.length - template.permissions.length;
+    console.log(
+      `  ${template.name} (${template.scope}): ${template.permissions.length} selected, ${effective.length} effective` +
+        (derived > 0 ? ` (${derived} derived)` : '') +
+        (external.length > 0 ? `; needs ${external.join(', ')} from the other scope` : ''),
+    );
   }
+  const templateIds = await seedRoleTemplates(prisma);
 
   console.log('• stores');
   const mainStore = await prisma.store.upsert({
@@ -226,7 +132,8 @@ async function main() {
   console.log('• employees');
   const counterAssistantId = templateIds.get('Counter Assistant');
   const orderStaffId = templateIds.get('Order Staff');
-  if (!counterAssistantId || !orderStaffId) throw new Error('Role templates did not seed correctly.');
+  const exchangeCreatorId = templateIds.get('Exchange Creator');
+  if (!counterAssistantId || !orderStaffId || !exchangeCreatorId) throw new Error('Role templates did not seed correctly.');
   let staffRecord = await prisma.user.findUnique({ where: { email: 'staff@bms.local' } });
   if (!staffRecord) {
     const uid = randomUUID().replace(/-/g, '');
@@ -252,6 +159,44 @@ async function main() {
   if (!employee) {
     await prisma.employee.create({
       data: { name: 'Rafiq Hassan', email: 'rafiq@bms.local', phone: '01711000009', designation: 'Store Supervisor', joinDate: new Date('2024-02-01'), userId: staffRecord.id },
+    });
+  }
+
+  /*
+   * A second account that demonstrates the granular model end to end: this user
+   * may create exchanges and their replacement orders in the Main Showroom, and
+   * nothing more. The catalogue guarantees that `exchanges.create` never implies
+   * `exchanges.cancel` or `exchanges.receive`, so cancelling an exchange or
+   * confirming the receipt of the original goods stays out of reach until an
+   * administrator grants those permissions separately.
+   *
+   * The `products.lookup` / `customers.lookup` global permissions come from the
+   * Global Role, never from the Store Role: a Store Role cannot add a Global
+   * permission to itself, so assignment validation requires the Global Role to
+   * supply them.
+   */
+  let exchangeClerk = await prisma.user.findUnique({ where: { email: 'exchange@bms.local' } });
+  if (!exchangeClerk) {
+    const uid = randomUUID().replace(/-/g, '');
+    exchangeClerk = await prisma.user.create({
+      data: {
+        id: uid,
+        name: 'Nadia Karim',
+        email: 'exchange@bms.local',
+        username: 'nadia',
+        globalRoleId: counterAssistantId,
+        accounts: { create: { accountId: uid, providerId: 'credential', password: await hashPassword('Staff@12345') } },
+      },
+    });
+  } else {
+    await prisma.user.update({ where: { id: exchangeClerk.id }, data: { globalRoleId: counterAssistantId } });
+  }
+  await prisma.userStoreRole.deleteMany({ where: { userId: exchangeClerk.id } });
+  await prisma.userStoreRole.createMany({ data: [{ userId: exchangeClerk.id, storeId: mainStore.id, roleId: exchangeCreatorId }] });
+  const clerkEmployee = await prisma.employee.findFirst({ where: { userId: exchangeClerk.id } });
+  if (!clerkEmployee) {
+    await prisma.employee.create({
+      data: { name: 'Nadia Karim', email: 'nadia@bms.local', phone: '01711000010', designation: 'Exchange Clerk', joinDate: new Date('2024-06-01'), userId: exchangeClerk.id },
     });
   }
 
@@ -525,7 +470,7 @@ async function main() {
     update: {},
   });
 
-  console.log('Seed complete. Sign in with admin@bms.local / Admin@12345');
+  console.log('Seed complete. Sign in with admin@bms.local / Admin@12345 (staff@bms.local or exchange@bms.local / Staff@12345)');
 }
 
 main()

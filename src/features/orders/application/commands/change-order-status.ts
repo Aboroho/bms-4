@@ -7,7 +7,7 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { applyMovements } from '@/features/inventory/server';
 import type { MovementInput } from '@/features/inventory/shared';
-import { canTransitionOrder, POST_DISPATCH_ORDER_STATUSES, lineStatusForOrderTarget, ORDER_STATUS_LABELS, permissionForLineTransition } from '@/features/orders/domain/status';
+import { canTransitionOrder, POST_DISPATCH_ORDER_STATUSES, lineStatusForOrderTarget, ORDER_STATUS_LABELS, permissionForLineTransition, isWorkflowOnlyLineStatus } from '@/features/orders/domain/status';
 import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/application/commands/order-lines';
 import { recalculateOrderFinancials } from '@/features/financials/server';
 
@@ -290,6 +290,23 @@ export async function recordLineStatusChangesTx(
     if (line.status === 'EXCHANGE_PROCESSING') {
       throw new DomainError('Receive or cancel exchange quantities through the linked exchange workflow.', 'EXCHANGE_MANAGED');
     }
+    /*
+     * Exchange Processing and Exchanged are never generic line-status actions.
+     * Exchange processing starts only when an exchange is created, and Exchanged
+     * is recorded only when that exchange's original goods are received — both
+     * live in the exchange workflow, which holds its own permissions.
+     */
+    if (isWorkflowOnlyLineStatus(change.targetStatus)) {
+      if (change.targetStatus === 'PACKAGED') {
+        throw new DomainError('Ready Parcel packaging is the only workflow that can assign Packaged.', 'WORKFLOW_ONLY');
+      }
+      throw new DomainError(
+        change.targetStatus === 'EXCHANGE_PROCESSING'
+          ? 'Exchange processing only begins through the exchange creation workflow.'
+          : 'Exchanged is only recorded through the exchange receipt workflow.',
+        'EXCHANGE_MANAGED',
+      );
+    }
     if (
       line.status === 'DISPATCHED' &&
       change.targetStatus === 'RETURNED' &&
@@ -300,11 +317,14 @@ export async function recordLineStatusChangesTx(
         'RETURN_NOT_RECEIVED_OR_INSPECTED',
       );
     }
-    if (change.targetStatus === 'PACKAGED') {
-      throw new DomainError('Ready Parcel packaging is the only workflow that can assign Packaged.', 'WORKFLOW_ONLY');
-    }
+    /*
+     * Every line-item outcome carries its own permission, checked against the
+     * store that owns this order — never against whichever store happens to be
+     * selected in the header. Order-level permissions (orders.confirm,
+     * orders.cancel, orders.hold) never imply one of these.
+     */
     const permission = permissionForLineTransition(change.targetStatus);
-    requireOrderPermission(user, permission, order.storeId);
+    requireResourceStorePermission(user, order.storeId, permission);
     /*
      * Order-level statuses move only with their workflow (booking, dispatch)
      * or with the order itself; a single line is never edited into one (§4.1).

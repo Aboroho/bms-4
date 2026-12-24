@@ -8,6 +8,8 @@ import {
   permissionDefinition,
   permissionLabel,
   permissionScope,
+  sameScopeRequirements,
+  splitAnyOfAlternatives,
   type DependencyContext,
   type PermissionKey,
 } from '@/lib/permissions';
@@ -42,10 +44,51 @@ export type PermissionSubject = {
   id?: string;
   name?: string;
   isSuperAdmin: boolean;
+  /** Effective GLOBAL permissions (direct selections + automatic prerequisites). */
   globalPermissions: ReadonlySet<PermissionKey>;
   storeRoles: ReadonlyArray<{ storeId: string; roleId?: string; roleName?: string; permissions: ReadonlySet<PermissionKey> }>;
   activeStoreId: string | null;
 };
+
+/**
+ * A permission held "in scope" is either a direct selection of the role or a
+ * prerequisite the catalogue automatically includes for one of them.
+ *
+ * Session loading already expands each role into its effective set, so in a
+ * normal request `assignment.permissions.has(key)` is the whole answer. The
+ * closure walk below covers subjects built elsewhere (API actors, tests, domain
+ * helpers) that only carry direct selections: an automatically included
+ * prerequisite still has to work when it is checked independently at runtime,
+ * which is exactly what the specification requires.
+ */
+function holdsInSet(
+  held: ReadonlySet<PermissionKey>,
+  key: PermissionKey,
+  roleScope: 'GLOBAL' | 'STORE',
+  seen: Set<PermissionKey> = new Set(),
+): boolean {
+  if (held.has(key)) return true;
+  if (seen.has(key)) return false;
+  seen.add(key);
+  // Reverse direction: does something the role already holds require this key?
+  for (const candidate of held) {
+    if (candidate === key) continue;
+    const requires = sameScopeRequirements(candidate, roleScope);
+    if (!requires.includes(key)) continue;
+    if (!holdsInSet(held, candidate, roleScope, seen)) continue;
+    // An `anyOf` group only counts when the chosen alternative is this key, or
+    // when the role holds no other eligible alternative.
+    const alternatives = splitAnyOfAlternatives(candidate, roleScope).eligible.map((entry) => entry.key);
+    if (alternatives.length > 0 && alternatives.includes(key)) {
+      const satisfiedElsewhere = alternatives.some((alternative) => alternative !== key && (held.has(alternative) || holdsInSet(held, alternative, roleScope, new Set(seen))));
+      if (satisfiedElsewhere) continue;
+    }
+    seen.delete(key);
+    return true;
+  }
+  seen.delete(key);
+  return false;
+}
 
 function findStoreRole(user: PermissionSubject, storeId: string) {
   return user.storeRoles.find((role) => role.storeId === storeId) ?? null;
@@ -62,7 +105,7 @@ function storeContextFor(user: PermissionSubject, storeId: string | null): Depen
 function globalHolds(user: PermissionSubject, key: PermissionKey, seen: Set<string> = new Set()): boolean {
   if (user.isSuperAdmin) return true;
   if (seen.has(key)) return false;
-  if (!user.globalPermissions.has(key)) return false;
+  if (!holdsInSet(user.globalPermissions, key, 'GLOBAL')) return false;
   seen.add(key);
   const satisfied = evaluateDependencies(key, {
     globalHas: (candidate) => globalHolds(user, candidate, seen),
@@ -78,20 +121,20 @@ function storeHolds(user: PermissionSubject, storeId: string, key: PermissionKey
   if (seen.has(key)) return false;
   const assignment = findStoreRole(user, storeId);
   if (!assignment) return false;
-  if (!assignment.permissions.has(key)) return false;
+  if (!holdsInSet(assignment.permissions, key, 'STORE')) return false;
   seen.add(key);
   const satisfied = evaluateDependencies(key, {
     globalHas: (candidate) => globalHolds(user, candidate, seen),
     storeHas: (candidateStore, candidate) => {
       const other = findStoreRole(user, candidateStore);
-      if (!other?.permissions.has(candidate)) return false;
+      if (!other || !holdsInSet(other.permissions, candidate, 'STORE')) return false;
       if (seen.has(candidate)) return false;
       seen.add(candidate);
       const nested = evaluateDependencies(candidate, {
         globalHas: (inner) => globalHolds(user, inner, seen),
         storeHas: (innerStore, innerKey) => {
           const innerAssignment = findStoreRole(user, innerStore);
-          return Boolean(innerAssignment?.permissions.has(innerKey));
+          return Boolean(innerAssignment && holdsInSet(innerAssignment.permissions, innerKey, 'STORE'));
         },
         dependencyContext: storeContextFor(user, candidateStore),
       }).satisfied;

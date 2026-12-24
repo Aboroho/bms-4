@@ -56,7 +56,18 @@ export const roleSchema = z.object({
   description: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
   /** A role holds only permissions of its own scope. */
   scope: z.enum(['GLOBAL', 'STORE']),
+  /**
+   * **Direct** administrator selections only. The server derives the automatic
+   * prerequisites from the catalogue itself — a browser-supplied closure is
+   * never accepted, so this list is not the effective permission set.
+   */
   permissions: z.array(z.string().min(1)).default([]),
+  /**
+   * The administrator's single pick for each `anyOf` dependency group, keyed by
+   * the permission that needs it. Stored separately from the direct grants so a
+   * chosen prerequisite is never mistaken for an independent selection.
+   */
+  dependencyChoices: z.record(z.string().min(1), z.string().min(1)).default({}),
 });
 
 export const updateRoleSchema = roleSchema.extend({

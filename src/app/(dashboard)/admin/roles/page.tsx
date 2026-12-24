@@ -39,7 +39,10 @@ export default async function RolesPage() {
           isSystem: role.isSystem,
           version: role.version,
           users: role.userCount,
+          // Direct selections and stored `anyOf` choices — exactly what the
+          // dependency-aware editor needs to rebuild its model.
           permissions: role.rolePermissions.map((entry) => entry.permission.key),
+          dependencyChoices: Object.fromEntries(role.dependencyChoices.map((choice) => [choice.permissionKey, choice.chosenKey])),
         }))}
         permissions={PERMISSIONS.map((permission) => ({
           key: permission.key,

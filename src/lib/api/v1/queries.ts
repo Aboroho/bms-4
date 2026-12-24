@@ -112,7 +112,7 @@ export async function runApiQuery(operation: string, request: Request, user: Ses
       return context;
     }
     case 'orders/exchange-draft': {
-      requireApiPermission(user, 'orders.create', 'exchanges.manage');
+      requireApiPermission(user, 'orders.create', 'exchanges.view', 'exchanges.create');
       const originalOrderId = requiredText(url, 'originalOrderId');
       const rawSelections = requiredText(url, 'selections');
       let selections: Array<{ orderLineId: string; quantity: number }>;

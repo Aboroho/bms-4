@@ -38,7 +38,10 @@ export async function listRoles() {
       isSystem: true,
       version: true,
       _count: { select: { globalUsers: true, storeAssignments: true } },
+      // Direct administrator selections only. The effective set is derived from
+      // the catalogue wherever it is needed, never stored or shipped twice.
       rolePermissions: { select: { permission: { select: { key: true, riskLevel: true, scope: true } } } },
+      dependencyChoices: { select: { permissionKey: true, chosenKey: true }, orderBy: { permissionKey: 'asc' } },
     },
   });
   return roles.map((role) => ({
@@ -47,6 +50,7 @@ export async function listRoles() {
     rolePermissions: role.rolePermissions.map(({ permission }) => ({
       permission: { key: permission.key, riskLevel: permission.riskLevel, scope: permission.scope },
     })),
+    dependencyChoices: role.dependencyChoices.map((choice) => ({ permissionKey: choice.permissionKey, chosenKey: choice.chosenKey })),
   }));
 }
 

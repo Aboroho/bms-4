@@ -61,7 +61,7 @@ export function ExchangePanel({
         ))}
         {eligible.length > 0 && !canStartExchange ? (
           <p className="rounded-md border border-warning/40 bg-warning/10 p-3 text-xs text-muted-foreground">
-            Starting an exchange requires both Create orders and Manage exchange workflow permissions.
+            Starting an exchange requires the View exchanges, Create exchange and Create orders permissions.
           </p>
         ) : null}
         {pendingReceipts.length > 0 ? (

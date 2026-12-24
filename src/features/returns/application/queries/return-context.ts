@@ -6,7 +6,7 @@ import { money, sum } from '@/lib/money';
 
 import { LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { REFUNDABLE_ORDER_STATUSES, RETURN_HOME_STATUSES } from '../commands/process-return';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore, hasStoreAccess } from '@/lib/auth/authorize';
 import { assignedStoreIds } from '@/lib/auth/session';
 import { type SessionUser } from '@/lib/auth/session';
 
@@ -147,6 +147,18 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
   if (!order) throw new NotFoundError('Order');
   if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
 
+  /*
+   * Exchange history, relationships and pending exchange receipts are a read
+   * capability of their own. Without `exchanges.view` in the order's own store
+   * they are stripped from the context entirely rather than merely hidden by the
+   * UI, so an API caller cannot read them either.
+   */
+  const canViewExchanges = canInStore(user, order.storeId, 'exchanges.view');
+  if (!canViewExchanges) {
+    order.exchangeLinks = [];
+    order.exchangeLinksAsNew = [];
+  }
+
   // Money actually received and the refund records themselves are authoritative.
   const paid = money(sum(order.collections.map((collection) => collection.amount)));
   const refunded = money(sum(order.refunds.map((refund) => refund.amount)));
@@ -165,11 +177,21 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
     paid,
     openReturns,
     inTransit,
-    canStartReturn: RETURN_HOME_STATUSES.includes(order.status) && units.some((line) => line.returnable > 0),
-    canRefund: REFUNDABLE_ORDER_STATUSES.includes(order.status),
+    canStartReturn:
+      RETURN_HOME_STATUSES.includes(order.status) &&
+      units.some((line) => line.returnable > 0) &&
+      canInStore(user, order.storeId, 'returns.lines.start_processing'),
+    canRefund: REFUNDABLE_ORDER_STATUSES.includes(order.status) && canInStore(user, order.storeId, 'refunds.record'),
     // The order header can be a mixed summary such as PD_PROCESSING while
-    // independently Delivered quantities remain available for exchange.
-    canExchange: units.some((line) => line.status === 'DELIVERED' && line.returnable > 0),
+    // independently Delivered quantities remain available for exchange. Starting
+    // one needs exchange creation (with exchange visibility) and order creation —
+    // never exchange cancellation or goods receipt.
+    canExchange:
+      canViewExchanges &&
+      canInStore(user, order.storeId, 'exchanges.create') &&
+      canInStore(user, order.storeId, 'orders.create') &&
+      units.some((line) => line.status === 'DELIVERED' && line.returnable > 0),
+    canViewExchanges,
   };
 }
 
@@ -206,6 +228,12 @@ export async function getExchangeDraft(
   });
   if (!order) throw new NotFoundError('Order');
   if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to the original order.');
+  // Reading the exchange draft is part of the exchange creation workflow: it
+  // needs exchange visibility and exchange creation in the original order's own
+  // store, not merely access to the store that happens to be selected.
+  if (!canInStore(user, order.storeId, 'exchanges.view') || !canInStore(user, order.storeId, 'exchanges.create')) {
+    throw new ForbiddenError('You need the View exchanges and Create exchanges permissions for the original order’s store.');
+  }
   if (order.lines.length !== selections.length) return null;
 
   const lines = selections.map((selection) => {

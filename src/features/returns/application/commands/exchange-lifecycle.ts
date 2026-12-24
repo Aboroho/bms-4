@@ -12,8 +12,8 @@ import { recalculateOrderFinancials } from '@/features/financials/server';
 import { applyLineTransitions } from '@/features/orders/server';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { ReceiveExchangeGoodsInput } from '@/features/returns/schemas/returns.schema';
-import { requireExchangePermissions } from '../workflows/create-exchange';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { requireExchangePermissionsIn } from '../workflows/create-exchange';
+import { canInStore, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
@@ -22,7 +22,6 @@ import { type SessionUser } from '@/lib/auth/session';
  * Delivered in the same transaction.
  */
 export async function cancelExchangeOrder(user: SessionUser, exchangeOrderId: string, reason: string): Promise<{ originalOrderId: string }> {
-  requireExchangePermissions(user, 'exchanges.manage', 'orders.cancel');
   if (reason.trim().length < 5) throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
   return withTransaction((tx) => cancelExchangeOrderTx(tx, user, exchangeOrderId, reason));
 }
@@ -35,7 +34,6 @@ export async function receiveExchangeGoods(
   user: SessionUser,
   input: ReceiveExchangeGoodsInput,
 ): Promise<{ orderId: string; exchangeOrderId: string; units: number }> {
-  requireExchangePermissions(user, 'exchanges.manage');
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'exchange.receive');
     const link = await tx.exchangeLink.findUnique({
@@ -72,6 +70,14 @@ export async function receiveExchangeGoods(
     if (!hasStoreAccess(user, original.storeId) || !hasStoreAccess(user, link.exchangeOrder.storeId) || !hasStoreAccess(user, receivingStoreId)) {
       throw new ForbiddenError('You do not have access to every store involved in this exchange receipt.');
     }
+    /*
+     * Confirming the physical receipt of the original goods is its own
+     * capability, and it is checked in every store this receipt touches: the
+     * store that receives the goods, the store that owns the original order and
+     * the store that owns the replacement. The globally selected store never
+     * decides it.
+     */
+    requireExchangePermissionsIn(user, [receivingStoreId, original.storeId, link.exchangeOrder.storeId], 'exchanges.view', 'exchanges.receive');
     if (input.storeId !== receivingStoreId) {
       throw new DomainError('Receive the original goods at the store holding this exchange in transit.', 'EXCHANGE_STORE_MISMATCH');
     }
@@ -135,7 +141,6 @@ export async function cancelExchange(
   exchangeLinkId: string,
   reason: string,
 ): Promise<{ orderId: string; exchangeOrderId: string }> {
-  requireExchangePermissions(user, 'exchanges.manage', 'orders.cancel');
   if (reason.trim().length < 5) throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
   return withTransaction(async (tx) => {
     const link = await tx.exchangeLink.findUnique({
@@ -279,6 +284,13 @@ async function cancelExchangeOrderTx(
   });
   if (!original) throw new NotFoundError('Original order');
   if (!hasStoreAccess(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
+  /*
+   * Cancelling an exchange releases the replacement's reservations and restores
+   * the original quantities, so both stores must grant the exact capabilities:
+   * exchange cancellation (with exchange visibility) and order cancellation.
+   */
+  requireResourceStorePermission(user, order.storeId, 'exchanges.view', 'exchanges.cancel', 'orders.cancel');
+  requireResourceStorePermission(user, original.storeId, 'exchanges.view', 'exchanges.cancel');
   if (order.exchangeLinksAsNew.length === 0) {
     throw new DomainError('This exchange order has no linked original quantities.', 'EXCHANGE_LINKS_MISSING');
   }

@@ -23,7 +23,6 @@ import {
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
 import { generateIdempotencyKey } from '@/lib/utils';
-import { can } from '@/lib/auth/authorize';
 
 type StatusEvent = {
   id: string;
@@ -114,18 +113,33 @@ function availableForTarget(allocation: Allocation, target: ReturnDeliveryStatus
   return allocation.availableByTarget[target] ?? 0;
 }
 
+/**
+ * What the signed-in user may do with one line quantity. Each outcome has its
+ * own granular permission, so the set is passed per target rather than as one
+ * blanket "can receive returns" flag — exactly what the server enforces.
+ */
+export type LineOutcomePermissions = {
+  markDelivered: boolean;
+  startReturnProcessing: boolean;
+  markReturned: boolean;
+  markDamaged: boolean;
+  markLost: boolean;
+};
+
 function visibleTargets(
   allocation: Allocation,
-  canRecordDelivery: boolean,
-  canStartReturn: boolean,
-  canReceiveReturn: boolean,
+  permissions: LineOutcomePermissions,
 ): ReturnDeliveryStatus[] {
   return allowedReturnDeliveryTransitions(allocation.status).filter((target) => {
-    if (availableForTarget(allocation, target) <= 0 || target === 'EXCHANGED') return false;
-    if (target === 'RETURN_PROCESSING') return canStartReturn;
-    if (allocation.status === 'DISPATCHED' && target === 'RETURNED') return canReceiveReturn;
-    if (allocation.status === 'RETURN_PROCESSING' && ['RETURNED', 'DAMAGED', 'LOST'].includes(target)) return canReceiveReturn;
-    if (target === 'DELIVERED') return canRecordDelivery;
+    // Exchange processing and Exchanged are never generic line-status actions:
+    // they belong to the exchange workflow, which has its own control below.
+    if (target === 'EXCHANGED' || target === 'EXCHANGE_PROCESSING') return false;
+    if (availableForTarget(allocation, target) <= 0) return false;
+    if (target === 'RETURN_PROCESSING') return permissions.startReturnProcessing;
+    if (target === 'RETURNED') return permissions.markReturned;
+    if (target === 'DAMAGED') return permissions.markDamaged;
+    if (target === 'LOST') return permissions.markLost;
+    if (target === 'DELIVERED') return permissions.markDelivered;
     return false;
   });
 }
@@ -187,9 +201,7 @@ export function LineOutcomesPanel({
   orderId,
   version,
   allocations,
-  canRecordDelivery,
-  canStartReturn,
-  canReceiveReturn,
+  lineOutcomePermissions,
   canCancelExchange,
   stores,
   defaultStoreId,
@@ -197,10 +209,9 @@ export function LineOutcomesPanel({
   orderId: string;
   version: number;
   allocations: Allocation[];
-  canRecordDelivery: boolean;
-  canStartReturn: boolean;
-  canReceiveReturn: boolean;
-  /** Holds both exchange management and order cancelling; needed for Returned → Delivered. */
+  /** One flag per granular line-outcome permission, resolved for this order's own store. */
+  lineOutcomePermissions: LineOutcomePermissions;
+  /** Holds both exchange cancellation and order cancellation; needed for Returned → Delivered. */
   canCancelExchange: boolean;
   stores: Array<{ id: string; name: string }>;
   defaultStoreId: string;
@@ -349,7 +360,7 @@ export function LineOutcomesPanel({
   const transitionRows = allocations
     .map((allocation) => ({
       allocation,
-      targets: visibleTargets(allocation, canRecordDelivery, canStartReturn, canReceiveReturn),
+      targets: visibleTargets(allocation, lineOutcomePermissions),
       exchange: exchangeTargets(allocation, canCancelExchange),
     }))
     .filter((row) => row.targets.length > 0 || row.exchange.length > 0);

@@ -136,10 +136,15 @@ export type PermissionKey =
   // Returns, exchanges and refunds
   | 'returns.view'
   | 'returns.inspect'
-  | 'returns.process'
-  | 'returns.delivery_result'
-  | 'returns.outcome'
-  | 'exchanges.manage'
+  | 'orders.lines.mark_delivered'
+  | 'returns.lines.start_processing'
+  | 'returns.lines.mark_returned'
+  | 'returns.lines.mark_damaged'
+  | 'returns.lines.mark_lost'
+  | 'exchanges.view'
+  | 'exchanges.create'
+  | 'exchanges.cancel'
+  | 'exchanges.receive'
   | 'exchanges.goods_receipt_override'
   | 'refunds.record'
   | 'refunds.manage'
@@ -376,11 +381,24 @@ export const PERMISSIONS: PermissionDefinition[] = [
 
   { key: 'returns.view', label: 'View returns', description: 'Open the Return & delivery workspace. Does not authorize any return operation by itself.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
   { key: 'returns.inspect', label: 'Inspect returns', description: 'Inspect physically returned goods.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('returns.view')) },
-  { key: 'returns.process', label: 'Start return processing', description: 'Send line quantities into return processing.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('returns.view')) },
-  { key: 'returns.delivery_result', label: 'Record delivery outcomes', description: 'Record delivered or return-processing outcomes for dispatched quantities.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('returns.view')) },
-  { key: 'returns.outcome', label: 'Record return outcomes', description: 'Accept, damage or lose received return quantities.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('returns.view')) },
-  { key: 'exchanges.manage', label: 'Manage exchanges', description: 'Create and cancel exchange replacement orders.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('returns.view'), same('orders.create')) },
-  { key: 'exchanges.goods_receipt_override', label: 'Reverse goods receipt', description: 'Reverse an exchanged-goods receipt.', group: 'Returns', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('exchanges.manage')) },
+
+  // Line-item statuses. Each is its own capability: a clerk allowed to mark a
+  // quantity Delivered never gains the right to receive a return or write stock
+  // off as Damaged or Lost.
+  { key: 'orders.lines.mark_delivered', label: 'Mark line quantities delivered', description: 'Mark dispatched line quantities Delivered. Only affects line quantities — it is not order cancellation, confirmation or hold.', group: 'Line outcomes', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
+  { key: 'returns.lines.start_processing', label: 'Start return processing on line quantities', description: 'Move line quantities into Return processing.', group: 'Line outcomes', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
+  { key: 'returns.lines.mark_returned', label: 'Mark quantities returned', description: 'Mark physically received quantities Returned, putting them back into available stock.', group: 'Line outcomes', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
+  { key: 'returns.lines.mark_damaged', label: 'Mark quantities damaged', description: 'Mark received quantities Damaged, moving them into damaged inventory.', group: 'Line outcomes', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
+  { key: 'returns.lines.mark_lost', label: 'Mark quantities lost', description: 'Write quantities off as Lost.', group: 'Line outcomes', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
+
+  // Exchanges. Four independent capabilities: seeing exchange history and
+  // pending receipts, starting an exchange, cancelling one, and confirming the
+  // physical receipt of the original goods.
+  { key: 'exchanges.view', label: 'View exchanges', description: 'View exchange history, exchange relationships and pending exchange goods receipts.', group: 'Exchanges', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(resource('orders.view')) },
+  { key: 'exchanges.create', label: 'Create exchanges', description: 'Create an exchange and initiate its linked replacement order. Does not grant exchange cancellation or goods receipt.', group: 'Exchanges', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(resource('exchanges.view'), same('orders.create')) },
+  { key: 'exchanges.cancel', label: 'Cancel exchanges', description: 'Cancel an exchange and restore eligible original quantities.', group: 'Exchanges', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(resource('exchanges.view'), resource('orders.cancel')) },
+  { key: 'exchanges.receive', label: 'Receive exchange goods', description: 'Confirm physical receipt of the original exchanged goods.', group: 'Exchanges', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(resource('exchanges.view')) },
+  { key: 'exchanges.goods_receipt_override', label: 'Reverse goods receipt', description: 'Reverse an exchanged-goods receipt.', group: 'Exchanges', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(resource('exchanges.receive')) },
   { key: 'refunds.record', label: 'Record refunds', description: 'Record refunds against collected money.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
   { key: 'refunds.manage', label: 'Manage refunds', description: 'Edit and delete recorded refunds.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
   { key: 'refunds.override', label: 'Refund above collected', description: 'Refund more than the order has collected.', group: 'Returns', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('refunds.record')) },
@@ -632,26 +650,61 @@ export function evaluateDependencies(
 }
 
 /**
- * Expands a permission's prerequisites transitively into the set of keys that
- * must also be present for it to be usable. Used by the role editor and by the
- * assignment validation that stops a user holding an unusable capability.
+ * The `allOf` prerequisites a permission declares, in catalogue order. Empty
+ * when it declares none, and empty for an `anyOf` group — an alternative group
+ * is never expanded wholesale.
  */
-export function requiredKeysFor(key: PermissionKey): PermissionKey[] {
-  const definition = DEFINITION_BY_KEY.get(key);
-  if (!definition?.dependencies) return [];
+export function requiredAllOfKeysFor(key: PermissionKey): PermissionKey[] {
+  const group = DEFINITION_BY_KEY.get(key)?.dependencies;
+  if (!group || group.mode !== 'allOf') return [];
+  return group.requires.map((requirement) => requirement.key).filter((candidate) => isKnownPermission(candidate));
+}
+
+/** The alternatives of an `anyOf` group, in catalogue order. */
+export function anyOfAlternativesFor(key: PermissionKey): PermissionKey[] {
+  const group = DEFINITION_BY_KEY.get(key)?.dependencies;
+  if (!group || group.mode !== 'anyOf') return [];
+  return group.requires.map((requirement) => requirement.key).filter((candidate) => isKnownPermission(candidate));
+}
+
+/**
+ * Expands a permission's `allOf` prerequisites transitively into the set of
+ * keys that must also be present for it to be usable.
+ *
+ * Only `allOf` edges are followed. An `anyOf` group is an *alternative*, so
+ * returning every branch here would silently grant permissions nobody asked
+ * for; the administrator (or a caller that supplies an explicit choice) picks
+ * one instead. Cross-scope prerequisites are included in the result: the caller
+ * decides which role is allowed to hold them.
+ */
+export function requiredKeysFor(
+  key: PermissionKey,
+  choices: Readonly<Partial<Record<string, PermissionKey>>> = {},
+): PermissionKey[] {
+  if (!isKnownPermission(key)) return [];
   const out = new Set<PermissionKey>();
   const walk = (current: PermissionKey, seen: Set<PermissionKey>) => {
     if (seen.has(current)) return;
     seen.add(current);
     const next = DEFINITION_BY_KEY.get(current)?.dependencies;
     if (!next) return;
-    for (const requirement of next.requires) {
-      if (!isKnownPermission(requirement.key)) continue;
-      out.add(requirement.key);
-      walk(requirement.key, seen);
+    if (next.mode === 'allOf') {
+      for (const requirement of next.requires) {
+        if (!isKnownPermission(requirement.key)) continue;
+        out.add(requirement.key);
+        walk(requirement.key, seen);
+      }
+      return;
+    }
+    // anyOf: follow only the alternative the caller chose, if it is one.
+    const chosen = choices[current];
+    if (chosen && next.requires.some((requirement) => requirement.key === chosen)) {
+      out.add(chosen);
+      walk(chosen, seen);
     }
   };
   walk(key, new Set());
+  out.delete(key);
   return [...out];
 }
 
@@ -711,6 +764,49 @@ export function validateCatalogue(): CatalogueProblem[] {
   for (const definition of PERMISSIONS) visit(definition.key, []);
 
   return problems;
+}
+
+// ---------------------------------------------------------------------------
+// Scope-aware dependency graph
+// ---------------------------------------------------------------------------
+
+export type ScopeDependencyGraph = {
+  /** Prerequisites declared with `allOf`, in catalogue order. */
+  allOf: PermissionKey[];
+  /** Alternatives of an `anyOf` group, in catalogue order. Never granted wholesale. */
+  anyOf: PermissionKey[];
+};
+
+/**
+ * The prerequisites a permission declares, grouped the way the dependency model
+ * needs them: `allOf` (every one required) and `anyOf` (exactly one chosen).
+ *
+ * Scope is *not* used to filter here — the caller decides whether a prerequisite
+ * may be granted inside a role of its own scope or has to be satisfied by the
+ * user's other scope. Keeping that decision out of the catalogue is what stops
+ * a Store Role from ever adding a Global permission to itself.
+ */
+export function dependencyGraphFor(key: PermissionKey): ScopeDependencyGraph {
+  const group = DEFINITION_BY_KEY.get(key)?.dependencies;
+  if (!group) return { allOf: [], anyOf: [] };
+  const known = group.requires.map((requirement) => requirement.key).filter((candidate) => isKnownPermission(candidate));
+  return group.mode === 'allOf' ? { allOf: known, anyOf: [] } : { allOf: [], anyOf: known };
+}
+
+/**
+ * Which scope each declared prerequisite belongs to. The dependency model uses
+ * this to separate "grantable inside this role" from "external requirement".
+ */
+export function requirementScopeOf(requirementKey: PermissionKey): PermissionScope | null {
+  const definition = DEFINITION_BY_KEY.get(requirementKey);
+  return definition ? definition.scope : null;
+}
+
+/** The raw requirement entries of a permission's dependency group, in catalogue order. */
+export function dependencyRequirementsFor(key: PermissionKey): PermissionRequirement[] {
+  const group = DEFINITION_BY_KEY.get(key)?.dependencies;
+  if (!group) return [];
+  return group.requires.filter((requirement) => isKnownPermission(requirement.key));
 }
 
 /** The essential invariant from spec 5.2, checked by tests and the role editor. */

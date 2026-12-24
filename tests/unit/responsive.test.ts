@@ -302,7 +302,10 @@ describe('responsive layout', () => {
     expect(actionBar).toContain('const showChangeStatus = !isCancelledExchange && canChangeStatus;');
     expect(actionBar).toContain('const showSendToCourier = !isCancelledExchange');
     expect(actionBar).toContain('!isCancelledExchange &&\n    canDispatch &&');
-    expect(page).toContain('canStartExchange={!isCancelledExchange');
+    // Exchange entry points are now gated by the granular exchange permissions
+    // resolved in the order's own store rather than by a global `exchanges.manage`.
+    expect(page).toContain('canStartExchange={canStartExchange}');
+    expect(page).not.toContain("can('exchanges.manage')");
 
     const list = read('src/app/(dashboard)/orders/page.tsx');
     expect(list).toContain("rows.filter((row) => !(row.isExchange && row.status === 'CANCELLED'))");

@@ -7,6 +7,7 @@
  */
 
 export * from './catalogue';
+export * from './dependencies';
 
 import { ALL_PERMISSION_KEYS, PERMISSIONS, permissionDefinition, type PermissionKey } from './catalogue';
 

@@ -1,6 +1,7 @@
 import type { CourierStatus, OrderStatus } from '@prisma/client';
 import type { PermissionKey } from '@/lib/permissions';
 import { can } from '@/lib/auth/authorize';
+import { DomainError } from '@/lib/errors';
 
 // The data lives in a client-safe module so menus and pickers can share it;
 // this file re-exports it and owns the server-side helpers.
@@ -86,9 +87,29 @@ export function permissionForTransition(to: OrderStatus, override = false): Perm
 }
 
 /**
+ * Line statuses that belong to a dedicated workflow. They are never reachable
+ * through a generic line-status action: exchange processing begins only when an
+ * exchange is created, and Exchanged is recorded only when the original goods
+ * of an exchange are received.
+ */
+export const WORKFLOW_ONLY_LINE_STATUSES = ['EXCHANGE_PROCESSING', 'EXCHANGED', 'PACKAGED'] as const;
+
+export function isWorkflowOnlyLineStatus(status: string): boolean {
+  return (WORKFLOW_ONLY_LINE_STATUSES as readonly string[]).includes(status);
+}
+
+/**
  * The permission that authorises moving a line quantity into a target status.
- * Granular by target (§14), falling back to the module's workflow permission for
- * the receipt-style outcomes the normal workflow cannot reach.
+ *
+ * Every outcome the generic line-status workflow can reach has its own granular
+ * STORE-scoped permission, so a clerk allowed to mark quantities Delivered never
+ * gains the right to receive a return or write stock off. Each of these
+ * permissions requires `orders.view` in the same store and nothing else — an
+ * order-level permission such as `orders.confirm` never implies one of them.
+ *
+ * The exchange statuses have no generic permission at all: asking for one is a
+ * programming error, because the caller must route the request through the
+ * exchange workflow instead.
  */
 export function permissionForLineTransition(to: OrderLineStatusName, options: { correction?: boolean } = {}): PermissionKey {
   if (options.correction) return 'orders.status.override';
@@ -103,17 +124,26 @@ export function permissionForLineTransition(to: OrderLineStatusName, options: { 
       return 'orders.cancel';
     case 'READY_TO_DISPATCH':
       return 'courier.booking.create';
+    case 'PACKAGED':
+      throw new DomainError('Ready Parcel packaging is the only workflow that can assign Packaged.', 'WORKFLOW_ONLY');
     case 'DELIVERED':
-      return 'returns.delivery_result';
+      return 'orders.lines.mark_delivered';
     case 'RETURN_PROCESSING':
-      return 'returns.process';
+      return 'returns.lines.start_processing';
     case 'RETURNED':
+      return 'returns.lines.mark_returned';
     case 'DAMAGED':
+      return 'returns.lines.mark_damaged';
     case 'LOST':
-      return 'returns.outcome';
+      return 'returns.lines.mark_lost';
     case 'EXCHANGE_PROCESSING':
     case 'EXCHANGED':
-      return 'exchanges.manage';
+      throw new DomainError(
+        to === 'EXCHANGE_PROCESSING'
+          ? 'Exchange processing only begins through the exchange creation workflow.'
+          : 'Exchanged is only recorded through the exchange receipt workflow.',
+        'EXCHANGE_MANAGED',
+      );
     default:
       return 'orders.status.override';
   }
@@ -125,6 +155,7 @@ type OrderLineStatusName =
   | 'PRE_ORDER'
   | 'ON_HOLD'
   | 'READY_TO_DISPATCH'
+  | 'PACKAGED'
   | 'DISPATCHED'
   | 'DELIVERED'
   | 'RETURN_PROCESSING'

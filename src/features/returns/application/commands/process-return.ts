@@ -10,12 +10,13 @@ import { dec, money, sum } from '@/lib/money';
 import { parseBusinessDate } from '@/lib/dates';
 
 import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
+import { permissionForLineTransition, isWorkflowOnlyLineStatus } from '@/features/orders/domain/status';
 import { recordLineStatusChangesTx, type LineStatusChange } from '@/features/orders/server';
 import { lockAccountingBatchRow, lockOrderRow, recalculateOrderFinancials } from '@/features/financials/server';
 import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { CreateReturnInput, RecordRefundInput } from '@/features/returns/schemas/returns.schema';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { can, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /** Route external order-line changes through the return audit and store rules. */
@@ -55,6 +56,12 @@ export async function createReturn(
     });
     if (!order) throw new NotFoundError('Order');
     if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+    /*
+     * Starting a return is its own granular capability, checked against the
+     * store that owns this order. It is not implied by viewing returns or by
+     * any order-level permission.
+     */
+    requireResourceStorePermission(user, order.storeId, 'returns.lines.start_processing');
     if (!RETURN_HOME_STATUSES.includes(order.status)) {
       throw new DomainError('A return can only start once the order has been dispatched.', 'ORDER_NOT_DISPATCHABLE');
     }
@@ -277,6 +284,25 @@ async function recordReturnAwareLineChangesTx(
   if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
   if (input.storeId && input.storeId !== order.storeId) {
     throw new ForbiddenError('Returns must remain at the initiating order\'s store.');
+  }
+  /*
+   * Authoritative line-item authorization. Every requested outcome is checked
+   * against the order's own store, so a forged body or a different active store
+   * can never widen the grant. The same check runs for a single-line change and
+   * for a bulk submission — there is one writer and one rule.
+   */
+  for (const change of input.changes) {
+    if (isWorkflowOnlyLineStatus(change.targetStatus)) {
+      throw new DomainError(
+        change.targetStatus === 'EXCHANGE_PROCESSING'
+          ? 'Exchange processing only begins through the exchange creation workflow.'
+          : change.targetStatus === 'EXCHANGED'
+            ? 'Exchanged is only recorded through the exchange receipt workflow.'
+            : 'Ready Parcel packaging is the only workflow that can assign Packaged.',
+        change.targetStatus === 'PACKAGED' ? 'WORKFLOW_ONLY' : 'EXCHANGE_MANAGED',
+      );
+    }
+    requireResourceStorePermission(user, order.storeId, permissionForLineTransition(change.targetStatus));
   }
 
   const linesById = new Map(order.lines.map((line) => [line.id, line]));

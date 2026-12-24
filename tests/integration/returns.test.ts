@@ -427,7 +427,7 @@ describe('return and exchange store permissions', () => {
     await deliver(order.id);
     const otherStoreId = (await createStore(prisma)).id;
     const limitedUser = await createUserContext(prisma, {
-      permissions: ['returns.view', 'returns.inspect', 'returns.process', 'returns.delivery_result', 'returns.outcome', 'refunds.record', 'exchanges.manage'],
+      permissions: ['returns.view', 'returns.inspect', 'orders.lines.mark_delivered', 'returns.lines.start_processing', 'returns.lines.mark_returned', 'returns.lines.mark_damaged', 'returns.lines.mark_lost', 'refunds.record', 'exchanges.view', 'exchanges.create', 'exchanges.cancel', 'exchanges.receive', 'orders.view', 'orders.create', 'orders.cancel'],
       storeIds: [otherStoreId],
     });
 
@@ -871,13 +871,45 @@ describe('atomic exchange replacement workflow', () => {
     const input = exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]);
     const created = await createExchangeOrder(admin, input);
     const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: created.orderId } });
-    const exchangeManager = await createUserContext(prisma, { permissions: ['exchanges.manage'], storeIds: [storeId] });
+    /*
+     * `exchanges.manage` no longer exists. The four exchange capabilities are
+     * independent, and a user granted creation must not automatically receive
+     * cancellation or receipt.
+     */
+    const exchangeCreator = await createUserContext(prisma, {
+      permissions: ['exchanges.view', 'exchanges.create', 'orders.create'],
+      storeIds: [storeId],
+    });
+    const exchangeViewer = await createUserContext(prisma, { permissions: ['exchanges.view'], storeIds: [storeId] });
     const orderCreator = await createUserContext(prisma, { permissions: ['orders.create'], storeIds: [storeId] });
     const orderCanceller = await createUserContext(prisma, { permissions: ['orders.cancel'], storeIds: [storeId] });
 
-    await expect(createExchangeOrder(orderCreator, input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(cancelExchangeOrder(exchangeManager, created.orderId, 'No cancellation right'))
+    // Creation needs exchanges.create (and visibility), not merely orders.create.
+    await expect(createExchangeOrder(orderCreator, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }])))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(createExchangeOrder(exchangeViewer, exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }])))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // An exchange creator may create, but may not cancel or receive.
+    await expect(cancelExchangeOrder(exchangeCreator, created.orderId, 'No cancellation right'))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(cancelExchange(exchangeCreator, link.id, 'No cancellation right'))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(receiveExchangeGoods(exchangeCreator, {
+      exchangeLinkId: link.id,
+      storeId,
+      note: null,
+      idempotencyKey: unique('creator-cannot-receive'),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // Viewing exchanges grants none of the mutations either.
+    await expect(cancelExchangeOrder(exchangeViewer, created.orderId, 'No cancellation right'))
+      .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(receiveExchangeGoods(exchangeViewer, {
+      exchangeLinkId: link.id,
+      storeId,
+      note: null,
+      idempotencyKey: unique('viewer-cannot-receive'),
+    })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // Order cancellation on its own is not exchange cancellation or receipt.
     await expect(cancelExchange(orderCanceller, link.id, 'No exchange right'))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(receiveExchangeGoods(orderCanceller, {
@@ -1050,7 +1082,7 @@ describe('atomic exchange replacement workflow', () => {
     const order = await makeOrder(1);
     await deliver(order.id);
     const otherStoreId = (await createStore(prisma)).id;
-    const limitedUser = await createUserContext(prisma, { permissions: ['exchanges.manage'], storeIds: [otherStoreId] });
+    const limitedUser = await createUserContext(prisma, { permissions: ['exchanges.view', 'exchanges.create', 'exchanges.cancel', 'exchanges.receive', 'orders.view', 'orders.create', 'orders.cancel'], storeIds: [otherStoreId] });
     const input = exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]);
     await expect(createExchangeOrder(limitedUser, input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);

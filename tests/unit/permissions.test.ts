@@ -145,10 +145,17 @@ describe('permission catalogue', () => {
 });
 
 describe('delivery attention permissions', () => {
-  it('uses current dispatch and delivery/return permissions consistently', () => {
+  it('uses current dispatch and granular line-outcome permissions consistently', () => {
     expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['orders.mark_dispatched']).has(key))).toBe(true);
-    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['returns.outcome']).has(key))).toBe(true);
+    // The granular replacement for the retired `returns.outcome`.
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['returns.lines.mark_returned']).has(key))).toBe(true);
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['orders.lines.mark_delivered']).has(key))).toBe(true);
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['returns.lines.mark_lost']).has(key))).toBe(true);
+    // Viewing orders is not a line outcome, and neither is any order-level permission.
     expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['orders.view']).has(key))).toBe(false);
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['orders.cancel']).has(key))).toBe(false);
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['orders.confirm']).has(key))).toBe(false);
+    expect(canResolveDeliveryAttention((key) => new Set<PermissionKey>(['orders.hold']).has(key))).toBe(false);
   });
 });
 

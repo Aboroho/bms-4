@@ -283,8 +283,13 @@ describe('v1 query store and financial visibility', () => {
     expect(deniedReturn.status).toBe(403);
     expect(deniedProfit.status).toBe(403);
 
+    // `reports.profit` declares an anyOf dependency: it must be paired with
+    // exactly one report family, which the administrator (or here, the factory)
+    // chooses explicitly. The chosen family is derived into the effective set,
+    // while every other family stays denied.
     const storeBActor = await createUserContext(prisma, {
       permissions: ['orders.view', 'reports.profit'],
+      dependencyChoices: { 'reports.profit': 'reports.financials.view' },
       storeIds: [storeB.id],
     });
     const storeBBearer = await bearerFor(storeBActor);

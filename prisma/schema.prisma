@@ -429,6 +429,10 @@ model Role {
   globalUsers     User[]           @relation("UserGlobalRole")
   storeAssignments UserStoreRole[]
   rolePermissions RolePermission[]
+  /// Administrator choices for `anyOf` dependency groups. `RolePermission`
+  /// holds direct selections only, so a chosen prerequisite is stored here
+  /// rather than as a second, staleable grant.
+  dependencyChoices RoleDependencyChoice[]
   version         Int              @default(0)
   metadata        Json?
   createdAt       DateTime         @default(now()) @db.Timestamptz(3)
@@ -457,6 +461,26 @@ model RolePermission {
 
   @@unique([roleId, permissionId])
   @@index([permissionId])
+}
+
+/// An administrator's choice for one `anyOf` dependency group on a role.
+///
+/// `permissionKey` is the permission whose dependency group needs a choice and
+/// `chosenKey` is the single alternative that was picked. Automatic `allOf`
+/// prerequisites are *never* persisted here or in `RolePermission`: they are
+/// derived from the catalogue every time an effective permission set is built,
+/// so a catalogue change can never leave stale grants behind.
+model RoleDependencyChoice {
+  id            String   @id @default(cuid())
+  roleId        String
+  role          Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permissionKey String   @db.VarChar(100)
+  chosenKey     String   @db.VarChar(100)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([roleId, permissionKey])
+  @@index([roleId])
 }
 
 /// One Store Role assignment: a user holds exactly one Store Role in a store.

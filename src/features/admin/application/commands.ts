@@ -6,10 +6,15 @@ import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationEr
 import { recordActivity } from '@/lib/activity';
 import {
   ALL_PERMISSION_KEYS,
+  expandGrants,
   isElevated,
+  isKnownPermission,
   isSystemPermission,
   PERMISSIONS,
+  permissionLabel,
   permissionScope,
+  unsatisfiedRequirements,
+  type DependencyChoices,
   type PermissionKey,
 } from '@/lib/permissions';
 import type { SessionUser } from '@/lib/auth/session';
@@ -52,16 +57,32 @@ export function missingPrerequisites(
   const problems: Array<{ key: PermissionKey; missing: PermissionKey[] }> = [];
   for (const key of keys) {
     const definition = PERMISSIONS.find((entry) => entry.key === key);
+    const group = definition?.dependencies;
+    if (!group) continue;
     const missing: PermissionKey[] = [];
-    for (const requirement of definition?.dependencies?.requires ?? []) {
-      if (requirement.scope === 'GLOBAL') {
-        // Global prerequisites of a Store role cannot live in the role itself;
-        // they are checked against the user's Global Role at assignment time.
-        if (!checkGlobal) continue;
-        if (!heldGlobal.has(requirement.key)) missing.push(requirement.key);
-      } else if (!held.has(requirement.key)) {
-        missing.push(requirement.key);
+    if (group.mode === 'allOf') {
+      for (const requirement of group.requires) {
+        if (requirement.scope === 'GLOBAL') {
+          // Global prerequisites of a Store role cannot live in the role itself;
+          // they are checked against the user's Global Role at assignment time.
+          if (!checkGlobal) continue;
+          if (!heldGlobal.has(requirement.key)) missing.push(requirement.key);
+        } else if (!held.has(requirement.key)) {
+          missing.push(requirement.key);
+        }
       }
+    } else {
+      /*
+       * `anyOf` is an alternative, not a checklist: exactly one branch has to be
+       * satisfied. Reporting every branch as "missing" would push an
+       * administrator into granting permissions nobody asked for.
+       */
+      const satisfied = group.requires.some((requirement) =>
+        requirement.scope === 'GLOBAL'
+          ? checkGlobal && heldGlobal.has(requirement.key)
+          : held.has(requirement.key),
+      );
+      if (!satisfied) missing.push(...group.requires.map((requirement) => requirement.key));
     }
     if (missing.length > 0) problems.push({ key, missing });
   }
@@ -104,17 +125,83 @@ function sanitisePermissions(keys: string[], roleScope: PermissionScope, actor: 
 }
 
 /**
- * Role-level prerequisite validation: a role holding `orders.create` must also
- * hold `inventory.stock.view` in the same scope, and so on for every declared
- * dependency group.
+ * The dependency choices submitted by the browser, reduced to pairs the server
+ * itself recognises. Anything unknown, out of scope or not actually an eligible
+ * alternative of that permission's `anyOf` group is refused — the browser's
+ * dependency closure is never trusted.
  */
-function assertRolePrerequisites(roleScope: PermissionScope, keys: readonly PermissionKey[]): void {
-  for (const problem of missingPrerequisites(keys, keys, { checkGlobal: roleScope === 'GLOBAL' })) {
+function sanitiseChoices(
+  choices: Record<string, string> | undefined,
+  roleScope: PermissionScope,
+): DependencyChoices {
+  const out: Record<string, PermissionKey> = {};
+  for (const [permissionKey, chosenKey] of Object.entries(choices ?? {})) {
+    if (!isKnownPermission(permissionKey)) {
+      throw new ValidationError(`Unknown permission "${permissionKey}".`, { dependencyChoices: ['Unknown permission'] });
+    }
+    if (!isKnownPermission(chosenKey)) {
+      throw new ValidationError(`Unknown permission "${chosenKey}".`, { dependencyChoices: ['Unknown permission'] });
+    }
+    if (permissionScope(permissionKey) !== roleScope) {
+      throw new ValidationError(
+        `A ${roleScope} role cannot record a dependency choice for the ${permissionScope(permissionKey)} permission "${permissionKey}".`,
+        { dependencyChoices: [`"${permissionKey}" is ${permissionScope(permissionKey)} scope`] },
+      );
+    }
+    out[permissionKey] = chosenKey;
+  }
+  return out;
+}
+
+/**
+ * Server-side dependency validation for one role (spec 5 and 6).
+ *
+ * The browser's direct/effective split is never trusted. The server expands the
+ * submitted direct selections through the catalogue itself and then checks:
+ *
+ *  • every `allOf` prerequisite that belongs to this role's own scope is
+ *    derivable — it is NOT required as a separate direct selection, because
+ *    automatic prerequisites are derived, not persisted;
+ *  • every `anyOf` group has a satisfied alternative, either already selected or
+ *    explicitly chosen, and the choice is recorded;
+ *  • elevated and system grantability holds for the *effective* set, so an
+ *    automatically included elevated prerequisite cannot slip past the check;
+ *  • cross-scope prerequisites are NOT errors and are NOT added to this role:
+ *    they are validated against the user's other scope at assignment time.
+ */
+function resolveRoleGrants(
+  actor: SessionUser,
+  roleScope: PermissionScope,
+  permissions: string[],
+  choices: Record<string, string> | undefined,
+): { direct: PermissionKey[]; choices: Record<string, PermissionKey>; effective: PermissionKey[] } {
+  const direct = sanitisePermissions(permissions, roleScope, actor);
+  if (direct.length === 0) throw new ValidationError('A role needs at least one permission.', { permissions: ['Choose at least one'] });
+  const requestedChoices = sanitiseChoices(choices, roleScope);
+  const expansion = expandGrants(direct, roleScope, requestedChoices);
+
+  // Grantability is judged on the effective set: an automatically included
+  // elevated prerequisite needs the same authority as a directly selected one.
+  assertGrantable(actor, expansion.effective);
+
+  const unsatisfied = unsatisfiedRequirements(expansion);
+  if (unsatisfied.length > 0) {
+    const first = unsatisfied[0];
     throw new ValidationError(
-      `The role is missing required permissions for "${problem.key}": ${problem.missing.join(', ')}.`,
-      { permissions: [`"${problem.key}" also needs ${problem.missing.join(', ')}`] },
+      `"${permissionLabel(first.key)}" needs one of: ${first.alternatives.map((key) => permissionLabel(key)).join(', ')}. Choose the prerequisite this role should receive.`,
+      { dependencyChoices: [`Choose one prerequisite for "${first.key}"`] },
     );
   }
+  const rejected = Object.keys(requestedChoices).filter((key) => expansion.staleChoices.includes(key));
+  if (rejected.length > 0) {
+    throw new ValidationError(
+      `The chosen prerequisite for ${rejected.map((key) => `"${key}"`).join(', ')} is no longer valid for this role.`,
+      { dependencyChoices: ['Dependency choice does not apply'] },
+    );
+  }
+  // Only choices the expansion actually used are stored: a choice for a
+  // permission this role no longer holds is dropped rather than left behind.
+  return { direct: expansion.direct, choices: expansion.usedChoices, effective: expansion.effective };
 }
 
 async function loadRoleOrThrow(roleId: string, expectedScope: PermissionScope) {
@@ -342,30 +429,77 @@ export async function updateUser(
 async function assertAssignmentGrantable(actor: SessionUser, roleId: string): Promise<void> {
   const role = await prisma.role.findUnique({
     where: { id: roleId },
-    select: { rolePermissions: { select: { permission: { select: { key: true, riskLevel: true } } } } },
+    select: {
+      scope: true,
+      rolePermissions: { select: { permission: { select: { key: true, riskLevel: true } } } },
+      dependencyChoices: { select: { permissionKey: true, chosenKey: true } },
+    },
   });
-  const keys = role?.rolePermissions.map((entry) => entry.permission.key as PermissionKey) ?? [];
-  assertGrantable(actor, keys);
+  if (!role) return;
+  const direct = role.rolePermissions
+    .map((entry) => entry.permission.key)
+    .filter((key): key is PermissionKey => isKnownPermission(key) && permissionScope(key) === role.scope);
+  const choices: Record<string, PermissionKey> = {};
+  for (const choice of role.dependencyChoices) {
+    if (isKnownPermission(choice.permissionKey) && isKnownPermission(choice.chosenKey)) choices[choice.permissionKey] = choice.chosenKey;
+  }
+  // Grantability covers the effective set, so an automatically included
+  // elevated permission cannot be handed out by someone who may not grant it.
+  assertGrantable(actor, expandGrants(direct, role.scope, choices).effective);
 }
 
 async function validateAssignmentPrerequisites(globalRoleId: string | null, storeRoleIds: string[]): Promise<void> {
-  const loadKeys = async (roleId: string | null): Promise<PermissionKey[]> => {
-    if (!roleId) return [];
+  const loadRole = async (roleId: string | null, scope: PermissionScope) => {
+    if (!roleId) return { direct: [] as PermissionKey[], effective: [] as PermissionKey[], external: [] as PermissionKey[] };
     const role = await prisma.role.findUnique({
       where: { id: roleId },
-      select: { rolePermissions: { select: { permission: { select: { key: true } } } } },
+      select: {
+        rolePermissions: { select: { permission: { select: { key: true } } } },
+        dependencyChoices: { select: { permissionKey: true, chosenKey: true } },
+      },
     });
-    return role?.rolePermissions.map((entry) => entry.permission.key as PermissionKey) ?? [];
+    const direct = (role?.rolePermissions ?? [])
+      .map((entry) => entry.permission.key)
+      .filter((key): key is PermissionKey => isKnownPermission(key) && permissionScope(key) === scope);
+    const choices: Record<string, PermissionKey> = {};
+    for (const choice of role?.dependencyChoices ?? []) {
+      if (isKnownPermission(choice.permissionKey) && isKnownPermission(choice.chosenKey)) choices[choice.permissionKey] = choice.chosenKey;
+    }
+    const expansion = expandGrants(direct, scope, choices);
+    return {
+      direct: expansion.direct,
+      effective: expansion.effective,
+      external: [...new Set(expansion.external.map((entry) => entry.requirement.key))],
+    };
   };
-  const globalKeys = await loadKeys(globalRoleId);
+
+  const globalRole = await loadRole(globalRoleId, 'GLOBAL');
+  const globalKeys = new Set<PermissionKey>(globalRole.effective);
+
   for (const roleId of storeRoleIds) {
-    const storeKeys = await loadKeys(roleId);
-    const problems = missingPrerequisites(storeKeys, globalKeys);
-    if (problems.length > 0) {
-      const first = problems[0];
+    const storeRole = await loadRole(roleId, 'STORE');
+    /*
+     * A Store Role never gains a Global permission of its own, so a cross-scope
+     * prerequisite has to already be held by the user's Global Role. This check
+     * only ever reports what is missing — it never edits either role.
+     */
+    const missingExternal = storeRole.external.filter((key) => !globalKeys.has(key));
+    if (missingExternal.length > 0) {
       throw new ValidationError(
-        `This assignment is missing required permissions for "${first.key}": ${first.missing.join(', ')}. Grant them in the Global Role or the Store Role.`,
-        { storeRoles: [`"${first.key}" also needs ${first.missing.join(', ')}`] },
+        `This assignment needs the Global permission(s) ${missingExternal.map((key) => `"${permissionLabel(key)}"`).join(', ')}. Grant them in the user's Global Role.`,
+        { storeRoles: [`The Store Role also needs ${missingExternal.join(', ')} in the Global Role`] },
+      );
+    }
+    // Same-scope prerequisites are derived automatically, so the only remaining
+    // requirement is that every `anyOf` group on the Store Role has a choice.
+    const problems = missingPrerequisites(storeRole.effective, globalRole.effective);
+    const sameScopeProblem = problems.find((problem) =>
+      problem.missing.some((key) => permissionScope(key) === 'STORE' && !new Set(storeRole.effective).has(key)),
+    );
+    if (sameScopeProblem) {
+      throw new ValidationError(
+        `This assignment is missing required permissions for "${sameScopeProblem.key}": ${sameScopeProblem.missing.join(', ')}.`,
+        { storeRoles: [`"${sameScopeProblem.key}" also needs ${sameScopeProblem.missing.join(', ')}`] },
       );
     }
   }
@@ -412,23 +546,35 @@ async function assertRoleEditableBy(actor: SessionUser, roleId: string): Promise
 
 export async function createRole(
   actor: SessionUser,
-  input: { name: string; description: string | null; scope: PermissionScope; permissions: string[] },
+  input: {
+    name: string;
+    description: string | null;
+    scope: PermissionScope;
+    /** Direct administrator selections only — never the browser's expanded closure. */
+    permissions: string[];
+    /** Administrator picks for `anyOf` dependency groups, keyed by permission. */
+    dependencyChoices?: Record<string, string>;
+  },
 ) {
   requireGlobalPermission(actor, 'roles.manage');
   if (await prisma.role.findFirst({ where: { name: input.name } })) {
     throw new ConflictError('A role with that name already exists.', { name: 'Duplicate' });
   }
-  const keys = sanitisePermissions(input.permissions, input.scope, actor);
-  if (keys.length === 0) throw new ValidationError('A role needs at least one permission.', { permissions: ['Choose at least one'] });
-  assertRolePrerequisites(input.scope, keys);
-  const permissionIds = await ensurePermissions(keys);
+  const grants = resolveRoleGrants(actor, input.scope, input.permissions, input.dependencyChoices);
+  const permissionIds = await ensurePermissions(grants.direct);
   const role = await prisma.$transaction(async (tx) => {
     const created = await tx.role.create({
       data: {
         name: input.name,
         description: input.description,
         scope: input.scope,
-        rolePermissions: { create: keys.map((key) => ({ permissionId: permissionIds.get(key)! })) },
+        // Direct selections only. Automatic `allOf` prerequisites are derived
+        // from the catalogue whenever an effective set is built, so they are
+        // deliberately absent here and can never go stale.
+        rolePermissions: { create: grants.direct.map((key) => ({ permissionId: permissionIds.get(key)! })) },
+        dependencyChoices: {
+          create: Object.entries(grants.choices).map(([permissionKey, chosenKey]) => ({ permissionKey, chosenKey })),
+        },
       },
       select: { id: true, name: true },
     });
@@ -438,7 +584,7 @@ export async function createRole(
       entityType: 'Role',
       entityId: created.id,
       entityRef: created.name,
-      afterData: { scope: input.scope, permissions: keys.length },
+      afterData: { scope: input.scope, permissions: grants.direct.length, dependencyChoices: Object.keys(grants.choices) },
     });
     return created;
   });
@@ -447,7 +593,17 @@ export async function createRole(
 
 export async function updateRole(
   actor: SessionUser,
-  input: { roleId: string; name: string; description: string | null; scope: PermissionScope; permissions: string[]; expectedVersion: number },
+  input: {
+    roleId: string;
+    name: string;
+    description: string | null;
+    scope: PermissionScope;
+    /** Direct administrator selections only — never the browser's expanded closure. */
+    permissions: string[];
+    /** Administrator picks for `anyOf` dependency groups, keyed by permission. */
+    dependencyChoices?: Record<string, string>;
+    expectedVersion: number;
+  },
 ) {
   requireGlobalPermission(actor, 'roles.manage');
   const role = await prisma.role.findUnique({
@@ -463,10 +619,8 @@ export async function updateRole(
   if (input.scope !== role.scope) {
     throw new DomainError('A role’s scope cannot be changed after creation.', 'ROLE_SCOPE_IMMUTABLE');
   }
-  const keys = sanitisePermissions(input.permissions, input.scope, actor);
-  if (keys.length === 0) throw new ValidationError('A role needs at least one permission.', { permissions: ['Choose at least one'] });
-  assertRolePrerequisites(input.scope, keys);
-  const permissionIds = await ensurePermissions(keys);
+  const grants = resolveRoleGrants(actor, input.scope, input.permissions, input.dependencyChoices);
+  const permissionIds = await ensurePermissions(grants.direct);
 
   await prisma.$transaction(async (tx) => {
     await tx.role.update({
@@ -474,7 +628,15 @@ export async function updateRole(
       data: { name: input.name, description: input.description, version: { increment: 1 } },
     });
     await tx.rolePermission.deleteMany({ where: { roleId: role.id } });
-    await tx.rolePermission.createMany({ data: keys.map((key) => ({ roleId: role.id, permissionId: permissionIds.get(key)! })) });
+    await tx.rolePermission.createMany({ data: grants.direct.map((key) => ({ roleId: role.id, permissionId: permissionIds.get(key)! })) });
+    // Dependency choices are rewritten to exactly the ones still in use, so a
+    // removed permission releases the prerequisite choice that belonged to it.
+    await tx.roleDependencyChoice.deleteMany({ where: { roleId: role.id } });
+    if (Object.keys(grants.choices).length > 0) {
+      await tx.roleDependencyChoice.createMany({
+        data: Object.entries(grants.choices).map(([permissionKey, chosenKey]) => ({ roleId: role.id, permissionKey, chosenKey })),
+      });
+    }
     await recordActivity(tx, actor, {
       module: 'roles',
       action: 'ROLE_UPDATED',
@@ -482,7 +644,7 @@ export async function updateRole(
       entityId: role.id,
       entityRef: input.name,
       beforeData: { name: role.name },
-      afterData: { name: input.name, permissions: keys.length },
+      afterData: { name: input.name, permissions: grants.direct.length, dependencyChoices: Object.keys(grants.choices) },
     });
   });
 }

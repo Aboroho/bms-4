@@ -51,7 +51,10 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
   // Spec 10.2: arriving from an exchange selection opens the normal create form
   // prefilled from the original order, with the selected quantities read-only.
   const exchangeOrderId = first('exchange');
-  if (exchangeOrderId) await requirePermission('exchanges.manage');
+  // Starting an exchange needs exchange visibility and exchange creation — never
+  // exchange cancellation or receipt. The authoritative per-store check runs in
+  // createExchangeOrder against the original order's own store.
+  if (exchangeOrderId) await requirePermission('exchanges.view', 'exchanges.create');
   const rawSelections = first('selections');
   const selections = rawSelections
     .split(',')

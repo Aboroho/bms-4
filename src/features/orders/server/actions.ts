@@ -32,13 +32,38 @@ import { resolveDeliveryAttention } from '@/features/orders/application/commands
 import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
 import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, confirmedCourierCandidates, overridePreview, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
 import { recordReturnAwareLineChanges } from '@/features/returns/server';
-import { permissionForTransition } from '@/features/orders/domain/status';
+import { isWorkflowOnlyLineStatus, permissionForLineTransition, permissionForTransition } from '@/features/orders/domain/status';
+import { prisma } from '@/lib/db';
+import type { PermissionKey } from '@/lib/permissions';
+
+/** The store that owns an order, resolved from the submitted order id. */
+async function orderStoreFromId(orderId: unknown): Promise<string | null> {
+  if (typeof orderId !== 'string' || orderId.length === 0) return null;
+  const order = await prisma.order.findUnique({ where: { id: orderId }, select: { storeId: true } });
+  return order?.storeId ?? null;
+}
 import { reasonField } from '@/lib/validation/primitives';
 import { z } from 'zod';
 import { userFacingError } from '@/lib/user-facing-error';
-import { storeAction } from '@/lib/action-guard';
+import { resourceStoreAction, storeAction } from '@/lib/action-guard';
 import { can, requirePermission } from '@/lib/auth/authorize';
 import { getStoreContext, requireStoreAccess } from '@/lib/auth/session';
+
+/**
+ * The granular line-outcome permission a requested target status needs. Used by
+ * the action guard so the exact permission is enforced against the order's own
+ * store before the command ever runs.
+ */
+function lineTargetPermission(targetStatus: string | null | undefined): PermissionKey {
+  if (!targetStatus) return 'orders.view';
+  try {
+    return permissionForLineTransition(targetStatus as never);
+  } catch {
+    // Workflow-only targets are refused in the handler; the guard still demands
+    // order visibility so an unauthorised caller is denied before that happens.
+    return 'orders.view';
+  }
+}
 
 export const createOrderAction = storeAction({ permissions: ['orders.create'], schema: createOrderSchema, module: 'orders', action: 'CREATE', entityType: 'Order' },
   async ({ input, user }) => {
@@ -175,17 +200,35 @@ export const deleteOrderAction = storeAction({ permissions: ['orders.delete'], s
  * Pre-flight for confirming an order (spec 7.6): the dialog shows Required /
  * Available / Short by per line instead of letting the confirm fail obscurely.
  */
-export const changeOrderLineAllocationAction = storeAction({
+export const changeOrderLineAllocationAction = resourceStoreAction({
+    // Viewing the order is the floor; the exact line-outcome permission for the
+    // requested target is derived from the payload and enforced in the store
+    // that owns this order, never in whichever store is selected.
     permissions: ['orders.view'],
     schema: transitionOrderLineAllocationSchema,
     module: 'orders',
     action: 'LINE_ALLOCATION_TRANSITION',
     entityType: 'Order',
+    resourceStoreFromInput: (input: { orderId?: unknown }) => orderStoreFromId(input?.orderId),
+    permissionsFromInput: (input: { targetStatus?: string }) => [lineTargetPermission(input?.targetStatus)],
   },
   async ({ input, user }) => {
-    // Exchange units are received through the exchange order, never here.
-    if (input.targetStatus === 'EXCHANGED') {
-      throw new DomainError('Use the linked exchange receipt action in Return & Delivery, not a generic line status change.', 'EXCHANGE_MANAGED');
+    /*
+     * Exchange processing only begins through the exchange creation workflow and
+     * Exchanged is only recorded through the exchange receipt workflow. Neither
+     * is available here as a generic line-status action, no matter what the
+     * request body says.
+     */
+    const requestedTarget: string = input.targetStatus;
+    if (isWorkflowOnlyLineStatus(requestedTarget)) {
+      throw new DomainError(
+        requestedTarget === 'EXCHANGE_PROCESSING'
+          ? 'Exchange processing only begins through the exchange creation workflow.'
+          : requestedTarget === 'EXCHANGED'
+            ? 'Use the linked exchange receipt action in Return & Delivery, not a generic line status change.'
+            : 'Ready Parcel packaging is the only workflow that can assign Packaged.',
+        requestedTarget === 'PACKAGED' ? 'WORKFLOW_ONLY' : 'EXCHANGE_MANAGED',
+      );
     }
     const reason = input.reason?.trim() || input.note?.trim() || `Quantity marked ${input.targetStatus.replaceAll('_', ' ').toLowerCase()}`;
     if (reason.length < 5) throw new ValidationError('Describe the reason for this change.', { reason: ['Required'] });
@@ -218,7 +261,19 @@ export const stockShortagesAction = storeAction({ permissions: ['orders.view'], 
   async ({ input, user }) => ({ shortages: await stockShortagesFor(input.orderId, user) }),
 );
 
-export const recordLineStatusChangesAction = storeAction({ permissions: ['orders.view'], schema: recordLineStatusChangesSchema, module: 'orders', action: 'LINE_STATUS_CHANGE', entityType: 'Order' },
+export const recordLineStatusChangesAction = resourceStoreAction({
+    // Bulk and single-line submissions run through the same writer and the same
+    // rule: every requested target status needs its own granular permission in
+    // the order's store. A caller cannot widen access by adding a line.
+    permissions: ['orders.view'],
+    schema: recordLineStatusChangesSchema,
+    module: 'orders',
+    action: 'LINE_STATUS_CHANGE',
+    entityType: 'Order',
+    resourceStoreFromInput: (input: { orderId?: unknown }) => orderStoreFromId(input?.orderId),
+    permissionsFromInput: (input: { changes?: Array<{ status?: string }> }) =>
+      [...new Set((input?.changes ?? []).map((change) => lineTargetPermission(change?.status)))],
+  },
   async ({ input, user }) => {
     const result = await recordReturnAwareLineChanges(user, {
       orderId: input.orderId,
@@ -264,7 +319,14 @@ export const markOrderDispatchedAction = storeAction({ permissions: ['orders.mar
   },
 );
 
-export const resolveDeliveryAttentionAction = storeAction({ permissions: ['orders.view'], schema: resolveDeliveryAttentionSchema, module: 'orders', action: 'RESOLVE_DELIVERY_ATTENTION', entityType: 'Order' },
+export const resolveDeliveryAttentionAction = resourceStoreAction({
+    permissions: ['orders.view'],
+    schema: resolveDeliveryAttentionSchema,
+    module: 'orders',
+    action: 'RESOLVE_DELIVERY_ATTENTION',
+    entityType: 'Order',
+    resourceStoreFromInput: (input: { orderId?: unknown }) => orderStoreFromId(input?.orderId),
+  },
   async ({ input, user }) => {
     await resolveDeliveryAttention(user, input.orderId, input.reason);
     revalidatePath(`/orders/${input.orderId}`);

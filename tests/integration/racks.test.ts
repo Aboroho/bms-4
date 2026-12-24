@@ -6,6 +6,7 @@ import { applyMovements } from '@/features/inventory/server';
 import { applyRackOutPlan, applyRackTask, createRack, deleteRack, renumberRack, transferRackStock } from '@/features/inventory/server';
 import { createRackOutPlan, listRackPage, listRackVariantPage } from '@/features/inventory/server';
 import { createTransfer } from '@/features/inventory/server';
+import { canInStore } from '@/lib/auth/authorize';
 import { withTransaction } from '@/lib/db-utils';
 import { createTestClient } from './setup';
 
@@ -116,12 +117,24 @@ describe('store-scoped physical racks', () => {
     await expect(listRackVariantPage(manager, { storeId, q: '', page: 1, pageSize: 10 })).resolves.toMatchObject({ total: 1 });
     await expect(createRack(manager, { storeId: otherStoreId, number: 1, idempotencyKey: 'rack-manager-other-store-01' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    // A forged assignment that strips the declared prerequisite stays unusable
-    // at session time — dependencies are enforced on every check, not only at
-    // assignment validation.
-    const forged = await createUserContext(prisma, { storePermissions: ['inventory.racks.manage'], storeIds: [storeId] });
-    await expect(listRackPage(forged, { storeId, q: '', page: 1, pageSize: 10 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    await expect(createRack(forged, { storeId, number: 2, idempotencyKey: 'rack-forged-create-01' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    /*
+     * A role row stores DIRECT selections only, and `inventory.racks.manage`
+     * declares `inventory.racks.view` as an allOf prerequisite. The prerequisite
+     * is therefore derived automatically at session time, so the user who holds
+     * only `inventory.racks.manage` can genuinely read racks — an automatically
+     * included prerequisite must work when it is checked independently. It is
+     * still scoped to the assigned store: the same user is refused elsewhere.
+     */
+    const derived = await createUserContext(prisma, { storePermissions: ['inventory.racks.manage'], storeIds: [storeId] });
+    expect(derived.storeRoles[0].directPermissions?.has('inventory.racks.view')).toBe(false);
+    expect(derived.storeRoles[0].permissions.has('inventory.racks.view')).toBe(true);
+    expect(canInStore(derived, storeId, 'inventory.racks.view')).toBe(true);
+    await expect(listRackPage(derived, { storeId, q: '', page: 1, pageSize: 10 })).resolves.toMatchObject({ rows: expect.any(Array) });
+    await expect(listRackPage(derived, { storeId: otherStoreId, q: '', page: 1, pageSize: 10 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    // And a user without the rack permissions at all is still refused.
+    const outsider = await createUserContext(prisma, { storePermissions: ['inventory.view'], storeIds: [storeId] });
+    await expect(listRackPage(outsider, { storeId, q: '', page: 1, pageSize: 10 })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(createRack(outsider, { storeId, number: 2, idempotencyKey: 'rack-outsider-create-01' })).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('keeps rack numbers unique per store, preserves rack identity on renumber, and deletes only empty racks', async () => {

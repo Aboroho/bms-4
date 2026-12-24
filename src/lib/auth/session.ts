@@ -4,7 +4,16 @@ import { cookies, headers } from 'next/headers';
 import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { auth } from '@/lib/auth';
-import { STORE_PERMISSION_KEYS, type PermissionKey } from '@/lib/permissions';
+import {
+  GLOBAL_PERMISSION_KEYS,
+  STORE_PERMISSION_KEYS,
+  effectiveRolePermissions,
+  isKnownPermission,
+  permissionScope,
+  type DependencyChoices,
+  type PermissionKey,
+  type RoleScope,
+} from '@/lib/permissions';
 import { prisma } from '@/lib/db';
 import { DomainError, ForbiddenError } from '@/lib/errors';
 
@@ -17,8 +26,41 @@ export type StoreRoleAssignment = {
   storeId: string;
   roleId: string;
   roleName: string;
+  /**
+   * The **effective** permission set of this role in this store: the direct
+   * administrator selections plus every prerequisite the catalogue requires
+   * automatically. Session loading expands the set here so an automatically
+   * included prerequisite really does work when it is checked independently at
+   * runtime — the database only ever stores the direct selections.
+   */
   permissions: ReadonlySet<PermissionKey>;
+  /** What the administrator selected directly, for the role editor and profile. */
+  directPermissions?: ReadonlySet<PermissionKey>;
 };
+
+/** Dependency choices of one role: permission key → chosen `anyOf` alternative. */
+function choicesOf(rows: Array<{ permissionKey: string; chosenKey: string }>): DependencyChoices {
+  const out: Record<string, PermissionKey> = {};
+  for (const row of rows) {
+    if (!isKnownPermission(row.permissionKey) || !isKnownPermission(row.chosenKey)) continue;
+    out[row.permissionKey] = row.chosenKey;
+  }
+  return out;
+}
+
+/**
+ * The effective permission set of one role, derived from its direct selections
+ * and stored `anyOf` choices. Automatic `allOf` prerequisites are added here,
+ * at load time, rather than being persisted as separate grants that could go
+ * stale when the catalogue changes.
+ */
+export function effectivePermissionsOfRole(
+  directKeys: readonly string[],
+  roleScope: RoleScope,
+  choices: DependencyChoices = {},
+): ReadonlySet<PermissionKey> {
+  return new Set(effectiveRolePermissions(directKeys, roleScope, choices));
+}
 
 /**
  * Resolved authorization state for the signed-in user.
@@ -37,7 +79,10 @@ export type SessionUser = {
   isSuperAdmin: boolean;
   globalRoleId: string | null;
   globalRoleName: string | null;
+  /** Effective GLOBAL permissions: direct selections plus their automatic prerequisites. */
   globalPermissions: ReadonlySet<PermissionKey>;
+  /** What the Global Role's administrator selected directly. */
+  globalDirectPermissions?: ReadonlySet<PermissionKey>;
   storeRoles: StoreRoleAssignment[];
   activeStoreId: string | null;
   mustChangePassword: boolean;
@@ -54,6 +99,18 @@ const ACTIVE_STORE_COOKIE = 'bms_store';
  */
 function allStoreKeys(): ReadonlySet<PermissionKey> {
   return STORE_PERMISSION_KEYS;
+}
+
+/** The direct selections of a role row, filtered to known keys of that scope. */
+function directKeysOf(rows: Array<{ permission: { key: string } }>, roleScope: RoleScope): PermissionKey[] {
+  const out: PermissionKey[] = [];
+  for (const row of rows) {
+    const key = row.permission.key;
+    if (!isKnownPermission(key)) continue; // a retired key can never widen a session
+    if (permissionScope(key) !== roleScope) continue;
+    out.push(key);
+  }
+  return out;
 }
 
 function permissionSetOf(rows: Array<{ permission: { key: string } }>): ReadonlySet<PermissionKey> {
@@ -83,7 +140,9 @@ export async function loadUser(userId: string): Promise<SessionUser | null> {
         select: {
           id: true,
           name: true,
+          scope: true,
           rolePermissions: { select: { permission: { select: { key: true } } } },
+          dependencyChoices: { select: { permissionKey: true, chosenKey: true } },
         },
       },
       storeRoleAssignments: {
@@ -99,7 +158,9 @@ export async function loadUser(userId: string): Promise<SessionUser | null> {
           role: {
             select: {
               name: true,
+              scope: true,
               rolePermissions: { select: { permission: { select: { key: true } } } },
+              dependencyChoices: { select: { permissionKey: true, chosenKey: true } },
             },
           },
         },
@@ -109,12 +170,24 @@ export async function loadUser(userId: string): Promise<SessionUser | null> {
 
   if (!user || !user.isActive) return null;
 
-  const storeRoles: StoreRoleAssignment[] = user.storeRoleAssignments.map((assignment) => ({
-    storeId: assignment.storeId,
-    roleId: assignment.roleId,
-    roleName: assignment.role.name,
-    permissions: permissionSetOf(assignment.role.rolePermissions),
-  }));
+  /*
+   * Each Store Role contributes its effective set: direct selections plus the
+   * same-scope prerequisites the catalogue requires. Cross-scope prerequisites
+   * (a Global permission a Store permission depends on) are deliberately NOT
+   * added here — a Store Role never adds a Global permission to itself. They
+   * are checked at authorization time against the user's Global Role instead.
+   */
+  const storeRoles: StoreRoleAssignment[] = user.storeRoleAssignments.map((assignment) => {
+    const direct = directKeysOf(assignment.role.rolePermissions, 'STORE');
+    const choices = choicesOf(assignment.role.dependencyChoices ?? []);
+    return {
+      storeId: assignment.storeId,
+      roleId: assignment.roleId,
+      roleName: assignment.role.name,
+      permissions: effectivePermissionsOfRole(direct, 'STORE', choices),
+      directPermissions: new Set(direct),
+    };
+  });
 
   if (user.isSuperAdmin) {
     const held = new Set(storeRoles.map((role) => role.storeId));
@@ -135,6 +208,9 @@ export async function loadUser(userId: string): Promise<SessionUser | null> {
     storeRoles.sort((a, b) => a.storeId.localeCompare(b.storeId));
   }
 
+  const globalDirect = directKeysOf(user.globalRole?.rolePermissions ?? [], 'GLOBAL');
+  const globalChoices = choicesOf(user.globalRole?.dependencyChoices ?? []);
+
   return {
     id: user.id,
     name: user.name,
@@ -145,7 +221,8 @@ export async function loadUser(userId: string): Promise<SessionUser | null> {
     isSuperAdmin: user.isSuperAdmin,
     globalRoleId: user.globalRoleId,
     globalRoleName: user.globalRole?.name ?? null,
-    globalPermissions: permissionSetOf(user.globalRole?.rolePermissions ?? []),
+    globalPermissions: user.globalRole ? effectivePermissionsOfRole(globalDirect, 'GLOBAL', globalChoices) : new Set<PermissionKey>(),
+    globalDirectPermissions: new Set(globalDirect),
     storeRoles,
     activeStoreId: null,
     mustChangePassword: user.mustChangePassword,

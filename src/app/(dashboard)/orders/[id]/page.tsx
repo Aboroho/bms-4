@@ -43,7 +43,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     canEditLineItems,
     canResolveAttention,
     canRecordDelivery,
+    canStartReturn,
+    canReceiveReturn,
+    lineOutcomePermissions,
     canCancelExchange,
+    canViewExchanges,
+    canStartExchange,
     showFullOrderEdit,
     catalogueOptions,
     returns,
@@ -82,11 +87,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
    * administrator deleting it.
    */
   const showLifecycleActions = !order.isExchange || (isCancelledExchange && user.isSuperAdmin);
+  // Cancelling an exchange replacement needs the granular exchange cancellation
+  // permission plus order cancellation, both in the store that owns the order.
   const showCancelExchangeAction =
     order.isExchange &&
     !isCancelledExchange &&
-    can('exchanges.manage') &&
-    can('orders.cancel') &&
+    canViewExchanges &&
+    canCancelExchange &&
     !exchangeGoodsAlreadyReceived &&
     (PRE_DISPATCH_STATUSES.includes(order.status) || (order.status === 'CANCELLED' && hasPendingExchangeLinksAsNew));
   return (
@@ -263,7 +270,12 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         canEditOrder={canEditOrder}
         canEditLineItems={canEditLineItems}
         canRecordDelivery={canRecordDelivery}
+        canStartReturn={canStartReturn}
+        canReceiveReturn={canReceiveReturn}
+        lineOutcomePermissions={lineOutcomePermissions}
         canCancelExchange={canCancelExchange}
+        canViewExchanges={canViewExchanges}
+        canStartExchange={canStartExchange}
         catalogueOptions={catalogueOptions}
         returns={returns}
         returnStores={returnStores}

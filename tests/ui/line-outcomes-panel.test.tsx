@@ -66,15 +66,22 @@ const returnProcessingAllocations = [{
   exchangeReceipt: null,
 }];
 
+/** Every granular line-outcome permission granted — the "fully authorised" case. */
+const ALL_LINE_PERMISSIONS = {
+  markDelivered: true,
+  startReturnProcessing: true,
+  markReturned: true,
+  markDamaged: true,
+  markLost: true,
+};
+
 function renderPanel(overrides: Partial<React.ComponentProps<typeof LineOutcomesPanel>> = {}) {
   return render(
     <LineOutcomesPanel
       orderId="original-order-1"
       version={4}
       allocations={exchangeAllocations}
-      canRecordDelivery
-      canStartReturn
-      canReceiveReturn
+      lineOutcomePermissions={ALL_LINE_PERMISSIONS}
       canCancelExchange
       stores={[{ id: 'store-1', name: 'Main store' }]}
       defaultStoreId="store-1"

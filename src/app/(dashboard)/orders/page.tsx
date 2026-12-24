@@ -131,7 +131,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     canChangeStatus ||
     can(user, 'returns.view') ||
     can(user, 'returns.inspect' as never) ||
-    can(user, 'exchanges.manage' as never);
+    can(user, 'exchanges.view');
 
   const totalsByStatus = STATUS_ORDER.reduce(
     (accumulator, status) => {

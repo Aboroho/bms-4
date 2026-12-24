@@ -123,7 +123,15 @@ export async function loadOrderDetailPage(id: string) {
           : !order.consignment.consignmentId?.trim()
             ? 'This order has no saved consignment ID. Save one before printing a label.'
             : null;
-  const userCan = (permission: PermissionKey) => can(user, permission);
+  /*
+   * UI visibility is never the authorization — every command re-checks — but it
+   * must still mirror the rule the server enforces. The order's own store
+   * decides every store-scoped capability here, not the store selected in the
+   * header, so an order opened from another permitted store still shows exactly
+   * the actions this user may actually take on it.
+   */
+  const orderStoreId = order.store.id;
+  const userCan = (permission: PermissionKey) => canInStore(user, orderStoreId, permission);
   const canManageOrderLabels = userCan('orders.labels.manage');
   const orderLabels: OrderLabelDisplay[] = order.labels.map((label) => ({
     id: label.id,
@@ -148,10 +156,30 @@ export async function loadOrderDetailPage(id: string) {
   // also be corrected by staff who hold the explicit after-dispatch permission.
   const canEditLineItems = !isCancelledExchange && (hasCourierStatus ? user.isSuperAdmin : canEditOrder);
   const canResolveAttention = !isCancelledExchange && (user.isSuperAdmin || canResolveDeliveryAttention((key) => can(user, key)));
-  const canRecordDelivery = !isCancelledExchange && (user.isSuperAdmin || can(user, 'returns.delivery_result'));
+  // Line-item outcomes each carry their own permission, checked in the order's
+  // own store. `canRecordDelivery` also covers the one authorised correction
+  // that sends a return commitment back to Delivered.
+  const canRecordDelivery = !isCancelledExchange && userCan('orders.lines.mark_delivered');
+  const canStartReturn = !isCancelledExchange && userCan('returns.lines.start_processing');
+  const canReceiveReturn = !isCancelledExchange && (
+    userCan('returns.lines.mark_returned') || userCan('returns.lines.mark_damaged') || userCan('returns.lines.mark_lost')
+  );
+  const lineOutcomePermissions = {
+    markDelivered: !isCancelledExchange && userCan('orders.lines.mark_delivered'),
+    startReturnProcessing: !isCancelledExchange && userCan('returns.lines.start_processing'),
+    markReturned: !isCancelledExchange && userCan('returns.lines.mark_returned'),
+    markDamaged: !isCancelledExchange && userCan('returns.lines.mark_damaged'),
+    markLost: !isCancelledExchange && userCan('returns.lines.mark_lost'),
+  };
+  // Exchange history, relationships and pending receipts are a read capability
+  // of their own (`exchanges.view`), so a clerk who may open the order but not
+  // read exchanges never sees them.
+  const canViewExchanges = !isCancelledExchange && userCan('exchanges.view');
   // Sending an exchange-processing line back to Delivered cancels the linked
-  // replacement order, which needs both exchange management and order cancelling.
-  const canCancelExchange = !isCancelledExchange && userCan('exchanges.manage') && userCan('orders.cancel');
+  // replacement order, which needs both exchange cancellation and order
+  // cancelling — in the stores those orders belong to.
+  const canCancelExchange = !isCancelledExchange && userCan('exchanges.cancel') && userCan('orders.cancel');
+  const canStartExchange = !isCancelledExchange && canViewExchanges && userCan('exchanges.create') && userCan('orders.create');
   // Use the focused editor for booked orders; the full form is intentionally
   // hidden because it cannot preserve a live courier booking.
   const showFullOrderEdit = canEditOrder && !hasDispatchedHistory;
@@ -195,11 +223,18 @@ export async function loadOrderDetailPage(id: string) {
   const hasPendingExchangeLinksAsNew = returns.order.exchangeLinksAsNew.some((link) => link.status === 'PROCESSING');
   const pendingExchangeReceipts = pendingExchangeLinks.map((link) => {
     const storeId = link.transitStoreId ?? order.store.id;
+    /*
+     * Confirming receipt of the original goods needs `exchanges.receive` in
+     * every store the receipt touches: the receiving store, the original order's
+     * store and the replacement order's store.
+     */
     const canReceive = Boolean(
       !isCancelledExchange &&
       link.exchangeOrder &&
-      userCan('exchanges.manage') &&
-      (user.isSuperAdmin || (assignedStoreIds(user).includes(storeId) && assignedStoreIds(user).includes(link.exchangeOrder.storeId)))
+      canViewExchanges &&
+      canInStore(user, storeId, 'exchanges.receive') &&
+      canInStore(user, order.store.id, 'exchanges.receive') &&
+      canInStore(user, link.exchangeOrder.storeId, 'exchanges.receive')
     );
     return {
       id: link.id,
@@ -565,7 +600,7 @@ export async function loadOrderDetailPage(id: string) {
    * No query runs per item — the lines arrive with the order projection and
    * the single returns read above.
    */
-  const exchangeRelationshipBlocks = [
+  const exchangeRelationshipBlocks = !canViewExchanges ? [] : [
     ...(previousExchangeOrder ? [{
       key: `prev-${previousExchangeOrder.id}`,
       left: {
@@ -762,21 +797,26 @@ export async function loadOrderDetailPage(id: string) {
     canEditLineItems,
     canResolveAttention,
     canRecordDelivery,
+    canStartReturn,
+    canReceiveReturn,
+    lineOutcomePermissions,
     canCancelExchange,
+    canViewExchanges,
+    canStartExchange,
     showFullOrderEdit,
     catalogueOptions,
     returns,
     returnStores,
     exchangeGoodsAlreadyReceived,
     hasPendingExchangeLinksAsNew,
-    pendingExchangeReceipts,
+    pendingExchangeReceipts: canViewExchanges ? pendingExchangeReceipts : [],
     internalStatusDisplay,
     defaultReturnStoreId,
     refundPanelEntries,
     exchangeEligibleLines,
     lineOutcomeAllocations,
-    previousExchangeOrder,
-    createdExchangeOrders,
+    previousExchangeOrder: canViewExchanges ? previousExchangeOrder : null,
+    createdExchangeOrders: canViewExchanges ? createdExchangeOrders : [],
     courierOptions,
     providerName,
     defaultRecipientAddress,

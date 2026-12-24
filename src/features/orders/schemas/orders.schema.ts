@@ -179,6 +179,13 @@ export const recordLineStatusChangesSchema = z.object({
   changes: z.array(z.object({
     orderLineId: z.string().min(1),
     quantity: positiveInt,
+    /*
+     * The five line-item outcomes an administrator can grant individually.
+     * EXCHANGE_PROCESSING and EXCHANGED are deliberately absent: exchange
+     * processing begins only through the exchange creation workflow and
+     * Exchanged is recorded only through the exchange receipt workflow, so
+     * neither is ever a generic line-status action.
+     */
     status: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST']),
     physicallyReceivedAndInspected: z.boolean().default(false),
   })).min(1).max(100).refine(
@@ -194,7 +201,8 @@ export const transitionOrderLineAllocationSchema = z.object({
   expectedVersion: z.coerce.number().int().min(0),
   idempotencyKey: z.string().min(8).max(120),
   quantity: positiveInt,
-  targetStatus: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'EXCHANGED', 'DAMAGED', 'LOST']),
+  /** Same five granular line outcomes; exchange states are never a generic transition. */
+  targetStatus: z.enum(['DELIVERED', 'RETURN_PROCESSING', 'RETURNED', 'DAMAGED', 'LOST']),
   storeId: z.string().trim().min(1).nullish().transform((value) => value || null),
   physicallyReceivedAndInspected: z.boolean().default(false),
   reason: optionalText(500),

@@ -3,6 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import type { SessionUser } from '@/lib/auth/session';
 import { ALL_PERMISSION_KEYS, permissionScope, isElevated, isSystemPermission, type PermissionKey } from '@/lib/permissions';
 import { requiredKeysFor } from '@/lib/permissions/catalogue';
+import { effectiveRolePermissions, expandGrants } from '@/lib/permissions/dependencies';
 import { applyMovements } from '@/features/inventory/server';
 
 /** Factories for integration tests. Every row uses unique suffixes. */
@@ -47,7 +48,7 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     'UserStoreRole', 'StorePrintDocumentSetting',
     'StoreDeliveryChargeDistrict', 'StoreDeliveryChargeGroup', 'StorePaymentConfig', 'Store',
     'BarcodeSequence', 'IdempotencyKey', 'DocumentSequence', 'ReportExport', 'ActivityLog', 'AppSetting',
-    'Employee', 'Session', 'Account', 'Verification', 'User', 'RolePermission', 'Permission', 'Role',
+    'Employee', 'Session', 'Account', 'Verification', 'User', 'RoleDependencyChoice', 'RolePermission', 'Permission', 'Role',
   ];
   // DELETE (not TRUNCATE) so the reset remains transactional and preserves
   // PostgreSQL identity/sequence state while respecting the explicit FK order.
@@ -131,6 +132,8 @@ export async function createUserContext(
     storePermissions?: string[];
     isSuperAdmin?: boolean;
     storeIds?: string[];
+    /** Administrator picks for `anyOf` dependency groups, keyed by permission. */
+    dependencyChoices?: Record<string, PermissionKey>;
   } = {},
 ): Promise<SessionUser & { __roleId: string; __globalRoleId: string | null }> {
   const globalKeys = new Set<string>(options.globalPermissions ?? []);
@@ -140,13 +143,16 @@ export async function createUserContext(
     (isGlobalKey(key) ? globalKeys : storeKeys).add(key);
     convenience.push(key);
   }
-  // The convenience `permissions` list builds a VALID assignment: every
-  // prerequisite (transitively) is added automatically, mirroring the admin
-  // assignment validation (missingPrerequisites). To forge an invalid
-  // combination, pass `globalPermissions`/`storePermissions` explicitly —
-  // those are used verbatim.
+  const choices = options.dependencyChoices ?? {};
+  // The convenience `permissions` list builds a VALID assignment: the same-scope
+  // prerequisites of every key are added automatically, mirroring what the
+  // server derives from the catalogue. Cross-scope prerequisites are deliberately
+  // added to the OTHER role only here, because a convenience user is meant to be
+  // usable; a real Store Role never grants a Global permission to itself. To
+  // forge an invalid combination, pass `globalPermissions`/`storePermissions`
+  // explicitly — those are used verbatim.
   for (const key of convenience) {
-    for (const dep of requiredKeysFor(key as PermissionKey)) {
+    for (const dep of requiredKeysFor(key as PermissionKey, choices)) {
       if (permissionScope(dep) === 'GLOBAL') globalKeys.add(dep);
       else storeKeys.add(dep);
     }
@@ -159,8 +165,17 @@ export async function createUserContext(
       create: { key, label: key, group: 'Test', scope: isGlobalKey(key) ? 'GLOBAL' : 'STORE', riskLevel: riskOf(key) },
     });
 
-  const globalRows = await Promise.all([...globalKeys].map(upsertPermission));
-  const storeRows = await Promise.all([...storeKeys].map(upsertPermission));
+  /*
+   * Only DIRECT selections are written to RolePermission — automatic `allOf`
+   * prerequisites are derived from the catalogue, exactly like production. The
+   * in-memory session below carries the EFFECTIVE set, exactly like loadUser.
+   */
+  const globalDirect = [...globalKeys].filter((key) => isGlobalKey(key));
+  const storeDirect = [...storeKeys].filter((key) => !isGlobalKey(key));
+  const globalRows = await Promise.all(globalDirect.map(upsertPermission));
+  const storeRows = await Promise.all(storeDirect.map(upsertPermission));
+  const storeChoices = expandGrants(storeDirect, 'STORE', choices).usedChoices;
+  const globalChoices = expandGrants(globalDirect, 'GLOBAL', choices).usedChoices;
 
   let globalRoleId: string | null = null;
   if (globalKeys.size > 0) {
@@ -178,6 +193,7 @@ export async function createUserContext(
       name: unique('StoreRole'),
       scope: 'STORE',
       rolePermissions: { create: storeRows.map((permission) => ({ permissionId: permission.id })) },
+      dependencyChoices: { create: Object.entries(storeChoices).map(([permissionKey, chosenKey]) => ({ permissionKey, chosenKey })) },
     },
   });
 
@@ -198,7 +214,9 @@ export async function createUserContext(
   const effectiveStoreIds = options.isSuperAdmin
     ? [...new Set([...storeIds, ...(await prisma.store.findMany({ where: { isActive: true }, select: { id: true } })).map((entry) => entry.id)])]
     : storeIds;
-  const storePermissionSet = new Set(storeRows.map((permission) => permission.key as PermissionKey));
+  const storeEffective = new Set<PermissionKey>(effectiveRolePermissions(storeDirect, 'STORE', choices));
+  const globalEffective = new Set<PermissionKey>(effectiveRolePermissions(globalDirect, 'GLOBAL', choices));
+  const storePermissionSet = storeEffective;
   return {
     id: user.id,
     name: user.name,
@@ -209,12 +227,14 @@ export async function createUserContext(
     isSuperAdmin: options.isSuperAdmin ?? false,
     globalRoleId,
     globalRoleName: globalRoleId ? 'Test Global Role' : null,
-    globalPermissions: new Set(globalRows.map((permission) => permission.key as PermissionKey)),
+    globalPermissions: globalEffective,
+    globalDirectPermissions: new Set(globalDirect as PermissionKey[]),
     storeRoles: effectiveStoreIds.map((storeId) => ({
       storeId,
       roleId: storeRole.id,
       roleName: storeRole.name,
       permissions: storePermissionSet,
+      directPermissions: new Set(storeDirect as PermissionKey[]),
     })),
     activeStoreId: storeIds[0] ?? effectiveStoreIds[0] ?? null,
     mustChangePassword: false,

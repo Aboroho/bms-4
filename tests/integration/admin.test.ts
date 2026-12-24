@@ -3,6 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createRole, createUser, listUsers, resetUserPassword, saveEmployee, toggleEmployee, updateRole, updateUser } from '@/features/admin/server';
+import { effectiveRolePermissions } from '@/lib/permissions';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -215,24 +216,87 @@ describe('roles', () => {
     ).rejects.toMatchObject({ code: 'ROLE_SCOPE_IMMUTABLE' });
   });
 
-  it('validates order-creation prerequisites at role level', async () => {
-    // orders.create without its same-store prerequisite inventory.stock.view.
-    await expect(
-      createRole(admin, { name: unique('Broken'), description: null, scope: 'STORE', permissions: ['orders.view', 'orders.create'] }),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
+  it('derives order-creation prerequisites at role level instead of rejecting them', async () => {
+    /*
+     * `orders.create` needs `inventory.stock.view` in the same store. The
+     * administrator no longer has to tick it: the server derives the automatic
+     * prerequisite from the catalogue and stores only the DIRECT selection, so
+     * the role is accepted and the prerequisite works at runtime.
+     */
+    const derived = await createRole(admin, {
+      name: unique('Derived'),
+      description: null,
+      scope: 'STORE',
+      permissions: ['orders.create'],
+    });
+    const rows = await prisma.rolePermission.findMany({ where: { roleId: derived.id }, select: { permission: { select: { key: true } } } });
+    const stored = rows.map((row) => row.permission.key);
+    // Only the direct selection is persisted — never the automatic closure.
+    expect(stored).toEqual(['orders.create']);
 
-    const ok = await createRole(admin, {
+    // Ticking the prerequisite directly is allowed too, and stays a direct selection.
+    const explicit = await createRole(admin, {
       name: unique('Picker'),
       description: null,
       scope: 'STORE',
       permissions: ['orders.view', 'orders.create', 'inventory.stock.view'],
     });
-    expect(ok.id).toBeTruthy();
+    expect(explicit.id).toBeTruthy();
+    const explicitRows = await prisma.rolePermission.findMany({ where: { roleId: explicit.id }, select: { permission: { select: { key: true } } } });
+    expect(explicitRows.map((row) => row.permission.key).sort()).toEqual(['inventory.stock.view', 'orders.create', 'orders.view']);
 
-    // Removing the prerequisite on update is refused too.
-    const before = await prisma.role.findUniqueOrThrow({ where: { id: ok.id } });
+    // Removing the prerequisite from the direct selections is no longer an error:
+    // it is still derived automatically from `orders.create`.
+    const before = await prisma.role.findUniqueOrThrow({ where: { id: explicit.id } });
     await expect(
-      updateRole(admin, { roleId: ok.id, name: ok.name, description: null, scope: 'STORE', permissions: ['orders.view', 'orders.create'], expectedVersion: before.version }),
+      updateRole(admin, { roleId: explicit.id, name: explicit.name, description: null, scope: 'STORE', permissions: ['orders.view', 'orders.create'], expectedVersion: before.version }),
+    ).resolves.toBeUndefined();
+    const afterRows = await prisma.rolePermission.findMany({ where: { roleId: explicit.id }, select: { permission: { select: { key: true } } } });
+    expect(afterRows.map((row) => row.permission.key).sort()).toEqual(['orders.create', 'orders.view']);
+  });
+
+  it('accepts a granular exchange role and derives its prerequisites', async () => {
+    // exchanges.create requires exchanges.view and orders.create in the same
+    // store; neither has to be selected by hand, and neither is persisted.
+    const role = await createRole(admin, { name: unique('Exchanges'), description: null, scope: 'STORE', permissions: ['exchanges.create'] });
+    const rows = await prisma.rolePermission.findMany({ where: { roleId: role.id }, select: { permission: { select: { key: true } } } });
+    expect(rows.map((row) => row.permission.key)).toEqual(['exchanges.create']);
+    const effective = effectiveRolePermissions(['exchanges.create'], 'STORE');
+    expect(effective).toEqual(expect.arrayContaining(['exchanges.create', 'exchanges.view', 'orders.create', 'orders.view']));
+    // Creation never implies cancellation or receipt.
+    expect(effective).not.toContain('exchanges.cancel');
+    expect(effective).not.toContain('exchanges.receive');
+  });
+
+  it('refuses an unsatisfied anyOf dependency and stores the chosen alternative', async () => {
+    // reports.export requires exactly one report family.
+    await expect(
+      createRole(admin, { name: unique('NoChoice'), description: null, scope: 'STORE', permissions: ['reports.export'] }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    const chosen = 'reports.sales.view';
+    const role = await createRole(admin, {
+      name: unique('WithChoice'),
+      description: null,
+      scope: 'STORE',
+      permissions: ['reports.export'],
+      dependencyChoices: { 'reports.export': chosen },
+    });
+    const stored = await prisma.rolePermission.findMany({ where: { roleId: role.id }, select: { permission: { select: { key: true } } } });
+    expect(stored.map((row) => row.permission.key)).toEqual(['reports.export']);
+    const choices = await prisma.roleDependencyChoice.findMany({ where: { roleId: role.id } });
+    expect(choices).toHaveLength(1);
+    expect(choices[0]).toMatchObject({ permissionKey: 'reports.export', chosenKey: chosen });
+    // Only the chosen alternative is effective — never the whole family list.
+    const effective = effectiveRolePermissions(['reports.export'], 'STORE', { 'reports.export': chosen });
+    expect(effective).toContain(chosen);
+    expect(effective).not.toContain('reports.inventory.view');
+    expect(effective).not.toContain('reports.courier.view');
+  });
+
+  it('never lets a store role hold a global permission', async () => {
+    await expect(
+      createRole(admin, { name: unique('MixedScope'), description: null, scope: 'STORE', permissions: ['orders.view', 'costs.view'] }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 

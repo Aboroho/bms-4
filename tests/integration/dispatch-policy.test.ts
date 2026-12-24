@@ -52,7 +52,7 @@ beforeEach(async () => {
     permissions: [
       'orders.view', 'orders.create', 'orders.edit', 'orders.confirm', 'orders.hold',
       'orders.cancel', 'orders.mark_dispatched', 'courier.booking.create', 'courier.booking.manual', 'courier.booking.cancel', 'courier.booking.resume', 'courier.status.sync',
-      'returns.delivery_result', 'returns.process', 'returns.outcome', 'exchanges.manage',
+      'returns.view', 'orders.lines.mark_delivered', 'returns.lines.start_processing', 'returns.lines.mark_returned', 'returns.lines.mark_damaged', 'returns.lines.mark_lost', 'exchanges.view', 'exchanges.create', 'exchanges.cancel', 'exchanges.receive',
     ],
     storeIds: [storeId],
   });

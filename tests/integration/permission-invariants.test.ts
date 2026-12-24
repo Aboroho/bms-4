@@ -14,6 +14,7 @@ import { createProduct } from '@/features/catalogue/server';
 import { createOrder, stockShortagesFor } from '@/features/orders/server';
 import { globalAction, storeAction } from '@/lib/action-guard';
 import type { SessionUser } from '@/lib/auth/session';
+import { canInStore } from '@/lib/auth/authorize';
 
 /**
  * Spec 14 — permission invariants.
@@ -142,15 +143,35 @@ describe('order-creation invariants (forged body / forged cookie)', () => {
     });
   });
 
-  it('requires the order-creation prerequisite chain on the store role', async () => {
-    // Verbatim forging: orders.create without its same-store prerequisite
-    // inventory.stock.view must not satisfy the engine.
+  it('derives the order-creation prerequisite chain rather than trusting a forged grant', async () => {
+    /*
+     * A role row holds DIRECT selections only. `orders.create` automatically
+     * brings `inventory.stock.view` and `orders.view` with it, and session
+     * loading derives exactly that — so the prerequisite genuinely works at
+     * runtime instead of having to be stored as a second grant. The browser
+     * cannot forge a wider closure, because the server derives it itself.
+     */
     const forged = await createUserContext(prisma, {
       globalPermissions: ['products.lookup', 'customers.lookup'],
       storePermissions: ['orders.create'],
       storeIds: [storeA],
     });
-    await expect(createOrder(forged, orderInput(storeA, stockItemId))).rejects.toThrow();
+    const storeRole = forged.storeRoles.find((role) => role.storeId === storeA);
+    // `inventory.stock.view` is a declared allOf prerequisite of orders.create,
+    // so it is derived automatically and is effective when checked on its own.
+    expect(storeRole?.directPermissions?.has('inventory.stock.view')).toBe(false);
+    expect(storeRole?.permissions.has('inventory.stock.view')).toBe(true);
+    expect(canInStore(forged, storeA, 'inventory.stock.view')).toBe(true);
+    expect(storeRole?.permissions.has('orders.create')).toBe(true);
+    await expect(createOrder(forged, orderInput(storeA, stockItemId))).resolves.toMatchObject({ code: expect.any(String) });
+
+    // A Store Role still never gains a Global permission: without the lookups
+    // in the Global Role the same store role cannot create an order.
+    const withoutLookups = await createUserContext(prisma, {
+      storePermissions: ['orders.create'],
+      storeIds: [storeA],
+    });
+    await expect(createOrder(withoutLookups, orderInput(storeA, stockItemId))).rejects.toThrow();
   });
 });
 

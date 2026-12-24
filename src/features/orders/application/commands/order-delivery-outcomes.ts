@@ -10,7 +10,7 @@ import { IN_FLIGHT_LINE_STATUSES } from '@/features/orders/domain/status';
 import { canResolveDeliveryAttention } from '@/features/orders/domain/permissions';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore, hasStoreAccess } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
@@ -152,9 +152,6 @@ export async function setCourierStatusFromProvider(
 
 export async function resolveDeliveryAttention(user: SessionUser, orderId: string, reason: string): Promise<void> {
   if (reason.trim().length < 5) throw new ValidationError('A resolution reason of at least 5 characters is required.', { reason: ['Required'] });
-  if (!user.isSuperAdmin && !canResolveDeliveryAttention((key) => can(user, key))) {
-    throw new ForbiddenError('You need delivery or return permissions to resolve this attention flag.');
-  }
   await withTransaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { id: orderId },
@@ -162,6 +159,15 @@ export async function resolveDeliveryAttention(user: SessionUser, orderId: strin
     });
     if (!order) throw new NotFoundError('Order');
     if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to this order.');
+    /*
+     * Resolving a delivery attention flag is authorised in the store that owns
+     * the order, and by the granular line-outcome permissions — marking
+     * quantities delivered or handling a return outcome. Order-level permissions
+     * never imply one of them.
+     */
+    if (!user.isSuperAdmin && !canResolveDeliveryAttention((key) => canInStore(user, order.storeId, key))) {
+      throw new ForbiddenError('You need delivery or line-outcome permissions for this order’s store to resolve this attention flag.');
+    }
     assertOrderNotCancelledExchange(order);
     if (!order.attentionNeeded) return;
 
