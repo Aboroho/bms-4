@@ -289,14 +289,35 @@ async function buildCreateInput(args: {
     if (plannedImage?.problem) return null;
     return image.url.trim() || null;
   };
+  /*
+   * The gallery is every GALLERY and PRIMARY row, in order. The existing media
+   * invariant is that the primary image is *also* a member of the gallery
+   * (`normalizeProductMedia` puts it at the front when it is missing), so the
+   * PRIMARY row must stay in this list — dropping it here loses the picture
+   * entirely on import.
+   */
   const gallery = imageRows
     .filter((image) => image.role === 'GALLERY' || image.role === 'PRIMARY')
-    .sort((left, right) => left.position - right.position)
+    .sort((left, right) => {
+      // The primary always comes first; gallery rows keep their own order.
+      if (left.role === 'PRIMARY' && right.role !== 'PRIMARY') return -1;
+      if (right.role === 'PRIMARY' && left.role !== 'PRIMARY') return 1;
+      return left.position - right.position;
+    })
     .map((image) => ({ url: resolveUrl(image), alt: image.alt }))
     .filter((image): image is { url: string; alt: string | null } => Boolean(image.url))
     .map((image) => ({ url: image.url, alt: image.alt }));
   const primaryRow = imageRows.find((image) => image.role === 'PRIMARY');
-  const primaryImage = (primaryRow ? resolveUrl(primaryRow) : null) ?? (product.primaryImage && !product.primaryImage.startsWith('/api/uploads/') ? product.primaryImage : null);
+  /*
+   * `primaryImage: undefined` means "the caller did not touch the primary" to
+   * the existing media normalizer, which then drops it. So an explicit `null`
+   * must be passed whenever the workbook has no primary image: otherwise the
+   * first gallery image becomes the primary and the stored role is lost.
+   */
+  const primaryImage: string | null =
+    (primaryRow ? resolveUrl(primaryRow) : null) ??
+    (product.primaryImage && !product.primaryImage.startsWith('/api/uploads/') ? product.primaryImage : null) ??
+    null;
   const socialRow = imageRows.find((image) => image.role === 'SOCIAL');
   const socialImage = (socialRow ? resolveUrl(socialRow) : null) ?? (product.socialImage && !product.socialImage.startsWith('/api/uploads/') ? product.socialImage : null);
 
@@ -419,6 +440,21 @@ async function buildCreateInput(args: {
     socialImage,
     specifications,
     tags,
+    /*
+     * Product detail data. These are ordinary product properties, exported by
+     * the Products worksheet, so they must come back on import or the round
+     * trip silently loses them. Every one of them is optional in the existing
+     * create schema, and `null`/absent leaves the existing default untouched.
+     */
+    weightGrams: product.weightGrams,
+    productLengthMm: product.productLengthMm,
+    productWidthMm: product.productWidthMm,
+    productHeightMm: product.productHeightMm,
+    capacityMl: product.capacityMl,
+    strapDropMm: product.strapDropMm,
+    countryOfOrigin: product.countryOfOrigin,
+    warrantyMonths: product.warrantyMonths,
+    warrantyDetails: product.warrantyDetails,
     attributeIds,
     attributePriorities: attributeIds.map((attributeId) => ({ attributeId, imagePriority: attributePriorities.get(attributeId) ?? 0 })),
     attributeImages,

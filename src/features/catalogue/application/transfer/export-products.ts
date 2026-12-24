@@ -334,8 +334,19 @@ export async function buildProductExport(user: SessionUser, rawScope: ExportScop
       }
     };
 
-    if (product.primaryImage) pushImage('PRIMARY', product.primaryImage, { position: 0, alt: product.title });
-    product.images.forEach((image, index) => pushImage('GALLERY', image.url, { position: index, alt: image.alt }));
+    /*
+     * The primary image is stored on the product and is *also* a member of the
+     * gallery (the media invariant in `normalizeProductMedia`). Export it once,
+     * as the PRIMARY row, and skip the duplicate gallery row — otherwise the
+     * same picture appears twice in the workbook and comes back twice on import.
+     * The PRIMARY row keeps its own alt text when the gallery row has one.
+     */
+    const primaryGalleryRow = product.primaryImage ? product.images.find((image) => image.url === product.primaryImage) : undefined;
+    if (product.primaryImage) pushImage('PRIMARY', product.primaryImage, { position: 0, alt: primaryGalleryRow?.alt ?? product.title });
+    product.images.forEach((image, index) => {
+      if (product.primaryImage && image.url === product.primaryImage) return;
+      pushImage('GALLERY', image.url, { position: index, alt: image.alt });
+    });
     if (product.socialImage) pushImage('SOCIAL', product.socialImage, { position: 0 });
 
     /* ---- variants ------------------------------------------------------ */

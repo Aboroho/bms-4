@@ -6,7 +6,8 @@ import type { SessionUser } from '@/lib/auth/session';
 import { slugifyProductTitle } from '@/features/catalogue/domain/slug';
 import { isValidEan13 } from '@/lib/barcode';
 import { DEFAULT_VARIANT_LABEL, MAX_IMAGES_PER_PRODUCT, MAX_SKU_LENGTH, MAX_TITLE_LENGTH, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
-import { isValidImageUrl } from '@/lib/storage';
+import { isValidImageUrl, resolveUpload } from '@/lib/storage';
+import { existsSync, statSync } from 'node:fs';
 import type { ImportOptions, ImportResolution } from '@/features/catalogue/schemas/transfer.schema';
 import type { TransferProduct, TransferVariant, TransferWorkbook } from '@/features/catalogue/domain/transfer/transfer-model';
 import type { ImportIssue, ImportPlan, PlannedImage, PlannedProduct, PlannedReference, PlannedVariant } from '@/features/catalogue/domain/transfer/import-plan';
@@ -628,6 +629,27 @@ export async function buildImportPlan(
   }
 
   /* -- images ------------------------------------------------------------- */
+  /*
+   * A `/api/uploads/...` URL names a file in *this* application's own upload
+   * directory. Whether it can be carried over therefore depends on whether that
+   * file is really here — not on whether the workbook embedded a copy of it.
+   * Re-importing a workbook exported from the same system keeps its images
+   * without any binary in the file; a workbook from another installation does
+   * not have them, and that is reported rather than silently dropped or
+   * replaced by some other picture. The path check itself goes through
+   * `resolveUpload`, which refuses traversal and absolute paths.
+   */
+  const localUploadExists = (url: string): boolean => {
+    const relative = url.slice('/api/uploads/'.length);
+    const resolved = resolveUpload(relative);
+    if (!resolved) return false;
+    try {
+      return existsSync(resolved) && statSync(resolved).isFile();
+    } catch {
+      return false;
+    }
+  };
+
   const plannedImages: PlannedImage[] = workbook.images.map((image) => {
     const embedded = context.embeddedImageKeys.has(image.key);
     const url = image.url.trim();
@@ -635,7 +657,7 @@ export async function buildImportPlan(
     let problem: string | null = null;
     if (!url && !embedded) problem = 'This image row has neither a URL nor an embedded image.';
     else if (!embedded && !internal && !isValidImageUrl(url)) problem = 'The image URL is not an http(s) or uploaded-image URL and will not be imported.';
-    else if (!embedded && internal) problem = 'The image is stored on the exporting system and was not embedded in this workbook, so it cannot be carried over.';
+    else if (!embedded && internal && !localUploadExists(url)) problem = 'The image is stored on the exporting system and was not embedded in this workbook, so it cannot be carried over.';
 
     return {
       key: image.key,
