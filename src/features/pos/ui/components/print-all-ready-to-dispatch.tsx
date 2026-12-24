@@ -8,13 +8,13 @@ import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { listPrintAllReadyToDispatchIdsAction } from '@/features/pos/server/actions';
 import type { CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
-import { printPageCss } from '@/features/pos/domain/print-documents';
+import { pageSizeCaption } from '@/features/pos/domain/print-documents';
 import { assembleOrderedRows } from '@/features/pos/domain/courier-label-print-all';
 import {
   CourierLabelSheet,
+  printCourierLabelJob,
   useCourierLabelPreparation,
 } from '@/features/pos/ui/components/print-documents/courier-label-document';
-import { printDocument } from '@/features/pos/ui/components/printing/print-document';
 import {
   loadCourierLabelRows,
   type CourierLabelLoadFailure,
@@ -59,6 +59,8 @@ export function PrintAllReadyToDispatch({
   const [failures, setFailures] = React.useState<CourierLabelLoadFailure[]>([]);
   const [excludedFromJob, setExcludedFromJob] = React.useState(0);
   const [printing, setPrinting] = React.useState(false);
+  /** Pages mounted into the print document so far — progress for large jobs. */
+  const [printRenderProgress, setPrintRenderProgress] = React.useState<{ mounted: number; total: number } | null>(null);
   const [prepAttempt, setPrepAttempt] = React.useState(0);
   const requestRef = React.useRef(0);
 
@@ -182,16 +184,22 @@ export function PrintAllReadyToDispatch({
       return;
     }
     setPrinting(true);
+    setPrintRenderProgress(null);
     try {
-      await printDocument({
-        node: <CourierLabelSheet labels={preparation.labels} settings={settings} />,
+      // The ONE shared courier-label print path — identical to single-order,
+      // bulk and the settings print test. The document renders in bounded
+      // chunks and the native dialog opens only when every page is ready.
+      await printCourierLabelJob({
+        labels: preparation.labels,
+        settings,
         title: `Courier labels (${preparation.labels.length})`,
-        pageCss: printPageCss('courier-label', settings),
+        onProgress: (mounted, total) => setPrintRenderProgress({ mounted, total }),
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not open the print document.');
     } finally {
       setPrinting(false);
+      setPrintRenderProgress(null);
     }
   }, [canPrint, preparation.labels, settings]);
 
@@ -239,8 +247,9 @@ export function PrintAllReadyToDispatch({
             </Button>
             <Button type="button" disabled={!canPrint || loading} onClick={() => void print()} data-testid="print-all-labels">
               {printing ? <LoaderCircle className="size-4 animate-spin" /> : <Printer className="size-4" />}
-              Print {preparation.labels.length > 0 ? `${preparation.labels.length} label` : 'labels'}
-              {preparation.labels.length === 1 ? '' : 's'}
+              {printing && printRenderProgress
+                ? `Rendering document ${printRenderProgress.mounted}/${printRenderProgress.total} pages…`
+                : `Print ${preparation.labels.length > 0 ? `${preparation.labels.length} label` : 'labels'}${preparation.labels.length === 1 ? '' : 's'}`}
             </Button>
           </>
         }
@@ -321,12 +330,19 @@ export function PrintAllReadyToDispatch({
             </div>
           ) : null}
 
-          <div className="courier-print-sheet flex max-h-[45vh] flex-wrap justify-center gap-4 overflow-auto rounded-md bg-muted/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground" data-testid="print-all-preview-caption">
+            <span>
+              {pageSizeCaption('courier-label', settings)} · {preparation.labels.length} label{preparation.labels.length === 1 ? '' : 's'} ·{' '}
+              {preparation.labels.reduce((total, label) => total + label.pages.length, 0)} page(s)
+            </span>
+            <span>Every label prints in full — the gaps shown here are preview-only.</span>
+          </div>
+          <div className="courier-print-sheet max-h-[45vh] overflow-auto rounded-md bg-muted/40 p-2">
             {preparation.labels.length > 0 ? (
-              <CourierLabelSheet labels={preparation.labels.slice(0, 6)} settings={settings} />
+              <CourierLabelSheet labels={preparation.labels.slice(0, 6)} settings={settings} preview />
             ) : null}
             {preparation.labels.length > 6 ? (
-              <div className="w-full rounded-md border bg-background p-3 text-center text-xs text-muted-foreground">
+              <div className="no-print w-full rounded-md border bg-background p-3 text-center text-xs text-muted-foreground">
                 Showing 6 of {preparation.labels.length} labels · all of them are included when printing.
               </div>
             ) : null}

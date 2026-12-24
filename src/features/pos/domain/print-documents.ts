@@ -1,5 +1,4 @@
-
-import { can } from '@/lib/auth/authorize';import type {
+import type {
   CourierLabelSettings,
   NormalInvoiceSettings,
   PriceTagDocumentSettings,
@@ -164,8 +163,7 @@ export const PRINT_BREAK_CSS = `
   @media print {
     html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
     .no-print { display: none !important; }
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
+    .print-document, .print-document * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   }
 `;
 

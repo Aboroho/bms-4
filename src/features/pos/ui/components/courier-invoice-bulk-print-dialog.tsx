@@ -28,13 +28,13 @@ import {
 import { COURIER_INVOICE_SELECTION_KEY } from '@/features/pos/domain/courier-invoice-selection';
 import type { CourierInvoiceOrderSummary, CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
-import { printPageCss } from '@/features/pos/domain/print-documents';
+import { pageSizeCaption } from '@/features/pos/domain/print-documents';
 import { formatWholeTaka } from '@/features/pos/domain/courier-label-layout';
 import {
   CourierLabelSheet,
+  printCourierLabelJob,
   useCourierLabelPreparation,
 } from '@/features/pos/ui/components/print-documents/courier-label-document';
-import { printDocument } from '@/features/pos/ui/components/printing/print-document';
 
 type StoreOption = { id: string; name: string };
 type SearchResponse = Awaited<ReturnType<typeof searchCourierInvoiceOrdersAction>>;
@@ -106,6 +106,8 @@ export function CourierInvoiceBulkPrintDialog({
   const [totalBatches, setTotalBatches] = React.useState(0);
   const [previewLimit, setPreviewLimit] = React.useState(PREVIEW_LABEL_LIMIT);
   const [printing, setPrinting] = React.useState(false);
+  /** Pages mounted into the print document so far — progress for large jobs. */
+  const [printRenderProgress, setPrintRenderProgress] = React.useState<{ mounted: number; total: number } | null>(null);
   const [loadingRows, setLoadingRows] = React.useState(false);
   const [loadFailures, setLoadFailures] = React.useState<LoadFailure[]>([]);
   const [prepAttempt, setPrepAttempt] = React.useState(0);
@@ -369,16 +371,22 @@ export function CourierInvoiceBulkPrintDialog({
       return;
     }
     setPrinting(true);
+    setPrintRenderProgress(null);
     try {
-      await printDocument({
-        node: <CourierLabelSheet labels={preparation.labels} settings={settings} />,
+      // The ONE shared courier-label print path — identical to single-order,
+      // print-all and the settings print test. The document renders in bounded
+      // chunks and the native dialog opens only when every page is ready.
+      await printCourierLabelJob({
+        labels: preparation.labels,
+        settings,
         title: `Courier labels (${preparation.labels.length})`,
-        pageCss: printPageCss('courier-label', settings),
+        onProgress: (mounted, total) => setPrintRenderProgress({ mounted, total }),
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Could not open the print document.');
     } finally {
       setPrinting(false);
+      setPrintRenderProgress(null);
     }
   }, [canPrint, preparation.labels, settings]);
 
@@ -609,8 +617,9 @@ export function CourierInvoiceBulkPrintDialog({
                   </span>
                   <Button type="button" disabled={!canPrint || loadingRows} onClick={() => void print()} data-testid="print-bulk-labels">
                     {printing ? <LoaderCircle className="size-4 animate-spin" /> : <Printer className="size-4" />}
-                    Print {preparation.labels.length > 0 ? `${preparation.labels.length} label` : 'labels'}
-                    {preparation.labels.length === 1 ? '' : 's'}
+                    {printing && printRenderProgress
+                      ? `Rendering document ${printRenderProgress.mounted}/${printRenderProgress.total} pages…`
+                      : `Print ${preparation.labels.length > 0 ? `${preparation.labels.length} label` : 'labels'}${preparation.labels.length === 1 ? '' : 's'}`}
                   </Button>
                 </div>
               </div>
@@ -674,11 +683,22 @@ export function CourierInvoiceBulkPrintDialog({
                   </ul>
                 </div>
               ) : null}
-              <div className="courier-print-sheet flex flex-wrap justify-center gap-4 overflow-auto rounded-md bg-muted/40 p-4">
+              <div className="no-print flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground" data-testid="bulk-preview-caption">
+                <span>
+                  {pageSizeCaption('courier-label', settings)} · {preparation.labels.length} label{preparation.labels.length === 1 ? '' : 's'} ·{' '}
+                  {preparation.labels.reduce((total, label) => total + label.pages.length, 0)} page(s)
+                  {preparation.labels.length > previewLimit
+                    ? ` · previewing ${preparation.labels.slice(0, previewLimit).reduce((total, label) => total + label.pages.length, 0)} page(s)`
+                    : ''}
+                </span>
+                <span>Every label prints in full, in selection order — the gaps shown here are preview-only.</span>
+              </div>
+              <div className="courier-print-sheet overflow-auto rounded-md bg-muted/40 p-2">
                 {preparation.labels.length > 0 ? (
                   <CourierLabelSheet
                     labels={preparation.labels.slice(0, previewLimit)}
                     settings={settings}
+                    preview
                   />
                 ) : null}
                 {!preparation.ready ? (

@@ -11,7 +11,20 @@ const printDocumentMock = vi.fn<(job: unknown) => Promise<void>>(async () => {})
 
 vi.mock('@/features/pos/ui/components/printing/print-document', () => ({
   printDocument: (job: unknown) => printDocumentMock(job as never),
+  printDocumentChunked: (job: unknown) => printDocumentMock(job as never),
 }));
+
+type ChunkedJobPage = { props: { label: { id: string; pages: unknown[] } } };
+/** Labels of a chunked courier-label print job, in print order. */
+function labelsFromJob(job: unknown): { id: string; pages: unknown[] }[] {
+  const labels: { id: string; pages: unknown[] }[] = [];
+  for (const page of (job as { pages: ChunkedJobPage[] }).pages) {
+    const label = page.props.label;
+    if (labels.length === 0 || labels[labels.length - 1]!.id !== label.id) labels.push(label);
+  }
+  return labels;
+}
+
 
 const listIdsAction = vi.fn();
 const loadBatchAction = vi.fn();
@@ -23,7 +36,6 @@ vi.mock('@/features/pos/server/actions', () => ({
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() } }));
 
-type TypedLabelSheetProps = { labels: { id: string; pages: unknown[] }[] };
 
 function printRow(id: string): CourierInvoicePrintRow {
   return {
@@ -132,7 +144,7 @@ describe('Print all (Ready to dispatch)', () => {
 
     await user.click(printButton);
     await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1), { timeout: 10_000 });
-    const labels = (printDocumentMock.mock.calls[0]![0] as { node: { props: TypedLabelSheetProps } }).node.props.labels;
+    const labels = labelsFromJob(printDocumentMock.mock.calls[0]![0]);
     // Deterministic selection order — never batch completion order.
     expect(labels.map((label) => label.id)).toEqual(ids);
   });
@@ -167,7 +179,7 @@ describe('Print all (Ready to dispatch)', () => {
     expect(printButton).toHaveTextContent('Print 2 labels');
     await user.click(printButton);
     await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1));
-    const labels = (printDocumentMock.mock.calls[0]![0] as { node: { props: TypedLabelSheetProps } }).node.props.labels;
+    const labels = labelsFromJob(printDocumentMock.mock.calls[0]![0]);
     expect(labels.map((label) => label.id)).toEqual(['order-1', 'order-3']);
   });
 

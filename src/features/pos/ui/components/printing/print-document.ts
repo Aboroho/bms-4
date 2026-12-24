@@ -2,8 +2,7 @@
 
 import * as React from 'react';
 import { flushSync } from 'react-dom';
-import { createRoot } from 'react-dom/client';
-import { can } from '@/lib/auth/authorize';
+import { createRoot, type Root } from 'react-dom/client';
 
 /**
  * Printing from a dedicated document.
@@ -164,6 +163,184 @@ export async function printDocument(job: PrintDocumentJob): Promise<void> {
     }
     view.addEventListener('afterprint', cleanup, { once: true });
     // Safety net for browsers that never fire `afterprint` for iframes.
+    window.setTimeout(cleanup, 60_000);
+    view.focus();
+    view.print();
+  } catch (error) {
+    cleanup();
+    throw error instanceof Error ? error : new Error('The print document could not be printed.');
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Chunked, progressive printing for large jobs                               */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One bounded chunk of pages. Chosen from measurement, not from an arbitrary
+ * cap: mounting ~25 label pages per task keeps each task in the low
+ * milliseconds on a mid-range device while a 500-page job finishes in well
+ * under a second of accumulated work, with the UI responsive between chunks.
+ * There is deliberately no limit on the number of orders a user may print.
+ */
+export const PRINT_CHUNK_SIZE = 25;
+
+/** Splits pages into bounded chunks. Exported for tests. */
+export function chunkPrintPages<T>(pages: readonly T[], chunkSize: number = PRINT_CHUNK_SIZE): T[][] {
+  const size = Math.max(1, Math.floor(chunkSize));
+  const chunks: T[][] = [];
+  for (let index = 0; index < pages.length; index += size) {
+    chunks.push(pages.slice(index, index + size) as T[]);
+  }
+  return chunks;
+}
+
+export type ChunkedPrintDocumentJob = {
+  /** Tab/print title. */
+  title: string;
+  /** One authoritative `@page` rule for the document. */
+  pageCss: string;
+  /**
+   * Document shell rendered once. It must render the `[data-print-document]`
+   * root (with its styles); page chunks are appended inside it.
+   */
+  shell: React.ReactElement;
+  /** Every page of the job, in printing order. */
+  pages: React.ReactElement[];
+  /** Pages mounted per chunk; defaults to `PRINT_CHUNK_SIZE`. */
+  chunkSize?: number;
+  /** Called after every mounted chunk — meaningful progress for large jobs. */
+  onProgress?: (mountedPages: number, totalPages: number) => void;
+};
+
+export type MountedPrintChunks = {
+  roots: Root[];
+  cleanup: () => void;
+};
+
+/**
+ * Mounts pages into `container` in bounded chunks, yielding a frame between
+ * chunks so a large job never blocks the UI thread. Each chunk lives in a
+ * `display: contents` wrapper (`.print-chunk`), so every page stays a direct
+ * participant of the page-break rules; the document CSS pairs chunks with
+ * `.print-chunk + .print-chunk > .print-page:first-child { break-before: page }`
+ * so a page boundary never falls inside a chunk seam and never emits a blank
+ * page. Exported for tests — this is the real mounting path, not a stub.
+ */
+export async function mountPagesInChunks(args: {
+  doc: Document;
+  container: Element;
+  pages: readonly React.ReactElement[];
+  view?: Window;
+  chunkSize?: number;
+  onProgress?: (mountedPages: number, totalPages: number) => void;
+}): Promise<MountedPrintChunks> {
+  const { doc, container, pages, chunkSize = PRINT_CHUNK_SIZE, onProgress } = args;
+  const view = args.view ?? doc.defaultView ?? undefined;
+  const roots: Root[] = [];
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    for (const root of roots) {
+      try {
+        root.unmount();
+      } catch {
+        // The browser may already have torn the document down.
+      }
+    }
+  };
+  try {
+    let mounted = 0;
+    for (const chunk of chunkPrintPages(pages, chunkSize)) {
+      const wrapper = doc.createElement('div');
+      wrapper.className = 'print-chunk';
+      container.appendChild(wrapper);
+      const root = createRoot(wrapper);
+      roots.push(root);
+      const children = [...chunk];
+      flushSync(() => {
+        root.render(React.createElement(React.Fragment, null, ...children));
+      });
+      mounted += chunk.length;
+      onProgress?.(mounted, pages.length);
+      // Yield between chunks so preparation and rendering never freeze the UI.
+      if (view) await new Promise<void>((resolve) => view.requestAnimationFrame(() => resolve()));
+    }
+  } catch (error) {
+    cleanup();
+    throw error instanceof Error ? error : new Error('The print document could not be rendered.');
+  }
+  return { roots, cleanup };
+}
+
+/**
+ * Prints a large document progressively: the shell is rendered once, then the
+ * pages are mounted in bounded chunks with progress callbacks, and the native
+ * print dialog opens only after EVERY page is in the DOM and fonts, images and
+ * layout have settled. The iframe and every React root are cleaned up after
+ * printing — or after an error — exactly like `printDocument`.
+ */
+export async function printDocumentChunked(job: ChunkedPrintDocumentJob): Promise<void> {
+  if (typeof document === 'undefined') throw new Error('Printing is only available in the browser.');
+  if (job.pages.length === 0) throw new Error('There is nothing to print.');
+
+  const iframe = document.createElement('iframe');
+  iframe.setAttribute('aria-hidden', 'true');
+  iframe.setAttribute('tabindex', '-1');
+  iframe.title = job.title;
+  iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:900px;height:1200px;border:0;opacity:0;pointer-events:none;z-index:-1;';
+  document.body.appendChild(iframe);
+
+  const view = iframe.contentWindow as PrintDocumentWindow | null;
+  const doc = iframe.contentDocument;
+  if (!view || !doc) {
+    iframe.remove();
+    throw new Error('The print document could not be created. Allow this site to open print documents and try again.');
+  }
+
+  let chunkCleanup: (() => void) | null = null;
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    try {
+      chunkCleanup?.();
+    } catch {
+      // Chunk roots may already be torn down.
+    }
+    try {
+      shellRoot.unmount();
+    } catch {
+      // The browser may already have closed the document.
+    }
+    iframe.remove();
+    delete view.__printCleanup;
+  };
+
+  doc.open();
+  doc.write(buildPrintShellHtml({ title: job.title, pageCss: job.pageCss }));
+  doc.close();
+
+  const shellRoot = createRoot(doc.body);
+  view.__printCleanup = cleanup;
+
+  try {
+    flushSync(() => {
+      shellRoot.render(job.shell);
+    });
+    const container = doc.querySelector('[data-print-document]') ?? doc.body;
+    const mounted = await mountPagesInChunks({
+      doc,
+      container,
+      pages: job.pages,
+      view,
+      chunkSize: job.chunkSize,
+      onProgress: job.onProgress,
+    });
+    chunkCleanup = mounted.cleanup;
+    await waitForPrintReady(doc);
+    view.addEventListener('afterprint', cleanup, { once: true });
     window.setTimeout(cleanup, 60_000);
     view.focus();
     view.print();

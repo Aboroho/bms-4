@@ -50,6 +50,7 @@ export function PrintDocumentRoot({
   extraCss,
   className,
   style,
+  pageRule = true,
   children,
 }: {
   document: PrintDocumentId;
@@ -58,6 +59,12 @@ export function PrintDocumentRoot({
   extraCss?: string;
   className?: string;
   style?: React.CSSProperties;
+  /**
+   * `false` for in-app previews: a preview must never inject its `@page` rule
+   * into the application document, where it would fight the global report
+   * print rule and resize unrelated printouts. Print documents keep the rule.
+   */
+  pageRule?: boolean;
   children: React.ReactNode;
 }) {
   /*
@@ -66,7 +73,9 @@ export function PrintDocumentRoot({
    * print route) and never embedded here — an embedded `auto` rule would only
    * compete with the measured one.
    */
-  const effectivePageCss = pageCss ?? (document === 'thermal-invoice' ? '' : printPageCss(document, settings));
+  const effectivePageCss = !pageRule
+    ? ''
+    : (pageCss ?? (document === 'thermal-invoice' ? '' : printPageCss(document, settings)));
   const css = `${effectivePageCss}\n${PRINT_BREAK_CSS}\n${extraCss ?? ''}`;
   return (
     <div className={className} data-print-document={document} style={style}>

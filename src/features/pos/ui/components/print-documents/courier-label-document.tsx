@@ -7,33 +7,59 @@ import type { CourierLabelSettings } from '@/features/pos/schemas/printing-setti
 import { printFontStack } from '@/features/pos/schemas/printing-settings.schema';
 import {
   COURIER_LABEL_COLUMNS,
+  COURIER_LABEL_COLUMN_GAP_MM,
   COURIER_LABEL_COLUMN_WEIGHTS,
+  COURIER_LABEL_CUSTOMER_GAP_MM,
+  COURIER_LABEL_HEADER_COLUMN_GAP_MM,
+  COURIER_LABEL_ITEMS_HEADING_GAP_MM,
+  COURIER_LABEL_ITEMS_HEADING_LINE_HEIGHT,
+  COURIER_LABEL_LINE_HEIGHT,
+  COURIER_LABEL_ROW_GAP_MM,
+  COURIER_LABEL_SMALL_TEXT_MIN_PT,
+  courierLabelBarcodeValueLineMm,
+  courierLabelBottomBarcodeBlockMm,
+  courierLabelColumnWidths,
+  courierLabelDatesText,
+  courierLabelGeometry,
   courierLabelItemCells,
+  courierLabelItemsAreaHeightMm,
+  formatCourierLabelDate,
   formatWholeTaka,
   layoutCourierLabelItems,
-  wrappedCourierTextLines,
+  measureCourierLabelHeader,
+  type CourierLabelHeaderFit,
   type CourierLabelItem,
 } from '@/features/pos/domain/courier-label-layout';
-import { formatDate } from '@/lib/dates';
-import { mmToPx } from '@/features/pos/domain/print-documents';
+import { printPageCss } from '@/features/pos/domain/print-documents';
 import { PrintDocumentRoot } from './document-kit';
 import {
   fitCode128ToWidth,
   renderCode128Svg,
   type BarcodeResult,
 } from './barcodes';
+import { printDocumentChunked } from '../printing/print-document';
 
-/** Measure text with a canvas when the browser provides one. */
-export function createTextMeasure(): (value: string, fontSizePt: number) => number {
-  if (typeof document === 'undefined') {
-    return (value, fontSizePt) => value.length * fontSizePt * 0.55;
-  }
+/**
+ * Measures text with a canvas in the CONFIGURED font family, memoised per
+ * (size, text) for the lifetime of the measure. The renderer prints with
+ * `printFontStack(settings.fontFamily)` — measuring must use the same stack or
+ * the layout engine and the rendered document would disagree.
+ */
+export function createTextMeasure(fontStack: string = 'Arial, Helvetica, sans-serif'): (value: string, fontSizePt: number) => number {
+  const fallback = (value: string, fontSizePt: number) => value.length * fontSizePt * 0.55;
+  if (typeof document === 'undefined') return fallback;
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d');
-  if (!context) return (value, fontSizePt) => value.length * fontSizePt * 0.55;
+  if (!context) return fallback;
+  const cache = new Map<string, number>();
   return (value, fontSizePt) => {
-    context.font = `${(fontSizePt * 96) / 72}px Arial, Helvetica, sans-serif`;
-    return context.measureText(value).width;
+    const key = `${fontSizePt}|${value}`;
+    const cached = cache.get(key);
+    if (cached !== undefined) return cached;
+    context.font = `${(fontSizePt * 96) / 72}px ${fontStack}`;
+    const width = context.measureText(value).width;
+    if (cache.size < 20000) cache.set(key, width);
+    return width;
   };
 }
 
@@ -46,98 +72,42 @@ export type PreparedCourierLabel = {
   id: string;
   order: CourierInvoicePrintRow;
   pages: PreparedCourierLabelPage[];
+  /**
+   * The header height this label is actually rendered at (mm) — measured
+   * against the real recipient/courier content by the same geometry the
+   * renderer applies. The renderer never recomputes it.
+   */
+  headerHeightMm: number;
   /** `null` when the barcode is switched off for this document. */
   barcode: BarcodeResult | null;
   error: string | null;
   warning: string | null;
 };
 
-/** Shared geometry so the layout engine, the fit check and the renderer agree. */
-export function courierLabelGeometry(settings: CourierLabelSettings) {
-  const innerWidthMm = Math.max(1, settings.labelWidthMm - settings.safeMarginMm * 2);
-  const innerHeightMm = Math.max(1, settings.labelHeightMm - settings.safeMarginMm * 2);
-  const barcodeAreaWidthMm = Math.max(
-    1,
-    (settings.barcodePosition === 'right' ? (innerWidthMm - 2) / 2 : innerWidthMm) - settings.barcodeQuietZoneMm * 2,
-  );
-  return {
-    innerWidthMm,
-    innerHeightMm,
-    headerHeightMm: innerHeightMm * (settings.headerRatioPercent / 100),
-    itemsHeightMm: innerHeightMm * (1 - settings.headerRatioPercent / 100),
-    barcodeAreaWidthMm,
-  };
-}
-
-/** Top spacing before the customer name on the recipient block (mm). */
-export const COURIER_LABEL_CUSTOMER_GAP_MM = 1.2;
-
-/** The combined dates line as plain text — used for fit estimation and tests. */
-export function courierLabelDatesText(order: Pick<CourierInvoicePrintRow, 'bookedAt'>, printedAt: Date): string {
-  const booked = order.bookedAt ? `Booked ${formatDate(order.bookedAt)}` : null;
-  const printed = `Printed ${formatDate(printedAt)}`;
-  return booked ? `${booked} · ${printed}` : printed;
-}
-
-/** Estimated wrapped height of the recipient block, used to flag clipping. */
-function recipientBlockFits(
-  order: CourierInvoicePrintRow,
-  settings: CourierLabelSettings,
-  widthMm: number,
-  heightMm: number,
-  measure: (value: string, fontSizePt: number) => number,
-  headingMm: number,
-): boolean {
-  const widthPx = mmToPx(widthMm);
-  const pxPt = (pt: number) => (pt * 96) / 72;
-  const dateSize = Math.max(5, settings.fontSizePt - 1);
-  const lines = [
-    { text: order.code, size: settings.orderFontSizePt },
-    // The booking date and the printing date share one compact line beneath
-    // the order number (it wraps as a unit on narrow labels).
-    { text: courierLabelDatesText(order, new Date()), size: dateSize },
-    { text: order.customerName, size: settings.customerFontSizePt },
-    { text: order.customerPhone ?? '', size: settings.phoneFontSizePt },
-    { text: order.customerAddress, size: settings.addressFontSizePt },
-  ];
-  let usedMm = headingMm + COURIER_LABEL_CUSTOMER_GAP_MM;
-  // Points → millimetres: pt × 25.4 / 72. (The previous estimate multiplied
-  // by 96/72 — pixels — and treated the result as millimetres, inflating the
-  // block by ~10 mm and flagging labels that actually fit.)
-  if (settings.showBrand) usedMm += ((settings.brandFontSizePt * 25.4) / 72) * settings.lineHeight;
-  for (const line of lines) {
-    if (!line.text) continue;
-    const count = wrappedCourierTextLines(line.text, widthPx, (value) => measure(value, line.size));
-    usedMm += count * (pxPt(line.size) * settings.lineHeight * 25.4) / 96;
-  }
-  return usedMm <= heightMm + 0.01;
-}
+/** Re-exported so every consumer reads the one shared geometry. */
+export { courierLabelGeometry, courierLabelDatesText };
 
 /**
  * One order → one or more physical label pages, plus its barcode.
  *
  * Everything here is pure: given the same order and settings it returns the
- * same pages and the same artwork, so the preview and the print document share
- * one calculation instead of each running their own.
+ * same pages, header height and artwork, so the preview and the print
+ * document share one calculation instead of each running their own. The
+ * layout engine and the renderer consume the identical geometry from
+ * `courierLabelGeometry` / `courierLabelItemsAreaHeightMm`.
  */
 export function prepareCourierLabel(
   order: CourierInvoicePrintRow,
   settings: CourierLabelSettings,
-  measure: (value: string, fontSizePt: number) => number,
+  measure?: (value: string, fontSizePt: number) => number,
+  printedAt: Date = new Date(),
 ): PreparedCourierLabel {
+  const measureText = measure ?? createTextMeasure(printFontStack(settings.fontFamily));
   const geometry = courierLabelGeometry(settings);
-  const layout = layoutCourierLabelItems(
-    order.items,
-    settings.labelWidthMm,
-    settings.labelHeightMm,
-    measure,
-    {
-      safeMarginMm: settings.safeMarginMm,
-      headerRatioPercent: settings.headerRatioPercent,
-      itemsHeadingMm: mmToPx(settings.itemsHeadingFontSizePt * 1.3) * 25.4 / 96 + settings.sectionSpacingMm * 2,
-      lineHeight: settings.lineHeight,
-    },
-  );
+
+  const header: CourierLabelHeaderFit = measureCourierLabelHeader(order, settings, measureText, printedAt);
+
+  const layout = layoutCourierLabelItems(order.items, settings, measureText, header.effectiveMm);
 
   const barcode: BarcodeResult | null = (() => {
     if (!settings.showBarcode) return null;
@@ -146,23 +116,25 @@ export function prepareCourierLabel(
     return fitCode128ToWidth(artwork, geometry.barcodeAreaWidthMm);
   })();
 
-  const recipientWidthMm = settings.barcodePosition === 'right' ? (geometry.innerWidthMm - 2) / 2 : geometry.innerWidthMm;
-  const fits = recipientBlockFits(
-    order,
-    settings,
-    recipientWidthMm,
-    geometry.headerHeightMm,
-    measure,
-    settings.sectionSpacingMm,
-  );
+  const warning = (() => {
+    if (barcode?.warning) return barcode.warning;
+    if (header.overflows) {
+      return 'Recipient details do not fit the label even with the enlarged header. Increase the label height or reduce the font sizes.';
+    }
+    if (layout.itemOverflow) {
+      return 'An item row is taller than the items area even on an empty page. Increase the label height or reduce the item font size.';
+    }
+    return null;
+  })();
 
   return {
     id: order.id,
     order,
     pages: layout.pages.map((items) => ({ items, fontSizePt: layout.fontSizePt })),
+    headerHeightMm: header.effectiveMm,
     barcode,
     error: barcode?.error ?? null,
-    warning: barcode?.warning ?? (fits ? null : 'Recipient details may be clipped. Increase the header share, reduce the font size, or widen the label.'),
+    warning,
   };
 }
 
@@ -174,7 +146,9 @@ export function courierPreparationKey(orders: readonly CourierInvoicePrintRow[],
       order.id,
       order.consignmentId,
       order.customerName,
+      order.customerPhone,
       order.customerAddress,
+      order.courierName,
       order.codAmount,
       order.bookedAt,
       order.items.map((item) => [item.sku, item.quantity, item.unitPrice, item.lineTotal]),
@@ -197,6 +171,11 @@ const IDLE_STATE: CourierPreparationState = { labels: [], processed: 0, total: 0
  * Prepares a whole print job in small chunks so a 500-label batch never blocks
  * the UI thread, and is only `ready` once every label has its pages, artwork
  * and no unresolved error. Readiness is derived from the work, not from a timer.
+ *
+ * Labels accumulate in a single mutable list — no ever-growing array is copied
+ * per chunk — and each chunk publishes progress by bumping `processed`. A label
+ * that throws during preparation is reported against its order code and blocks
+ * readiness; nothing is silently skipped.
  */
 export function useCourierLabelPreparation(
   orders: readonly CourierInvoicePrintRow[],
@@ -219,39 +198,40 @@ export function useCourierLabelPreparation(
       return;
     }
     let cancelled = false;
-    const measure = createTextMeasure();
+    // One measure for the whole pass, in the configured font family.
+    const measure = createTextMeasure(printFontStack(settings.fontFamily));
+    const labels: PreparedCourierLabel[] = [];
+    const errors: string[] = [];
+    const warnings: string[] = [];
     let index = 0;
-    setState({ labels: [], processed: 0, total: orders.length, errors: [], warnings: [], ready: false });
+    setState({ labels, processed: 0, total: orders.length, errors, warnings, ready: false });
     setStateKey(key);
 
     const step = () => {
       if (cancelled) return;
       const end = Math.min(index + chunkSize, orders.length);
-      const labels: PreparedCourierLabel[] = [];
-      const errors: string[] = [];
-      const warnings: string[] = [];
       for (; index < end; index += 1) {
         const order = orders[index]!;
-        const prepared = prepareCourierLabel(order, settings, measure);
-        labels.push(prepared);
-        if (prepared.error) errors.push(`${order.code}: ${prepared.error}`);
-        if (prepared.warning) warnings.push(`${order.code}: ${prepared.warning}`);
+        try {
+          const prepared = prepareCourierLabel(order, settings, measure);
+          labels.push(prepared);
+          if (prepared.error) errors.push(`${order.code}: ${prepared.error}`);
+          if (prepared.warning) warnings.push(`${order.code}: ${prepared.warning}`);
+        } catch (error) {
+          // A failed preparation blocks printing and names the affected order.
+          errors.push(`${order.code}: ${error instanceof Error ? error.message : 'Label preparation failed.'}`);
+        }
       }
-      setState((previous) => ({
-        labels: [...previous.labels, ...labels],
+      const done = index >= orders.length;
+      setState({
+        labels,
         processed: index,
         total: orders.length,
-        errors: [...previous.errors, ...errors],
-        warnings: [...previous.warnings, ...warnings],
-        ready: false,
-      }));
-      if (index < orders.length) window.setTimeout(step, 0);
-      else {
-        setState((previous) => ({
-          ...previous,
-          ready: previous.processed === orders.length && previous.errors.length === 0,
-        }));
-      }
+        errors: [...errors],
+        warnings: [...warnings],
+        ready: done && errors.length === 0,
+      });
+      if (!done) window.setTimeout(step, 0);
     };
     step();
     return () => {
@@ -306,29 +286,43 @@ function BarcodeBlock({
 }
 
 /**
- * The item table: one row per line item under the column headings
- * `SKU | PRICE | QTY | TOTAL PRICE`. The numeric columns keep fixed shares of
- * the width and right-align their values, so columns stay aligned whatever
- * the SKU length; monetary amounts print as whole integers.
+ * SKU | PRICE | QTY | TOTAL PRICE — one row per line item, in printing order.
+ * The grid template, column gap and row gap derive from the SAME constants the
+ * layout engine measures with, so a fitted row count can never be clipped.
  */
 export function CourierLabelItemsTable({ items }: { items: CourierLabelItem[] }) {
-  const template = `minmax(0, 1fr) ${COURIER_LABEL_COLUMN_WEIGHTS.price}fr ${COURIER_LABEL_COLUMN_WEIGHTS.quantity}fr ${COURIER_LABEL_COLUMN_WEIGHTS.total}fr`;
-  const cell: React.CSSProperties = { minWidth: 0, overflowWrap: 'anywhere' };
-  const numeric: React.CSSProperties = { ...cell, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' };
+  const numeric: React.CSSProperties = { textAlign: 'right', whiteSpace: 'nowrap' };
   return (
-    <div role="table" aria-label="Line items" style={{ display: 'flex', flexDirection: 'column', gap: '0.2mm' }}>
-      <div role="row" data-print-field="itemsHeader" style={{ display: 'grid', gridTemplateColumns: template, columnGap: '1.5mm', fontWeight: 700 }}>
-        {COURIER_LABEL_COLUMNS.map((column, columnIndex) => (
-          <span key={column} role="columnheader" style={columnIndex === 0 ? cell : numeric}>
-            {column}
-          </span>
-        ))}
+    <div role="table" style={{ display: 'grid', rowGap: `${COURIER_LABEL_ROW_GAP_MM}mm` }}>
+      <div
+        role="row"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: `minmax(0, ${COURIER_LABEL_COLUMN_WEIGHTS.sku}fr) ${COURIER_LABEL_COLUMN_WEIGHTS.price}fr ${COURIER_LABEL_COLUMN_WEIGHTS.quantity}fr ${COURIER_LABEL_COLUMN_WEIGHTS.total}fr`,
+          columnGap: `${COURIER_LABEL_COLUMN_GAP_MM}mm`,
+          fontWeight: 800,
+          borderBottom: '0.2mm solid currentColor',
+          paddingBottom: `${COURIER_LABEL_ROW_GAP_MM}mm`,
+        }}
+      >
+        <span role="columnheader">{COURIER_LABEL_COLUMNS[0]}</span>
+        <span role="columnheader" style={numeric}>{COURIER_LABEL_COLUMNS[1]}</span>
+        <span role="columnheader" style={numeric}>{COURIER_LABEL_COLUMNS[2]}</span>
+        <span role="columnheader" style={numeric}>{COURIER_LABEL_COLUMNS[3]}</span>
       </div>
-      {items.map((item, itemIndex) => {
+      {items.map((item, index) => {
         const cells = courierLabelItemCells(item);
         return (
-          <div role="row" key={`${item.sku}-${itemIndex}`} data-print-field="itemRow" data-item-sku={item.sku} style={{ display: 'grid', gridTemplateColumns: template, columnGap: '1.5mm' }}>
-            <span role="cell" style={cell}>{cells.sku}</span>
+          <div
+            role="row"
+            key={`${item.sku}-${index}`}
+            style={{
+              display: 'grid',
+              gridTemplateColumns: `minmax(0, ${COURIER_LABEL_COLUMN_WEIGHTS.sku}fr) ${COURIER_LABEL_COLUMN_WEIGHTS.price}fr ${COURIER_LABEL_COLUMN_WEIGHTS.quantity}fr ${COURIER_LABEL_COLUMN_WEIGHTS.total}fr`,
+              columnGap: `${COURIER_LABEL_COLUMN_GAP_MM}mm`,
+            }}
+          >
+            <span role="cell" data-print-field="itemSku" style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{cells.sku}</span>
             <span role="cell" style={numeric}>{cells.price}</span>
             <span role="cell" style={numeric}>{cells.quantity}</span>
             <span role="cell" style={numeric}>{cells.total}</span>
@@ -357,8 +351,20 @@ export function CourierLabelPageArtifact({
 }) {
   const order = label.order;
   const geometry = courierLabelGeometry(s);
+  const headerHeightMm = label.headerHeightMm ?? geometry.headerHeightMm;
+  const itemsAreaHeightMm = courierLabelItemsAreaHeightMm(s, headerHeightMm);
   const pageIndicator = s.pageIndicatorFormat === 'fraction' ? `${index + 1}/${pageCount}` : `Page ${index + 1} of ${pageCount}`;
-  const columnGap = 2;
+  /*
+   * The recipient/courier area is two REAL columns only when the barcode is
+   * enabled AND positioned right. Otherwise the courier/consignment/COD block
+   * stacks beneath the recipient in the SAME column — it can never fall into
+   * an overflowing implicit grid row.
+   */
+  const twoColumns = geometry.twoColumnHeader;
+  const gap = `${s.sectionSpacingMm}mm`;
+  const datesPt = Math.max(COURIER_LABEL_SMALL_TEXT_MIN_PT, s.fontSizePt - 1);
+  const barcodeValueLineMm = courierLabelBarcodeValueLineMm(s);
+  const bottomBarcodeBlockMm = courierLabelBottomBarcodeBlockMm(s);
 
   const labelStyle: React.CSSProperties = {
     width: `${s.labelWidthMm}mm`,
@@ -374,7 +380,115 @@ export function CourierLabelPageArtifact({
     boxSizing: 'border-box',
     display: 'flex',
     flexDirection: 'column',
+    flex: 'none',
   };
+
+  const recipientSection = (
+    <section data-print-field="recipient" style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap }}>
+      {s.showBrand ? (
+        <div
+          data-print-field="brand"
+          style={{ fontSize: `${s.brandFontSizePt}pt`, fontWeight: Number(s.brandWeight), lineHeight: 1.05, overflowWrap: 'anywhere' }}
+        >
+          {s.brandName || order.brandName || order.storeName}
+        </div>
+      ) : null}
+      {s.showOrderCode ? (
+        <div
+          data-print-field="orderCode"
+          style={{ fontSize: `${s.orderFontSizePt}pt`, fontWeight: Number(s.orderWeight), lineHeight: 1.1, overflowWrap: 'anywhere' }}
+        >
+          {order.code}
+        </div>
+      ) : null}
+      <div
+        data-print-field="dates"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          columnGap: '1.2mm',
+          fontSize: `${datesPt}pt`,
+          lineHeight: 1.15,
+        }}
+      >
+        {order.bookedAt ? (
+          <span data-print-field="bookedAt" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6mm' }}>
+            <CalendarDays aria-hidden style={{ width: '1em', height: '1em', flex: 'none' }} />
+            <span>Booked {formatCourierLabelDate(order.bookedAt)}</span>
+          </span>
+        ) : null}
+        {order.bookedAt ? <span aria-hidden>·</span> : null}
+        <span data-print-field="printedAt" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6mm' }}>
+          <Printer aria-hidden style={{ width: '1em', height: '1em', flex: 'none' }} />
+          <span>Printed {formatCourierLabelDate(printedAt ?? new Date())}</span>
+        </span>
+      </div>
+      {s.showCustomerName ? (
+        <div
+          data-print-field="customerName"
+          style={{ fontSize: `${s.customerFontSizePt}pt`, fontWeight: Number(s.customerWeight), overflowWrap: 'anywhere', marginTop: `${COURIER_LABEL_CUSTOMER_GAP_MM}mm` }}
+        >
+          {order.customerName}
+        </div>
+      ) : null}
+      {s.showPhone ? (
+        <div data-print-field="phone" style={{ fontSize: `${s.phoneFontSizePt}pt`, overflowWrap: 'anywhere' }}>
+          {order.customerPhone || 'Phone not provided'}
+        </div>
+      ) : null}
+      {s.showAddress ? (
+        <div data-print-field="address" style={{ fontSize: `${s.addressFontSizePt}pt`, overflowWrap: 'anywhere', lineHeight: 1.08 }}>
+          {order.customerAddress || 'Delivery address not provided'}
+        </div>
+      ) : null}
+    </section>
+  );
+
+  const courierSection = (
+    <section data-print-field="courier-block" style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap }}>
+      {s.showCourierName || s.showPageIndicator ? (
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '1mm' }}>
+          {s.showCourierName ? (
+            <strong data-print-field="courierName" style={{ minWidth: 0, fontSize: `${s.fontSizePt}pt`, overflowWrap: 'anywhere' }}>
+              {order.courierName}
+            </strong>
+          ) : <span />}
+          {s.showPageIndicator ? (
+            <span data-print-field="pageIndicator" style={{ flex: 'none', fontSize: `${datesPt}pt`, fontWeight: 700, lineHeight: 1.15, whiteSpace: 'nowrap' }}>
+              {pageIndicator}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+      {s.showConsignment ? (
+        <div
+          data-print-field="consignment"
+          style={{
+            fontFamily: printFontStack('mono'),
+            fontSize: `${s.consignmentFontSizePt}pt`,
+            fontWeight: 800,
+            lineHeight: 1.05,
+            overflowWrap: 'anywhere',
+          }}
+        >
+          {order.consignmentId}
+        </div>
+      ) : null}
+      {twoColumns ? <BarcodeBlock barcode={label.barcode} settings={s} heightMm={s.barcodeHeightMm} /> : null}
+      {s.showCod ? (
+        <div
+          data-print-field="cod"
+          style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '1mm', fontSize: `${s.fontSizePt}pt` }}
+        >
+          <span>{Number(order.codAmount) > 0 ? s.codLabel : ''}</span>
+          <strong style={{ fontSize: `${s.codFontSizePt}pt`, fontWeight: 800, textAlign: 'right', overflowWrap: 'anywhere' }}>
+            {Number(order.codAmount) > 0 ? formatWholeTaka(order.codAmount) : s.prepaidLabel}
+          </strong>
+        </div>
+      ) : null}
+    </section>
+  );
 
   return (
     <article
@@ -385,169 +499,143 @@ export function CourierLabelPageArtifact({
       data-page-index={index}
       style={labelStyle}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%' }}>
-        <header
-          data-print-field="recipient-block"
-          style={{
-            display: 'grid',
-            gridTemplateColumns: s.barcodePosition === 'right' && s.showBarcode ? `minmax(0, 1fr) minmax(0, 1fr)` : 'minmax(0, 1fr)',
-            columnGap: `${columnGap}mm`,
-            height: `${geometry.headerHeightMm}mm`,
-            flex: 'none',
-            minHeight: 0,
-            paddingBottom: '1mm',
-            borderBottom: `0.25mm solid ${s.textColor}`,
-          }}
-        >
-          <section style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: `${s.sectionSpacingMm}mm` }}>
-            {s.showBrand ? (
-              <div
-                data-print-field="brand"
-                style={{ fontSize: `${s.brandFontSizePt}pt`, fontWeight: Number(s.brandWeight), lineHeight: 1.05, overflowWrap: 'anywhere' }}
-              >
-                {s.brandName || order.brandName || order.storeName}
-              </div>
-            ) : null}
-            {s.showOrderCode ? (
-              <div
-                data-print-field="orderCode"
-                style={{ fontSize: `${s.orderFontSizePt}pt`, fontWeight: Number(s.orderWeight), lineHeight: 1.1, overflowWrap: 'anywhere' }}
-              >
-                {order.code}
-              </div>
-            ) : null}
-            <div
-              data-print-field="dates"
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                columnGap: '1.2mm',
-                fontSize: `${Math.max(5, s.fontSizePt - 1)}pt`,
-                lineHeight: 1.15,
-              }}
-            >
-              {order.bookedAt ? (
-                <span data-print-field="bookedAt" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6mm' }}>
-                  <CalendarDays aria-hidden style={{ width: '1em', height: '1em', flex: 'none' }} />
-                  <span>Booked {formatDate(order.bookedAt)}</span>
-                </span>
-              ) : null}
-              {order.bookedAt ? <span aria-hidden>·</span> : null}
-              <span data-print-field="printedAt" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6mm' }}>
-                <Printer aria-hidden style={{ width: '1em', height: '1em', flex: 'none' }} />
-                <span>Printed {formatDate(printedAt ?? new Date())}</span>
-              </span>
-            </div>
-            {s.showCustomerName ? (
-              <div
-                data-print-field="customerName"
-                style={{ fontSize: `${s.customerFontSizePt}pt`, fontWeight: Number(s.customerWeight), overflowWrap: 'anywhere', marginTop: `${COURIER_LABEL_CUSTOMER_GAP_MM}mm` }}
-              >
-                {order.customerName}
-              </div>
-            ) : null}
-            {s.showPhone ? (
-              <div data-print-field="phone" style={{ fontSize: `${s.phoneFontSizePt}pt`, overflowWrap: 'anywhere' }}>
-                {order.customerPhone || 'Phone not provided'}
-              </div>
-            ) : null}
-            {s.showAddress ? (
-              <div data-print-field="address" style={{ fontSize: `${s.addressFontSizePt}pt`, overflowWrap: 'anywhere', lineHeight: 1.08 }}>
-                {order.customerAddress || 'Delivery address not provided'}
-              </div>
-            ) : null}
-          </section>
-
-          <section style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: `${s.sectionSpacingMm}mm` }}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '1mm' }}>
-              {s.showCourierName ? (
-                <strong data-print-field="courierName" style={{ minWidth: 0, fontSize: `${s.fontSizePt}pt`, overflowWrap: 'anywhere' }}>
-                  {order.courierName}
-                </strong>
-              ) : <span />}
-              {s.showPageIndicator ? (
-                <span data-print-field="pageIndicator" style={{ flex: 'none', fontSize: `${Math.max(5, s.fontSizePt - 1)}pt`, fontWeight: 700, whiteSpace: 'nowrap' }}>
-                  {pageIndicator}
-                </span>
-              ) : null}
-            </div>
-            {s.showConsignment ? (
-              <div
-                data-print-field="consignment"
-                style={{
-                  fontFamily: printFontStack('mono'),
-                  fontSize: `${s.consignmentFontSizePt}pt`,
-                  fontWeight: 800,
-                  lineHeight: 1.05,
-                  overflowWrap: 'anywhere',
-                }}
-              >
-                {order.consignmentId}
-              </div>
-            ) : null}
-            {s.barcodePosition === 'right' ? <BarcodeBlock barcode={label.barcode} settings={s} heightMm={s.barcodeHeightMm} /> : null}
-            {s.showCod ? (
-              <div
-                data-print-field="cod"
-                style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '1mm', fontSize: `${s.fontSizePt}pt` }}
-              >
-                <span>{Number(order.codAmount) > 0 ? s.codLabel : ''}</span>
-                <strong style={{ fontSize: `${s.codFontSizePt}pt`, fontWeight: 800, textAlign: 'right', overflowWrap: 'anywhere' }}>
-                  {Number(order.codAmount) > 0 ? formatWholeTaka(order.codAmount) : s.prepaidLabel}
-                </strong>
-              </div>
-            ) : null}
-          </section>
-        </header>
-
-        {s.barcodePosition === 'bottom' && s.showBarcode ? (
-          <div style={{ flex: 'none', marginTop: `${s.barcodeMarginMm}mm` }}>
-            <BarcodeBlock barcode={label.barcode} settings={s} heightMm={s.barcodeHeightMm} />
-            {s.barcodeShowValue ? (
-              <div style={{ textAlign: 'center', fontFamily: printFontStack('mono'), fontSize: `${Math.max(5, s.consignmentFontSizePt - 1)}pt` }}>
-                {order.consignmentId}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
-        {s.showItems ? (
-          <section data-print-field="items" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 1, paddingTop: `${s.sectionSpacingMm}mm` }}>
-            <div
-              data-print-field="itemsHeading"
-              style={{ flex: 'none', fontSize: `${s.itemsHeadingFontSizePt}pt`, fontWeight: 800, letterSpacing: '0.1em' }}
-            >
-              {s.itemsHeading}
-            </div>
-            <div
-              data-print-field="itemsBody"
-              style={{
+      <header
+        data-print-field="recipient-block"
+        style={
+          twoColumns
+            ? {
+                display: 'grid',
+                gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+                columnGap: `${COURIER_LABEL_HEADER_COLUMN_GAP_MM}mm`,
+                height: `${headerHeightMm}mm`,
+                flex: 'none',
                 minHeight: 0,
-                flex: 1,
+                paddingBottom: '1mm',
+                borderBottom: `0.25mm solid ${s.textColor}`,
+              }
+            : {
+                // One column: recipient first, courier block stacked below it.
+                display: 'flex',
+                flexDirection: 'column',
+                rowGap: gap,
+                height: `${headerHeightMm}mm`,
+                flex: 'none',
+                minHeight: 0,
+                paddingBottom: '1mm',
+                borderBottom: `0.25mm solid ${s.textColor}`,
+              }
+        }
+      >
+        {recipientSection}
+        {courierSection}
+      </header>
+
+      {bottomBarcodeBlockMm > 0 ? (
+        <div data-print-field="bottom-barcode-block" style={{ flex: 'none', height: `${bottomBarcodeBlockMm}mm`, marginTop: 0 }}>
+          <div style={{ height: `${s.barcodeMarginMm}mm` }} />
+          <BarcodeBlock barcode={label.barcode} settings={s} heightMm={s.barcodeHeightMm} />
+          {s.barcodeShowValue ? (
+            <div
+              style={{
+                textAlign: 'center',
+                fontFamily: printFontStack('mono'),
+                fontSize: `${Math.max(COURIER_LABEL_SMALL_TEXT_MIN_PT, s.consignmentFontSizePt - 1)}pt`,
+                lineHeight: COURIER_LABEL_LINE_HEIGHT,
+                height: `${barcodeValueLineMm}mm`,
                 overflow: 'hidden',
-                fontSize: `${page.fontSizePt}pt`,
-                lineHeight: String(s.lineHeight),
               }}
             >
-              {page.items.length === 0 ? (
-                'No line items'
-              ) : (
-                <CourierLabelItemsTable items={page.items} />
-              )}
+              {order.consignmentId}
             </div>
-          </section>
-        ) : null}
-      </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {s.showItems ? (
+        <section data-print-field="items" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 'none', paddingTop: `${s.sectionSpacingMm}mm` }}>
+          <div
+            data-print-field="itemsHeading"
+            style={{
+              flex: 'none',
+              fontSize: `${s.itemsHeadingFontSizePt}pt`,
+              fontWeight: 800,
+              letterSpacing: '0.1em',
+              lineHeight: COURIER_LABEL_ITEMS_HEADING_LINE_HEIGHT,
+              marginBottom: `${COURIER_LABEL_ITEMS_HEADING_GAP_MM}mm`,
+            }}
+          >
+            {s.itemsHeading}
+          </div>
+          <div
+            data-print-field="itemsBody"
+            style={{
+              minHeight: 0,
+              height: `${itemsAreaHeightMm}mm`,
+              overflow: 'hidden',
+              fontSize: `${page.fontSizePt}pt`,
+              lineHeight: String(s.lineHeight),
+            }}
+          >
+            {page.items.length === 0 ? (
+              'No line items'
+            ) : (
+              <CourierLabelItemsTable items={page.items} />
+            )}
+          </div>
+        </section>
+      ) : null}
     </article>
   );
 }
 
-/** Every page of every prepared label, in the order the user selected them. */
+/**
+ * Print CSS shared by the sheet, the standalone print route and the chunked
+ * print document. Screen-only preview decoration is scoped to `@media screen`
+ * and explicitly removed in `@media print`, so a preview can never change the
+ * physical output. Chunk wrappers are `display: contents`, keeping every label
+ * page a direct participant of the page-break rules.
+ */
+export const COURIER_LABEL_PRINT_CSS = `
+  .courier-barcode-art svg { display: block; width: 100%; height: 100%; }
+  .print-chunk { display: contents; }
+  .print-chunk + .print-chunk > .courier-label-page:first-child { break-before: page; page-break-before: always; }
+  @media print {
+    .courier-label-page { margin: 0 !important; box-shadow: none !important; outline: none !important; }
+    .courier-label-preview { display: block !important; padding: 0 !important; background: transparent !important; gap: 0 !important; }
+  }
+`;
+
+/** Screen-only presentation of the preview container. Never affects print. */
+const COURIER_LABEL_PREVIEW_CSS = `
+  @media screen {
+    .courier-label-preview {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5mm;
+      padding: 4mm;
+    }
+    .courier-label-preview .courier-label-page {
+      box-shadow: 0 1px 5px rgba(15, 23, 42, 0.25);
+      outline: 1px solid rgba(15, 23, 42, 0.18);
+    }
+  }
+`;
+
+/**
+ * Every page of every prepared label, in the order the user selected them.
+ *
+ * `preview` renders screen-only separation between pages (gap, subtle border
+ * and shadow) on a neutral background and emits NO `@page` rule — a preview
+ * must never leak a physical page size into the application document. The
+ * print document and the print route render the same sheet without `preview`,
+ * where each article is one physical page.
+ */
 export function CourierLabelSheet({
   labels,
   settings,
   printedAt,
+  preview = false,
 }: {
   labels: readonly PreparedCourierLabel[];
   settings: CourierLabelSettings;
@@ -556,32 +644,102 @@ export function CourierLabelSheet({
    * of one print job shows the same printing date; previews pass their own.
    */
   printedAt?: Date;
+  /** Screen-only presentation: separated pages, no `@page` rule emitted. */
+  preview?: boolean;
 }) {
   const generatedAt = React.useMemo(() => printedAt ?? new Date(), [printedAt]);
+  const pages = labels.map((label) => (
+    <React.Fragment key={label.id}>
+      {label.pages.map((page, index) => (
+        <CourierLabelPageArtifact
+          key={`${label.id}-${index}`}
+          label={label}
+          settings={settings}
+          page={page}
+          index={index}
+          pageCount={label.pages.length}
+          printedAt={generatedAt}
+        />
+      ))}
+    </React.Fragment>
+  ));
+
   return (
     <PrintDocumentRoot
       document="courier-label"
       settings={settings}
-      extraCss={`
-        .courier-barcode-art svg { display: block; width: 100%; height: 100%; }
-        @media print { .courier-label-page { margin: 0 !important; box-shadow: none !important; } }
-      `}
+      pageRule={!preview}
+      extraCss={`${COURIER_LABEL_PRINT_CSS}${preview ? COURIER_LABEL_PREVIEW_CSS : ''}`}
     >
-      {labels.map((label) => (
-        <React.Fragment key={label.id}>
-          {label.pages.map((page, index) => (
-            <CourierLabelPageArtifact
-              key={`${label.id}-${index}`}
-              label={label}
-              settings={settings}
-              page={page}
-              index={index}
-              pageCount={label.pages.length}
-              printedAt={generatedAt}
-            />
-          ))}
-        </React.Fragment>
-      ))}
+      {preview ? (
+        <div className="courier-label-preview" data-testid="courier-label-preview">
+          {pages}
+        </div>
+      ) : (
+        pages
+      )}
     </PrintDocumentRoot>
   );
+}
+
+/** Flat page elements for one print job — the exact markup the sheet renders. */
+export function courierLabelPageElements(
+  labels: readonly PreparedCourierLabel[],
+  settings: CourierLabelSettings,
+  printedAt: Date,
+): React.ReactElement[] {
+  const elements: React.ReactElement[] = [];
+  for (const label of labels) {
+    label.pages.forEach((page, index) => {
+      elements.push(
+        <CourierLabelPageArtifact
+          key={`${label.id}-${index}`}
+          label={label}
+          settings={settings}
+          page={page}
+          index={index}
+          pageCount={label.pages.length}
+          printedAt={printedAt}
+        />,
+      );
+    });
+  }
+  return elements;
+}
+
+/**
+ * The print-document shell: one `@page` rule for the configured label size,
+ * the shared break rules and the courier-label CSS. Page chunks are mounted
+ * inside its `[data-print-document]` root by the chunked printer.
+ */
+export function CourierLabelPrintShell({ settings }: { settings: CourierLabelSettings }) {
+  return (
+    <PrintDocumentRoot document="courier-label" settings={settings} extraCss={COURIER_LABEL_PRINT_CSS}>
+      {null}
+    </PrintDocumentRoot>
+  );
+}
+
+/**
+ * Prints prepared labels through the ONE shared print-generation path used by
+ * every workflow (single order, bulk, print-all, settings print-test): the
+ * same page elements, the same shell CSS, one authoritative `@page` rule. The
+ * document renders progressively in bounded chunks and the native dialog opens
+ * only once every page is in the DOM and ready.
+ */
+export async function printCourierLabelJob(job: {
+  labels: readonly PreparedCourierLabel[];
+  settings: CourierLabelSettings;
+  title: string;
+  printedAt?: Date;
+  onProgress?: (mountedPages: number, totalPages: number) => void;
+}): Promise<void> {
+  const printedAt = job.printedAt ?? new Date();
+  await printDocumentChunked({
+    title: job.title,
+    pageCss: printPageCss('courier-label', job.settings),
+    shell: <CourierLabelPrintShell settings={job.settings} />,
+    pages: courierLabelPageElements(job.labels, job.settings, printedAt),
+    onProgress: job.onProgress,
+  });
 }

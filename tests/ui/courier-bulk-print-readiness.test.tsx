@@ -26,9 +26,21 @@ vi.mock('@/features/pos/ui/components/print-documents/barcodes', async (importOr
 
 vi.mock('@/features/pos/ui/components/printing/print-document', () => ({
   printDocument: (job: unknown) => printDocumentMock(job as never),
+  printDocumentChunked: (job: unknown) => printDocumentMock(job as never),
 }));
 
-type TypedLabelSheetProps = { labels: { id: string; pages: unknown[] }[] };
+type ChunkedJobPage = { props: { label: { id: string; pages: unknown[] } } };
+type ChunkedJob = { title: string; pageCss: string; pages: ChunkedJobPage[] };
+/** Labels of a chunked courier-label print job, in print order. */
+function labelsFromJob(job: unknown): { id: string; pages: unknown[] }[] {
+  const labels: { id: string; pages: unknown[] }[] = [];
+  for (const page of (job as ChunkedJob).pages) {
+    const label = page.props.label;
+    if (labels.length === 0 || labels[labels.length - 1]!.id !== label.id) labels.push(label);
+  }
+  return labels;
+}
+
 
 const searchCourierInvoiceOrdersAction = vi.fn();
 const loadCourierInvoicePrintBatchAction = vi.fn();
@@ -111,12 +123,8 @@ describe('bulk courier printing', () => {
     await user.click(printButton);
 
     await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1));
-    const job = printDocumentMock.mock.calls[0]![0] as unknown as {
-      node: { props: TypedLabelSheetProps };
-      title: string;
-      pageCss: string;
-    };
-    const labels = job.node.props.labels;
+    const job = printDocumentMock.mock.calls[0]![0] as unknown as { title: string; pageCss: string };
+    const labels = labelsFromJob(job);
     expect(labels.map((label) => label.id)).toEqual(['order-1', 'order-2']);
     expect(job.pageCss).toContain('@page');
     expect(job.pageCss).toContain('100mm 50mm');
@@ -210,7 +218,7 @@ describe('bulk courier printing', () => {
     await user.click(screen.getByTestId('print-bulk-labels'));
 
     await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1));
-    const labels = (printDocumentMock.mock.calls[0]![0] as { node: { props: TypedLabelSheetProps } }).node.props.labels;
+    const labels = labelsFromJob(printDocumentMock.mock.calls[0]![0]);
     expect(labels.map((label) => label.id)).toEqual(ids);
   });
 
@@ -240,7 +248,7 @@ describe('bulk courier printing', () => {
     await waitFor(() => expect(screen.getByTestId('print-bulk-labels')).toBeEnabled(), { timeout: 5000 });
     await user.click(screen.getByTestId('print-bulk-labels'));
     await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1));
-    const labels = (printDocumentMock.mock.calls[0]![0] as { node: { props: TypedLabelSheetProps } }).node.props.labels;
+    const labels = labelsFromJob(printDocumentMock.mock.calls[0]![0]);
     expect(labels.map((label) => label.id)).toEqual(['order-1']);
   });
 
@@ -298,7 +306,7 @@ describe('bulk courier printing', () => {
     await user.click(printButton);
     await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1), { timeout: 10_000 });
 
-    const labels = (printDocumentMock.mock.calls[0]![0] as { node: { props: TypedLabelSheetProps } }).node.props.labels;
+    const labels = labelsFromJob(printDocumentMock.mock.calls[0]![0]);
     // Every document, in the order the user selected them — no skips, no dupes.
     expect(labels).toHaveLength(105);
     expect(labels.map((label) => label.id)).toEqual(ids);
@@ -329,9 +337,10 @@ describe('bulk courier printing', () => {
     await user.click(printButton);
 
     await waitFor(() => expect(printDocumentMock).toHaveBeenCalledTimes(1));
-    const job = printDocumentMock.mock.calls[0]![0] as unknown as { node: { props: TypedLabelSheetProps } };
-    expect(job.node.props.labels).toHaveLength(1);
+    const job = printDocumentMock.mock.calls[0]![0];
+    const labels = labelsFromJob(job);
+    expect(labels).toHaveLength(1);
     // Overflow items continue on extra pages instead of being dropped.
-    expect(job.node.props.labels[0]!.pages.length).toBeGreaterThan(1);
+    expect(labels[0]!.pages.length).toBeGreaterThan(1);
   });
 });

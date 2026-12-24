@@ -32,7 +32,7 @@ import {
 } from '@/features/pos/domain/print-documents';
 import { ThermalInvoiceDocument } from '@/features/pos/ui/components/print-documents/thermal-invoice-document';
 import { NormalInvoiceDocument } from '@/features/pos/ui/components/print-documents/normal-invoice-document';
-import { CourierLabelSheet, useCourierLabelPreparation } from '@/features/pos/ui/components/print-documents/courier-label-document';
+import { CourierLabelSheet, printCourierLabelJob, useCourierLabelPreparation } from '@/features/pos/ui/components/print-documents/courier-label-document';
 import { PriceTagSheetPages, expandPriceTagLabels } from '@/features/pos/ui/components/print-documents/price-tag-document';
 import { printDocument } from './print-document';
 import { PreviewFrame } from './preview-frame';
@@ -167,10 +167,12 @@ export function PrintingWorkspace({
           toast.error('The labels are still being prepared.');
           return;
         }
-        await printDocument({
-          node: <CourierLabelSheet labels={courierPreparation.labels} settings={drafts.courierLabel} />,
+        // The ONE shared courier-label print path — identical to single-order,
+        // bulk and print-all. The test prints every sample page in full.
+        await printCourierLabelJob({
+          labels: courierPreparation.labels,
+          settings: drafts.courierLabel,
           title: 'Courier label test',
-          pageCss: printPageCss('courier-label', drafts.courierLabel),
         });
       } else {
         await printDocument({
@@ -216,7 +218,7 @@ export function PrintingWorkspace({
           <PreviewFrame
             widthMm={courierSize.widthMm}
             heightMm={courierSize.heightMm}
-            caption={`${pageSizeCaption('courier-label', drafts.courierLabel)} · ${courierPreparation.labels.length} label(s) · ${courierPageCount} page(s)`}
+            caption={`${pageSizeCaption('courier-label', drafts.courierLabel)} · ${courierPreparation.labels.length} label(s) · ${courierPageCount} page(s)${courierPreparation.labels.length > 4 ? ' · first 4 shown' : ''}`}
             testId="preview-courier"
           >
             {courierPreparation.labels.length === 0 ? (
@@ -225,6 +227,7 @@ export function PrintingWorkspace({
               <CourierLabelSheet
                 labels={courierPreparation.labels.slice(0, 4)}
                 settings={drafts.courierLabel}
+                preview
               />
             )}
           </PreviewFrame>

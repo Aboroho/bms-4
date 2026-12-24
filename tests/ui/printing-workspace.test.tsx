@@ -30,6 +30,7 @@ vi.mock('sonner', () => ({ toast: toastMock }));
 const printDocumentMock = vi.fn<(job: unknown) => Promise<void>>(async () => {});
 vi.mock('@/features/pos/ui/components/printing/print-document', () => ({
   printDocument: (...args: unknown[]) => printDocumentMock(...(args as [unknown])),
+  printDocumentChunked: (...args: unknown[]) => printDocumentMock(...(args as [unknown])),
 }));
 
 function openGroup(group: string) {

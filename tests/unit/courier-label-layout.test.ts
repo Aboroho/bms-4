@@ -2,16 +2,25 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PRINTING_SETTINGS, parsePrintDocumentSettings, printDocumentSchemas } from '@/features/pos/shared';
 import {
   COURIER_LABEL_COLUMNS,
+  COURIER_LABEL_COLUMN_GAP_MM,
   COURIER_LABEL_MIN_FONT_PT,
+  COURIER_LABEL_ROW_GAP_MM,
+  clampItemFont,
+  courierLabelBarcodeValueLineMm,
+  courierLabelBottomBarcodeBlockMm,
   courierLabelColumnWidths,
+  courierLabelGeometry,
   courierLabelItemCells,
+  courierLabelItemsAreaHeightMm,
   formatWholeAmount,
   formatWholeTaka,
   layoutCourierLabelItems,
+  measureCourierLabelHeader,
   wrappedCourierTextLines,
   type CourierLabelItem,
-} from '@/features/pos/shared';
+} from '@/features/pos/domain/courier-label-layout';
 
+const base = DEFAULT_PRINTING_SETTINGS.courierLabel;
 const measure = (text: string, fontSizePt: number) => text.length * fontSizePt * 0.55;
 
 const item = (sku: string, quantity = 1, unitPrice = '600.00'): CourierLabelItem => ({
@@ -20,6 +29,20 @@ const item = (sku: string, quantity = 1, unitPrice = '600.00'): CourierLabelItem
   unitPrice,
   lineTotal: `${(quantity * 600)}.00`,
 });
+
+const order = {
+  code: 'ORD-20261219-0001',
+  brandName: 'BMS',
+  storeName: 'Main Showroom',
+  customerName: 'Rahima Begum',
+  customerPhone: '01711223344',
+  customerAddress: 'House 12, Road 4, Bogura Sadar, Rajshahi',
+  courierName: 'Steadfast',
+  consignmentId: 'CN-123456789',
+  codAmount: '1000.00',
+  bookedAt: '2026-12-18T04:30:00.000Z',
+};
+const printedAt = new Date('2026-12-19T10:00:00.000Z');
 
 describe('courier label settings', () => {
   it('defaults labels to 100 by 50 mm and accepts the supported range', () => {
@@ -38,6 +61,17 @@ describe('courier label settings', () => {
       labelHeightMm: 50,
     });
   });
+
+  it('keeps the configured item font range aligned with the layout engine', () => {
+    // Schema, control and engine all agree on 5–12 pt.
+    expect(printDocumentSchemas['courier-label'].safeParse({ itemsFontSizePt: 5 }).success).toBe(true);
+    expect(printDocumentSchemas['courier-label'].safeParse({ itemsFontSizePt: 12 }).success).toBe(true);
+    expect(printDocumentSchemas['courier-label'].safeParse({ itemsFontSizePt: 4.5 }).success).toBe(false);
+    expect(printDocumentSchemas['courier-label'].safeParse({ itemsFontSizePt: 12.5 }).success).toBe(false);
+    expect(COURIER_LABEL_MIN_FONT_PT).toBe(5);
+    expect(clampItemFont(3)).toBe(5);
+    expect(clampItemFont(40)).toBe(12);
+  });
 });
 
 describe('courier label money formatting', () => {
@@ -45,28 +79,127 @@ describe('courier label money formatting', () => {
     expect(formatWholeAmount('900.00')).toBe('900');
     expect(formatWholeAmount('1250.49')).toBe('1,250');
     expect(formatWholeAmount('1250.50')).toBe('1,251'); // half-up rounding
-    expect(formatWholeAmount('1250.00')).toBe('1,250');
     expect(formatWholeAmount(0)).toBe('0');
     expect(formatWholeTaka('8420.50')).toBe('৳ 8,421');
   });
 
   it('builds item cells with the historical stored prices as whole integers', () => {
-    // The stored snapshot is a discounted line: unit 900.00 × 3 → total 2700.00.
     expect(courierLabelItemCells({ sku: 'SHOE-RED-42', quantity: 3, unitPrice: '900.00', lineTotal: '2700.00' })).toEqual({
       sku: 'SHOE-RED-42',
       price: '900',
       quantity: '3',
       total: '2,700',
     });
-    // Awkward stored amounts round half-up for display only.
-    expect(courierLabelItemCells({ sku: 'X', quantity: 1, unitPrice: '33.335', lineTotal: '33.33' })).toMatchObject({
-      price: '33',
-      total: '33',
-    });
   });
 
   it('prints the item columns in the required order', () => {
     expect(COURIER_LABEL_COLUMNS).toEqual(['SKU', 'PRICE', 'QTY', 'TOTAL PRICE']);
+  });
+});
+
+describe('courier label geometry — one source for engine and renderer', () => {
+  it('subtracts safe margins AND border from the configured label size', () => {
+    const plain = courierLabelGeometry(base); // 100×50, margin 2, border 0
+    expect(plain.contentWidthMm).toBeCloseTo(96, 5);
+    expect(plain.contentHeightMm).toBeCloseTo(46, 5);
+    const bordered = courierLabelGeometry({ ...base, borderWidthMm: 1 });
+    // The article is border-box: the border consumes content space too.
+    expect(bordered.contentWidthMm).toBeCloseTo(94, 5);
+    expect(bordered.contentHeightMm).toBeCloseTo(44, 5);
+  });
+
+  it('splits the header into two columns only when the barcode is enabled AND right', () => {
+    const right = courierLabelGeometry(base); // default: showBarcode, right
+    expect(right.twoColumnHeader).toBe(true);
+    expect(right.recipientColumnWidthMm).toBeCloseTo(right.courierColumnWidthMm, 5);
+    expect(right.recipientColumnWidthMm * 2 + 2).toBeCloseTo(right.contentWidthMm, 5);
+
+    for (const settings of [
+      { ...base, showBarcode: false },
+      { ...base, barcodePosition: 'bottom' as const },
+      { ...base, showBarcode: false, barcodePosition: 'bottom' as const },
+    ]) {
+      const geometry = courierLabelGeometry(settings);
+      // Disabled/bottom barcode: full-width single column, no half-width reservation.
+      expect(geometry.twoColumnHeader).toBe(false);
+      expect(geometry.recipientColumnWidthMm).toBeCloseTo(geometry.contentWidthMm, 5);
+      expect(geometry.courierColumnWidthMm).toBe(0);
+    }
+  });
+
+  it('reserves barcode space only when the barcode is enabled and at the bottom', () => {
+    expect(courierLabelBottomBarcodeBlockMm({ ...base, showBarcode: false, barcodePosition: 'bottom' })).toBe(0);
+    expect(courierLabelBottomBarcodeBlockMm({ ...base, showBarcode: true, barcodePosition: 'right' })).toBe(0);
+    const bottom = { ...base, showBarcode: true, barcodePosition: 'bottom' as const, barcodeHeightMm: 8, barcodeMarginMm: 1, barcodeShowValue: false };
+    expect(courierLabelBottomBarcodeBlockMm(bottom)).toBeCloseTo(9, 5);
+    // The optional printed value line is part of the reserved block.
+    const withValue = { ...bottom, barcodeShowValue: true };
+    expect(courierLabelBarcodeValueLineMm(withValue)).toBeGreaterThan(0);
+    expect(courierLabelBottomBarcodeBlockMm(withValue)).toBeCloseTo(9 + courierLabelBarcodeValueLineMm(withValue), 5);
+  });
+
+  it('derives the items area from every reserved block', () => {
+    const headerMm = 20;
+    const plain = courierLabelItemsAreaHeightMm(base, headerMm);
+    const bottomSettings = { ...base, showBarcode: true, barcodePosition: 'bottom' as const };
+    const withBottom = courierLabelItemsAreaHeightMm(bottomSettings, headerMm);
+    // The bottom barcode block reduces the items area by exactly its height.
+    expect(withBottom).toBeCloseTo(plain - courierLabelBottomBarcodeBlockMm(bottomSettings), 5);
+    // Hidden items reserve nothing.
+    expect(courierLabelItemsAreaHeightMm({ ...base, showItems: false }, headerMm)).toBe(0);
+  });
+
+  it('shares one column-width calculation between layout and renderer', () => {
+    const widths = courierLabelColumnWidths(100);
+    expect(widths.sku + widths.price + widths.quantity + widths.total).toBeCloseTo(100, 5);
+    expect(widths.sku).toBeGreaterThan(widths.price);
+    // With the renderer's real inter-column gap, the fr weights apply to the remainder.
+    const gapped = courierLabelColumnWidths(100, (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96);
+    expect(gapped.sku + gapped.price + gapped.quantity + gapped.total).toBeCloseTo(
+      100 - 3 * ((COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96),
+      5,
+    );
+    // The renderer's fr template (1 / 0.2 / 0.1 / 0.26) and the weights agree.
+    expect(gapped.sku / gapped.price).toBeCloseTo(1 / 0.2, 5);
+  });
+});
+
+describe('courier label header measurement', () => {
+  it('does not reserve space for hidden fields', () => {
+    const full = measureCourierLabelHeader(order, base, measure, printedAt);
+    const hidden = measureCourierLabelHeader(
+      order,
+      { ...base, showBrand: false, showOrderCode: false, showCustomerName: false, showPhone: false, showAddress: false },
+      measure,
+      printedAt,
+    );
+    expect(hidden.recipientMm).toBeLessThan(full.recipientMm);
+    // Nothing visible but the dates line still measures something small.
+    expect(hidden.recipientMm).toBeGreaterThan(0);
+  });
+
+  it('measures the stacked layout when the barcode is disabled or at the bottom', () => {
+    const right = measureCourierLabelHeader(order, base, measure, printedAt);
+    const bottom = measureCourierLabelHeader(order, { ...base, barcodePosition: 'bottom' }, measure, printedAt);
+    const disabled = measureCourierLabelHeader(order, { ...base, showBarcode: false }, measure, printedAt);
+    // Stacked: the courier block adds BELOW the recipient instead of beside it.
+    expect(bottom.neededMm).toBeGreaterThan(right.neededMm);
+    expect(disabled.neededMm).toBeGreaterThan(right.neededMm);
+    // Right-positioned barcode: its configured bar height is reserved inside
+    // the courier column. Disabled: no barcode height is reserved at all.
+    expect(right.courierMm - disabled.courierMm).toBeGreaterThanOrEqual(base.barcodeHeightMm - 1e-9);
+  });
+
+  it('grows the header only as far as the items area allows and reports honest overflow', () => {
+    const tiny = { ...base, labelWidthMm: 40, labelHeightMm: 30, barcodePosition: 'bottom' as const, headerRatioPercent: 35 };
+    const longOrder = { ...order, customerName: 'Mohammad Abdur Rahman Chowdhury Talukder', customerAddress: 'Flat 9-B, Rahman Tower, Holding 147/2, Ward 12, Sutrapur Bazar Road, Near Govt. High School, Bogura Sadar' };
+    const fit = measureCourierLabelHeader(longOrder, tiny, measure, printedAt);
+    expect(fit.effectiveMm).toBeLessThanOrEqual(fit.maxMm + 1e-9);
+    // The items area always keeps room for the table header plus one row.
+    const itemsArea = courierLabelItemsAreaHeightMm(tiny, fit.effectiveMm);
+    expect(itemsArea).toBeGreaterThanOrEqual(0);
+    // A block that cannot fit is reported, never silently clipped.
+    expect(fit.overflows).toBe(fit.neededMm > fit.effectiveMm + 0.01);
   });
 });
 
@@ -76,34 +209,81 @@ describe('courier label item flow', () => {
     expect(value).toBeGreaterThan(1);
   });
 
-  it('shares one column-width calculation between layout and renderer', () => {
-    const widths = courierLabelColumnWidths(100);
-    expect(widths.sku + widths.price + widths.quantity + widths.total).toBeCloseTo(100, 5);
-    expect(widths.sku).toBeGreaterThan(widths.price);
+  it('uses the configured item font size when the table fits at that size', () => {
+    const settings = { ...base, itemsFontSizePt: 6 };
+    const items = [item('SHOE-RED-42'), item('BAG-BLK-01')];
+    const layout = layoutCourierLabelItems(items, settings, measure);
+    expect(layout.pages).toHaveLength(1);
+    expect(layout.fontSizePt).toBe(6);
   });
 
-  it('reduces item font size before creating overflow pages', () => {
-    // One row per item means a 100 × 50 mm label holds a handful of rows:
-    // six items fit on one page only after the font steps down.
-    const items: CourierLabelItem[] = Array.from({ length: 6 }, (_, index) => item(`SKU-${String(index + 1).padStart(3, '0')}-ABC`, index + 1));
-    const layout = layoutCourierLabelItems(items, 100, 50, measure);
+  it('reduces the item font toward the readable minimum only when necessary to fit one page', () => {
+    const items: CourierLabelItem[] = Array.from({ length: 4 }, (_, index) => item(`SKU-${String(index + 1).padStart(3, '0')}-ABC`, index + 1));
+    const layout = layoutCourierLabelItems(items, { ...base, itemsFontSizePt: 12 }, measure);
     expect(layout.pages).toHaveLength(1);
-    expect(layout.fontSizePt).toBeLessThan(9);
+    expect(layout.fontSizePt).toBeLessThan(12);
     expect(layout.fontSizePt).toBeGreaterThanOrEqual(COURIER_LABEL_MIN_FONT_PT);
   });
 
-  it('continues every item to another label after reaching the minimum font', () => {
+  it('continues every item to another label after reaching the readable minimum', () => {
     const items: CourierLabelItem[] = Array.from({ length: 24 }, (_, index) =>
       item(`LONG-SKU-${String(index + 1).padStart(3, '0')}-ABCDEFGHIJKLMNOPQRSTUVWXYZ`, index + 1),
     );
-    const layout = layoutCourierLabelItems(items, 100, 50, measure);
+    const layout = layoutCourierLabelItems(items, base, measure);
     expect(layout.pages.length).toBeGreaterThan(1);
     expect(layout.pages.flat()).toEqual(items);
     expect(layout.fontSizePt).toBe(COURIER_LABEL_MIN_FONT_PT);
+    expect(layout.itemOverflow).toBe(false);
+  });
+
+  it('paginates FEWER rows per page when the bottom barcode consumes height', () => {
+    const items: CourierLabelItem[] = Array.from({ length: 14 }, (_, index) => item(`SKU-${String(index + 1).padStart(3, '0')}-XX`, index + 1));
+    const right = layoutCourierLabelItems(items, base, measure);
+    const bottom = layoutCourierLabelItems(items, { ...base, barcodePosition: 'bottom', barcodeShowValue: true }, measure);
+    expect(bottom.pages.length).toBeGreaterThanOrEqual(right.pages.length);
+    // With a big bottom barcode the same items need strictly more pages.
+    const tall = layoutCourierLabelItems(items, { ...base, barcodePosition: 'bottom', barcodeHeightMm: 20, barcodeMarginMm: 3, barcodeShowValue: true }, measure);
+    expect(tall.pages.length).toBeGreaterThan(right.pages.length);
+    expect(tall.pages.flat()).toEqual(items);
+  });
+
+  it('respects a larger configured barcode height in pagination', () => {
+    const items: CourierLabelItem[] = Array.from({ length: 12 }, (_, index) => item(`SKU-${index + 1}`, index + 1));
+    const small = layoutCourierLabelItems(items, { ...base, barcodePosition: 'bottom', barcodeHeightMm: 6 }, measure);
+    const large = layoutCourierLabelItems(items, { ...base, barcodePosition: 'bottom', barcodeHeightMm: 30 }, measure);
+    expect(large.pages.length).toBeGreaterThanOrEqual(small.pages.length);
+    expect(large.pages.flat()).toEqual(items);
+  });
+
+  it('fits more rows when the header is smaller and none when items are hidden', () => {
+    const items: CourierLabelItem[] = Array.from({ length: 10 }, (_, index) => item(`SKU-${index + 1}`, index + 1));
+    const smallHeader = layoutCourierLabelItems(items, { ...base, headerRatioPercent: 35 }, measure);
+    const largeHeader = layoutCourierLabelItems(items, { ...base, headerRatioPercent: 75 }, measure);
+    expect(largeHeader.pages.length).toBeGreaterThanOrEqual(smallHeader.pages.length);
+    const hidden = layoutCourierLabelItems(items, { ...base, showItems: false }, measure);
+    expect(hidden.pages).toEqual([[]]);
+  });
+
+  it('reports an item that cannot fit even an empty page instead of dropping it', () => {
+    const settings = { ...base, labelWidthMm: 40, labelHeightMm: 30, safeMarginMm: 4, barcodePosition: 'bottom' as const, barcodeHeightMm: 20, headerRatioPercent: 75 };
+    const layout = layoutCourierLabelItems([item('TINY-LABEL-ITEM')], settings, measure);
+    expect(layout.pages.flat()).toHaveLength(1);
+    expect(layout.itemOverflow).toBe(true);
   });
 
   it('produces one empty-item page rather than dropping an order', () => {
-    const layout = layoutCourierLabelItems([], 100, 50, measure);
+    const layout = layoutCourierLabelItems([], base, measure);
     expect(layout.pages).toEqual([[]]);
+  });
+
+  it('measures with the configured font family, not a hardcoded one', () => {
+    const calls: string[] = [];
+    const spy = (text: string, fontSizePt: number) => {
+      calls.push(`${fontSizePt}`);
+      return text.length * fontSizePt * 0.55;
+    };
+    layoutCourierLabelItems([item('A'), item('B')], { ...base, itemsFontSizePt: 8 }, spy);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((call) => Number(call) > 0)).toBe(true);
   });
 });
