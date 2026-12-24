@@ -49,7 +49,7 @@ import {
   deleteCategoryAttributeDefinitionSchema,
   upsertCategorySizeGuideSchema,
   deleteCategorySizeGuideSchema,
-  duplicateProductSchema,
+  productDuplicationSourceSchema,
   setProductActiveSchema,
 } from '@/features/catalogue/schemas/catalogue.schema';
 import { productExportFilterSchema, importWorkbookPayloadSchema, importCommitPayloadSchema } from '@/features/catalogue/schemas/transfer.schema';
@@ -118,7 +118,7 @@ export const restoreProductAction = globalAction({ permissions: ['products.resto
  * application/queries/product-duplication-source.ts.
  */
 export const getProductDuplicationSourceAction = globalAction(
-  { permissions: ['products.create'], schema: duplicateProductSchema, module: 'products', action: 'DUPLICATE_DRAFT_READ', entityType: 'Product' },
+  { permissions: ['products.create'], schema: productDuplicationSourceSchema, module: 'products', action: 'DUPLICATE_DRAFT_READ', entityType: 'Product' },
   async ({ input, user }) => {
     return getProductDuplicationSource(user, input.productId);
   },

@@ -273,8 +273,14 @@ export const archiveProductSchema = z.object({
   reason: z.string().trim().min(5, 'Provide a reason (5+ characters)').max(500),
 });
 
-/** Duplicate an existing product into a new, inactive catalogue record. */
-export const duplicateProductSchema = z.object({
+/**
+ * Read an existing product as the source for a browser-side duplication draft.
+ *
+ * This only names the product to read. It creates nothing: duplication is a
+ * browser draft that is written through the ordinary create command when the
+ * user submits the form.
+ */
+export const productDuplicationSourceSchema = z.object({
   productId: idSchema,
 });
 
@@ -454,7 +460,7 @@ export const quickEditReasonSchema = z.object({
 });
 
 export type CreateProductInput = z.infer<typeof createProductSchema>;
-export type DuplicateProductInput = z.infer<typeof duplicateProductSchema>;
+export type ProductDuplicationSourceInput = z.infer<typeof productDuplicationSourceSchema>;
 export type SetProductActiveInput = z.infer<typeof setProductActiveSchema>;
 export type UpdateProductInput = z.infer<typeof updateProductSchema>;
 export type VariantInput = z.infer<typeof variantInputSchema>;
