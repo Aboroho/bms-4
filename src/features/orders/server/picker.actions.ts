@@ -13,14 +13,14 @@ import {
   type PickerProduct,
   type PickerStockScope,
 } from '@/features/orders/application/queries/picker';
-import { can, requireAggregatePermission, requirePermission } from '@/lib/auth/authorize';
+import { requireAggregatePermission, requirePermission } from '@/lib/auth/authorize';
 
 /** Paginated base-product search for the order picker (spec 7.4 C). */
 export async function searchOrderProductsAction(
   input: unknown,
 ): Promise<ActionResult<{ rows: PickerProduct[]; total: number; page: number; pageCount: number }>> {
   try {
-    await requirePermission('products.view', 'orders.create');
+    await requirePermission('products.lookup', 'orders.create');
     const payload = (input ?? {}) as { q?: unknown; skuOnly?: unknown; categoryId?: unknown; brandId?: unknown; availability?: unknown; storeId?: unknown; page?: unknown };
     const text = (value: unknown, limit: number) => (typeof value === 'string' ? value.trim().slice(0, limit) : '');
     const page = Number(payload.page) > 0 ? Math.floor(Number(payload.page)) : 1;
@@ -43,7 +43,7 @@ export async function searchOrderProductsAction(
 /** Axes and variants for one expanded product. */
 export async function orderProductDetailAction(productId: unknown): Promise<ActionResult<PickerProduct | null>> {
   try {
-    await requirePermission('products.view', 'orders.create');
+    await requirePermission('products.lookup', 'orders.create');
     const id = typeof productId === 'string' ? productId : '';
     if (!id) return ok(null);
     return ok(await orderPickerProduct(id));
@@ -55,7 +55,7 @@ export async function orderProductDetailAction(productId: unknown): Promise<Acti
 /** Available stock for the picked variants at the order's store. */
 export async function orderPickerAvailabilityAction(input: unknown): Promise<ActionResult<Record<string, number>>> {
   try {
-    await requirePermission('products.view', 'orders.create');
+    await requirePermission('products.lookup', 'orders.create');
     const payload = (input ?? {}) as { stockItemIds?: unknown; storeId?: unknown };
     const ids = Array.isArray(payload.stockItemIds) ? payload.stockItemIds.filter((id): id is string => typeof id === 'string').slice(0, 200) : [];
     const storeId = typeof payload.storeId === 'string' && payload.storeId ? payload.storeId : null;
@@ -75,7 +75,7 @@ export async function orderPickerStockScopesAction(
   input: unknown,
 ): Promise<ActionResult<Record<string, PickerStockScope>>> {
   try {
-    const user = await requirePermission('products.view', 'orders.create');
+    const user = await requirePermission('products.lookup', 'orders.create');
     const payload = (input ?? {}) as { stockItemIds?: unknown; storeId?: unknown };
     const ids = Array.isArray(payload.stockItemIds)
       ? payload.stockItemIds.filter((id): id is string => typeof id === 'string').slice(0, 200)
@@ -91,19 +91,25 @@ export async function orderPickerStockScopesAction(
  * Batched, read-only hydration of staff-cart items for the order form.
  *
  * One request for the whole cart — never one per item. Guarded in aggregate
- * scope (`orders.create` + `products.view` held in at least one store) because
- * the cart is deliberately not bound to the currently selected store; the
- * optional `storeId` is still validated against the caller's order-creation
- * stores by `pickerStockScopes` before any availability is reported. Stored
- * cart prices are ignored: every returned figure is current, and availability
- * here is a report only — order creation re-validates stock on the server.
+ * scope by `orders.create` held in at least one store, because the cart is
+ * deliberately not bound to the currently selected store. No separate
+ * product permission is checked here: `orders.create` itself requires its
+ * dependency chain — global `products.lookup`, global `customers.lookup` and
+ * same-store `inventory.stock.view` — so anyone holding it already holds the
+ * narrow global product lookup this read needs. (Aggregate checks accept only
+ * STORE permissions, so a GLOBAL key such as `products.view` or
+ * `products.lookup` must never be passed to `requireAggregatePermission` —
+ * `assertScope` rejects it as a programming error.) The optional `storeId` is
+ * still validated against the caller's order-creation stores by
+ * `pickerStockScopes` before any availability is reported. Stored cart prices
+ * are ignored: every returned figure is current, and availability here is a
+ * report only — order creation re-validates stock on the server.
  */
 export async function hydrateOrderCartItemsAction(
   input: unknown,
 ): Promise<ActionResult<{ items: HydratedCartPickerItem[]; availability: Record<string, PickerStockScope> }>> {
   try {
     const user = await requireAggregatePermission('orders.create');
-    await requireAggregatePermission('products.view');
     const payload = (input ?? {}) as { stockItemIds?: unknown; storeId?: unknown };
     const ids = Array.isArray(payload.stockItemIds)
       ? payload.stockItemIds.filter((id): id is string => typeof id === 'string' && id.length > 0).slice(0, CART_HYDRATION_LIMIT)

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { PERMISSIONS, permissionScope, type PermissionKey } from '@/lib/permissions';
 
 /*
  * Source contracts for the staff cart, its order integration and the
@@ -61,7 +62,6 @@ describe('cart order-integration contracts', () => {
     const actions = read('src/features/orders/server/picker.actions.ts');
     expect(actions).toContain('export async function hydrateOrderCartItemsAction');
     expect(actions).toContain("requireAggregatePermission('orders.create')");
-    expect(actions).toContain("requireAggregatePermission('products.view')");
     // The store the form selected is validated against the caller's order
     // stores before any availability is reported (ForbiddenError otherwise).
     expect(actions).toContain('pickerStockScopes(user, okIds, storeId)');
@@ -70,6 +70,57 @@ describe('cart order-integration contracts', () => {
     expect(query).toContain('export async function hydrateOrderCartItems');
     expect(query).toContain("id: { in: ids }");
     expect(query).not.toMatch(/for \(const .*stockItemId[\s\S]{0,200}await prisma/);
+  });
+
+  it('cart hydration authorizes in aggregate scope with orders.create and never with a GLOBAL permission', () => {
+    const actions = read('src/features/orders/server/picker.actions.ts');
+    const hydrate = actions.slice(actions.indexOf('export async function hydrateOrderCartItemsAction'));
+    // Aggregate authorization is exactly orders.create — whose dependency chain
+    // (global products.lookup + global customers.lookup + same-store
+    // inventory.stock.view) already covers the product reads hydration makes.
+    expect(hydrate).toContain("requireAggregatePermission('orders.create')");
+    // Aggregate checks accept only STORE permissions (assertScope rejects a
+    // GLOBAL key as a programming error), so no GLOBAL permission may ever be
+    // aggregate-checked — neither products.view nor products.lookup.
+    expect(hydrate).not.toContain("requireAggregatePermission('products.view')");
+    expect(hydrate).not.toContain("requireAggregatePermission('products.lookup')");
+    // Pin it against the real catalogue, not just source strings: every key
+    // this file passes to requireAggregatePermission must be a STORE
+    // permission, and the two product keys are GLOBAL.
+    const aggregateKeys = [...actions.matchAll(/requireAggregatePermission\('([^']+)'\)/g)].map((match) => match[1]!);
+    expect(aggregateKeys.length).toBeGreaterThan(0);
+    for (const key of aggregateKeys) {
+      expect(permissionScope(key as PermissionKey), `${key} must be STORE-scoped for aggregate checks`).toBe('STORE');
+    }
+    expect(permissionScope('products.view')).toBe('GLOBAL');
+    expect(permissionScope('products.lookup')).toBe('GLOBAL');
+    expect(permissionScope('orders.create')).toBe('STORE');
+    // The declared dependency chain is what makes the single aggregate check
+    // sufficient: holding orders.create already requires global products.lookup.
+    const definition = PERMISSIONS.find((permission) => permission.key === 'orders.create');
+    expect(definition?.dependencies?.requires ?? []).toContainEqual(expect.objectContaining({ key: 'products.lookup', scope: 'GLOBAL' }));
+  });
+
+  it('all four order-picker actions use the narrow products.lookup permission, never products.view', () => {
+    const actions = read('src/features/orders/server/picker.actions.ts');
+    for (const actionName of [
+      'searchOrderProductsAction',
+      'orderProductDetailAction',
+      'orderPickerAvailabilityAction',
+      'orderPickerStockScopesAction',
+    ]) {
+      const start = actions.indexOf(`export async function ${actionName}`);
+      expect(start).toBeGreaterThan(-1);
+      const body = actions.slice(start, actions.indexOf('\n}', start));
+      // requirePermission dispatches each key to its own scope check:
+      // products.lookup (GLOBAL) against the Global Role, orders.create (STORE)
+      // against the active Store Role.
+      expect(body).toContain("requirePermission('products.lookup', 'orders.create')");
+      expect(body).not.toContain('products.view');
+    }
+    // The module never again GATES anything on products.view (the string may
+    // only appear in explanatory comments).
+    expect(actions).not.toMatch(/require(?:Aggregate)?Permission\('products\.view'/);
   });
 
   it('consumes cart quantities ONLY after a successful create/exchange, never on failure or import', () => {
