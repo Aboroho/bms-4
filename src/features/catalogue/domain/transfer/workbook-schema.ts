@@ -42,7 +42,6 @@ const text = (header: string, field: string, description?: string): WorkbookColu
 const longText = (header: string, field: string, description?: string): WorkbookColumn => ({ header, field, type: 'longText', description });
 const number = (header: string, field: string, description?: string): WorkbookColumn => ({ header, field, type: 'number', description });
 const integer = (header: string, field: string, description?: string): WorkbookColumn => ({ header, field, type: 'integer', description });
-const money = (header: string, field: string, description?: string): WorkbookColumn => ({ header, field, type: 'money', description });
 const boolean = (header: string, field: string, description?: string): WorkbookColumn => ({ header, field, type: 'boolean', description });
 
 /** Worksheet names, exported and expected verbatim on import. */

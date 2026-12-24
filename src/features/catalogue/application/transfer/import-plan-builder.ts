@@ -105,7 +105,12 @@ export async function buildImportPlan(
   const issues: ImportIssue[] = [...structuralIssues];
   const canManageCategories = context.user.isSuperAdmin || can(context.user, 'catalog.categories.manage');
   const canManageBrands = context.user.isSuperAdmin || can(context.user, 'catalog.brands.manage');
-  const canManageAttributes = context.user.isSuperAdmin || can(context.user, 'catalog.attributes.manage');
+  /*
+   * Attributes are shared definitions: an import never creates one, so the plan
+   * only ever needs to *read* whether the caller may manage them in order to
+   * offer the right resolution message. The preview reports the flag itself; the
+   * plan does not create anything either way.
+   */
   const canEditCosts = context.user.isSuperAdmin || can(context.user, 'costs.edit');
 
   /* ---- reference data from the target database ------------------------- */

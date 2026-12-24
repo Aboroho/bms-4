@@ -4,7 +4,7 @@ import { can, requireGlobalPermission } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 import { ValidationError } from '@/lib/errors';
 import { readXlsx, XlsxError, type XlsxReadImage } from '@/lib/xlsx';
-import { importOptionsSchema, type ImportOptions } from '@/features/catalogue/schemas/transfer.schema';
+import { importOptionsSchema } from '@/features/catalogue/schemas/transfer.schema';
 import { readWorkbookSheets, toTransferWorkbook, type WorkbookStructureIssue } from '@/features/catalogue/domain/transfer/workbook-serializer';
 import type { ImportIssue, ImportPlan } from '@/features/catalogue/domain/transfer/import-plan';
 import { buildImportPlan } from './import-plan-builder';

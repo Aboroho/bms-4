@@ -14,7 +14,7 @@ import { saveUpload } from '@/lib/storage';
 import type { CreateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
 import type { ImportOptions } from '@/features/catalogue/schemas/transfer.schema';
 import type { TransferWorkbook } from '@/features/catalogue/domain/transfer/transfer-model';
-import type { ImportPlan, ImportResult, ProductImportResult } from '@/features/catalogue/domain/transfer/import-plan';
+import type { ImportPlan, ImportResult } from '@/features/catalogue/domain/transfer/import-plan';
 
 /**
  * Executes an import plan.

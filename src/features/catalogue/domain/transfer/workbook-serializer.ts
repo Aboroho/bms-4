@@ -267,10 +267,6 @@ function requiredText(row: WorksheetRow, field: string): string {
   return textOf(row, field) ?? '';
 }
 
-function requiredTextOrNull(row: WorksheetRow, field: string): string | null {
-  return textOf(row, field);
-}
-
 function numberOf(row: WorksheetRow, field: string): number | null {
   const value = textOf(row, field);
   if (value === null) return null;
