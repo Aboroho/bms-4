@@ -278,3 +278,70 @@ describe('Ecommerce operation path templates', () => {
     expect(operationPathTemplates(site!)).toContain('/config');
   });
 });
+
+describe('API documentation coverage', () => {
+  const publicOperations = ECOMMERCE_API_OPERATIONS.filter((operation) => operation.visibility !== 'internal');
+
+  it('documents every public operation well enough to integrate from', () => {
+    for (const operation of publicOperations) {
+      expect(operation.summary.length, `${operation.id} summary`).toBeGreaterThan(10);
+      expect(operation.description.length, `${operation.id} description`).toBeGreaterThan(20);
+      expect(operation.response.description.length, `${operation.id} response description`).toBeGreaterThan(10);
+      expect(operation.errors.length, `${operation.id} errors`).toBeGreaterThan(0);
+      if (operation.body?.fields?.length) {
+        for (const field of operation.body.fields) {
+          expect(field.description.length, `${operation.id}.${field.name} description`).toBeGreaterThan(3);
+        }
+      }
+      for (const parameter of operation.query ?? []) {
+        expect(parameter.description.length, `${operation.id} query ${parameter.name}`).toBeGreaterThan(3);
+      }
+    }
+  });
+
+  it('publishes an error reference covering every externally observable error code', async () => {
+    const { ERROR_REFERENCE } = await import('@/features/ecommerce/domain/docs/api-user-docs');
+    const declared = new Set<string>();
+    for (const operation of ECOMMERCE_API_OPERATIONS) for (const error of operation.errors) declared.add(error.code);
+    const documented = new Set(ERROR_REFERENCE.map((entry) => entry.code));
+    // Every code the contract can return is documented for consumers…
+    for (const code of declared) expect(documented.has(code), `${code} must be in the error reference`).toBe(true);
+    // …and nothing is documented that the API cannot return.
+    for (const code of documented) expect(declared.has(code), `${code} is documented but never returned`).toBe(true);
+    for (const entry of ERROR_REFERENCE) {
+      expect(entry.cause.length, `${entry.code} cause`).toBeGreaterThan(10);
+      expect(entry.resolution.length, `${entry.code} resolution`).toBeGreaterThan(10);
+      expect(entry.retry, `${entry.code} retry guidance`).toBeTruthy();
+    }
+  });
+
+  it('provides an integration guide for every required storefront scenario', async () => {
+    const { INTEGRATION_GUIDES } = await import('@/features/ecommerce/domain/docs/integration-guides');
+    const required = [
+      'catalogue', 'product-detail', 'cart', 'checkout-totals', 'create-order',
+      'registration-login', 'customer-orders', 'tracking', 'payments', 'reviews',
+      'wishlist', 'tracking-events',
+    ];
+    const ids = INTEGRATION_GUIDES.map((guide) => guide.id);
+    for (const scenario of required) expect(ids, `guide for ${scenario}`).toContain(scenario);
+    for (const guide of INTEGRATION_GUIDES) {
+      expect(guide.steps.length, `${guide.id} steps`).toBeGreaterThan(0);
+      expect(guide.title.length, `${guide.id} title`).toBeGreaterThan(3);
+    }
+  });
+
+  it('keeps the consumer and manager documentation as two separate products', async () => {
+    const consumer = await import('@/features/ecommerce/domain/docs/api-user-docs');
+    const manager = await import('@/features/ecommerce/domain/docs/api-manager-docs');
+    // Distinct section sets — the audiences are not merged into one document.
+    const consumerIds = consumer.ECOMMERCE_USER_DOC_SECTIONS.map((section) => section.id);
+    const managerIds = manager.ECOMMERCE_MANAGER_DOC_SECTIONS.map((section) => section.id);
+    expect(consumerIds).not.toEqual(managerIds);
+    expect(manager.MANAGER_WARNINGS.length).toBeGreaterThan(0);
+    // The manager guide must state explicitly what test credentials do NOT isolate.
+    const playgroundNotes = manager.MANAGER_DOCS.playground.whatItIsNot.join(' ').toLowerCase();
+    expect(playgroundNotes).toContain('isolated database');
+    expect(playgroundNotes).toContain('sandbox');
+    expect(playgroundNotes).toContain('stock');
+  });
+});

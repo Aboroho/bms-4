@@ -40,8 +40,8 @@ The client generates random visitor and session IDs in `sessionStorage`; it rota
 
 ## Admin and code locations
 
-- `/ecommerce/[siteId]/tracking` configures provider toggles/mappings, rotates the public key and reviews delivery events.
-- `/ecommerce/[siteId]/analytics` shows site-scoped non-test order/payment totals, top products and visitor session counts.
+- `/ecommerce/site/[siteId]/tracking` configures provider toggles/mappings, rotates the public key and reviews delivery events.
+- `/ecommerce/site/[siteId]/analytics` shows site-scoped non-test order/payment totals, top products and visitor session counts.
 - `/api/ecommerce/v1/cron/tracking` requires `ECOMMERCE_CRON_SECRET` (minimum 32 bytes), processes bounded retry queues sequentially, and prunes expired sessions.
 
 Consent transitions, browser vendor runtime behavior, and real provider delivery still require browser/provider integration testing; current unit coverage does not constitute a consent-management certification.

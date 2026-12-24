@@ -3,7 +3,9 @@
 This document covers the expanded Ecommerce platform: the dedicated per-site
 CMS dashboard, multi-store stock semantics, customer-facing order tracking,
 reviews, wishlist, password reset, static pages, banners and store-scoped
-payments. It complements the existing storefront API docs (`/ecommerce/docs`).
+payments. The API consumer reference lives in each site's dashboard
+under **Integrations → API documentation**; this document covers the module's
+internals and data model.
 
 ## Architecture (unchanged, extended)
 
@@ -20,31 +22,65 @@ Browser → Storefront Next.js backend → BMS Ecommerce API (/api/ecommerce/v1)
   are resolved server-side in BMS. Strict zod schemas (`.strict()`) act as DTO
   allowlists; unknown fields are rejected.
 
-## Dedicated CMS dashboard — `/cms/[siteId]`
+## Consolidated site dashboard — `/ecommerce/site/[siteId]`
 
-“Manage site” (the site list row on `/ecommerce`) now opens a dedicated CMS
-dashboard with its own layout, navigation and site context:
+Site management used to exist twice: `/cms/[siteId]` (the CMS experience) and
+`/ecommerce/[siteId]` (the "Classic admin"). They are now **one** dashboard,
+built from the CMS experience, in its own Next.js route group **outside**
+`(dashboard)` so it does not inherit the BMS `AppShell`, business navigation,
+global store selector or cart drawer.
 
-| Section | Route | Contents |
+The site directory at `/ecommerce` stays in the normal BMS dashboard. Each row
+has a **Manage site** link using `target="_blank" rel="noopener noreferrer"`,
+and creating a site returns to the directory.
+
+Fourteen dedicated pages, with closely related submodules as tabs:
+
+| Page | Route | Contents |
 | --- | --- | --- |
-| Overview | `/cms/[siteId]` | Status, order store, stock policy summary |
-| General | `/cms/[siteId]/general` | Identity, domain, order policy, pre-order message |
-| Catalogue | `/cms/[siteId]/catalogue` | Product publication (ALL_ACTIVE/SELECTED) |
-| Stores & inventory | `/cms/[siteId]/stores` | Order-creation store + associated stock stores |
-| Delivery | `/cms/[siteId]/delivery` | Inherited store delivery config (read-only + link) |
-| Payments | `/cms/[siteId]/payments` | Effective store-scoped payment config + legacy settings |
-| Pages & banners | `/cms/[siteId]/content` | Static pages CRUD, banner CRUD + uploads |
-| Reviews | `/cms/[siteId]/reviews` | Moderation queue (approve/reject/delete) |
-| Customers | `/cms/[siteId]/customers` | Guest checkout, password-reset email status |
-| API & integrations | `/cms/[siteId]/api` | Credentials, tracking, playground links |
-| SEO | `/cms/[siteId]/seo` | Site-wide SEO defaults |
+| Overview | `/ecommerce/site/[siteId]` | Status, setup checklist, site facts |
+| General | `…/general` | Identity, storefront URL, order policy, pre-order message, Meta feed |
+| Catalogue | `…/catalogue` | Product publication (`ALL_ACTIVE`/`SELECTED`) |
+| Stores & inventory | `…/stores` | Order-creation store + associated stock stores |
+| Delivery | `…/delivery` | Inherited **store** delivery config (read-only + link) |
+| Payments | `…/payments` | Effective store-scoped payment config **and its source** + preserved legacy settings |
+| Content | `…/content` | Tabs: **Pages**, **Banners** |
+| SEO | `…/seo` | Site-wide SEO defaults |
+| Reviews | `…/reviews` | Moderation queue (approve/reject/delete) |
+| Customers | `…/customers` | Guest checkout, account policy, password-reset email status |
+| Integrations | `…/integrations` | Tabs: **API credentials**, **API documentation** |
+| ↳ API reference | `…/integrations/docs` | Consumer documentation for storefront developers |
+| ↳ Managing the API | `…/integrations/manage` | Staff/administrator documentation |
+| Tracking | `…/tracking` | Tabs: **Configuration**, **Event logs** |
+| Analytics | `…/analytics` | Site-scoped order/payment/visitor reports |
+| API Playground | `…/playground` | Site-bound API test console |
 
 Permissions: reading requires `ecommerce.view`; mutations require
 `ecommerce.manage` (keys: `ecommerce.keys.manage`, store payments:
-`store.payments.manage`). Every query/mutation is scoped by `siteId` inside
-its where-clause, so a page/banner/review id from another site can never be
-read or mutated through this site (IDOR protection; covered by tests). The
-legacy `/ecommerce/[siteId]/*` admin pages remain available unchanged.
+`store.payments.manage`, playground: `ecommerce.playground`, tracking:
+`ecommerce.tracking.view`, analytics: `ecommerce.analytics.view`). The layout
+resolves and authorizes the site **on the server on every request**, and each
+page resolves it again, so a `siteId` supplied by the browser is never treated
+as proof of access. Every query and mutation is scoped by `siteId` inside its
+where-clause, so a page/banner/review id from another site can never be read or
+mutated through this site (IDOR protection; covered by
+`tests/integration/ecommerce-product-reviews-sites.test.ts` and
+`tests/integration/ecommerce-api-security.test.ts`).
+
+The obsolete routes are **redirects only**: `/cms`, `/cms/[siteId]`,
+`/cms/[siteId]/*`, `/cms/store-payments/[storeId]`, `/ecommerce/[siteId]` and
+`/ecommerce/[siteId]/*` each redirect to the consolidated dashboard, which
+re-checks access before rendering. There is no second editable implementation of
+any setting, and no "Classic admin" entry.
+
+### Store-owned settings are never duplicated
+
+Delivery charges and payment configuration belong to the **order-creation
+store**. The site dashboard shows them read-only with their effective source and
+links to the store page that owns them (`/order/delivery_charge/[storeId]` and
+`/ecommerce/site/store-payments/[storeId]`). The preserved legacy site-level
+bKash settings are displayed only while they still apply, and are never a second
+editable source of the same truth.
 
 ## Multi-store stock semantics
 

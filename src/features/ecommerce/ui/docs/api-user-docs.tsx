@@ -170,8 +170,6 @@ const PATH_EXAMPLES: Record<string, string> = {
   slug: 'about-us',
 };
 
-const PLACEHOLDER_HOST = 'https://your-bms-host.example';
-
 /**
  * A realistic cURL example, built from the same contract declaration as
  * everything else on this page. Every secret is shown as an explicit

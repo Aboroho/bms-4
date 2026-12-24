@@ -2,22 +2,45 @@
 
 ## Dashboard routes
 
-All routes live under the authenticated BMS dashboard:
+Ecommerce site management is **one** consolidated dashboard. The site directory
+stays in the normal BMS dashboard; each site opens its own dashboard in a new tab.
 
 | Route | Purpose | Main permission |
 |---|---|---|
-| `/ecommerce` | Search, status-filter and paginate storefront sites; create, deactivate/reactivate with confirmation, and link to API docs / attribution tools. Deactivation is reversible and preserves site history. | `ecommerce.view`; site creation/status changes require `ecommerce.manage`. |
-| `/ecommerce/[siteId]` | Site overview, status and quick links. | `ecommerce.view`. |
-| `/ecommerce/[siteId]/config` | Public URL, order-store, catalogue/site, feed and webhook configuration. | `ecommerce.manage` for edits. |
-| `/ecommerce/[siteId]/payments` | COD and bKash settings, encrypted credential entry, credential test. | `ecommerce.manage`. |
-| `/ecommerce/[siteId]/stores` and `/catalog` | Associate stores/order store and publish products. | `ecommerce.manage`. |
-| `/ecommerce/[siteId]/keys` | Issue/revoke site API credentials and view non-secret metadata. | Key-management permission; live issuance is admin-gated. |
-| `/ecommerce/[siteId]/playground` | Site-bound API test console. Writes require explicit confirmation; blank-key COD writes use temporary test credentials. | `ecommerce.playground`. |
-| `/ecommerce/[siteId]/tracking` | Provider settings, mapping preview/test, public browser-key rotation and outbox review. | `ecommerce.tracking.view`; changes/rotation require `ecommerce.manage`. |
-| `/ecommerce/[siteId]/analytics` | Site-scoped order/payment/visitor reports. | `ecommerce.analytics.view`. |
+| `/ecommerce` | The site directory. Search, status-filter and paginate storefront sites, create them, and deactivate/reactivate with confirmation. Each row has a **Manage site** link (`target="_blank" rel="noopener noreferrer"`) that opens that site's dashboard in a new tab. Creating a site returns here, never to a second dashboard. | `ecommerce.view`; creation and status changes require `ecommerce.manage`. |
+| `/ecommerce/site/[siteId]` | The site dashboard shell: site name, status, slug, storefront URL, site-specific navigation and a way back to the directory. Its own route group **outside** `(dashboard)`, so it does not inherit the BMS `AppShell`, business navigation, global store selector or cart drawer. The site is resolved and authorized on the server on every request. | `ecommerce.view`. |
+| `/ecommerce/site/[siteId]` (Overview) | Status, setup checklist and site facts. | `ecommerce.view`. |
+| `…/general` | Identity, storefront URL, checkout behaviour, pre-order message, Meta feed. | `ecommerce.manage` for edits. |
+| `…/catalogue` | Which master products this site publishes (`ALL_ACTIVE` or `SELECTED`). Publication is site-specific; prices and stock stay with the business and its stores. | `ecommerce.manage` for edits. |
+| `…/stores` | Associated stores and the order-creation store. Stock is never owned by the site. | `ecommerce.manage` for edits. |
+| `…/delivery` | Read-only view of the **store-owned** delivery configuration this site inherits, with a link to edit it on the store. There is no editable site-level delivery configuration. | `ecommerce.view`; store charge details need `store.settings.view`. |
+| `…/payments` | The effective, store-scoped payment configuration **and its source**, with a link to the store payment settings. The preserved legacy site-level bKash settings appear only while they still apply. | `ecommerce.view`; `store.payments.manage` to edit the store's settings. |
+| `…/content` | Content, with tabs **Pages** and **Banners**. | `ecommerce.manage` for edits. |
+| `…/seo` | Site-wide SEO defaults. | `ecommerce.manage` for edits. |
+| `…/reviews` | Review moderation queue for this site. | `ecommerce.manage` to moderate. |
+| `…/customers` | Guest checkout, customer-account policy and password-reset email status. | `ecommerce.view`. |
+| `…/integrations` | Integrations, with tabs **API credentials** and **API documentation**. | `ecommerce.keys.manage` for credentials. |
+| `…/integrations/docs` | **API User Documentation** — the consumer reference for external storefront developers. | `ecommerce.view`. |
+| `…/integrations/manage` | **API Manager Documentation** — how BMS staff operate the API for this site. | `ecommerce.view`. |
+| `…/tracking` | Tracking, with tabs **Configuration** and **Event logs**. | `ecommerce.tracking.view`; `ecommerce.manage` to change. |
+| `…/analytics` | Site-scoped order, payment and visitor reports. | `ecommerce.analytics.view`. |
+| `…/playground` | Site-bound API test console. Writes require explicit confirmation. | `ecommerce.playground`. |
+| `/ecommerce/site/store-payments/[storeId]` | Store-owned payment settings, reached from a site's Payments page. The single editable implementation. | `store.payments.manage`. |
 | `/ecommerce/attribution` | Correct eligible Ecommerce order-to-site attribution with a reason and audit record. | `ecommerce.attribution.correct` (admin-only). |
-| `/ecommerce/docs` | API reference rendered from OpenAPI. | `ecommerce.view`. |
-| `/order/delivery_charge` and `/order/delivery_charge/[storeId]` (formerly `/settings/delivery`, now redirecting) | Store-owned delivery charges: default rate, district groups, priority reordering and an effective-rate preview for every Bangladesh district. | `store.settings.view`. |
+| `/ecommerce/docs` | The API consumer reference, reachable from the directory for convenience. Renders the same generated component as `…/integrations/docs`. | `ecommerce.view`. |
+| `/order/delivery_charge` and `/order/delivery_charge/[storeId]` | Store-owned delivery charges: default rate, district groups, priority reordering and an effective-rate preview for every Bangladesh district. | `store.settings.view`. |
+
+### Obsolete routes (redirect only)
+
+These no longer render a dashboard; each redirects to its equivalent in the
+consolidated site dashboard, which resolves and authorizes the site on the server
+before rendering anything:
+
+- `/cms`, `/cms/[siteId]` and every `/cms/[siteId]/*` page → `/ecommerce` and `/ecommerce/site/[siteId]/*`.
+- `/cms/store-payments/[storeId]` → `/ecommerce/site/store-payments/[storeId]`.
+- `/ecommerce/[siteId]` and every `/ecommerce/[siteId]/*` page → `/ecommerce/site/[siteId]/*`.
+
+There is no "Classic admin" entry and no second site-management navigation.
 
 The Store Manager seed includes `ecommerce.analytics.view`; attribution correction and API playground remain admin-only.
 
@@ -48,4 +71,4 @@ An authorized administrator selects an Ecommerce order, a target site and a reas
 
 ## Playground safety
 
-The API playground builds its operation catalog from OpenAPI paths/methods, groups and searches by tag, and validates the proxy route against that same contract. It accepts query parameters only when declared by the operation, supports site/feed/customer/public-tracking credentials in masked fields, shows safe response headers, and generates cURL templates with credentials and sensitive body/query fields replaced by placeholders. It redacts secrets from response JSON and deletes temporary test credentials after each request. Temporary credentials can create marked test COD orders but are rejected for bKash checkout/status and for real provider event delivery. bKash checkout requires a pasted live site API key and an explicit confirmation because it makes a real provider request in the site's configured sandbox/production environment. The provider callback is a state-changing GET and requires explicit UI and server-side proxy confirmation; callback signature/state values are omitted from generated cURL templates.
+The API playground builds its operation catalog from the single canonical route contract — the same source as the OpenAPI document and the dispatcher — so only supported operations are offered, each shown with its auth model and required scopes. The server-side proxy validates the operation, method, path parameters, declared query parameters, an allowlisted header set, and the request body against the operation's declared schema; it never accepts an upstream URL. It accepts query parameters only when declared by the operation, supports site/feed/customer/public-tracking credentials in masked fields, shows safe response headers, and generates cURL templates with credentials and sensitive body/query fields replaced by placeholders. It redacts secrets from response JSON and deletes temporary test credentials after each request. Temporary credentials can create marked test COD orders but are rejected for bKash checkout/status and for real provider event delivery. bKash checkout requires a pasted live site API key and an explicit confirmation because it makes a real provider request in the site's configured sandbox/production environment. The provider callback is a state-changing GET and requires explicit UI and server-side proxy confirmation; callback signature/state values are omitted from generated cURL templates.

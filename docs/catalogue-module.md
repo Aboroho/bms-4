@@ -186,7 +186,7 @@ storefront: figures (average, approved count, distribution) are scoped to the
 (product, site) pair and computed from **approved reviews only**, never
 combined across sites. Pending/rejected entries and per-status counts are
 staff-only moderation state; each section links to the existing per-site
-moderation page `/cms/[siteId]/reviews`. The public API keeps its
+moderation page `/ecommerce/site/[siteId]/reviews`. The public API keeps its
 approved-only summaries and rejects products not published on the requesting
 site.
 

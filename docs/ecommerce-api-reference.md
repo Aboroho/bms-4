@@ -1,6 +1,19 @@
 # Ecommerce API reference
 
-The canonical contract is [`ECOMMERCE_OPENAPI`](../src/features/ecommerce/openapi.ts), served publicly as `GET /api/ecommerce/v1/openapi.json`. The dashboard reference at `/ecommerce/docs` is built from that same contract. All routes below are relative to `/api/ecommerce/v1`.
+> **Canonical location.** The authoritative API reference is rendered in the
+> site dashboard under **Integrations → API documentation** (and at
+> `/ecommerce/docs`). It is generated from the single canonical route contract in
+> `src/features/ecommerce/domain/api-routes.ts`, which also produces the OpenAPI
+> document served at `GET /api/ecommerce/v1/openapi.json` and the playground's
+> operation catalog. This file is a repository-side summary; where it disagrees
+> with the in-app reference or the OpenAPI document, those are correct.
+>
+> This is **consumer** documentation. Guidance for BMS staff on issuing and
+> managing credentials is the separate **Integrations → API documentation →
+> Managing the API** page; implementation detail for maintainers is in
+> [`docs/developer/ecommerce-api-internals.md`](developer/ecommerce-api-internals.md).
+
+All routes below are relative to `/api/ecommerce/v1`.
 
 ## Authentication and tenancy
 

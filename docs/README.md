@@ -11,7 +11,7 @@
 3. [Backend architecture](backend-architecture.md) and [frontend architecture](frontend-architecture.md).
 4. [User journeys](user-journeys.md), [permission matrix](permission-matrix.md), and the [inventory](inventory-workflow.md), [order](order-workflow.md), [purchase](purchase-workflow.md) and [catalogue](catalogue-module.md) workflows.
 5. [Courier integration](courier-integration.md), the `/courier-payment` provider reconciliation screen (see [payment batches](payment-batches.md) for how it differs from a batch), [accounting](accounting.md), [payment batches](payment-batches.md), and the [money/batch diagrams](architecture/money-and-batches.md).
-6. [Ecommerce architecture](ecommerce-architecture.md), [site data model](ecommerce-site-data-model.md), [API reference](ecommerce-api-reference.md), [delivery](ecommerce-delivery-system.md), [payments](ecommerce-payment-system.md), [tracking](ecommerce-tracking-system.md), [page flows](ecommerce-page-flows.md), and [implementation status](ecommerce-implementation-status.md).
+6. [Ecommerce architecture](ecommerce-architecture.md), [site data model](ecommerce-site-data-model.md), [API reference](ecommerce-api-reference.md), [delivery](ecommerce-delivery-system.md), [payments](ecommerce-payment-system.md), [tracking](ecommerce-tracking-system.md), [page flows](ecommerce-page-flows.md), and [implementation status](ecommerce-implementation-status.md). The API **consumer** reference and the API **manager** guide are rendered in the site dashboard under Integrations; the maintainer reference is [developer/ecommerce-api-internals.md](developer/ecommerce-api-internals.md).
 7. [API reference](api-reference.md), [security and performance](security-performance.md), [testing report](testing-report.md), and [bug-fix report](bug-fix-report.md).
 8. [Audit report](audit-report.md) — conclusion, verified evidence, and outstanding release checks.
 9. [Refactor completion report](refactor-completion-report.md) — 2026-12-20 architecture/refactor stages, actual test results, and limitations. Database upgrades: [data-preserving-upgrades](operations/data-preserving-upgrades.md).
@@ -48,6 +48,7 @@
 - `ecommerce-payment-system.md`
 - `ecommerce-tracking-system.md`
 - `ecommerce-page-flows.md`
+- `developer/ecommerce-api-internals.md` — Ecommerce API internals for maintainers (request lifecycle, auth pipeline, site isolation, payments, webhooks, playground, how to add an endpoint and tests)
 - `ecommerce-implementation-status.md`
 - `audit-report.md`
 
