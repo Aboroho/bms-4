@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { can } from '@/lib/auth/authorize';
+import { DEFAULT_MAX_UPLOAD_BYTES, formatUploadLimit, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
 
 /**
  * One image control, one icon, one responsive picker.
@@ -32,6 +33,13 @@ export function isValidImageUrl(value: string): boolean {
 }
 
 async function uploadFile(file: File): Promise<string | null> {
+  // Client-side pre-check against the shared 5 MB default so an oversized
+  // file is rejected instantly with a clear message instead of a round trip.
+  // The server remains the authority (it may allow a configured override).
+  if (file.size > DEFAULT_MAX_UPLOAD_BYTES) {
+    toast.error(uploadSizeErrorMessage(DEFAULT_MAX_UPLOAD_BYTES));
+    return null;
+  }
   const body = new FormData();
   body.append('file', file);
   const response = await fetch('/api/uploads', { method: 'POST', body });
@@ -149,7 +157,7 @@ export function ImagePicker({
         open={open}
         onOpenChange={setOpenAndDraft}
         title={`Choose ${label.toLowerCase()} image`}
-        description="Upload a file or paste a URL. Preview the image before applying it."
+        description={`Upload a file or paste a URL. Preview the image before applying it. JPEG, PNG, WEBP, GIF or AVIF up to ${formatUploadLimit(DEFAULT_MAX_UPLOAD_BYTES)}.`}
         maxWidth="max-w-xl"
         contentClassName="space-y-4"
         footer={

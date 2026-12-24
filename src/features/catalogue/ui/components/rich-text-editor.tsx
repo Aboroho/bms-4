@@ -14,6 +14,7 @@ import {
   List, ListOrdered, Loader2, Minus, Quote, Redo2, Underline as UnderlineIcon, Undo2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { DEFAULT_MAX_UPLOAD_BYTES, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
 
 /**
  * Notion-style rich text editor for the long product description.
@@ -34,7 +35,6 @@ import { cn } from '@/lib/utils';
 type RichDoc = Record<string, unknown> | null | undefined;
 
 const ALLOWED_UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'];
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 /** Image node with the extra attributes the server renderer understands. */
 const ProductImage = Image.extend({
@@ -52,8 +52,8 @@ async function uploadImage(file: File): Promise<string | null> {
     toast.error('Images must be JPEG, PNG, WEBP, GIF or AVIF.');
     return null;
   }
-  if (file.size > MAX_UPLOAD_BYTES) {
-    toast.error('Images must be 5 MB or smaller.');
+  if (file.size > DEFAULT_MAX_UPLOAD_BYTES) {
+    toast.error(uploadSizeErrorMessage(DEFAULT_MAX_UPLOAD_BYTES));
     return null;
   }
   const body = new FormData();

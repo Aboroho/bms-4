@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { DEFAULT_MAX_UPLOAD_BYTES, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -63,6 +64,9 @@ export function CmsBannersManager({ siteId, banners, canManage }: { siteId: stri
   const upload = async (file: File, target: 'desktop' | 'mobile') => {
     setUploading(target);
     try {
+      // Shared 5 MB default pre-check — the same limit every upload entry
+      // point uses; the server enforces the configured value authoritatively.
+      if (file.size > DEFAULT_MAX_UPLOAD_BYTES) { toast.error(uploadSizeErrorMessage(DEFAULT_MAX_UPLOAD_BYTES)); return; }
       const formData = new FormData();
       formData.append('file', file);
       const response = await fetch('/api/uploads', { method: 'POST', body: formData });

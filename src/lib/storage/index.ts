@@ -4,16 +4,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+import { maxUploadBytes, uploadSizeErrorMessage } from './upload-limit';
+
 /**
  * Local file storage for product images.
  *
  * Uploads are written outside the build output (./storage/uploads by default,
  * or UPLOAD_DIR) and served through /api/uploads/[...path]. Files are validated
- * by MIME type and size before being written. Swapping in S3 later only needs
- * this module to change.
+ * by MIME type and size before being written; the size limit comes from the
+ * shared resolver in ./upload-limit.ts (5 MB default, safe env override) and is
+ * resolved per call so it always matches the API route. Swapping in S3 later
+ * only needs this module to change.
  */
 const DEFAULT_DIR = path.join(process.cwd(), 'storage', 'uploads');
-const MAX_BYTES = Number(process.env.MAX_UPLOAD_BYTES ?? 5 * 1024 * 1024);
 const ALLOWED = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif']);
 
 export function uploadDir(): string {
@@ -26,8 +29,12 @@ export async function saveUpload(file: File): Promise<StoredFile> {
   if (!ALLOWED.has(file.type)) {
     throw new Error('Only JPEG, PNG, WEBP, GIF or AVIF images are allowed.');
   }
-  if (file.size > MAX_BYTES) {
-    throw new Error(`Image is too large (max ${Math.round(MAX_BYTES / 1024 / 1024)} MB).`);
+  // The same resolved limit the API route enforces (5 MB default; a blank or
+  // invalid MAX_UPLOAD_BYTES falls back rather than becoming zero). Exactly at
+  // the limit is accepted.
+  const maxBytes = maxUploadBytes();
+  if (file.size > maxBytes) {
+    throw new Error(uploadSizeErrorMessage(maxBytes));
   }
   const buffer = Buffer.from(await file.arrayBuffer());
   const ext = file.type.split('/')[1].replace('jpeg', 'jpg');

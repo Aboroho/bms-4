@@ -6,6 +6,7 @@ import { ArrowLeft, ArrowRight, ImagePlus, Link2, Loader2, Plus, RefreshCw, Star
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { isValidImageUrl } from '@/components/shared/image-picker';
+import { DEFAULT_MAX_UPLOAD_BYTES, formatUploadLimit, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
 import { MAX_IMAGES_PER_PRODUCT } from '@/features/catalogue/domain/constants';
 import { cn } from '@/lib/utils';
 
@@ -38,7 +39,6 @@ type UploadItem = {
 };
 
 const ALLOWED_UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'];
-const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
 
 function uploadWithProgress(
   file: File,
@@ -139,8 +139,8 @@ export function ProductMediaManager({
         toast.error(`${file.name}: images must be JPEG, PNG, WEBP, GIF or AVIF.`);
         continue;
       }
-      if (file.size > MAX_UPLOAD_BYTES) {
-        toast.error(`${file.name}: images must be 5 MB or smaller.`);
+      if (file.size > DEFAULT_MAX_UPLOAD_BYTES) {
+        toast.error(`${file.name}: ${uploadSizeErrorMessage(DEFAULT_MAX_UPLOAD_BYTES)}`);
         continue;
       }
       accepted.push({ key: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).slice(2)}`, file, progress: 0, status: 'uploading' });
@@ -264,7 +264,7 @@ export function ProductMediaManager({
             >
               <UploadCloud className="size-6" aria-hidden />
               <span className="text-sm font-medium">Drag images here or click to browse</span>
-              <span className="text-xs">JPEG, PNG, WEBP, GIF or AVIF · up to 5 MB each</span>
+              <span className="text-xs">JPEG, PNG, WEBP, GIF or AVIF · up to {formatUploadLimit(DEFAULT_MAX_UPLOAD_BYTES)} each</span>
             </button>
           ) : (
             <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">

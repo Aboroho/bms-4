@@ -2,13 +2,18 @@ import { NextResponse } from 'next/server';
 import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
 
 import { saveUpload } from '@/lib/storage';
+import { maxUploadBytes, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
 import { requireAnyPermission } from '@/lib/auth/authorize';
-
-const MAX_BYTES = Number(process.env.MAX_UPLOAD_BYTES ?? 5 * 1024 * 1024);
 
 /**
  * Product image upload. Validates session + permission + size + file signature
  * before writing, so a renamed executable cannot be stored as an image.
+ *
+ * The size limit is resolved through the shared parser in
+ * `@/lib/storage/upload-limit` — the same resolved value `saveUpload` enforces,
+ * so the API and the storage layer can never disagree. It defaults to 5 MB and
+ * a blank or invalid `MAX_UPLOAD_BYTES` can never disable uploads. A file
+ * exactly at the limit is accepted; only larger files are rejected with 413.
  */
 async function postUpload(request: Request) {
   try {
@@ -19,7 +24,10 @@ async function postUpload(request: Request) {
   const formData = await request.formData().catch(() => null);
   const file = formData?.get('file');
   if (!(file instanceof File)) return NextResponse.json({ error: 'No file uploaded.' }, { status: 400 });
-  if (file.size > MAX_BYTES) return NextResponse.json({ error: 'Image is too large.' }, { status: 413 });
+  const maxBytes = maxUploadBytes();
+  if (file.size > maxBytes) {
+    return NextResponse.json({ error: uploadSizeErrorMessage(maxBytes) }, { status: 413 });
+  }
   const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   const signature = Array.from(header)
     .map((byte) => byte.toString(16).padStart(2, '0'))
