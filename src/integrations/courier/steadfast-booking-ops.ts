@@ -6,7 +6,7 @@ import type {
 } from '@/integrations/courier/types';
 
 /** Steadfast's versioned API root. Deployments may override this per account or by env. */
-import { callJson } from './steadfast-transport';
+import { callJson, type SteadfastBody } from './steadfast-transport';
 import { asObject, asString, unwrapObject, responseRows } from './steadfast-normalize';
 import { buildBookingBody, parseBooking, stableInvoice, validateOrThrow, bulkRowToResult } from './steadfast-booking';
 import type { SteadfastProvider } from './steadfast-transport';
@@ -52,23 +52,35 @@ export const steadfastBookingOps: Pick<SteadfastProvider, 'book' | 'bookBulk'> &
       data: requests.map(buildBookingBody),
     });
     const rows = responseRows(response, ['data', 'results']);
+    /*
+     * Results are matched to submissions by invoice identity, never by array
+     * position: the response contract identifies every parcel by the invoice
+     * we submitted (the immutable order code), and nothing here relies on
+     * the provider returning rows in submission order. A missing row, or
+     * duplicate rows for one invoice, prove nothing about that parcel —
+     * they are UNKNOWN so the caller reconciles by invoice instead of
+     * re-submitting.
+     */
+    const byInvoice = new Map<string, SteadfastBody[]>();
+    for (const row of rows) {
+      const nested = asObject(row.consignment) ?? asObject(row.data) ?? row;
+      const invoice = asString(nested.invoice) ?? asString(row.invoice);
+      if (!invoice) continue;
+      byInvoice.set(invoice, [...(byInvoice.get(invoice) ?? []), row]);
+    }
     const results: CourierBulkBookingResult[] = [];
-    for (let index = 0; index < requests.length; index += 1) {
-      const request = requests[index]!;
-      const row = rows[index];
-      if (!row) {
-        results.push({ invoice: request.orderCode, success: false, message: 'Steadfast returned no result for this parcel.', responsePayload: response });
+    for (const request of requests) {
+      const invoice = stableInvoice(request);
+      const matches = byInvoice.get(invoice) ?? [];
+      if (matches.length === 0) {
+        results.push({ invoice, success: false, outcome: 'UNKNOWN', message: 'Steadfast returned no result for this invoice; the parcel outcome must be reconciled before retrying.', responsePayload: response });
         continue;
       }
-      const result = bulkRowToResult(row, request);
-      // The extended endpoint promises request-order results. Validate both the
-      // invoice and its position to avoid attaching a parcel to the wrong order.
-      if (result.invoice !== request.orderCode) {
-        result.success = false;
-        result.booking = undefined;
-        result.message = `Response at position ${index + 1} did not match invoice ${request.orderCode}; no order was updated.`;
+      if (matches.length > 1) {
+        results.push({ invoice, success: false, outcome: 'UNKNOWN', message: 'Steadfast returned duplicate results for this invoice; the parcel outcome must be reconciled before retrying.', responsePayload: response });
+        continue;
       }
-      results.push(result);
+      results.push(bulkRowToResult(matches[0]!, request));
     }
     return results;
   },

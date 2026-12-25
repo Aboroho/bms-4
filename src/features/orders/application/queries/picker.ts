@@ -467,8 +467,20 @@ export async function orderPickerProduct(productId: string): Promise<PickerProdu
 }
 
 /** Available stock per stock item at the order's store, for stepper limits. */
-export async function pickerAvailability(stockItemIds: string[], storeId: string | null): Promise<Record<string, number>> {
+export async function pickerAvailability(user: SessionUser, stockItemIds: string[], storeId: string | null): Promise<Record<string, number>> {
   if (stockItemIds.length === 0) return {};
+  /*
+   * The store is validated against the caller's stock-visibility scope
+   * (order-creation ∪ stock-view, active stores only) before any figure is
+   * read: a client-supplied store id is never trusted, even from a direct
+   * server-action call. Inactive/deleted stores are absent from both scopes.
+   */
+  if (storeId) {
+    const scopes = await resolveStoreScopes(user);
+    if (!scopes.visibleStoreIds.includes(storeId)) {
+      throw new ForbiddenError('You are not assigned to that store for stock viewing.');
+    }
+  }
   /*
    * Every requested id gets an entry, zero included. Returning only the ids that
    * happen to own a balance row left the rest absent, and an absent id is

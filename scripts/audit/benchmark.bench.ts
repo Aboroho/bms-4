@@ -347,7 +347,7 @@ it('measures every audited read path', async () => {
   await measure('picker', 'purchase picker batch confirm (3)', () =>
     purchasePickerProducts([sampleProduct.id, sampleProduct.id, sampleProduct.id], { includeCost: true }),
   );
-  await measure('picker', 'picker availability', () => pickerAvailability([sampleStockItem.id], storeId));
+  await measure('picker', 'picker availability', () => pickerAvailability(admin, [sampleStockItem.id], storeId));
   await measure('picker', 'cart hydration (20 items)', async () => {
     const items = await prisma.stockItem.findMany({ where: { isActive: true }, take: 20, select: { id: true } });
     return hydrateOrderCartItems(items.map((item) => item.id));

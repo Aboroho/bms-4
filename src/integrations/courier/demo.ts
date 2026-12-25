@@ -208,7 +208,7 @@ export const demoProvider: CourierProvider = {
     const results: CourierBulkBookingResult[] = [];
     for (const request of requests) {
       const booking = await bookDemoParcel(request);
-      results.push({ invoice: request.orderCode, success: true, booking, responsePayload: booking.responsePayload });
+      results.push({ invoice: request.orderCode, success: true, outcome: 'SUCCEEDED', booking, responsePayload: booking.responsePayload });
     }
     return results;
   },

@@ -118,20 +118,51 @@ export function useOrderProductPicker({
   /** Stock items of every product detail loaded this session — refetched on store change/reopen. */
   const detailIdsRef = React.useRef<Set<string>>(new Set());
 
+  /*
+   * Per-item request generations: a refresh invalidates the affected items'
+   * old figures immediately (unknown while pending — never stale-as-current),
+   * and a slower older response can never overwrite a newer one for the same
+   * item. Disjoint fetches still merge independently.
+   */
+  const scopesGenerationRef = React.useRef(0);
+  const scopesItemGenerationRef = React.useRef<Map<string, number>>(new Map());
+
   const fetchScopes = React.useCallback(async (ids: string[]) => {
     const uniqueIds = [...new Set(ids.filter(Boolean))];
     if (uniqueIds.length === 0) return;
     const requestedStoreId = storeIdRef.current;
+    const generation = ++scopesGenerationRef.current;
+    for (const id of uniqueIds) scopesItemGenerationRef.current.set(id, generation);
+    // Drop the affected figures now: while the refresh is pending (or if it
+    // fails) they are unknown, which blocks Add — stale stock must never be
+    // presented as current.
+    setAvailable((current) => {
+      const next = { ...current };
+      for (const id of uniqueIds) delete next[id];
+      return next;
+    });
+    setVisibleScope((current) => {
+      const next = { ...current };
+      for (const id of uniqueIds) delete next[id];
+      return next;
+    });
     const result = await orderPickerStockScopesAction({ stockItemIds: uniqueIds, storeId: requestedStoreId });
     // A response for a store the user has since left must not land in the new
-    // store's figures.
+    // store's figures, and a superseded request must not overwrite newer ones.
     if (storeIdRef.current !== requestedStoreId) return;
+    const stillCurrent = uniqueIds.filter((id) => scopesItemGenerationRef.current.get(id) === generation);
+    if (stillCurrent.length === 0) return;
     if (!result.ok) {
       setScopesError(result.error);
       return;
     }
     setScopesError(null);
-    applyScopes(result.data);
+    const fresh: Record<string, PickerStockScope> = {};
+    for (const id of stillCurrent) {
+      const figure = result.data[id];
+      if (figure) fresh[id] = figure;
+    }
+    applyScopes(fresh);
   }, [applyScopes]);
 
   const retryScopes = React.useCallback(() => {

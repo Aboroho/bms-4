@@ -31,7 +31,7 @@ import { deleteCancelledOrder } from '@/features/orders/application/commands/can
 import { recordCollectedAmount } from '@/features/orders/application/commands/order-payments';
 import { resolveDeliveryAttention } from '@/features/orders/application/commands/order-delivery-outcomes';
 import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
-import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, bulkMarkAllConfirmed, bulkMarkAllDispatched, overridePreview, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
+import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, bulkMarkAllConfirmed, bulkMarkAllDispatched, createStatusWideOperation, getStatusWideOperation, overridePreview, previewBulkStatus, processStatusWideOperationChunk, retryFailedStatusWideOperation } from '@/features/orders/application/commands/order-bulk';
 import { recordReturnAwareLineChanges } from '@/features/returns/server';
 import { isWorkflowOnlyLineStatus, permissionForLineTransition, permissionForTransition } from '@/features/orders/domain/status';
 import { prisma } from '@/lib/db';
@@ -499,9 +499,16 @@ export const bulkCourierBookingAction = storeAction({
 export const bulkBookAllConfirmedAction = storeAction({
     permissions: ['courier.booking.create'],
     schema: z.object({
+      // Explicit mode: status-wide intent is never inferred from a missing
+      // or empty orderIds list. SELECTED requires a non-empty list.
+      mode: z.enum(['SELECTED', 'ALL_CONFIRMED']),
       provider: z.string().trim().max(40).optional(),
       orderIds: z.array(z.string().min(1)).max(200).optional(),
       consignmentIds: bulkConsignmentIds,
+    }).superRefine((input, ctx) => {
+      if (input.mode === 'SELECTED' && (!input.orderIds || input.orderIds.length === 0)) {
+        ctx.addIssue({ code: 'custom', path: ['orderIds'], message: 'Select at least one order for selected courier booking.' });
+      }
     }),
     module: 'orders',
     action: 'BULK_COURIER_ALL',
@@ -509,6 +516,7 @@ export const bulkBookAllConfirmedAction = storeAction({
   },
   async ({ input, user }) => {
     const result = await bulkBookAllConfirmed(user, {
+      mode: input.mode,
       provider: input.provider,
       orderIds: input.orderIds,
       consignmentIds: input.consignmentIds,
@@ -517,6 +525,86 @@ export const bulkBookAllConfirmedAction = storeAction({
     revalidatePath('/overview');
     return result;
   },
+);
+
+/*
+ * Durable status-wide operations: create freezes the candidate snapshot and
+ * the resolved selected-store scope; process settles one bounded chunk;
+ * progress is read back from the persisted candidates. The client drives
+ * repeated process calls because there is no background worker — closing
+ * the tab mid-sweep leaves a resumable operation, never lost progress.
+ */
+const bulkOperationInput = z.object({ operationId: z.string().min(1) });
+
+export const createBulkOperationAction = storeAction({
+    permissions: ['orders.view'],
+    schema: z.object({
+      type: z.enum(['CONFIRM_ALL', 'DISPATCH_ALL', 'COURIER_ALL']),
+      provider: z.string().trim().max(40).optional(),
+      orderIds: z.array(z.string().min(1)).max(200).optional(),
+      consignmentIds: bulkConsignmentIds,
+    }).superRefine((input, ctx) => {
+      if (input.type === 'COURIER_ALL' && input.orderIds !== undefined && input.orderIds.length === 0) {
+        ctx.addIssue({ code: 'custom', path: ['orderIds'], message: 'Select at least one order for selected courier booking.' });
+      }
+    }),
+    module: 'orders',
+    action: 'BULK_OPERATION_CREATE',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    if (input.type === 'CONFIRM_ALL') await requirePermission(permissionForTransition('CONFIRMED'));
+    if (input.type === 'DISPATCH_ALL') await requirePermission(permissionForTransition('DISPATCHED'));
+    if (input.type === 'COURIER_ALL') await requirePermission('courier.booking.create');
+    return createStatusWideOperation(user, input.type, {
+      provider: input.provider,
+      orderIds: input.orderIds,
+      consignmentIds: input.consignmentIds,
+    });
+  },
+);
+
+export const processBulkOperationAction = storeAction({
+    permissions: ['orders.view'],
+    schema: bulkOperationInput.extend({ limit: z.number().int().min(1).max(500).optional() }),
+    module: 'orders',
+    action: 'BULK_OPERATION_PROCESS',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    const operation = await getStatusWideOperation(user, input.operationId, 1, 1);
+    if (operation.operation.type === 'CONFIRM_ALL') await requirePermission(permissionForTransition('CONFIRMED'));
+    if (operation.operation.type === 'DISPATCH_ALL') await requirePermission(permissionForTransition('DISPATCHED'));
+    if (operation.operation.type === 'COURIER_ALL') await requirePermission('courier.booking.create');
+    const summary = await processStatusWideOperationChunk(user, input.operationId, input.limit);
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    revalidatePath('/inventory');
+    return summary;
+  },
+);
+
+export const getBulkOperationAction = storeAction({
+    permissions: ['orders.view'],
+    schema: bulkOperationInput.extend({
+      page: z.number().int().min(1).optional(),
+      pageSize: z.number().int().min(1).max(500).optional(),
+    }),
+    module: 'orders',
+    action: 'BULK_OPERATION_PROGRESS',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => getStatusWideOperation(user, input.operationId, input.page ?? 1, input.pageSize ?? 100),
+);
+
+export const retryBulkOperationAction = storeAction({
+    permissions: ['orders.view'],
+    schema: bulkOperationInput,
+    module: 'orders',
+    action: 'BULK_OPERATION_RETRY_FAILED',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => retryFailedStatusWideOperation(user, input.operationId),
 );
 
 /*

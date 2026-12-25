@@ -1,15 +1,18 @@
 import 'server-only';
 
-import type { CourierStatus, OrderStatus, Prisma } from '@prisma/client';
+import { cookies } from 'next/headers';
+import type { BulkOperationCandidateState, BulkOperationType, CourierStatus, OrderStatus, Prisma } from '@prisma/client';
+import { Prisma as PrismaNS } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { withTransaction } from '@/lib/db-utils';
 
 import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
 import { stockShortagesFor, stockShortagesForOrders, type StockShortage } from '@/features/orders/application/queries/order-detail';
 import { allowedOrderTransitions, lineStatusHoldsReservation, MANUAL_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 
-import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
+import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { can, hasStoreAccess } from '@/lib/auth/authorize';
-import { assignedStoreIds } from '@/lib/auth/session';
+import { ACTIVE_STORE_COOKIE_NAME, assignedStoreIds } from '@/lib/auth/session';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**
@@ -369,6 +372,8 @@ export async function previewBulkStatus(
 export type BulkResult = {
   updated: Array<{ orderId: string; code: string }>;
   failed: Array<{ orderId: string; code: string; reason: string }>;
+  /** Courier outcomes that are neither booked nor safely retryable (selected-order booking only). */
+  unknown?: Array<{ orderId: string; code: string; reason: string }>;
 };
 
 /**
@@ -413,29 +418,31 @@ export async function bulkChangeStatus(
   if (input.target === 'DISPATCHED' && preview.eligible.some((entry) => entry.from === 'READY_TO_DISPATCH') && !input.confirmRackOutWarning) {
     throw new DomainError('Confirm the rack-out warning before bulk-dispatching Ready-to-dispatch orders.', 'RACK_OUT_CONFIRMATION_REQUIRED');
   }
-  const updated: BulkResult['updated'] = [];
-  const failed: BulkResult['failed'] = []; // Any blocked order already rejected the whole set above.
-
-  for (const entry of preview.eligible) {
-    try {
+  /*
+   * All-or-nothing at execution time too (spec 7.2): every selected order runs
+   * through the existing transition service inside ONE database transaction.
+   * Eligibility was rechecked by the preview above and is revalidated again
+   * inside each order's transition; if any order fails there, the transaction
+   * rolls back and no order in the selection changes. This is deliberately
+   * unlike status-wide sweeps and courier booking, where per-order outcomes
+   * are independent by design.
+   */
+  await withTransaction(async (tx) => {
+    for (const entry of preview.eligible) {
       await changeOrderStatus(user, {
         orderId: entry.orderId,
         status: input.target,
         reason: input.reason ?? null,
         override: Boolean(input.override),
         confirmRackOutWarning: Boolean(input.confirmRackOutWarning),
-      });
-      updated.push({ orderId: entry.orderId, code: entry.code });
-    } catch (error) {
-      failed.push({
-        orderId: entry.orderId,
-        code: entry.code,
-        reason: error instanceof Error ? error.message : 'Unknown error',
-      });
+      }, tx);
     }
-  }
+  });
 
-  return { updated, failed };
+  return {
+    updated: preview.eligible.map((entry) => ({ orderId: entry.orderId, code: entry.code })),
+    failed: [],
+  };
 }
 
 /**
@@ -461,48 +468,116 @@ export async function bulkBookCourier(
  * "Mark all as dispatched").
  *
  * These are deliberately UNLIKE the selected-order bulk actions above: they
- * act on every matching order in the caller's authorized store scope — not
+ * act on every matching order in the caller's *selected* store scope — not
  * the current page, not the selection, and not any list filter (search,
  * district, dates…). The status filter only decides whether an action is
  * relevant on screen; it never narrows the candidate query.
  *
- * Processing is sequential and resumable by cursor: batches are fetched by
- * ascending id (so orders leaving the candidate status mid-run are never
- * revisited or skipped), each order goes through the existing transition /
- * booking service, failures are collected instead of aborting the run, and
- * orders that left the source status concurrently are reported as skipped.
- * There is no artificial candidate cap — memory stays bounded by batch size
- * regardless of how many orders match.
+ * Store scope follows the canonical store-context rules (`getStoreContext`):
+ * a specific selected store means only that store; Super Administrators get
+ * every active, non-deleted store only when they explicitly selected All
+ * Stores; a regular user never operates across all assigned stores just
+ * because they hold roles there. The same resolved scope feeds the toolbar
+ * counts, the candidate queries and processing, and it is frozen onto the
+ * durable operation record at creation.
+ *
+ * Operations are durable and resumable: creation snapshots the candidate
+ * ids into BulkOperationCandidate rows; processing claims bounded chunks
+ * (PROCESSING with a lease timestamp), settles each candidate independently
+ * through the existing transition/booking services, and persists progress
+ * incrementally. A page refresh or a dropped request loses nothing — the
+ * client creates the operation, then drives bounded process requests until
+ * the persisted counts say it is complete. There is no worker claiming
+ * background execution; none exists in this codebase.
  */
 export type StatusWideResult = {
   updated: Array<{ orderId: string; code: string }>;
   failed: Array<{ orderId: string; code: string; reason: string }>;
   skipped: Array<{ orderId: string; code: string; reason: string }>;
+  /** External outcomes that can neither be confirmed nor safely retried without reconciliation (courier timeouts, ambiguous results). */
+  unknown: Array<{ orderId: string; code: string; reason: string }>;
+};
+
+export type StatusWideScope = {
+  /** Concrete store ids in scope (already restricted to active, non-deleted stores). */
+  storeIds: string[];
+  /** The single selected store, or null for an explicit All Stores selection. */
+  storeId: string | null;
+  isAllStores: boolean;
 };
 
 const STATUS_WIDE_CHUNK = 100;
+/** A PROCESSING claim older than this is treated as abandoned by a dead request and becomes claimable again. */
+const CLAIM_LEASE_MS = 15 * 60 * 1000;
 
-/** The stores a status-wide action may touch: the caller's assignments, resolved here — never from the browser. Super admins see every store. */
-function statusWideStoreCondition(user: SessionUser): Prisma.OrderWhereInput | null {
-  if (user.isSuperAdmin) return null;
-  const ids = assignedStoreIds(user);
-  return { storeId: { in: ids.length ? ids : ['__none__'] } };
+/**
+ * Resolves the store scope a status-wide action may touch, mirroring
+ * `getStoreContext`: the header selection (cookie) wins when it is concrete
+ * and permitted, Super Administrators aggregate only on an explicit All
+ * Stores selection, and regular users are pinned to their one selected
+ * store. Inactive and deleted stores never enter the scope. Session users
+ * built outside a request (tests, API actors) fall back to `activeStoreId`.
+ */
+export async function resolveStatusWideScope(user: SessionUser): Promise<StatusWideScope> {
+  const activeStores = await prisma.store.findMany({
+    where: { isActive: true, deletedAt: null },
+    select: { id: true },
+  });
+  const activeIds = activeStores.map((store) => store.id);
+  const activeSet = new Set(activeIds);
+
+  let requested: string | null = null;
+  try {
+    requested = (await cookies()).get(ACTIVE_STORE_COOKIE_NAME)?.value ?? null;
+  } catch {
+    requested = null;
+  }
+
+  if (user.isSuperAdmin) {
+    if (requested === 'all' || user.activeStoreId === 'all') {
+      return { storeIds: activeIds, storeId: null, isAllStores: true };
+    }
+    const selected = requested && activeSet.has(requested)
+      ? requested
+      : user.activeStoreId && activeSet.has(user.activeStoreId)
+        ? user.activeStoreId
+        : null;
+    if (selected) return { storeIds: [selected], storeId: selected, isAllStores: false };
+    // No concrete selection resolves to the explicit All Stores aggregate,
+    // exactly as `getStoreContext` reports it for the header switcher.
+    return { storeIds: activeIds, storeId: null, isAllStores: true };
+  }
+
+  const assignedActive = assignedStoreIds(user).filter((id) => activeSet.has(id));
+  const selected = (requested && assignedActive.includes(requested) ? requested : null)
+    ?? (user.activeStoreId && assignedActive.includes(user.activeStoreId) ? user.activeStoreId : null)
+    ?? assignedActive[0]
+    ?? null;
+  return selected
+    ? { storeIds: [selected], storeId: selected, isAllStores: false }
+    : { storeIds: [], storeId: null, isAllStores: false };
 }
 
-function statusWideWhere(user: SessionUser, statuses: OrderStatus[], extra?: Prisma.OrderWhereInput): Prisma.OrderWhereInput {
-  const conditions: Prisma.OrderWhereInput[] = [{ status: { in: statuses } }];
-  const scope = statusWideStoreCondition(user);
-  if (scope) conditions.push(scope);
+function scopeWhere(storeIds: string[]): Prisma.OrderWhereInput {
+  return { storeId: { in: storeIds.length > 0 ? storeIds : ['__none__'] } };
+}
+
+function statusWideWhereForScope(
+  storeIds: string[],
+  statuses: OrderStatus[],
+  extra?: Prisma.OrderWhereInput,
+): Prisma.OrderWhereInput {
+  const conditions: Prisma.OrderWhereInput[] = [{ status: { in: statuses } }, scopeWhere(storeIds)];
   if (extra) conditions.push(extra);
   return { AND: conditions };
 }
 
 /**
  * Independent status-wide candidate counts for the toolbar buttons — computed
- * from store scope alone, never from the current list filters or page totals.
- * `confirmedBookable` counts Confirmed orders with no consignment yet (the
- * courier candidates); the dispatch sources are counted separately so the
- * button can show their combined total.
+ * from the resolved selected-store scope alone, never from the current list
+ * filters or page totals. `confirmedBookable` counts Confirmed orders with
+ * no consignment yet (the courier candidates); the dispatch sources are
+ * counted separately so the button can show their combined total.
  */
 export async function statusWideCounts(user: SessionUser): Promise<{
   pending: number;
@@ -510,9 +585,8 @@ export async function statusWideCounts(user: SessionUser): Promise<{
   readyToDispatch: number;
   packaged: number;
 }> {
-  const scope = statusWideStoreCondition(user);
-  const scoped = (extra: Prisma.OrderWhereInput): Prisma.OrderWhereInput =>
-    scope ? { AND: [scope, extra] } : extra;
+  const scope = await resolveStatusWideScope(user);
+  const scoped = (extra: Prisma.OrderWhereInput): Prisma.OrderWhereInput => ({ AND: [scopeWhere(scope.storeIds), extra] });
   const [grouped, confirmedBookable] = await Promise.all([
     prisma.order.groupBy({
       by: ['status'],
@@ -530,40 +604,356 @@ export async function statusWideCounts(user: SessionUser): Promise<{
   };
 }
 
-/** One cursor batch of status-wide candidates, oldest id first. */
-async function statusWideBatch(
-  user: SessionUser,
-  statuses: OrderStatus[],
-  afterId: string | null,
-  extra?: Prisma.OrderWhereInput,
-): Promise<Array<{ id: string; code: string }>> {
-  return prisma.order.findMany({
-    where: statusWideWhere(user, statuses, {
-      AND: [extra ?? {}, ...(afterId ? [{ id: { gt: afterId } }] : [])],
-    }),
-    select: { id: true, code: true },
-    orderBy: { id: 'asc' },
-    take: STATUS_WIDE_CHUNK,
-  });
+export type BulkOperationSummary = {
+  id: string;
+  type: BulkOperationType;
+  status: string;
+  storeId: string | null;
+  isAllStores: boolean;
+  provider: string | null;
+  candidateCount: number;
+  successCount: number;
+  failureCount: number;
+  skippedCount: number;
+  unknownCount: number;
+  remainingCount: number;
+  createdAt: string;
+  completedAt: string | null;
+};
+
+function operationSummary(operation: {
+  id: string;
+  type: BulkOperationType;
+  status: string;
+  storeId: string | null;
+  candidateCount: number;
+  successCount: number;
+  failureCount: number;
+  skippedCount: number;
+  unknownCount: number;
+  provider: string | null;
+  createdAt: Date;
+  completedAt: Date | null;
+}): BulkOperationSummary {
+  const summary: BulkOperationSummary = {
+    id: operation.id,
+    type: operation.type,
+    status: operation.status,
+    storeId: operation.storeId,
+    isAllStores: operation.storeId === null,
+    provider: operation.provider,
+    candidateCount: operation.candidateCount,
+    successCount: operation.successCount,
+    failureCount: operation.failureCount,
+    skippedCount: operation.skippedCount,
+    unknownCount: operation.unknownCount,
+    remainingCount: operation.candidateCount - operation.successCount - operation.failureCount - operation.skippedCount - operation.unknownCount,
+    createdAt: operation.createdAt.toISOString(),
+    completedAt: operation.completedAt?.toISOString() ?? null,
+  };
+  return summary;
+}
+
+async function assertOperationAccess(user: SessionUser, operationId: string) {
+  const operation = await prisma.bulkOperation.findUnique({ where: { id: operationId } });
+  if (!operation) throw new NotFoundError('Bulk operation');
+  if (!user.isSuperAdmin && operation.initiatedById !== user.id) {
+    throw new ForbiddenError('This bulk operation belongs to another user.');
+  }
+  return operation;
 }
 
 /**
- * Sequential per-order status transitions for a status-wide action. Every
- * order re-enters the existing transition service, which re-checks status,
- * store permission and eligibility at execution time; a failure is recorded
- * and processing continues with the next order.
+ * Creates a durable status-wide operation and freezes its candidate
+ * snapshot. Candidate membership is decided HERE, once: orders entering the
+ * source status afterwards never join, and orders leaving it are revalidated
+ * (and skipped with a reason) at processing time.
+ *
+ * Courier operations also snapshot Confirmed orders that already carry a
+ * consignment without having transitioned — those are pre-settled UNKNOWN
+ * so they surface for reconciliation instead of silently disappearing or
+ * being booked again.
  */
-async function runStatusWideTransitions(
+export async function createStatusWideOperation(
   user: SessionUser,
-  sourceStatuses: OrderStatus[],
-  target: OrderStatus,
-): Promise<StatusWideResult> {
-  const result: StatusWideResult = { updated: [], failed: [], skipped: [] };
-  let cursor: string | null = null;
-  for (;;) {
-    const batch = await statusWideBatch(user, sourceStatuses, cursor);
-    if (batch.length === 0) break;
-    for (const candidate of batch) {
+  type: BulkOperationType,
+  options: {
+    provider?: string;
+    consignmentIds?: Record<string, string | null | undefined>;
+    /** SELECTED courier mode: explicit order ids (never inferred from an empty/absent list). */
+    orderIds?: string[];
+  } = {},
+): Promise<BulkOperationSummary> {
+  if (type === 'COURIER_ALL') {
+    const { requireCourierPermission } = await import('@/features/courier/server');
+    requireCourierPermission(user);
+  }
+  const scope = await resolveStatusWideScope(user);
+  const select = { id: true, code: true } as const;
+
+  let candidates: Array<{ id: string; code: string }> = [];
+  let inconsistent: Array<{ id: string; code: string }> = [];
+
+  if (type === 'CONFIRM_ALL') {
+    candidates = await prisma.order.findMany({
+      where: statusWideWhereForScope(scope.storeIds, ['PENDING']),
+      select,
+      orderBy: { id: 'asc' },
+    });
+  } else if (type === 'DISPATCH_ALL') {
+    candidates = await prisma.order.findMany({
+      where: statusWideWhereForScope(scope.storeIds, ['READY_TO_DISPATCH', 'PACKAGED']),
+      select,
+      orderBy: { id: 'asc' },
+    });
+  } else {
+    if (options.orderIds) {
+      const requestedIds = [...new Set(options.orderIds)];
+      if (requestedIds.length === 0) {
+        throw new ValidationError('Select at least one order for selected courier booking.', { orderIds: ['Required'] });
+      }
+      candidates = await prisma.order.findMany({
+        where: statusWideWhereForScope(scope.storeIds, ['CONFIRMED'], {
+          AND: [{ consignment: { is: null } }, { id: { in: requestedIds } }],
+        }),
+        select,
+        orderBy: { id: 'asc' },
+      });
+      const eligibleIds = new Set(candidates.map((candidate) => candidate.id));
+      const outsideScope = requestedIds.filter((orderId) => !eligibleIds.has(orderId));
+      if (outsideScope.length > 0) {
+        throw new DomainError(
+          `No parcels were booked: ${outsideScope.length} of ${requestedIds.length} requested orders are not Confirmed orders without a parcel in your selected store scope. Refresh the list and try again.`,
+          'BULK_COURIER_SCOPE',
+        );
+      }
+    } else {
+      candidates = await prisma.order.findMany({
+        where: statusWideWhereForScope(scope.storeIds, ['CONFIRMED'], { consignment: { is: null } }),
+        select,
+        orderBy: { id: 'asc' },
+      });
+      inconsistent = await prisma.order.findMany({
+        where: statusWideWhereForScope(scope.storeIds, ['CONFIRMED'], { consignment: { isNot: null } }),
+        select,
+        orderBy: { id: 'asc' },
+      });
+    }
+  }
+
+  const created = await withTransaction(async (tx) => {
+    const operation = await tx.bulkOperation.create({
+      data: {
+        type,
+        storeId: scope.storeId,
+        storeIds: scope.storeIds as unknown as PrismaNS.InputJsonValue,
+        provider: options.provider ?? null,
+        consignmentIds: options.consignmentIds ? (options.consignmentIds as unknown as PrismaNS.InputJsonValue) : undefined,
+        initiatedById: user.id,
+        initiatedByName: user.name,
+        candidateCount: candidates.length + inconsistent.length,
+        unknownCount: inconsistent.length,
+      },
+    });
+    const rows = [
+      ...candidates.map((candidate) => ({
+        operationId: operation.id,
+        orderId: candidate.id,
+        orderCode: candidate.code,
+      })),
+      ...inconsistent.map((candidate) => ({
+        operationId: operation.id,
+        orderId: candidate.id,
+        orderCode: candidate.code,
+        state: 'UNKNOWN' as BulkOperationCandidateState,
+        reason: 'This Confirmed order already has a courier consignment but never moved to Ready to Dispatch. It was not booked again; reconcile its existing booking before retrying.',
+        processedAt: new Date(),
+      })),
+    ];
+    for (let index = 0; index < rows.length; index += 1000) {
+      await tx.bulkOperationCandidate.createMany({ data: rows.slice(index, index + 1000) });
+    }
+    return operation;
+  });
+  return operationSummary(created);
+}
+
+/** Progress + one page of per-candidate results for a durable operation. */
+export async function getStatusWideOperation(
+  user: SessionUser,
+  operationId: string,
+  page = 1,
+  pageSize = 100,
+): Promise<{
+  operation: BulkOperationSummary;
+  candidates: Array<{ orderId: string; code: string; state: BulkOperationCandidateState; reason: string | null }>;
+  total: number;
+  page: number;
+  pageCount: number;
+}> {
+  const operation = await assertOperationAccess(user, operationId);
+  const safePage = Math.max(1, Math.floor(page) || 1);
+  const safeSize = Math.min(500, Math.max(1, Math.floor(pageSize) || 100));
+  const [rows, total] = await Promise.all([
+    prisma.bulkOperationCandidate.findMany({
+      where: { operationId },
+      select: { orderId: true, orderCode: true, state: true, reason: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      skip: (safePage - 1) * safeSize,
+      take: safeSize,
+    }),
+    prisma.bulkOperationCandidate.count({ where: { operationId } }),
+  ]);
+  return {
+    operation: operationSummary(operation),
+    candidates: rows.map((row) => ({ orderId: row.orderId, code: row.orderCode, state: row.state, reason: row.reason })),
+    total,
+    page: safePage,
+    pageCount: Math.max(1, Math.ceil(total / safeSize)),
+  };
+}
+
+async function recountOperation(operationId: string): Promise<BulkOperationSummary> {
+  const grouped = await prisma.bulkOperationCandidate.groupBy({
+    by: ['state'],
+    where: { operationId },
+    _count: { _all: true },
+  });
+  const counts = new Map(grouped.map((row) => [row.state, row._count._all]));
+  const successCount = counts.get('SUCCEEDED') ?? 0;
+  const failureCount = counts.get('FAILED') ?? 0;
+  const skippedCount = counts.get('SKIPPED') ?? 0;
+  const unknownCount = counts.get('UNKNOWN') ?? 0;
+  const remaining = (counts.get('PENDING') ?? 0) + (counts.get('PROCESSING') ?? 0);
+  const total = successCount + failureCount + skippedCount + unknownCount + remaining;
+  const completed = remaining === 0;
+  const updated = await prisma.bulkOperation.update({
+    where: { id: operationId },
+    data: {
+      candidateCount: total,
+      successCount,
+      failureCount,
+      skippedCount,
+      unknownCount,
+      status: completed ? 'COMPLETED' : 'PROCESSING',
+      completedAt: completed ? new Date() : null,
+    },
+  });
+  return operationSummary(updated);
+}
+
+/**
+ * Claims the next bounded chunk of PENDING candidates. The claim is the
+ * concurrency guard: two workers racing the same operation each flip rows
+ * PENDING → PROCESSING with a state predicate, so a row can only ever be
+ * claimed once. PROCESSING rows whose lease expired (a request died
+ * mid-chunk) become claimable again.
+ */
+async function claimCandidates(operationId: string, limit: number) {
+  const staleBefore = new Date(Date.now() - CLAIM_LEASE_MS);
+  await prisma.bulkOperationCandidate.updateMany({
+    where: { operationId, state: 'PROCESSING', claimedAt: { lt: staleBefore } },
+    data: { state: 'PENDING', claimedAt: null },
+  });
+  const rows = await prisma.bulkOperationCandidate.findMany({
+    where: { operationId, state: 'PENDING' },
+    select: { id: true, orderId: true, orderCode: true },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    take: limit,
+  });
+  const claimed: Array<{ id: string; orderId: string; orderCode: string }> = [];
+  for (const row of rows) {
+    const flipped = await prisma.bulkOperationCandidate.updateMany({
+      where: { id: row.id, state: 'PENDING' },
+      data: { state: 'PROCESSING', claimedAt: new Date(), attempts: { increment: 1 } },
+    });
+    if (flipped.count === 1) claimed.push(row);
+  }
+  return claimed;
+}
+
+async function settleCandidate(
+  candidateId: string,
+  state: Exclude<BulkOperationCandidateState, 'PENDING' | 'PROCESSING'>,
+  reason?: string | null,
+): Promise<void> {
+  await prisma.bulkOperationCandidate.update({
+    where: { id: candidateId },
+    data: { state, reason: reason ?? null, processedAt: new Date() },
+  });
+}
+
+const TRANSITION_OPERATION_SOURCE: Record<'CONFIRM_ALL' | 'DISPATCH_ALL', OrderStatus[]> = {
+  CONFIRM_ALL: ['PENDING'],
+  DISPATCH_ALL: ['READY_TO_DISPATCH', 'PACKAGED'],
+};
+const TRANSITION_OPERATION_TARGET: Record<'CONFIRM_ALL' | 'DISPATCH_ALL', OrderStatus> = {
+  CONFIRM_ALL: 'CONFIRMED',
+  DISPATCH_ALL: 'DISPATCHED',
+};
+
+/**
+ * Processes one bounded chunk of a durable operation and persists every
+ * outcome before returning. Safe to call repeatedly (resume after refresh
+ * or interruption) and concurrently (claims are single-winner). Every
+ * candidate is revalidated against the operation's frozen store scope and
+ * current domain eligibility before it is touched.
+ */
+export async function processStatusWideOperationChunk(
+  user: SessionUser,
+  operationId: string,
+  limit = STATUS_WIDE_CHUNK,
+): Promise<BulkOperationSummary> {
+  const operation = await assertOperationAccess(user, operationId);
+  if (operation.status === 'COMPLETED') return operationSummary(operation);
+  if (operation.type === 'COURIER_ALL') {
+    // Fail fast before claiming anything: the booking service re-checks this
+    // per order store, but a caller without any courier permission must not
+    // strand candidates in PROCESSING.
+    const { requireCourierPermission } = await import('@/features/courier/server');
+    requireCourierPermission(user);
+  }
+  const safeLimit = Math.min(500, Math.max(1, Math.floor(limit) || STATUS_WIDE_CHUNK));
+  const claimed = await claimCandidates(operationId, safeLimit);
+  if (claimed.length === 0) return recountOperation(operationId);
+  if (operation.status === 'PENDING') {
+    await prisma.bulkOperation.update({ where: { id: operationId }, data: { status: 'PROCESSING' } });
+  }
+
+  const scopeIds = (Array.isArray(operation.storeIds) ? (operation.storeIds as string[]) : []).filter(
+    (id): id is string => typeof id === 'string',
+  );
+
+  if (operation.type === 'CONFIRM_ALL' || operation.type === 'DISPATCH_ALL') {
+    const sourceStatuses = TRANSITION_OPERATION_SOURCE[operation.type];
+    const target = TRANSITION_OPERATION_TARGET[operation.type];
+    const orders = await prisma.order.findMany({
+      where: { id: { in: claimed.map((row) => row.orderId) } },
+      select: { id: true, code: true, status: true, storeId: true },
+    });
+    const byId = new Map(orders.map((order) => [order.id, order]));
+    const candidateStoreIds = [...new Set(orders.map((order) => order.storeId))];
+    const stores = await prisma.store.findMany({
+      where: { id: { in: candidateStoreIds } },
+      select: { id: true, isActive: true, deletedAt: true },
+    });
+    const storeById = new Map(stores.map((store) => [store.id, store]));
+
+    for (const candidate of claimed) {
+      const order = byId.get(candidate.orderId);
+      if (!order) {
+        await settleCandidate(candidate.id, 'SKIPPED', 'The order no longer exists.');
+        continue;
+      }
+      const store = storeById.get(order.storeId);
+      if (!scopeIds.includes(order.storeId) || !store || !store.isActive || store.deletedAt) {
+        await settleCandidate(candidate.id, 'SKIPPED', 'The order\u2019s store is outside the operation\u2019s selected scope or is no longer active.');
+        continue;
+      }
+      if (!sourceStatuses.includes(order.status)) {
+        await settleCandidate(candidate.id, 'SKIPPED', `No longer ${sourceStatuses.join('/')} (${order.status}).`);
+        continue;
+      }
       try {
         /*
          * Dispatching a Ready-to-dispatch order creates pending rack-out work;
@@ -573,112 +963,206 @@ async function runStatusWideTransitions(
          * dispatch validation still runs inside the workflow.
          */
         await changeOrderStatus(user, {
-          orderId: candidate.id,
+          orderId: candidate.orderId,
           status: target,
           ...(target === 'DISPATCHED' ? { confirmRackOutWarning: true } : {}),
         });
-        result.updated.push({ orderId: candidate.id, code: candidate.code });
+        await settleCandidate(candidate.id, 'SUCCEEDED');
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'The transition failed.';
         const current = await prisma.order.findUnique({
-          where: { id: candidate.id },
-          select: { status: true, code: true },
+          where: { id: candidate.orderId },
+          select: { status: true },
         });
         if (current && !sourceStatuses.includes(current.status)) {
-          result.skipped.push({ orderId: candidate.id, code: current.code, reason: `No longer ${sourceStatuses.join('/')} (${current.status}); ${reason}` });
+          await settleCandidate(candidate.id, 'SKIPPED', `No longer ${sourceStatuses.join('/')} (${current.status}); ${reason}`);
         } else {
-          result.failed.push({ orderId: candidate.id, code: candidate.code, reason });
+          await settleCandidate(candidate.id, 'FAILED', reason);
         }
       }
     }
-    cursor = batch[batch.length - 1]!.id;
-    if (batch.length < STATUS_WIDE_CHUNK) break;
+    return recountOperation(operationId);
+  }
+
+  // COURIER_ALL: eligible candidates go through the provider BULK endpoint;
+  // each parcel result is settled independently (see bookConsignmentsBulk).
+  const { bookConsignmentsBulk } = await import('@/features/courier/server');
+  const orders = await prisma.order.findMany({
+    where: { id: { in: claimed.map((row) => row.orderId) } },
+    select: {
+      id: true,
+      code: true,
+      status: true,
+      storeId: true,
+      consignment: { select: { id: true } },
+    },
+  });
+  const byId = new Map(orders.map((order) => [order.id, order]));
+  const candidateStoreIds = [...new Set(orders.map((order) => order.storeId))];
+  const stores = await prisma.store.findMany({
+    where: { id: { in: candidateStoreIds } },
+    select: { id: true, isActive: true, deletedAt: true },
+  });
+  const storeById = new Map(stores.map((store) => [store.id, store]));
+
+  const eligible: Array<{ candidateId: string; orderId: string }> = [];
+  for (const candidate of claimed) {
+    const order = byId.get(candidate.orderId);
+    if (!order) {
+      await settleCandidate(candidate.id, 'SKIPPED', 'The order no longer exists.');
+      continue;
+    }
+    const store = storeById.get(order.storeId);
+    if (!scopeIds.includes(order.storeId) || !store || !store.isActive || store.deletedAt) {
+      await settleCandidate(candidate.id, 'SKIPPED', 'The order\u2019s store is outside the operation\u2019s selected scope or is no longer active.');
+      continue;
+    }
+    if (order.consignment) {
+      // Booked (or at least consignment-bearing) since the snapshot: never
+      // submit again. A still-Confirmed order with a consignment is the
+      // inconsistent state that needs reconciliation, not a silent skip.
+      if (order.status === 'READY_TO_DISPATCH') {
+        await settleCandidate(candidate.id, 'SKIPPED', 'Already booked with a courier.');
+      } else {
+        await settleCandidate(candidate.id, 'UNKNOWN', 'This order already has a courier consignment but is not Ready to Dispatch. It was not booked again; reconcile its existing booking.');
+      }
+      continue;
+    }
+    if (order.status !== 'CONFIRMED') {
+      await settleCandidate(candidate.id, 'SKIPPED', `No longer Confirmed (${order.status}).`);
+      continue;
+    }
+    eligible.push({ candidateId: candidate.id, orderId: candidate.orderId });
+  }
+
+  if (eligible.length > 0) {
+    const outcome = await bookConsignmentsBulk(
+      user,
+      eligible.map((entry) => entry.orderId),
+      operation.provider ?? undefined,
+      (operation.consignmentIds as Record<string, string | null | undefined> | null) ?? undefined,
+      { requireBulk: true, continueOnIneligible: true },
+    );
+    const updatedIds = new Set(outcome.updated.map((entry) => entry.orderId));
+    const failedById = new Map(outcome.failed.map((entry) => [entry.orderId, entry]));
+    const unknownById = new Map((outcome.unknown ?? []).map((entry) => [entry.orderId, entry]));
+    for (const entry of eligible) {
+      if (updatedIds.has(entry.orderId)) {
+        await settleCandidate(entry.candidateId, 'SUCCEEDED');
+      } else if (unknownById.has(entry.orderId)) {
+        await settleCandidate(entry.candidateId, 'UNKNOWN', unknownById.get(entry.orderId)?.reason);
+      } else if (failedById.has(entry.orderId)) {
+        await settleCandidate(entry.candidateId, 'FAILED', failedById.get(entry.orderId)?.reason);
+      } else {
+        await settleCandidate(entry.candidateId, 'UNKNOWN', 'No booking outcome was recorded for this order; reconcile before retrying.');
+      }
+    }
+  }
+  return recountOperation(operationId);
+}
+
+/**
+ * Re-queues only definitively FAILED candidates for another chunk-driven
+ * pass. UNKNOWN candidates are never reset here: their external outcome
+ * must be reconciled first (see the courier booking attempts).
+ */
+export async function retryFailedStatusWideOperation(user: SessionUser, operationId: string): Promise<BulkOperationSummary> {
+  const operation = await assertOperationAccess(user, operationId);
+  await prisma.bulkOperationCandidate.updateMany({
+    where: { operationId, state: 'FAILED' },
+    data: { state: 'PENDING', reason: null, processedAt: null, claimedAt: null },
+  });
+  await prisma.bulkOperation.update({
+    where: { id: operationId },
+    data: { status: operation.candidateCount > 0 ? 'PROCESSING' : operation.status, completedAt: null },
+  });
+  return recountOperation(operationId);
+}
+
+/**
+ * Drives a durable operation to completion inside this request and returns
+ * the legacy aggregate shape. The operation record remains the source of
+ * truth; the returned arrays are assembled from the settled candidates.
+ */
+async function runOperationToCompletion(user: SessionUser, operationId: string): Promise<StatusWideResult> {
+  for (;;) {
+    const summary = await processStatusWideOperationChunk(user, operationId, STATUS_WIDE_CHUNK);
+    if (summary.remainingCount === 0) break;
+  }
+  const result: StatusWideResult = { updated: [], failed: [], skipped: [], unknown: [] };
+  for (let skip = 0; ; skip += 1000) {
+    const rows = await prisma.bulkOperationCandidate.findMany({
+      where: { operationId },
+      select: { orderId: true, orderCode: true, state: true, reason: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      skip,
+      take: 1000,
+    });
+    if (rows.length === 0) break;
+    for (const row of rows) {
+      const entry = { orderId: row.orderId, code: row.orderCode };
+      if (row.state === 'SUCCEEDED') result.updated.push(entry);
+      else if (row.state === 'FAILED') result.failed.push({ ...entry, reason: row.reason ?? 'Failed.' });
+      else if (row.state === 'SKIPPED') result.skipped.push({ ...entry, reason: row.reason ?? 'Skipped.' });
+      else if (row.state === 'UNKNOWN') result.unknown.push({ ...entry, reason: row.reason ?? 'Outcome unknown; reconcile before retrying.' });
+    }
+    if (rows.length < 1000) break;
   }
   return result;
 }
 
-/** "Mark all as confirmed": every Pending order in scope through the normal stock-checked transition. */
+/** "Mark all as confirmed": every Pending order in the selected store scope through the normal stock-checked transition. */
 export async function bulkMarkAllConfirmed(user: SessionUser): Promise<StatusWideResult> {
-  return runStatusWideTransitions(user, ['PENDING'], 'CONFIRMED');
+  const operation = await createStatusWideOperation(user, 'CONFIRM_ALL');
+  return runOperationToCompletion(user, operation.id);
 }
 
 /**
  * "Mark all as dispatched": every Ready-to-dispatch AND Packaged order in
- * scope through the standard dispatch transition. The dispatch service keeps
- * the physical difference: Ready-to-dispatch orders follow normal rack-out
- * behaviour, Packaged orders (already racked out by Ready Parcel) never rack
- * out twice.
+ * the selected store scope through the standard dispatch transition. The
+ * dispatch service keeps the physical difference: Ready-to-dispatch orders
+ * follow normal rack-out behaviour, Packaged orders (already racked out by
+ * Ready Parcel) never rack out twice.
  */
 export async function bulkMarkAllDispatched(user: SessionUser): Promise<StatusWideResult> {
-  return runStatusWideTransitions(user, ['READY_TO_DISPATCH', 'PACKAGED'], 'DISPATCHED');
+  const operation = await createStatusWideOperation(user, 'DISPATCH_ALL');
+  return runOperationToCompletion(user, operation.id);
 }
 
 /**
- * "Send all to courier": every Confirmed order without a consignment in
- * scope, booked through the provider BULK endpoint in chunks. Orders that
- * fail preparation or booking are reported per order; the run continues.
- *
- * When explicit `orderIds` are given (the v1 API subset form), only those
- * orders are processed — each is first proven to be inside the same
- * status-wide candidate scope, and naming an order outside it refuses the
- * request outright, exactly as the scope guard has always behaved.
+ * "Send all to courier" (ALL_CONFIRMED) or an explicit selected set
+ * (SELECTED). The mode is explicit: the backend never infers status-wide
+ * intent from a missing or empty id list, and SELECTED with no ids is a
+ * validation error — it can never fall through to booking every Confirmed
+ * order. Eligible candidates are booked through the provider BULK endpoint
+ * in bounded chunks with independently settled per-parcel outcomes.
  */
 export async function bulkBookAllConfirmed(
   user: SessionUser,
   input: {
+    mode: 'SELECTED' | 'ALL_CONFIRMED';
     provider?: string;
     orderIds?: string[];
     consignmentIds?: Record<string, string | null | undefined>;
-  } = {},
+  },
 ): Promise<StatusWideResult> {
-  const { bookConsignmentsBulk } = await import('@/features/courier/server');
-  const result: StatusWideResult = { updated: [], failed: [], skipped: [] };
-
-  const bookChunk = async (chunk: Array<{ id: string; code: string }>) => {
-    if (chunk.length === 0) return;
-    const outcome = await bookConsignmentsBulk(
-      user,
-      chunk.map((row) => row.id),
-      input.provider,
-      input.consignmentIds,
-      { requireBulk: true, continueOnIneligible: true },
-    );
-    result.updated.push(...outcome.updated);
-    result.failed.push(...outcome.failed);
-  };
-
-  if (input.orderIds && input.orderIds.length > 0) {
-    const requestedIds = [...new Set(input.orderIds)];
-    const candidates = await prisma.order.findMany({
-      where: statusWideWhere(user, ['CONFIRMED'], {
-        AND: [{ consignment: { is: null } }, { id: { in: requestedIds } }],
-      }),
-      select: { id: true, code: true },
-      orderBy: { id: 'asc' },
+  if (input.mode === 'SELECTED') {
+    const orderIds = [...new Set((input.orderIds ?? []).filter(Boolean))];
+    if (orderIds.length === 0) {
+      throw new ValidationError('Select at least one order for selected courier booking.', { orderIds: ['Required'] });
+    }
+    const operation = await createStatusWideOperation(user, 'COURIER_ALL', {
+      provider: input.provider,
+      consignmentIds: input.consignmentIds,
+      orderIds,
     });
-    const eligibleIds = new Set(candidates.map((candidate) => candidate.id));
-    const outsideScope = requestedIds.filter((orderId) => !eligibleIds.has(orderId));
-    if (outsideScope.length > 0) {
-      throw new DomainError(
-        `No parcels were booked: ${outsideScope.length} of ${requestedIds.length} requested orders are not Confirmed orders without a parcel in your store scope. Refresh the list and try again.`,
-        'BULK_COURIER_SCOPE',
-      );
-    }
-    for (let index = 0; index < candidates.length; index += STATUS_WIDE_CHUNK) {
-      await bookChunk(candidates.slice(index, index + STATUS_WIDE_CHUNK));
-    }
-    return result;
+    return runOperationToCompletion(user, operation.id);
   }
-
-  let cursor: string | null = null;
-  for (;;) {
-    const batch = await statusWideBatch(user, ['CONFIRMED'], cursor, { consignment: { is: null } });
-    if (batch.length === 0) break;
-    await bookChunk(batch);
-    cursor = batch[batch.length - 1]!.id;
-    if (batch.length < STATUS_WIDE_CHUNK) break;
-  }
-  return result;
+  const operation = await createStatusWideOperation(user, 'COURIER_ALL', {
+    provider: input.provider,
+    consignmentIds: input.consignmentIds,
+  });
+  return runOperationToCompletion(user, operation.id);
 }
 
 

@@ -103,6 +103,13 @@ export type CourierBookingResult = {
 export type CourierBulkBookingResult = {
   invoice: string | null;
   success: boolean;
+  /**
+   * The adapter's per-parcel verdict. UNKNOWN means the provider may have
+   * created the parcel but the response cannot prove it (missing, duplicate
+   * or unmatchable result, success without booking identifiers) — callers
+   * must reconcile by invoice before any retry, never treat it as failure.
+   */
+  outcome?: 'SUCCEEDED' | 'FAILED' | 'UNKNOWN';
   booking?: CourierBookingResult;
   message?: string;
   fieldErrors?: Record<string, string[]>;

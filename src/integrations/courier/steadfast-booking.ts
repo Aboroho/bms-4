@@ -123,7 +123,12 @@ export function bulkRowToResult(row: SteadfastBody, request: CourierBookingReque
     return {
       invoice,
       success: false,
-      message: mismatch ? `Steadfast returned invoice ${invoice} in the response slot for ${stableInvoice(request)}. This result was not attached to either order.` : itemMessage(row),
+      // An invoice mismatch means this response row cannot prove anything
+      // about the submitted parcel: UNKNOWN, so the caller reconciles by
+      // invoice instead of booking again blindly. A row the provider
+      // explicitly rejected (or failed validation on) is a definitive FAILED.
+      outcome: mismatch ? 'UNKNOWN' : 'FAILED',
+      message: mismatch ? `Steadfast returned invoice ${invoice} for ${stableInvoice(request)}. This result was not attached to either order.` : itemMessage(row),
       fieldErrors,
       responsePayload: row,
     };
@@ -132,10 +137,14 @@ export function bulkRowToResult(row: SteadfastBody, request: CourierBookingReque
     return {
       invoice,
       success: true,
+      outcome: 'SUCCEEDED',
       booking: parseBooking(nested, request, { ...buildBookingBody(request), response: row }),
       responsePayload: row,
     };
   } catch (error) {
-    return { invoice, success: false, message: error instanceof Error ? error.message : 'Could not read Steadfast booking result.', fieldErrors, responsePayload: row };
+    // The provider reported success but the payload is unusable (for example
+    // no consignment ID or tracking code): the parcel may well exist, so
+    // this is UNKNOWN — reconcile by invoice, never auto-retry.
+    return { invoice, success: false, outcome: 'UNKNOWN', message: error instanceof Error ? error.message : 'Could not read Steadfast booking result.', fieldErrors, responsePayload: row };
   }
 }

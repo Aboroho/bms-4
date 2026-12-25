@@ -147,7 +147,7 @@ describe('status-wide courier bulk booking', () => {
         responsePayload: {},
       })));
 
-    const result = await bulkBookAllConfirmed(clerk, { provider: 'stubbulk' });
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
     expect(result.failed).toEqual([]);
     expect(result.updated.map((entry) => entry.orderId).sort()).toEqual([a.id, b.id].sort());
     expect(stubs.bulk.bookBulk).toHaveBeenCalledTimes(1);
@@ -169,7 +169,7 @@ describe('status-wide courier bulk booking', () => {
           ? { invoice: request.orderCode, success: false, message: 'Address rejected by courier', responsePayload: {} }
           : { invoice: request.orderCode, success: true, booking: stubs.booking(request.orderCode), responsePayload: {} }));
 
-    const result = await bulkBookAllConfirmed(clerk, { provider: 'stubbulk' });
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
     expect(result.updated.map((entry) => entry.orderId)).toEqual([a.id]);
     expect(result.failed).toHaveLength(1);
     expect(result.failed[0]?.orderId).toBe(b.id);
@@ -181,7 +181,7 @@ describe('status-wide courier bulk booking', () => {
 
   it('never falls back to individual booking when the provider cannot bulk-book', async () => {
     const a = await makeConfirmedOrder();
-    const result = await bulkBookAllConfirmed(clerk, { provider: 'stubsingle' });
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubsingle' });
     expect(result.updated).toEqual([]);
     expect(result.failed).toHaveLength(1);
     expect(result.failed[0]?.reason).toMatch(/does not support bulk booking/);

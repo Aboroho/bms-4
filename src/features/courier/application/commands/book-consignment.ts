@@ -18,7 +18,180 @@ import { normalizePhone } from '@/lib/validation/phone';
 import { integrationDomainError } from './courier-errors';
 import { canAny, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
-import { can } from '@/lib/auth/authorize';
+
+/*
+ * Courier booking attempts (durable concurrency + reconciliation).
+ *
+ * Every submission path — single, selected bulk, and status-wide bulk —
+ * claims a CourierBookingAttempt row BEFORE any network call. The claim
+ * runs inside a short transaction that locks the order row, so two requests
+ * racing the same order serialize on it: the second sees the first's
+ * SUBMITTING attempt and stops instead of creating a duplicate parcel at
+ * the provider. The external call then happens outside any transaction.
+ *
+ * Outcomes are settled per parcel:
+ *   SUCCEEDED  provider returned a usable booking (consignment/tracking);
+ *              the normalized result is stored so the local persist can be
+ *              replayed without ever re-submitting.
+ *   FAILED     the provider definitively did not create the parcel
+ *              (validation, 4xx rejection, capability, credentials):
+ *              a retry may claim a fresh attempt.
+ *   UNKNOWN    the outcome cannot be proven either way (timeout/network,
+ *              5xx, malformed or unmatchable response, duplicate response
+ *              rows, success without booking identifiers): the attempt
+ *              blocks further submissions until `reconcileCourierBooking`
+ *              settles it by invoice lookup.
+ */
+class BookingAttemptAlreadySucceededError extends Error {
+  readonly attemptId: string;
+  readonly booking: import('@/integrations/courier/types').CourierBookingResult;
+  constructor(attemptId: string, booking: import('@/integrations/courier/types').CourierBookingResult) {
+    super('This order was already booked with the courier; the stored result is being recorded locally instead of booking again.');
+    this.name = 'BookingAttemptAlreadySucceededError';
+    this.attemptId = attemptId;
+    this.booking = booking;
+  }
+}
+
+const SUBMITTING_STALE_MS = 10 * 60 * 1000;
+
+type BookingOutcome = 'SUCCEEDED' | 'FAILED' | 'UNKNOWN';
+
+/**
+ * Classifies a thrown provider error. The transport marks network failures
+ * (including its 15s timeout) `retryable` with no HTTP status — the request
+ * may already have been processed, so those are UNKNOWN, never FAILED.
+ * Definitive rejections (field validation, 4xx, capability/credential
+ * problems detected before any parcel could be created) are FAILED.
+ */
+function classifyCourierError(error: unknown): Exclude<BookingOutcome, 'SUCCEEDED'> {
+  if (error instanceof CourierIntegrationError) {
+    if (error.code === 'COURIER_CAPABILITY_UNSUPPORTED') return 'FAILED';
+    if (error.fieldErrors && Object.keys(error.fieldErrors).length > 0) return 'FAILED';
+    if (error.retryable) return 'UNKNOWN';
+    if (error.status === null) return 'FAILED';
+    if (error.status >= 500) return 'UNKNOWN';
+    if (error.status === 200) {
+      // The provider answered successfully but the payload could not be
+      // used (invoice mismatch, missing consignment id, …): a parcel may
+      // exist. Reconcile by invoice before any retry.
+      return 'UNKNOWN';
+    }
+    return 'FAILED';
+  }
+  // An unexpected throw mid-submission cannot prove the provider did not
+  // process the request — treat it as ambiguous rather than retryable.
+  return 'UNKNOWN';
+}
+
+function courierErrorReason(providerName: string, error: unknown): string {
+  if (error instanceof CourierIntegrationError) return integrationDomainError(providerName, error).message;
+  return error instanceof Error ? error.message : `${providerName} booking failed.`;
+}
+
+function bookingFromAttemptPayload(payload: unknown, expectedInvoice: string): import('@/integrations/courier/types').CourierBookingResult | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const candidate = payload as Partial<import('@/integrations/courier/types').CourierBookingResult>;
+  if (candidate.invoice !== expectedInvoice) return null;
+  if (!candidate.consignmentId && !candidate.trackingCode) return null;
+  return candidate as import('@/integrations/courier/types').CourierBookingResult;
+}
+
+/**
+ * Claims one booking attempt for an order under the order row's lock.
+ * Throws BookingAttemptAlreadySucceededError when a previous attempt
+ * already produced a provider booking that was never persisted locally
+ * (crash between provider success and local write) — the caller replays
+ * that stored result instead of submitting again.
+ */
+async function claimBookingAttempt(user: SessionUser, prepared: PreparedBooking): Promise<string> {
+  return withTransaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: string }>>`SELECT "id" FROM "Order" WHERE "id" = ${prepared.order.id} FOR UPDATE`;
+    const order = await tx.order.findUnique({
+      where: { id: prepared.order.id },
+      select: { status: true, consignment: { select: { id: true } } },
+    });
+    if (!order) throw new NotFoundError('Order');
+    if (order.consignment) {
+      throw new DomainError('This order already has a courier booking. Refresh its tracking instead of booking another parcel.', 'ALREADY_BOOKED');
+    }
+    if (order.status !== 'CONFIRMED') {
+      const current = order.status.replaceAll('_', ' ').toLowerCase();
+      throw new DomainError(`Must be Confirmed before courier booking (currently ${current}).`, 'ORDER_NOT_CONFIRMED');
+    }
+    const active = await tx.courierBookingAttempt.findFirst({
+      where: { orderId: prepared.order.id, state: { in: ['SUBMITTING', 'UNKNOWN'] } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (active) {
+      if (active.state === 'SUBMITTING' && active.createdAt.getTime() < Date.now() - SUBMITTING_STALE_MS) {
+        // The submitting request died (restart/timeout) without settling:
+        // its outcome is unknowable locally, so it becomes UNKNOWN and
+        // blocks retries until reconciled — never a silent fresh booking.
+        await tx.courierBookingAttempt.update({
+          where: { id: active.id },
+          data: { state: 'UNKNOWN', error: 'The booking request was interrupted before its outcome was recorded. Reconcile this attempt before booking again.' },
+        });
+        throw new DomainError('A previous booking attempt for this order was interrupted and its courier outcome is unknown. Reconcile it before booking again.', 'BOOKING_OUTCOME_UNKNOWN');
+      }
+      throw new DomainError(
+        active.state === 'UNKNOWN'
+          ? 'A previous courier booking attempt for this order has an unknown outcome. Reconcile it before booking again.'
+          : 'A courier booking for this order is already in progress. Wait for it to finish instead of booking a duplicate parcel.',
+        active.state === 'UNKNOWN' ? 'BOOKING_OUTCOME_UNKNOWN' : 'BOOKING_IN_PROGRESS',
+      );
+    }
+    const succeeded = await tx.courierBookingAttempt.findFirst({
+      where: { orderId: prepared.order.id, state: 'SUCCEEDED' },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (succeeded) {
+      const booking = bookingFromAttemptPayload(succeeded.responsePayload, prepared.order.code);
+      if (booking) throw new BookingAttemptAlreadySucceededError(succeeded.id, booking);
+      throw new DomainError('A previous courier booking attempt succeeded but its stored result cannot be read. Reconcile it before booking again.', 'BOOKING_OUTCOME_UNKNOWN');
+    }
+    const attempt = await tx.courierBookingAttempt.create({
+      data: {
+        orderId: prepared.order.id,
+        provider: prepared.resolved.provider.info.id,
+        invoice: prepared.order.code,
+        requestPayload: jsonInput(prepared.request),
+        actorId: user.id,
+      },
+    });
+    return attempt.id;
+  });
+}
+
+async function settleBookingAttempt(
+  attemptId: string,
+  state: BookingOutcome,
+  options: {
+    booking?: import('@/integrations/courier/types').CourierBookingResult;
+    responsePayload?: unknown;
+    error?: string | null;
+  } = {},
+): Promise<void> {
+  await prisma.courierBookingAttempt.update({
+    where: { id: attemptId },
+    data: {
+      state,
+      consignmentId: options.booking?.consignmentId ?? undefined,
+      trackingCode: options.booking?.trackingCode ?? undefined,
+      responsePayload: options.booking ? jsonInput(options.booking) : options.responsePayload !== undefined ? jsonInput(options.responsePayload) : undefined,
+      error: options.error ? options.error.slice(0, 1000) : null,
+      completedAt: state === 'UNKNOWN' ? null : new Date(),
+    },
+  });
+}
+
+async function persistStoredAttemptBooking(
+  user: SessionUser,
+  prepared: PreparedBooking,
+  booking: import('@/integrations/courier/types').CourierBookingResult,
+): Promise<void> {
+  await safelyPersistBooking(user, prepared, booking);
+}
 
 export async function bookConsignment(
   user: SessionUser,
@@ -34,14 +207,57 @@ export async function bookConsignment(
   },
 ): Promise<{ trackingCode: string | null; consignmentId: string | null; invoice: string; provider: string }> {
   const prepared = await prepareCourierBooking(user, input);
+  let attemptId: string;
+  try {
+    attemptId = await claimBookingAttempt(user, prepared);
+  } catch (error) {
+    if (error instanceof BookingAttemptAlreadySucceededError) {
+      await persistStoredAttemptBooking(user, prepared, error.booking);
+      return {
+        trackingCode: error.booking.trackingCode,
+        consignmentId: error.booking.consignmentId ?? input.consignmentId ?? null,
+        invoice: error.booking.invoice,
+        provider: prepared.resolved.provider.info.id,
+      };
+    }
+    throw error;
+  }
   let result: import('@/integrations/courier/types').CourierBookingResult;
   try {
     result = await bookWithCourier(prepared.resolved.provider, prepared.resolved.credentials, prepared.request);
   } catch (error) {
-    if (error instanceof CourierIntegrationError) throw integrationDomainError(prepared.resolved.provider.info.name, error);
-    throw error;
+    const outcome = classifyCourierError(error);
+    const reason = courierErrorReason(prepared.resolved.provider.info.name, error);
+    await settleBookingAttempt(attemptId, outcome, {
+      error: reason,
+      responsePayload: error instanceof CourierIntegrationError ? error.detail : undefined,
+    });
+    if (outcome === 'UNKNOWN') {
+      throw new DomainError(
+        `${prepared.resolved.provider.info.name} did not confirm whether this parcel was created (${reason}). The attempt is marked for reconciliation — do not book again until it is checked by invoice.`,
+        'BOOKING_OUTCOME_UNKNOWN',
+      );
+    }
+    throw integrationDomainError(prepared.resolved.provider.info.name, error instanceof CourierIntegrationError ? error : new CourierIntegrationError(prepared.resolved.provider.info.id, reason));
   }
-  await safelyPersistBooking(user, prepared, result);
+  if (!result.consignmentId && !result.trackingCode) {
+    await settleBookingAttempt(attemptId, 'UNKNOWN', {
+      booking: result,
+      error: `${prepared.resolved.provider.info.name} accepted the request but returned no consignment ID or tracking code; reconcile by invoice before retrying.`,
+    });
+    throw new DomainError(
+      `${prepared.resolved.provider.info.name} accepted the request but returned no consignment ID or tracking code. The attempt is marked for reconciliation — check the parcel by invoice before booking again.`,
+      'BOOKING_OUTCOME_UNKNOWN',
+    );
+  }
+  await settleBookingAttempt(attemptId, 'SUCCEEDED', { booking: result });
+  try {
+    await safelyPersistBooking(user, prepared, result);
+  } catch {
+    // The provider parcel exists and its full result is stored on the
+    // attempt; the local write can be replayed without re-submitting.
+    throw new DomainError('The courier booked the parcel but recording it locally needs attention. Reconcile this booking instead of booking again.', 'BOOKING_RECORDED_NEEDS_ATTENTION');
+  }
   return {
     trackingCode: result.trackingCode,
     consignmentId: result.consignmentId ?? input.consignmentId ?? null,
@@ -49,6 +265,13 @@ export async function bookConsignment(
     provider: prepared.resolved.provider.info.id,
   };
 }
+
+export type BulkBookingOutcome = {
+  updated: Array<{ orderId: string; code: string }>;
+  failed: Array<{ orderId: string; code: string; reason: string }>;
+  /** Parcels whose provider outcome is unproven (timeout, ambiguous/missing/duplicate results, blocked by an unknown attempt). Never safe to auto-retry. */
+  unknown: Array<{ orderId: string; code: string; reason: string }>;
+};
 
 export async function bookConsignmentsBulk(
   user: SessionUser,
@@ -61,15 +284,17 @@ export async function bookConsignmentsBulk(
    * mandatory (no silent per-order fallback, and a provider without bulk
    * booking fails the affected orders with a clear reason), and orders that
    * fail preparation are reported in `failed` instead of rejecting the whole
-   * set. Selected-order callers keep the established all-or-nothing default.
+   * set. Selected-order callers keep the established all-or-nothing default
+   * for everything found BEFORE any parcel is submitted.
    */
   options: { requireBulk?: boolean; continueOnIneligible?: boolean } = {},
-): Promise<{ updated: Array<{ orderId: string; code: string }>; failed: Array<{ orderId: string; code: string; reason: string }> }> {
+): Promise<BulkBookingOutcome> {
   requireCourierPermission(user);
-  if (orderIds.length === 0) return { updated: [], failed: [] };
+  if (orderIds.length === 0) return { updated: [], failed: [], unknown: [] };
   if (orderIds.length > 200) throw new ValidationError('Select at most 200 orders for one courier booking request.');
-  const updated: Array<{ orderId: string; code: string }> = [];
-  const failed: Array<{ orderId: string; code: string; reason: string }> = [];
+  const updated: BulkBookingOutcome['updated'] = [];
+  const failed: BulkBookingOutcome['failed'] = [];
+  const unknown: BulkBookingOutcome['unknown'] = [];
   const prepared: PreparedBooking[] = [];
 
   for (const orderId of orderIds) {
@@ -80,7 +305,14 @@ export async function bookConsignmentsBulk(
         consignmentId: consignmentIds?.[orderId],
       }, { demoConsignmentIdOptional: true }));
     } catch (error) {
-      failed.push({ orderId, code: orderId, reason: error instanceof Error ? error.message : 'Order is not eligible for courier booking.' });
+      const reason = error instanceof Error ? error.message : 'Order is not eligible for courier booking.';
+      // An order that already carries a consignment is a reconciliation case
+      // (it must not be booked again), not an ordinary eligibility failure.
+      if (error instanceof DomainError && error.code === 'ALREADY_BOOKED') {
+        unknown.push({ orderId, code: orderId, reason });
+      } else {
+        failed.push({ orderId, code: orderId, reason });
+      }
     }
   }
 
@@ -107,6 +339,14 @@ export async function bookConsignmentsBulk(
     const providerKey = item.resolved.provider.info.id;
     groups.set(providerKey, [...(groups.get(providerKey) ?? []), item]);
   }
+
+  type ExecGroup = {
+    provider: ResolvedCourier['provider'];
+    first: PreparedBooking;
+    bulkCapable: boolean;
+    items: PreparedBooking[];
+  };
+  const execGroups: ExecGroup[] = [];
   for (const group of groups.values()) {
     const first = group[0]!;
     const provider = first.resolved.provider;
@@ -114,7 +354,6 @@ export async function bookConsignmentsBulk(
       for (const item of group) failed.push({ orderId: item.order.id, code: item.order.code, reason: 'Courier credentials changed while preparing the batch. Try again.' });
       continue;
     }
-
     const bulkCapable = hasCourierCapability(provider, 'bulkBooking') && Boolean(provider.bookBulk);
     if (options.requireBulk && !bulkCapable) {
       // Status-wide sending explicitly requires the provider bulk endpoint:
@@ -128,66 +367,256 @@ export async function bookConsignmentsBulk(
       }
       continue;
     }
-    if (bulkCapable && (group.length > 1 || options.requireBulk)) {
+    execGroups.push({ provider, first, bulkCapable, items: group });
+  }
+
+  /*
+   * Claim phase: one durable attempt per order, all claimed BEFORE the first
+   * external call. A claim replayed from a previously-succeeded attempt is
+   * persisted locally without any provider call. Claim blocks (concurrent
+   * submission, unknown prior outcome, already booked) are reported, and in
+   * selected mode they abort the set before anything is submitted — claimed
+   * attempts are then definitively failed so they can be claimed afresh.
+   */
+  const claimedAttemptByOrder = new Map<string, string>();
+  let claimBlockedCount = 0;
+  for (const group of execGroups) {
+    for (const item of group.items) {
+      try {
+        const attemptId = await claimBookingAttempt(user, item);
+        claimedAttemptByOrder.set(item.order.id, attemptId);
+      } catch (error) {
+        claimBlockedCount += 1;
+        if (error instanceof BookingAttemptAlreadySucceededError) {
+          try {
+            await persistStoredAttemptBooking(user, item, error.booking);
+            updated.push({ orderId: item.order.id, code: item.order.code });
+          } catch {
+            unknown.push({ orderId: item.order.id, code: item.order.code, reason: 'This parcel was already booked with the courier, but recording it locally needs attention. Reconcile it instead of booking again.' });
+          }
+          continue;
+        }
+        const reason = error instanceof Error ? error.message : 'This order cannot be booked right now.';
+        if (error instanceof DomainError && error.code === 'ORDER_NOT_CONFIRMED') {
+          failed.push({ orderId: item.order.id, code: item.order.code, reason });
+        } else {
+          unknown.push({ orderId: item.order.id, code: item.order.code, reason });
+        }
+      }
+    }
+  }
+  if (claimBlockedCount > 0 && !options.continueOnIneligible) {
+    for (const [orderId, attemptId] of claimedAttemptByOrder) {
+      const item = prepared.find((entry) => entry.order.id === orderId);
+      await settleBookingAttempt(attemptId, 'FAILED', {
+        error: `Aborted before submission because another selected order could not be claimed (${item?.order.code ?? orderId}).`,
+      });
+    }
+    throw new DomainError(
+      `No new parcels were submitted: ${claimBlockedCount} of ${orderIds.length} selected orders already have a booking in progress or an outcome that needs reconciliation. Nothing was sent to the courier for this selection.`,
+      'BULK_COURIER_INELIGIBLE',
+    );
+  }
+
+  for (const group of execGroups) {
+    const { provider, first } = group;
+    const claimed = group.items.filter((item) => claimedAttemptByOrder.has(item.order.id));
+    if (claimed.length === 0) continue;
+
+    if (group.bulkCapable && (claimed.length > 1 || options.requireBulk)) {
       let results: import('@/integrations/courier/types').CourierBulkBookingResult[];
       try {
-        results = await bulkBookWithCourier(provider, first.resolved.credentials, group.map((item) => item.request));
+        results = await bulkBookWithCourier(provider, first.resolved.credentials, claimed.map((item) => item.request));
       } catch (error) {
-        const reason = error instanceof CourierIntegrationError
-          ? integrationDomainError(provider.info.name, error).message
-          : (error instanceof Error ? error.message : `${provider.info.name} bulk booking failed.`);
-        for (const item of group) failed.push({ orderId: item.order.id, code: item.order.code, reason });
+        // Overall request failure: a retryable/5xx/timeout failure may still
+        // have created some parcels, so every submitted order is UNKNOWN
+        // until reconciled by invoice; a definitive rejection is FAILED.
+        const outcome = classifyCourierError(error);
+        const reason = courierErrorReason(provider.info.name, error);
+        for (const item of claimed) {
+          await settleBookingAttempt(claimedAttemptByOrder.get(item.order.id)!, outcome, {
+            error: reason,
+            responsePayload: error instanceof CourierIntegrationError ? error.detail : undefined,
+          });
+          (outcome === 'UNKNOWN' ? unknown : failed).push({ orderId: item.order.id, code: item.order.code, reason });
+        }
         continue;
       }
 
       /*
        * Match provider results back to orders by invoice identity, never by
        * assumed position: a provider that reorders its response must not have
-       * a parcel attached to the wrong order. Unmatched requests fail loudly;
-       * results naming unknown invoices are ignored.
+       * a parcel attached to the wrong order. Missing or duplicate results
+       * for an invoice are UNKNOWN (reconcile before retrying); results
+       * naming unknown invoices are ignored.
        */
-      const byInvoice = new Map<string, import('@/integrations/courier/types').CourierBulkBookingResult>();
+      const byInvoice = new Map<string, import('@/integrations/courier/types').CourierBulkBookingResult[]>();
       for (const result of results) {
         const key = result.booking?.invoice ?? result.invoice;
-        if (key && !byInvoice.has(key)) byInvoice.set(key, result);
+        if (key) byInvoice.set(key, [...(byInvoice.get(key) ?? []), result]);
       }
-      for (const item of group) {
-        const result = byInvoice.get(item.request.orderCode);
-        if (!result || (result.invoice !== undefined && result.invoice !== item.request.orderCode && result.booking?.invoice !== item.request.orderCode) || (result.booking && result.booking.invoice !== item.request.orderCode)) {
-          failed.push({ orderId: item.order.id, code: item.order.code, reason: result?.message ?? `${provider.info.name} did not return a matching result for this invoice; nothing was attached.` });
+      for (const item of claimed) {
+        const attemptId = claimedAttemptByOrder.get(item.order.id)!;
+        const matches = byInvoice.get(item.request.orderCode) ?? [];
+        if (matches.length === 0) {
+          const reason = `${provider.info.name} returned no result for invoice ${item.request.orderCode}; reconcile this parcel by invoice before retrying.`;
+          await settleBookingAttempt(attemptId, 'UNKNOWN', { error: reason });
+          unknown.push({ orderId: item.order.id, code: item.order.code, reason });
           continue;
         }
-        if (!result.success || !result.booking) {
+        if (matches.length > 1) {
+          const reason = `${provider.info.name} returned duplicate results for invoice ${item.request.orderCode}; reconcile this parcel by invoice before retrying.`;
+          await settleBookingAttempt(attemptId, 'UNKNOWN', { error: reason, responsePayload: matches.map((match) => match.responsePayload) });
+          unknown.push({ orderId: item.order.id, code: item.order.code, reason });
+          continue;
+        }
+        const result = matches[0]!;
+        const outcome: BookingOutcome = result.outcome ?? (result.success && result.booking
+          ? (result.booking.consignmentId || result.booking.trackingCode ? 'SUCCEEDED' : 'UNKNOWN')
+          : 'FAILED');
+        if (outcome === 'UNKNOWN') {
+          const reason = result.message ?? `${provider.info.name} returned an ambiguous result for this parcel; reconcile it by invoice before retrying.`;
+          await settleBookingAttempt(attemptId, 'UNKNOWN', { booking: result.booking, responsePayload: result.responsePayload, error: reason });
+          unknown.push({ orderId: item.order.id, code: item.order.code, reason });
+          continue;
+        }
+        if (outcome === 'FAILED' || !result.success || !result.booking) {
           const fieldSummary = result.fieldErrors
             ? Object.entries(result.fieldErrors).map(([field, messages]) => `${field}: ${messages.join(', ')}`).join('; ')
             : null;
-          failed.push({ orderId: item.order.id, code: item.order.code, reason: fieldSummary ?? result.message ?? `${provider.info.name} did not book this parcel.` });
+          const reason = fieldSummary ?? result.message ?? `${provider.info.name} did not book this parcel.`;
+          await settleBookingAttempt(attemptId, 'FAILED', { responsePayload: result.responsePayload, error: reason });
+          failed.push({ orderId: item.order.id, code: item.order.code, reason });
           continue;
         }
+        if (!result.booking.consignmentId && !result.booking.trackingCode) {
+          const reason = `${provider.info.name} reported success for this parcel but returned no consignment ID or tracking code; reconcile it by invoice before retrying.`;
+          await settleBookingAttempt(attemptId, 'UNKNOWN', { booking: result.booking, error: reason });
+          unknown.push({ orderId: item.order.id, code: item.order.code, reason });
+          continue;
+        }
+        await settleBookingAttempt(attemptId, 'SUCCEEDED', { booking: result.booking });
         try {
           await safelyPersistBooking(user, item, result.booking);
           updated.push({ orderId: item.order.id, code: item.order.code });
-        } catch (error) {
-          failed.push({ orderId: item.order.id, code: item.order.code, reason: error instanceof Error ? error.message : 'The courier booked the parcel but the internal record needs attention.' });
+        } catch {
+          unknown.push({ orderId: item.order.id, code: item.order.code, reason: 'The courier booked this parcel but recording it locally needs attention. Reconcile it instead of booking again.' });
         }
       }
       continue;
     }
 
-    for (const item of group) {
+    for (const item of claimed) {
+      const attemptId = claimedAttemptByOrder.get(item.order.id)!;
       try {
         const result = await bookWithCourier(provider, item.resolved.credentials, item.request);
-        await safelyPersistBooking(user, item, result);
-        updated.push({ orderId: item.order.id, code: item.order.code });
+        if (!result.consignmentId && !result.trackingCode) {
+          const reason = `${provider.info.name} accepted the request but returned no consignment ID or tracking code; reconcile it by invoice before retrying.`;
+          await settleBookingAttempt(attemptId, 'UNKNOWN', { booking: result, error: reason });
+          unknown.push({ orderId: item.order.id, code: item.order.code, reason });
+          continue;
+        }
+        await settleBookingAttempt(attemptId, 'SUCCEEDED', { booking: result });
+        try {
+          await safelyPersistBooking(user, item, result);
+          updated.push({ orderId: item.order.id, code: item.order.code });
+        } catch {
+          unknown.push({ orderId: item.order.id, code: item.order.code, reason: 'The courier booked this parcel but recording it locally needs attention. Reconcile it instead of booking again.' });
+        }
       } catch (error) {
-        const reason = error instanceof CourierIntegrationError
-          ? integrationDomainError(provider.info.name, error).message
-          : (error instanceof Error ? error.message : 'Booking failed.');
-        failed.push({ orderId: item.order.id, code: item.order.code, reason });
+        const outcome = classifyCourierError(error);
+        const reason = courierErrorReason(provider.info.name, error);
+        await settleBookingAttempt(attemptId, outcome, {
+          error: reason,
+          responsePayload: error instanceof CourierIntegrationError ? error.detail : undefined,
+        });
+        (outcome === 'UNKNOWN' ? unknown : failed).push({ orderId: item.order.id, code: item.order.code, reason });
       }
     }
   }
-  return { updated, failed };
+  return { updated, failed, unknown };
+}
+
+/**
+ * Reconciles the latest booking attempt for an order without ever
+ * submitting a new parcel:
+ *  - a SUCCEEDED attempt's stored result is persisted locally (the crash
+ *    window between provider success and local write);
+ *  - an UNKNOWN attempt is settled through the provider's invoice lookup
+ *    where the adapter offers one: a found parcel is persisted, a
+ *    definitive not-found releases the order for a fresh booking, and
+ *    anything else leaves the attempt UNKNOWN (still blocking retries).
+ */
+export async function reconcileCourierBooking(
+  user: SessionUser,
+  orderId: string,
+): Promise<{ outcome: 'BOOKED' | 'NOT_FOUND' | 'UNKNOWN'; reason: string; trackingCode?: string | null; consignmentId?: string | null }> {
+  requireCourierPermission(user);
+  const order = await loadBookingOrder(orderId);
+  if (!order) throw new NotFoundError('Order');
+  if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  requireResourceStorePermission(user, order.storeId, 'courier.booking.create');
+
+  if (order.consignment) {
+    return order.status === 'READY_TO_DISPATCH'
+      ? { outcome: 'BOOKED', reason: 'This order is booked and Ready to Dispatch.', trackingCode: null, consignmentId: null }
+      : { outcome: 'UNKNOWN', reason: 'This order has a courier consignment but is not Ready to Dispatch; the booking needs manual attention.' };
+  }
+
+  const attempt = await prisma.courierBookingAttempt.findFirst({
+    where: { orderId, state: { in: ['SUCCEEDED', 'UNKNOWN'] } },
+    orderBy: { createdAt: 'desc' },
+  });
+  if (!attempt) {
+    return { outcome: 'NOT_FOUND', reason: 'No unresolved booking attempt exists for this order; it can be booked normally.' };
+  }
+
+  const prepared = await prepareCourierBooking(user, { orderId }).catch(() => null);
+
+  if (attempt.state === 'SUCCEEDED') {
+    const booking = bookingFromAttemptPayload(attempt.responsePayload, order.code);
+    if (!booking || !prepared) {
+      return { outcome: 'UNKNOWN', reason: 'A previous attempt succeeded but its stored result cannot be replayed automatically.' };
+    }
+    await persistStoredAttemptBooking(user, prepared, booking);
+    return { outcome: 'BOOKED', reason: 'The stored courier booking was recorded locally.', trackingCode: booking.trackingCode, consignmentId: booking.consignmentId };
+  }
+
+  // UNKNOWN: ask the provider what happened to this invoice, if it can answer.
+  const resolved = prepared?.resolved ?? (await resolveSpecific(attempt.provider, order.storeId).catch(() => null));
+  const lookup = (resolved?.provider as unknown as { statusByInvoice?: (credentials: ResolvedCourier['credentials'], invoice: string) => Promise<unknown> } | undefined)?.statusByInvoice;
+  if (!resolved || typeof lookup !== 'function' || !prepared) {
+    return { outcome: 'UNKNOWN', reason: 'The courier offers no invoice lookup for this attempt; check with the courier before booking again.' };
+  }
+  let existing: unknown;
+  try {
+    existing = await lookup.call(resolved.provider, resolved.credentials, attempt.invoice);
+  } catch (error) {
+    if (error instanceof CourierIntegrationError && error.status === 404) {
+      await settleBookingAttempt(attempt.id, 'FAILED', { error: 'Invoice lookup found no parcel at the courier; the order can be booked again.' });
+      return { outcome: 'NOT_FOUND', reason: 'The courier has no parcel for this invoice; the order can be booked again.' };
+    }
+    return { outcome: 'UNKNOWN', reason: `Invoice lookup did not settle the outcome (${courierErrorReason(resolved.provider.info.name, error)}).` };
+  }
+
+  let booking: import('@/integrations/courier/types').CourierBookingResult | null = null;
+  try {
+    if (resolved.provider.info.id === 'steadfast') {
+      const { parseBooking } = await import('@/integrations/courier/steadfast-booking');
+      booking = parseBooking(existing as never, prepared.request, existing);
+    }
+  } catch {
+    booking = null;
+  }
+  if (!booking) {
+    // No usable parcel in the lookup response: the provider definitively
+    // has nothing for this invoice, so a fresh booking is safe.
+    await settleBookingAttempt(attempt.id, 'FAILED', { error: 'Invoice lookup found no parcel at the courier; the order can be booked again.' });
+    return { outcome: 'NOT_FOUND', reason: 'The courier has no parcel for this invoice; the order can be booked again.' };
+  }
+  await settleBookingAttempt(attempt.id, 'SUCCEEDED', { booking });
+  await persistStoredAttemptBooking(user, prepared, booking);
+  return { outcome: 'BOOKED', reason: 'The courier parcel was found by invoice and recorded locally.', trackingCode: booking.trackingCode, consignmentId: booking.consignmentId };
 }
 
 export async function resolveSpecific(providerId: string, storeId?: string | null): Promise<ResolvedCourier> {

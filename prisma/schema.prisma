@@ -319,6 +319,44 @@ enum CourierSyncStatus {
   RESOLVED
 }
 
+/// Durable status-wide bulk actions: the candidate set is frozen when the
+/// operation starts, so orders entering the source status later never join a
+/// running sweep and progress survives a refresh or interruption.
+enum BulkOperationType {
+  CONFIRM_ALL
+  DISPATCH_ALL
+  COURIER_ALL
+}
+
+enum BulkOperationStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+}
+
+/// Per-order outcome inside a bulk operation. UNKNOWN is reserved for
+/// external outcomes (courier booking) that can be neither confirmed nor
+/// safely retried without reconciliation.
+enum BulkOperationCandidateState {
+  PENDING
+  PROCESSING
+  SUCCEEDED
+  FAILED
+  SKIPPED
+  UNKNOWN
+}
+
+/// One durable courier booking attempt per submission. A claim row exists
+/// BEFORE the external request so concurrent requests cannot book the same
+/// order twice; SUCCEEDED attempts keep the provider result needed to finish
+/// the local persist without ever re-submitting.
+enum CourierBookingAttemptState {
+  SUBMITTING
+  SUCCEEDED
+  FAILED
+  UNKNOWN
+}
+
 // ---------------------------------------------------------------------------
 // Access control
 // ---------------------------------------------------------------------------
@@ -2221,6 +2259,8 @@ model Order {
   exchangeLinks              ExchangeLink[]              @relation("ExchangeOriginalOrder")
   returnEntries              ReturnEntry[]
   deliveries                 OrderDeliveryLog[]
+  bulkOperationCandidates    BulkOperationCandidate[]
+  courierBookingAttempts     CourierBookingAttempt[]
   courierEvents              CourierEvent[]
   courierWebhookRequests     CourierWebhookRequest[]
   notifications              Notification[]
@@ -2518,6 +2558,82 @@ model CourierConsignment {
 
   @@index([consignmentId])
   @@index([trackingCode])
+}
+
+/// A durable status-wide bulk operation with a frozen candidate snapshot.
+/// `storeId` is the single selected store, or null when a Super Administrator
+/// explicitly selected All Stores; `storeIds` freezes the resolved scope so
+/// counts, candidates and processing can never drift apart.
+model BulkOperation {
+  id              String             @id @default(cuid())
+  type            BulkOperationType
+  status          BulkOperationStatus @default(PENDING)
+  storeId         String?
+  storeIds        Json
+  provider        String?            @db.VarChar(40)
+  consignmentIds  Json?
+  initiatedById   String
+  initiatedByName String             @db.VarChar(150)
+  candidateCount  Int                @default(0)
+  successCount    Int                @default(0)
+  failureCount    Int                @default(0)
+  skippedCount    Int                @default(0)
+  unknownCount    Int                @default(0)
+  createdAt       DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime           @updatedAt @db.Timestamptz(3)
+  completedAt     DateTime?          @db.Timestamptz(3)
+  candidates      BulkOperationCandidate[]
+
+  @@index([status, createdAt])
+  @@index([initiatedById, createdAt])
+}
+
+/// One order's frozen place in a bulk operation, claimed and settled
+/// independently so progress persists incrementally and a resume never
+/// re-processes a settled candidate.
+model BulkOperationCandidate {
+  id          String                       @id @default(cuid())
+  operationId String
+  operation   BulkOperation                @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  orderId     String
+  order       Order                        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderCode   String                       @db.VarChar(30)
+  state       BulkOperationCandidateState  @default(PENDING)
+  reason      String?                      @db.VarChar(1000)
+  attempts    Int                          @default(0)
+  claimedAt   DateTime?                    @db.Timestamptz(3)
+  processedAt DateTime?                    @db.Timestamptz(3)
+  createdAt   DateTime                     @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime                     @updatedAt @db.Timestamptz(3)
+
+  @@unique([operationId, orderId])
+  @@index([operationId, state])
+  @@index([orderId])
+}
+
+/// One courier submission attempt. The row is claimed (under the order row's
+/// lock) before any network call and settled with the normalized provider
+/// result, so a timeout leaves a durable UNKNOWN that blocks blind retries
+/// until the provider outcome is reconciled by invoice.
+model CourierBookingAttempt {
+  id              String                     @id @default(cuid())
+  orderId         String
+  order           Order                      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  provider        String                     @db.VarChar(40)
+  invoice         String                     @db.VarChar(150)
+  state           CourierBookingAttemptState @default(SUBMITTING)
+  consignmentId   String?                    @db.VarChar(80)
+  trackingCode    String?                    @db.VarChar(80)
+  requestPayload  Json?
+  responsePayload Json?
+  error           String?                    @db.VarChar(1000)
+  actorId         String?
+  createdAt       DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime                   @updatedAt @db.Timestamptz(3)
+  completedAt     DateTime?                  @db.Timestamptz(3)
+
+  @@index([orderId, createdAt])
+  @@index([state, createdAt])
 }
 
 /// The authenticated logical provider event. One row per provider event identity;

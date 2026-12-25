@@ -211,22 +211,34 @@ async function updateRackPending(tx: Tx, normalized: NormalizedMovement[]): Prom
   `;
   const byPair = new Map(rows.map((row) => [`${row.storeId}:${row.stockItemId}`, row]));
 
+  /*
+   * One set-based UPDATE for every delta instead of one round trip per row.
+   * `rackPendingDeltas` already aggregates movements to one delta per
+   * (store, stock item), and every row above is locked FOR UPDATE by this
+   * transaction, so applying all deltas in a single statement is identical
+   * to the former per-row writes: quantities move by the same amounts and
+   * each touched row's version advances by exactly one. Overflow is still
+   * validated against the locked quantities before anything is written.
+   */
+  const updates: Array<{ id: string; pendingIn: number; pendingOut: number }> = [];
   for (const delta of deltas) {
     const pending = byPair.get(`${delta.storeId}:${delta.stockItemId}`);
     if (!pending) throw new DomainError('The pending rack task could not be locked. Please retry.', 'RACK_PENDING_LOCK');
     if (pending.pendingIn + delta.pendingIn > 2_147_483_647 || pending.pendingOut + delta.pendingOut > 2_147_483_647) {
       throw new DomainError('Pending rack quantity is too large to store.', 'RACK_PENDING_LIMIT');
     }
-    const updated = await tx.rackPending.updateMany({
-      where: { id: pending.id, version: pending.version },
-      data: {
-        pendingIn: { increment: delta.pendingIn },
-        pendingOut: { increment: delta.pendingOut },
-        version: { increment: 1 },
-        updatedAt: new Date(),
-      },
-    });
-    if (updated.count !== 1) throw new DomainError('The pending rack task changed while it was being updated. Please retry.', 'RACK_PENDING_LOCK');
+    updates.push({ id: pending.id, pendingIn: pending.pendingIn + delta.pendingIn, pendingOut: pending.pendingOut + delta.pendingOut });
+  }
+  if (updates.length > 0) {
+    const updatedCount = await tx.$executeRaw`
+      UPDATE "RackPending" rp
+      SET "pendingIn" = v.pendingIn, "pendingOut" = v.pendingOut, "version" = rp."version" + 1, "updatedAt" = CURRENT_TIMESTAMP(3)
+      FROM (VALUES ${Prisma.join(updates.map((update) => Prisma.sql`(${update.id}::text, ${update.pendingIn}::int, ${update.pendingOut}::int)`))}) AS v(id, pendingIn, pendingOut)
+      WHERE rp."id" = v.id
+    `;
+    if (updatedCount !== updates.length) {
+      throw new DomainError('The pending rack task changed while it was being updated. Please retry.', 'RACK_PENDING_LOCK');
+    }
   }
 }
 

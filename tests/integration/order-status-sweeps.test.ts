@@ -261,7 +261,7 @@ describe('status-wide courier sending', () => {
     const foreign = await createOrder(admin, baseOrder(otherStoreId));
     await changeOrderStatus(admin, { orderId: foreign.id, status: 'CONFIRMED' });
 
-    const result = await bulkBookAllConfirmed(clerk);
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED' });
     expect(result.failed).toEqual([]);
     expect(result.updated.map((entry) => entry.orderId).sort()).toEqual([a.id, b.id].sort());
     for (const orderId of [a.id, b.id]) {
@@ -280,7 +280,7 @@ describe('status-wide courier sending', () => {
     const confirmed = await createOrder(clerk, baseOrder());
     await changeOrderStatus(clerk, { orderId: confirmed.id, status: 'CONFIRMED' });
 
-    const result = await bulkBookAllConfirmed(clerk, { provider: 'manual' });
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'manual' });
     expect(result.updated).toEqual([]);
     expect(result.failed).toHaveLength(1);
     expect(result.failed[0]?.orderId).toBe(confirmed.id);

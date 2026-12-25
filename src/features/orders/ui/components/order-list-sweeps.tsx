@@ -6,11 +6,8 @@ import { toast } from 'sonner';
 import { CheckCheck, Loader2, PackageCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import {
-  bulkMarkAllConfirmedAction,
-  bulkMarkAllDispatchedAction,
-} from '@/features/orders/server/actions';
-import type { StatusWideResult } from '@/features/orders/application/commands/order-bulk';
+import { resumeBulkOperation, runBulkOperation, storedBulkOperationId } from '@/features/orders/ui/hooks/use-bulk-operation';
+import type { StatusWideResult, BulkOperationSummary } from '@/features/orders/application/commands/order-bulk';
 
 /**
  * Status-wide sweeps: "Mark all as confirmed" (every Pending order in the
@@ -44,34 +41,52 @@ function StatusSweepButton({
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [applying, setApplying] = React.useState(false);
+  const [progress, setProgress] = React.useState<BulkOperationSummary | null>(null);
   const [result, setResult] = React.useState<StatusWideResult | null>(null);
+  const operationType = target === 'CONFIRMED' ? 'CONFIRM_ALL' : 'DISPATCH_ALL';
+  const [resumableId, setResumableId] = React.useState<string | null>(null);
 
-  if (count === 0) return null;
+  React.useEffect(() => {
+    setResumableId(storedBulkOperationId(operationType));
+  }, [operationType]);
 
-  const run = async () => {
+  if (count === 0 && !resumableId) return null;
+
+  const run = async (resumeId?: string) => {
     setApplying(true);
-    const response = await (target === 'CONFIRMED'
-      ? bulkMarkAllConfirmedAction({})
-      : bulkMarkAllDispatchedAction({}));
-    setApplying(false);
-    if (!response.ok) {
-      toast.error(response.error);
-      return;
-    }
-    setResult(response.data);
-    if (response.data.updated.length > 0) {
-      toast.success(
-        `${response.data.updated.length} order${response.data.updated.length === 1 ? '' : 's'} ${target === 'CONFIRMED' ? 'confirmed' : 'dispatched'}.`,
-      );
-      router.refresh();
+    setProgress(null);
+    try {
+      const outcome = resumeId
+        ? await resumeBulkOperation(operationType, resumeId, setProgress)
+        : await runBulkOperation(operationType, setProgress);
+      setResult(outcome);
+      setResumableId(null);
+      if (outcome.updated.length > 0) {
+        toast.success(
+          `${outcome.updated.length} order${outcome.updated.length === 1 ? '' : 's'} ${target === 'CONFIRMED' ? 'confirmed' : 'dispatched'}.`,
+        );
+        router.refresh();
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The sweep could not be completed.');
+      setResumableId(storedBulkOperationId(operationType));
+    } finally {
+      setApplying(false);
     }
   };
 
   return (
     <>
-      <Button type="button" size="sm" variant="success" className="h-8 gap-1.5 px-2.5 text-xs" onClick={() => { setResult(null); setOpen(true); }}>
-        {icon} {buttonLabel} <span className="tabular-nums">({count})</span>
-      </Button>
+      <span className="flex items-center gap-1.5">
+        <Button type="button" size="sm" variant="success" className="h-8 gap-1.5 px-2.5 text-xs" onClick={() => { setResult(null); setProgress(null); setOpen(true); }}>
+          {icon} {buttonLabel} <span className="tabular-nums">({count})</span>
+        </Button>
+        {resumableId ? (
+          <Button type="button" size="sm" variant="outline" className="h-8 px-2.5 text-xs" onClick={() => { setResult(null); setProgress(null); setOpen(true); void run(resumableId); }}>
+            Resume
+          </Button>
+        ) : null}
+      </span>
 
       <ResponsiveDialog
         mobileDefaultHeight={0.62}
@@ -116,6 +131,19 @@ function StatusSweepButton({
                 </ul>
               </div>
             ) : null}
+            {result.unknown?.length ? (
+              <div className="space-y-1">
+                <p className="font-medium text-warning">{result.unknown.length} need reconciliation</p>
+                <ul className="max-h-32 space-y-1 overflow-y-auto rounded-md border p-2 text-xs">
+                  {result.unknown.map((entry) => (
+                    <li key={entry.orderId} className="flex gap-2">
+                      <span className="shrink-0 font-mono">{entry.code}</span>
+                      <span className="text-muted-foreground">{entry.reason}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
             {result.skipped.length > 0 ? (
               <div className="space-y-1">
                 <p className="font-medium text-muted-foreground">{result.skipped.length} skipped (status changed while running)</p>
@@ -143,7 +171,7 @@ function StatusSweepButton({
             </ul>
             {applying ? (
               <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <Loader2 className="size-3.5 animate-spin" /> Processing one order at a time — keep this open.
+                <Loader2 className="size-3.5 animate-spin" /> {progress ? `Processing in batches — ${progress.candidateCount - progress.remainingCount} of ${progress.candidateCount} settled. Keep this open.` : 'Processing — keep this open.'}
               </p>
             ) : null}
           </div>

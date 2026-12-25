@@ -101,6 +101,19 @@ async function listOrdersWithSelect<S extends Prisma.OrderSelect>(
       const row = byId.get(id);
       return row ? [row] : [];
     });
+  } else if (hasOnlySimplePreOrderFilters(params)) {
+    // Single-query path: the CTE, scope, ordering, page and total all resolve
+    // in PostgreSQL; only this page's ids return for the caller's projection.
+    const page = await preOrderPageRaw(params);
+    total = page.total;
+    const fetched = page.pageIds.length > 0
+      ? await prisma.order.findMany({ where: { id: { in: page.pageIds } }, select })
+      : [];
+    const byId = new Map(fetched.map((row) => [(row as unknown as { id: string }).id, row]));
+    rows = page.pageIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
   } else {
     [rows, total] = await Promise.all([
       prisma.order.findMany({
@@ -286,6 +299,7 @@ export async function listOrdersForCards(params: OrderListFilters & { page: numb
 }
 
 export async function orderStatusCountsFor(params: OrderListFilters, scope?: OrderListScope): Promise<Record<string, number>> {
+  if (!scope && hasOnlySimplePreOrderFilters(params)) return preOrderStatusCountsRaw(params);
   const conditions = [...(scope?.conditions ?? await orderListConditions(params, false))];
   const query = params.q?.trim() ?? '';
   if (query) conditions.push(searchConditionFor(query));
@@ -467,10 +481,21 @@ async function preOrderIdsByAvailability(
   // balance quantity to a line quantity across relations, which `where`
   // cannot state. The enclosing query still applies every ordinary filter,
   // and the prepared scope resolves this once per page render.)
+  const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    ${preOrderLiveCte(storeIds)}
+    SELECT live."id"
+    FROM live
+    WHERE live."hasLiveLine" AND ${wanted ? Prisma.sql`live."isShort" IS NOT TRUE` : Prisma.sql`live."isShort" IS TRUE`}
+  `);
+  return rows.map((row) => row.id);
+}
+
+/** The shared pre-order classification CTE (see `preOrderIdsByAvailability`). */
+function preOrderLiveCte(storeIds: string[] | null): Prisma.Sql {
   const scopeClause = storeIds && storeIds.length > 0
     ? Prisma.sql`AND o."storeId" IN (${Prisma.join(storeIds)})`
     : Prisma.empty;
-  const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+  return Prisma.sql`
     WITH live AS (
       SELECT l."orderId" AS id,
              bool_or(l."status" IN (${Prisma.join(['PRE_ORDER', 'PENDING', 'CONFIRMED', 'ON_HOLD'].map((status) => Prisma.sql`${status}::"OrderLineStatus"`))})) AS "hasLiveLine",
@@ -488,11 +513,95 @@ async function preOrderIdsByAvailability(
       WHERE l."status" <> ${'CANCELLED'}::"OrderLineStatus"
       GROUP BY l."orderId"
     )
-    SELECT live."id"
+  `;
+}
+
+function scopedStoreIdsFor(params: OrderListFilters): string[] | null {
+  return params.storeId ? [params.storeId] : params.storeIds && params.storeIds.length > 0 ? params.storeIds : null;
+}
+
+function preOrderStatusClause(params: OrderListFilters): Prisma.Sql {
+  if (params.statuses && params.statuses.length > 0) {
+    return Prisma.sql`AND o."status" IN (${Prisma.join(params.statuses.map((status) => Prisma.sql`${status}::"OrderStatus"`))})`;
+  }
+  if (params.status && params.status !== 'ALL') {
+    return Prisma.sql`AND o."status" = ${params.status}::"OrderStatus"`;
+  }
+  return Prisma.empty;
+}
+
+/**
+ * The single-query fast path is used only when preorderAvailability is the
+ * sole narrowing filter beyond store/status scope — the combination the
+ * dashboard filter produces. Every other combination (search, dates, flags,
+ * …) keeps the established id-set path, so parity is never at risk.
+ */
+function hasOnlySimplePreOrderFilters(params: OrderListFilters): boolean {
+  return Boolean(params.preorderAvailability)
+    && !params.q?.trim()
+    && !params.lineStatus
+    && !params.courierStatus
+    && !params.settlement
+    && !params.channel
+    && !params.customerName
+    && !params.district
+    && params.isExchange === undefined
+    && !params.courierProvider
+    && !params.paymentStatus
+    && !params.product
+    && !params.from
+    && !params.to
+    && !params.holdByDate
+    && !params.holdEnd
+    && !params.flag;
+}
+
+/**
+ * One statement decides the page AND the total: the classification CTE joins
+ * the Order table inside the same query, applies the ordinary store/status
+ * scope there, orders and limits in PostgreSQL — only the page's ids (at
+ * most pageSize) cross back to Node instead of every matching pre-order id.
+ */
+async function preOrderPageRaw(
+  params: OrderListFilters & { page: number; pageSize: number },
+): Promise<{ pageIds: string[]; total: number }> {
+  const wanted = params.preorderAvailability === 'AVAILABLE';
+  const availabilityClause = wanted ? Prisma.sql`live."isShort" IS NOT TRUE` : Prisma.sql`live."isShort" IS TRUE`;
+  const skip = (params.page - 1) * params.pageSize;
+  const rows = await prisma.$queryRaw<Array<{ id: string; total: bigint }>>(Prisma.sql`
+    ${preOrderLiveCte(scopedStoreIdsFor(params))}
+    SELECT o."id" AS id, COUNT(*) OVER() AS total
     FROM live
-    WHERE live."hasLiveLine" AND ${wanted ? Prisma.sql`live."isShort" IS NOT TRUE` : Prisma.sql`live."isShort" IS TRUE`}
+    JOIN "Order" o ON o."id" = live."id"
+    WHERE live."hasLiveLine" AND ${availabilityClause} ${preOrderStatusClause(params)}
+    ORDER BY o."createdAt" DESC, o."id" DESC
+    LIMIT ${params.pageSize} OFFSET ${skip}
   `);
-  return rows.map((row) => row.id);
+  if (rows.length > 0) {
+    return { pageIds: rows.map((row) => row.id), total: Number(rows[0]!.total) };
+  }
+  const counted = await prisma.$queryRaw<Array<{ total: bigint }>>(Prisma.sql`
+    ${preOrderLiveCte(scopedStoreIdsFor(params))}
+    SELECT COUNT(*) AS total
+    FROM live
+    JOIN "Order" o ON o."id" = live."id"
+    WHERE live."hasLiveLine" AND ${availabilityClause} ${preOrderStatusClause(params)}
+  `);
+  return { pageIds: [], total: Number(counted[0]?.total ?? 0) };
+}
+
+async function preOrderStatusCountsRaw(params: OrderListFilters): Promise<Record<string, number>> {
+  const wanted = params.preorderAvailability === 'AVAILABLE';
+  const availabilityClause = wanted ? Prisma.sql`live."isShort" IS NOT TRUE` : Prisma.sql`live."isShort" IS TRUE`;
+  const rows = await prisma.$queryRaw<Array<{ status: OrderStatus; count: bigint }>>(Prisma.sql`
+    ${preOrderLiveCte(scopedStoreIdsFor(params))}
+    SELECT o."status" AS status, COUNT(*) AS count
+    FROM live
+    JOIN "Order" o ON o."id" = live."id"
+    WHERE live."hasLiveLine" AND ${availabilityClause}
+    GROUP BY o."status"
+  `);
+  return Object.fromEntries(rows.map((row) => [row.status, Number(row.count)]));
 }
 
 async function orderListConditions(params: OrderListFilters, includeStatus: boolean): Promise<Prisma.OrderWhereInput[]> {
