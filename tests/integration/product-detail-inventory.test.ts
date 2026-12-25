@@ -411,6 +411,20 @@ describe('Overview availability', () => {
     }
   });
 
+  it('passes the product’s base image, which the selection preview starts from', async () => {
+    /*
+     * The purchase panel resolves its preview from `product.imageUrl` through
+     * the shared selection rules. When this field was missing the panel silently
+     * showed no preview at all, so it is pinned here rather than left to a
+     * caller to remember.
+     */
+    const product = await makeVariantProduct('Overview base image', 1);
+    await prisma.product.update({ where: { id: product.id }, data: { primaryImage: '/img/base-tote.png' } });
+
+    const overview = (await getProductOverviewData(admin, product.id))!;
+    expect(overview.product.imageUrl).toBe('/img/base-tote.png');
+  });
+
   it('offers only real active variants, never a generated combination', async () => {
     // Three colours × two sizes could suggest six variants; only two exist.
     const colour = await createAttribute(prisma, 'Colour', ['Red', 'Blue', 'Green']);

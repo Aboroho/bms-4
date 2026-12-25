@@ -223,6 +223,16 @@ describe('§3 product detail overview', () => {
     expect(overview).not.toContain('site');
   });
 
+  it('hands the Overview its base image for the shared selection preview', () => {
+    // The purchase panel resolves the preview from `product.imageUrl` via the
+    // shared selection rules; without this field it shows no preview at all.
+    const overviewQuery = read('features/catalogue/application/queries/product-overview.ts');
+    expect(overviewQuery).toContain('imageUrl: product.primaryImage,');
+    const panel = read('features/catalogue/ui/components/product-purchase-panel.tsx');
+    expect(panel).toContain('selectionPreviewImage(');
+    expect(panel).toContain("from '../../domain/variant-selection';");
+  });
+
   it('preserves the editing entry points and permissions', () => {
     expect(page).toContain("canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage')");
     expect(page).toContain('/edit');

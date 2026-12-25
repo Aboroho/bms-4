@@ -223,6 +223,11 @@ export async function getProductOverviewData(user: SessionUser, productId: strin
       baseSku: product.baseSku,
       status: product.status,
       productType: product.productType,
+      // The base image: what the selection preview shows before anything is
+      // chosen, and what it falls back to when a chosen value has no image of
+      // its own. The purchase panel resolves every preview from this through the
+      // shared `selectionPreviewImage` rules.
+      imageUrl: product.primaryImage,
       price: productPricing.effectivePrice.toFixed(2),
       listPrice: productPricing.discountPrice ? productPricing.sellingPrice.toFixed(2) : null,
     },
