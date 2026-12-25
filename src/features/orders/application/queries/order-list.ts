@@ -441,31 +441,46 @@ export const ORDER_LIST_CARD_SELECT = {
  * booking. Only the resulting order ids cross the wire, and only for orders
  * that already carry a line in a pre-order/hold state.
  */
-async function preOrderIdsByAvailability(availability: 'AVAILABLE' | 'UNAVAILABLE'): Promise<string[]> {
+async function preOrderIdsByAvailability(
+  availability: 'AVAILABLE' | 'UNAVAILABLE',
+  storeIds: string[] | null,
+): Promise<string[]> {
   const wanted = availability === 'AVAILABLE';
-  // One pass over the pre-order lines instead of two correlated EXISTS
-  // subqueries per order. `hasLiveLine` keeps the original first condition
-  // (the order carries a live pre-order/hold line); `isShort` is true when any
-  // non-cancelled line does not fit in the store's AVAILABLE balance once the
-  // line's own PENDING/CONFIRMED booking is added back. A pre-order is
-  // available exactly when it has a live line and no short line.
+  // One pass over the pre-order lines of the in-scope stores. `hasLiveLine`
+  // keeps the original first condition (the order carries a live
+  // pre-order/hold line); `isShort` is true when any non-cancelled line does
+  // not fit in the store's AVAILABLE balance once the line's own
+  // PENDING/CONFIRMED booking is added back. A pre-order is available
+  // exactly when it has a live line and no short line.
+  //
+  // The balance is reached with a plain LEFT JOIN instead of a correlated
+  // subquery per line: the unique (stockItemId, bucket, storeId) constraint
+  // guarantees at most one balance row per line, so the join cannot multiply
+  // lines. The store scope is pushed into the CTE itself, so the resolved id
+  // set — the only thing crossing back to Node — contains just this view's
+  // pre-orders. (A single-query EXISTS inside the Prisma list query is not
+  // expressible through Prisma's where DSL: the short-line test compares a
+  // balance quantity to a line quantity across relations, which `where`
+  // cannot state. The enclosing query still applies every ordinary filter,
+  // and the prepared scope resolves this once per page render.)
+  const scopeClause = storeIds && storeIds.length > 0
+    ? Prisma.sql`AND o."storeId" IN (${Prisma.join(storeIds)})`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<Array<{ id: string }>>(Prisma.sql`
     WITH live AS (
       SELECT l."orderId" AS id,
              bool_or(l."status" IN (${Prisma.join(['PRE_ORDER', 'PENDING', 'CONFIRMED', 'ON_HOLD'].map((status) => Prisma.sql`${status}::"OrderLineStatus"`))})) AS "hasLiveLine",
              bool_or(
-               COALESCE((
-                 SELECT b."quantity"
-                 FROM "InventoryBalance" b
-                 WHERE b."stockItemId" = l."stockItemId"
-                   AND b."storeId" = o."storeId"
-                   AND b."bucket" = ${'AVAILABLE'}::"InventoryBucket"
-               ), 0)
+               COALESCE(b."quantity", 0)
                + CASE WHEN l."status" IN (${Prisma.join(['PENDING', 'CONFIRMED'].map((status) => Prisma.sql`${status}::"OrderLineStatus"`))}) THEN l."quantity" ELSE 0 END
                < l."quantity"
              ) AS "isShort"
       FROM "OrderLine" l
-      JOIN "Order" o ON o."id" = l."orderId" AND o."status" = ${'PRE_ORDER'}::"OrderStatus"
+      JOIN "Order" o ON o."id" = l."orderId" AND o."status" = ${'PRE_ORDER'}::"OrderStatus" ${scopeClause}
+      LEFT JOIN "InventoryBalance" b
+        ON b."stockItemId" = l."stockItemId"
+       AND b."storeId" = o."storeId"
+       AND b."bucket" = ${'AVAILABLE'}::"InventoryBucket"
       WHERE l."status" <> ${'CANCELLED'}::"OrderLineStatus"
       GROUP BY l."orderId"
     )
@@ -520,7 +535,10 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
     if (params.holdEnd) holdConditions.push({ holdUntil: { lte: endOfBusinessDay(new Date()) } });
     conditions.push(...holdConditions);
   }
-  if (params.preorderAvailability) conditions.push({ id: { in: await preOrderIdsByAvailability(params.preorderAvailability) } });
+  if (params.preorderAvailability) {
+    const scopedStoreIds = params.storeId ? [params.storeId] : params.storeIds && params.storeIds.length > 0 ? params.storeIds : null;
+    conditions.push({ id: { in: await preOrderIdsByAvailability(params.preorderAvailability, scopedStoreIds) } });
+  }
   switch (params.flag) {
     case 'courier_sync':
       conditions.push({ courierSyncStatus: 'REQUIRED' });
