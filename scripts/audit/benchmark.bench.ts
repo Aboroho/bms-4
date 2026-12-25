@@ -274,6 +274,10 @@ it('measures every audited read path', async () => {
     const { orderCommunicationHistory } = await import('../../src/features/communications/application/queries/communication-history');
     return orderCommunicationHistory(admin, sampleOrder.id);
   });
+  await measure('od-breakdown', 'order communication probe', async () => {
+    const { orderHasCommunicationHistory } = await import('../../src/features/communications/application/queries/communication-history');
+    return orderHasCommunicationHistory(admin, sampleOrder.id);
+  });
 
   /* --------------------------------------------------- conversations inbox */
   await measure('inbox', 'filter options', () => inboxFilterOptions(admin));

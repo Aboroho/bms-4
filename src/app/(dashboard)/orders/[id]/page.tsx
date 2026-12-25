@@ -11,8 +11,8 @@ import { formatDate, formatDateTime } from '@/lib/dates';
 import { CopyButton } from '@/components/shared/copy-button';
 import { PRE_DISPATCH_STATUSES } from '@/features/orders/shared';
 import { getOrderTitle, loadOrderDetailPage } from '@/features/orders/server';
-import { orderCommunicationHistory } from '@/features/communications/server';
-import { CommunicationHistoryList } from '@/features/communications/ui/components/communication-history';
+import { orderHasCommunicationHistory } from '@/features/communications/server';
+import { OrderCommunicationHistoryTab } from '@/features/communications/ui/components/order-communication-history-tab';
 import { OrderDetailTabs } from '@/features/orders/ui/components/order-detail-tabs';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
@@ -80,8 +80,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
    * Communication history (Meta messaging) for this order, from the stores the
    * viewer may read. The tab only appears when there is captured history —
    * the order page's existing tabs are untouched otherwise.
+   *
+   * Only EXISTENCE is probed here (one conversation id). The conversations,
+   * messages and attachments themselves load when the tab is opened, via
+   * `OrderCommunicationHistoryTab` and its server action, so an order page
+   * whose Communication tab is never opened no longer pays for them.
    */
-  const communication = await orderCommunicationHistory(user, id).catch(() => null);
+  const hasCommunication = await orderHasCommunicationHistory(user, id).catch(() => false);
   /*
    * The lifecycle actions gate: a cancelled exchange is read-only except for an
    * administrator deleting it.
@@ -298,12 +303,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         relatedActivity={relatedActivity}
         activityTimeline={activityTimeline}
         communication={
-          communication && communication.conversations.length > 0 ? (
-            <CommunicationHistoryList
-              conversations={communication.conversations}
-              openChatFrom={`/orders/${id}`}
-              emptyDescription="No captured conversations are linked to this order."
-            />
+          hasCommunication ? (
+            <OrderCommunicationHistoryTab orderId={id} openChatFrom={`/orders/${id}`} />
           ) : undefined
         }
       />

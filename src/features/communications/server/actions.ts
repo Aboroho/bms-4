@@ -6,7 +6,8 @@ import { revalidatePath } from 'next/cache';
 import { storeAction } from '@/lib/action-guard';
 import { ConflictError, ForbiddenError, ValidationError, toActionResult, ok, type ActionResult } from '@/lib/errors';
 import { getPermittedUser } from '@/lib/auth/session';
-import { requireActiveStorePermission, requireResourceStorePermission } from '@/lib/auth/authorize';
+import { prisma } from '@/lib/db';
+import { hasStoreAccess, requireActiveStorePermission, requirePermission, requireResourceStorePermission } from '@/lib/auth/authorize';
 import {
   connectMetaAccountsSchema,
   connectWhatsAppSchema,
@@ -30,6 +31,7 @@ import { createMetaGraphClient } from '../infrastructure/meta-graph';
 import { metaAppConfig } from '../infrastructure/meta-config';
 import { META_OAUTH_PENDING_COOKIE, openPendingConnection } from '../infrastructure/meta-oauth-state';
 import { sendConversationMessage } from '../application/commands/send-message';
+import { orderCommunicationHistory, type CommunicationHistoryView } from '../application/queries/communication-history';
 import { markConversationRead } from '../application/commands/conversation-read';
 import { syncConversationHistory, type SyncConversationResult } from '../application/commands/sync-conversation';
 import { connectWhatsAppAccount } from '../application/commands/whatsapp-account';
@@ -299,3 +301,34 @@ export const connectWhatsAppAccountAction = storeAction(
     return result;
   },
 );
+
+/**
+ * Communication history for one order, loaded when the order page's
+ * Communication tab is OPENED rather than during the initial page render.
+ *
+ * Authorization mirrors the order page exactly and is re-checked here, never
+ * trusted from the client: the caller must hold `orders.view` (the same gate
+ * `loadOrderDetailPage` applies) and have access to the order's own store,
+ * which is resolved from the database by order id — a client-supplied store
+ * id is never accepted. The history itself is then scoped by
+ * `communications.history.view` per store inside `orderCommunicationHistory`,
+ * so a viewer without that permission in any of the order's stores receives an
+ * empty conversation list, exactly as the eager page load returned.
+ */
+export async function orderCommunicationHistoryAction(
+  orderId: unknown,
+): Promise<ActionResult<CommunicationHistoryView>> {
+  try {
+    const user = await requirePermission('orders.view');
+    if (typeof orderId !== 'string' || orderId.length === 0 || orderId.length > 64) {
+      throw new ValidationError('An order is required.');
+    }
+    const order = await prisma.order.findUnique({ where: { id: orderId }, select: { storeId: true } });
+    if (!order || !hasStoreAccess(user, order.storeId)) {
+      throw new ForbiddenError('You do not have access to that order.');
+    }
+    return ok(await orderCommunicationHistory(user, orderId));
+  } catch (error) {
+    return toActionResult(error);
+  }
+}

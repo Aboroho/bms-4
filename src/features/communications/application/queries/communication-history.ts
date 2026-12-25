@@ -147,6 +147,31 @@ export async function orderCommunicationHistory(user: SessionUser, orderId: stri
   return { conversations, canManageIdentities: false };
 }
 
+/**
+ * Whether any captured conversation is linked to this order, from the stores
+ * the viewer may read — WITHOUT loading the conversations.
+ *
+ * The order page shows a Communication tab only when history exists, and the
+ * tab's content is now loaded on demand when the tab is opened (see
+ * `orderCommunicationHistoryAction`). Deciding tab visibility used to load
+ * every linked conversation with its messages and attachments (8 statements,
+ * plus the per-message mapping work) on every order-detail render, for a tab
+ * most viewers never open. This probe resolves the same store scope and asks
+ * for a single conversation id.
+ */
+export async function orderHasCommunicationHistory(user: SessionUser, orderId: string): Promise<boolean> {
+  const storeIds = await communicationStoreIdsFor(user, 'communications.history.view');
+  if (storeIds.length === 0) return false;
+  const found = await prisma.communicationConversation.findFirst({
+    where: {
+      account: { storeId: { in: storeIds } },
+      OR: [{ orderId }, { messages: { some: { orderId } } }],
+    },
+    select: { id: true },
+  });
+  return found !== null;
+}
+
 /** The identities linked to a customer, for the customer page's link/unlink controls. */
 export async function customerIdentities(user: SessionUser, customerId: string): Promise<CommunicationIdentityView[]> {
   const storeIds = await communicationStoreIdsFor(user, 'communications.history.view');

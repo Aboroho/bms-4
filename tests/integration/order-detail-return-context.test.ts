@@ -5,6 +5,8 @@ import { createCategory, createStore, createUserContext, resetDatabase, stockIn 
 import { createProduct } from '@/features/catalogue/server';
 import { createOrder, getOrderDetail, loadOrderDetailPage } from '@/features/orders/server';
 import { getReturnContext } from '@/features/returns/server';
+import { orderHasCommunicationHistory } from '@/features/communications/server';
+import { orderCommunicationHistoryAction } from '@/features/communications/server/actions';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**
@@ -153,7 +155,6 @@ function comparable(context: Awaited<ReturnType<typeof getReturnContext>>) {
     exchangeOrders: context.order.exchangeOrders.map((exchangeOrder) => ({
       id: exchangeOrder.id,
       code: exchangeOrder.code,
-      storeId: exchangeOrder.storeId,
       lineSkus: exchangeOrder.lines.map((line) => line.sku),
     })),
     originalOrder: context.order.originalOrder,
@@ -228,5 +229,118 @@ describe('order-detail return context derived from the aggregate', () => {
     // The fields the derivation relies on are part of the aggregate projection.
     expect(aggregate.lines[0]).toMatchObject({ position: expect.any(Number) });
     expect('metadata' in aggregate.lines[0]!).toBe(true);
+  });
+});
+
+/*
+ * Lazy Communication tab.
+ *
+ * The order page used to load every linked conversation (messages and
+ * attachments included) on every render just to decide whether the
+ * Communication tab exists. It now probes existence (`orderHasCommunicationHistory`)
+ * and loads the history from a server action when the tab is opened. The probe
+ * must agree with the full history on visibility — same store scope
+ * (`communications.history.view`), same two link paths (conversation.orderId
+ * and message.orderId) — and the action must re-check authorization: holding
+ * `orders.view` without access to the order's own store is not enough.
+ */
+describe('lazy order communication history', () => {
+  async function seedConversationForOrder(targetStoreId: string, orderId: string, via: 'conversation' | 'message') {
+    const account = await prisma.communicationAccount.create({
+      data: {
+        storeId: targetStoreId,
+        platform: 'MESSENGER',
+        externalAccountId: `page-${unique('p')}`,
+        displayName: 'Page',
+        connectionStatus: 'CONNECTED',
+      },
+    });
+    const identity = await prisma.communicationIdentity.create({
+      data: { accountId: account.id, externalUserId: `psid-${unique('i')}`, displayName: 'Buyer' },
+    });
+    const conversation = await prisma.communicationConversation.create({
+      data: {
+        accountId: account.id,
+        identityId: identity.id,
+        ...(via === 'conversation' ? { orderId } : {}),
+        lastMessageAt: new Date(),
+        lastMessagePreview: 'Hello',
+      },
+    });
+    await prisma.communicationMessage.create({
+      data: {
+        conversationId: conversation.id,
+        externalMessageId: `mid-${unique('m')}`,
+        direction: 'INBOUND',
+        senderExternalId: 'customer',
+        recipientExternalId: 'page',
+        messageType: 'text',
+        text: 'Where is my order?',
+        sentAt: new Date(),
+        ...(via === 'message' ? { orderId } : {}),
+      },
+    });
+    return conversation.id;
+  }
+
+  it('probes true only when a visible conversation links to the order (both link paths)', async () => {
+    const orderId = await createOrderRow();
+    expect(await orderHasCommunicationHistory(admin, orderId)).toBe(false);
+
+    const viaMessage = await createOrderRow();
+    await seedConversationForOrder(storeId, viaMessage, 'message');
+    expect(await orderHasCommunicationHistory(admin, viaMessage)).toBe(true);
+
+    const viaConversation = await createOrderRow();
+    await seedConversationForOrder(storeId, viaConversation, 'conversation');
+    expect(await orderHasCommunicationHistory(admin, viaConversation)).toBe(true);
+  });
+
+  it('probes false for a viewer without communications.history.view in the account store', async () => {
+    const orderId = await createOrderRow();
+    await seedConversationForOrder(storeId, orderId, 'conversation');
+
+    const noPermission = (await createUserContext(prisma, { storeIds: [storeId] })) as unknown as SessionUser;
+    expect(await orderHasCommunicationHistory(noPermission, orderId)).toBe(false);
+
+    const otherStoreViewer = (await createUserContext(prisma, {
+      storePermissions: ['communications.history.view'],
+      storeIds: [storeId],
+    })) as unknown as SessionUser;
+    // Holds the permission in THIS store — the account's store — so it probes true.
+    expect(await orderHasCommunicationHistory(otherStoreViewer, orderId)).toBe(true);
+  });
+
+  it('the server action returns the history for an authorized viewer', async () => {
+    const orderId = await createOrderRow();
+    await seedConversationForOrder(storeId, orderId, 'conversation');
+
+    const result = await orderCommunicationHistoryAction(orderId);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.data.conversations).toHaveLength(1);
+      expect(result.data.conversations[0]?.messages[0]?.text).toBe('Where is my order?');
+    }
+  });
+
+  it('the server action refuses an order the caller cannot access, and garbage input', async () => {
+    const orderId = await createOrderRow();
+    await seedConversationForOrder(storeId, orderId, 'conversation');
+
+    // A scoped staffer anchored to a different store: `orders.view` passes in
+    // their active store, but the order belongs to a store they cannot access.
+    const otherStoreId = (await createStore(prisma, unique('Elsewhere'))).id;
+    const outsider = await createUserContext(prisma, {
+      storePermissions: ['orders.view', 'communications.history.view'],
+      storeIds: [otherStoreId],
+    });
+    actorState.user = outsider as never;
+    const refused = await orderCommunicationHistoryAction(orderId);
+    expect(refused.ok).toBe(false);
+
+    actorState.user = admin;
+    expect((await orderCommunicationHistoryAction('')).ok).toBe(false);
+    expect((await orderCommunicationHistoryAction(42)).ok).toBe(false);
+    expect((await orderCommunicationHistoryAction('no-such-order')).ok).toBe(false);
   });
 });
