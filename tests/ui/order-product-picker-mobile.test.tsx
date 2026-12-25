@@ -20,26 +20,31 @@ vi.mock('sonner', () => ({ toast: { error: mocks.toastError, warning: mocks.toas
 
 import { OrderProductPicker } from '@/features/orders/ui/components//order-product-picker';
 
+/*
+ * Attribute values carry the image attached to that exact product-specific
+ * value, or null when none is attached. Black has one, Tan does not; Material
+ * supports images and has one.
+ */
 const color = {
   attributeId: 'color',
   name: 'Color',
   values: [
-    { id: 'black', value: 'Black' },
-    { id: 'tan', value: 'Tan' },
+    { id: 'black', value: 'Black', imageUrl: '/swatch-black.jpg' },
+    { id: 'tan', value: 'Tan', imageUrl: null },
   ],
 };
 const size = {
   attributeId: 'size',
   name: 'Size',
   values: [
-    { id: 'small', value: 'Small' },
-    { id: 'large', value: 'Large' },
+    { id: 'small', value: 'Small', imageUrl: null },
+    { id: 'large', value: 'Large', imageUrl: null },
   ],
 };
 const material = {
   attributeId: 'material',
   name: 'Material',
-  values: [{ id: 'leather', value: 'Full-grain leather' }],
+  values: [{ id: 'leather', value: 'Full-grain leather', imageUrl: '/swatch-leather.jpg' }],
 };
 const product = {
   id: 'product-1',
@@ -79,13 +84,53 @@ const product = {
   ],
 };
 
-function pickerProps(onLinesChange = vi.fn()) {
+/** A second product so the mobile grid has a neighbouring column to protect. */
+const secondProduct = {
+  id: 'product-2',
+  title: 'Weekend Duffel',
+  baseSku: 'DUFFEL-BASE',
+  imageUrl: '/duffel.jpg',
+  categoryName: 'Bags',
+  brandName: 'Sample',
+  priceRange: { min: '2000.00', max: '2000.00' },
+  attributes: [],
+  axes: [],
+  variants: [
+    {
+      id: 'variant-duffel',
+      stockItemId: 'stock-3',
+      sku: 'DUFFEL-ONE',
+      label: 'Default',
+      sellingPrice: '2000.00',
+      discountPrice: null,
+      unitPrice: '2000.00',
+      imageUrl: '/duffel-one.jpg',
+      isActive: true,
+      attributeValueIds: [],
+    },
+  ],
+};
+
+const selectedLine = {
+  variantId: 'variant-black-small',
+  stockItemId: 'stock-1',
+  sku: 'TOTE-BLK-S',
+  productTitle: 'Everyday Tote',
+  variantLabel: 'Black · Small',
+  imageUrl: '/tote-black-small.jpg',
+  chips: ['Black', 'Small'],
+  unitPrice: '1200.00',
+  listPrice: '1200.00',
+  quantity: 2,
+};
+
+function pickerProps(onLinesChange = vi.fn(), lines: unknown[] = []) {
   return {
     open: true,
     onOpenChange: vi.fn(),
     storeId: 'store-1',
     channel: 'OTHER' as const,
-    lines: [],
+    lines: lines as never,
     onLinesChange,
     categories: [{ id: 'bags', name: 'Bags' }],
     brands: [{ id: 'sample', name: 'Sample' }],
@@ -134,14 +179,15 @@ describe('order product picker responsive layout', () => {
     const card = within(grid).getByTestId('order-picker-mobile-card');
     expect(card.getAttribute('style')).toContain('flex: 1 1 8.25rem');
     expect(card.getAttribute('style')).toContain('min-width: min(100%, 8.25rem)');
-    expect(within(card).getByRole('img', { name: 'Everyday Tote product image' })).toBeInTheDocument();
+    expect(within(card).getByRole('img', { name: 'TOTE-BASE product image' })).toBeInTheDocument();
+    // Compact identity, image and price only — the attributes wait for the card
+    // to be expanded.
     expect(within(card).getByText('TOTE-BASE')).toHaveClass('font-semibold');
-    expect(within(card).getByText('Price')).toBeInTheDocument();
-    expect(within(card).getByText('Color')).toBeInTheDocument();
-    expect(within(card).getByText('Size')).toBeInTheDocument();
-    expect(within(card).getByText('Material')).toBeInTheDocument();
-    expect(within(card).getByText('Full-grain leather')).toBeInTheDocument();
-    expect(within(card).getByRole('button', { name: /Add/ })).toBeDisabled();
+    expect(card.textContent).toContain('৳1,200.00');
+    expect(card.textContent).toContain('1,400.00');
+    expect(within(card).queryByText('Color')).not.toBeInTheDocument();
+    expect(within(card).queryByRole('button', { name: /Add/ })).not.toBeInTheDocument();
+    expect(card).toHaveAttribute('data-expanded', 'false');
   });
 
   it('preserves the desktop name search and all existing filters', async () => {
@@ -186,9 +232,10 @@ describe('order product picker responsive layout', () => {
       }));
     });
 
+    const card = screen.getByTestId('order-picker-mobile-card');
+    await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
     await user.click(screen.getByRole('button', { name: 'Choose Color: Black' }));
     await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
-    const card = screen.getByTestId('order-picker-mobile-card');
     await user.click(within(card).getByRole('button', { name: /Add/ }));
 
     expect(onLinesChange).toHaveBeenCalledWith([
@@ -196,10 +243,216 @@ describe('order product picker responsive layout', () => {
         variantId: 'variant-black-small',
         stockItemId: 'stock-1',
         sku: 'TOTE-BLK-S',
+        // The product title is still written into the order line itself.
         productTitle: 'Everyday Tote',
         chips: ['Black', 'Small'],
         quantity: 1,
       }),
     ]);
+  });
+});
+
+describe('order product picker identity', () => {
+  it('shows the base SKU, never the product title, on mobile product cards and selected items', async () => {
+    render(<OrderProductPicker {...pickerProps(vi.fn(), [selectedLine])} />);
+
+    const card = await screen.findByTestId('order-picker-mobile-card');
+    expect(within(card).getByTestId('order-picker-product-sku')).toHaveTextContent('TOTE-BASE');
+    expect(card.textContent).not.toContain('Everyday Tote');
+
+    const line = screen.getByTestId('order-picker-selected-line');
+    expect(within(line).getByTestId('order-picker-selected-sku')).toHaveTextContent('TOTE-BLK-S');
+    // No product title and no redundant attribute chips in the selected item.
+    expect(line.textContent).not.toContain('Everyday Tote');
+    expect(line.textContent).not.toContain('Black');
+    expect(line.textContent).not.toContain('Small');
+    // The image and the quantity controls are kept, and the title still exists
+    // in the underlying order-line data the caller holds.
+    expect(line.querySelector('img')).not.toBeNull();
+    expect(within(line).getByRole('button', { name: 'Increase TOTE-BLK-S' })).toBeInTheDocument();
+    expect(selectedLine.productTitle).toBe('Everyday Tote');
+  });
+
+  it('shows the base SKU, never the product title, on desktop cards and selected items', async () => {
+    mocks.mobile = false;
+    const user = userEvent.setup();
+    render(<OrderProductPicker {...pickerProps(vi.fn(), [selectedLine])} />);
+
+    expect(await screen.findByTestId('order-picker-product-sku')).toHaveTextContent('TOTE-BASE');
+    expect(document.body.textContent).not.toContain('Everyday Tote');
+    await user.click(screen.getByRole('button', { name: /TOTE-BASE options/ }));
+    // Still no product title once the card is open.
+    expect(screen.getByTestId('order-picker-product-sku')).toHaveTextContent('TOTE-BASE');
+    expect(document.body.textContent).not.toContain('Everyday Tote');
+
+    const line = screen.getByTestId('order-picker-selected-line');
+    expect(within(line).getByTestId('order-picker-selected-sku')).toHaveTextContent('TOTE-BLK-S');
+    expect(line.textContent).not.toContain('Black');
+  });
+});
+
+describe('order product picker mobile card expansion', () => {
+  it('expands and collapses each card on its own without stretching its neighbour', async () => {
+    const user = userEvent.setup();
+    mocks.searchProducts.mockResolvedValue({ ok: true, data: { rows: [product, secondProduct], total: 2, page: 1, pageCount: 1 } });
+    render(<OrderProductPicker {...pickerProps()} />);
+
+    const grid = await screen.findByTestId('order-picker-mobile-grid');
+    // Cards are aligned to the start and keep their natural height, so opening
+    // one cannot stretch the card beside it.
+    expect(grid).toHaveClass('flex', 'flex-wrap', 'items-start');
+    const cards = within(grid).getAllByTestId('order-picker-mobile-card');
+    expect(cards).toHaveLength(2);
+    for (const card of cards) {
+      expect(card).toHaveClass('self-start');
+      expect(card).toHaveAttribute('data-expanded', 'false');
+      expect(within(card).queryByTestId('order-picker-mobile-card-body')).not.toBeInTheDocument();
+    }
+
+    await user.click(within(cards[0]!).getByTestId('order-picker-mobile-card-toggle'));
+    expect(cards[0]).toHaveAttribute('data-expanded', 'true');
+    expect(within(cards[0]!).getByTestId('order-picker-mobile-card-body')).toBeInTheDocument();
+    expect(within(cards[0]!).getByRole('button', { name: /Add/ })).toBeInTheDocument();
+    // The neighbouring card is untouched and still collapsed.
+    expect(cards[1]).toHaveAttribute('data-expanded', 'false');
+    expect(within(cards[1]!).queryByTestId('order-picker-mobile-card-body')).not.toBeInTheDocument();
+
+    // Opening the second leaves the first open: the state is per card.
+    await user.click(within(cards[1]!).getByTestId('order-picker-mobile-card-toggle'));
+    expect(cards[0]).toHaveAttribute('data-expanded', 'true');
+    expect(cards[1]).toHaveAttribute('data-expanded', 'true');
+
+    // And it collapses again on its own.
+    await user.click(within(cards[0]!).getByTestId('order-picker-mobile-card-toggle'));
+    expect(cards[0]).toHaveAttribute('data-expanded', 'false');
+    expect(cards[1]).toHaveAttribute('data-expanded', 'true');
+  });
+});
+
+describe('order product picker attribute options and images', () => {
+  it('renders compact attribute options on mobile', async () => {
+    const user = userEvent.setup();
+    render(<OrderProductPicker {...pickerProps()} />);
+    const card = await screen.findByTestId('order-picker-mobile-card');
+    await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
+
+    const options = within(card).getAllByRole('button', { name: /^Choose / });
+    expect(options.length).toBeGreaterThan(0);
+    for (const option of options) {
+      // ~32px tall with tight vertical padding and compact text.
+      expect(option.className).toContain('min-h-8');
+      expect(option.className).toContain('py-0.5');
+      expect(option.className).toContain('text-xs');
+    }
+  });
+
+  it('renders compact attribute options on desktop', async () => {
+    mocks.mobile = false;
+    const user = userEvent.setup();
+    render(<OrderProductPicker {...pickerProps()} />);
+    await user.click(await screen.findByRole('button', { name: /TOTE-BASE options/ }));
+
+    const options = screen.getAllByRole('button', { name: /^Choose / });
+    expect(options.length).toBeGreaterThan(0);
+    for (const option of options) {
+      expect(option.className).toContain('min-h-8');
+      expect(option.className).toContain('py-0.5');
+      expect(option.className).toContain('text-xs');
+    }
+  });
+
+  it('shows a swatch only for the image attached to that exact attribute value (mobile)', async () => {
+    const user = userEvent.setup();
+    render(<OrderProductPicker {...pickerProps()} />);
+    const card = await screen.findByTestId('order-picker-mobile-card');
+    await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
+
+    // Black has its own attached image, Tan has none.
+    const black = within(card).getByRole('button', { name: 'Choose Color: Black' });
+    expect(within(black).getByTestId('attribute-value-swatch')).toHaveAttribute('src', '/swatch-black.jpg');
+    const tan = within(card).getByRole('button', { name: 'Choose Color: Tan' });
+    expect(within(tan).queryByTestId('attribute-value-swatch')).not.toBeInTheDocument();
+    // Size values carry no image at all, so they render no swatch either —
+    // even though the Black/Small variant does have a photo.
+    for (const name of ['Choose Size: Small', 'Choose Size: Large']) {
+      const option = within(card).getByRole('button', { name });
+      expect(within(option).queryByTestId('attribute-value-swatch')).not.toBeInTheDocument();
+    }
+    // A descriptive value shows its own attached image too.
+    const chips = card.querySelectorAll('[data-attribute-value-chip]');
+    const leather = Array.from(chips).find((chip) => chip.textContent?.includes('Full-grain leather'))!;
+    expect(leather.querySelector('[data-attribute-value-swatch]')).toHaveAttribute('src', '/swatch-leather.jpg');
+  });
+
+  it('shows a swatch only for the image attached to that exact attribute value (desktop)', async () => {
+    mocks.mobile = false;
+    const user = userEvent.setup();
+    render(<OrderProductPicker {...pickerProps()} />);
+    await user.click(await screen.findByRole('button', { name: /TOTE-BASE options/ }));
+
+    const black = screen.getByRole('button', { name: 'Choose Color: Black' });
+    expect(within(black).getByTestId('attribute-value-swatch')).toHaveAttribute('src', '/swatch-black.jpg');
+    const tan = screen.getByRole('button', { name: 'Choose Color: Tan' });
+    expect(within(tan).queryByTestId('attribute-value-swatch')).not.toBeInTheDocument();
+    for (const name of ['Choose Size: Small', 'Choose Size: Large']) {
+      expect(within(screen.getByRole('button', { name })).queryByTestId('attribute-value-swatch')).not.toBeInTheDocument();
+    }
+  });
+
+  it('switches the product image to the selected variant’s effective image (mobile)', async () => {
+    const user = userEvent.setup();
+    render(<OrderProductPicker {...pickerProps()} />);
+    const card = await screen.findByTestId('order-picker-mobile-card');
+    // Incomplete selection: the product's own image.
+    expect(within(card).getByRole('img', { name: 'TOTE-BASE product image' })).toHaveAttribute('src', '/tote.jpg');
+
+    await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
+    await user.click(within(card).getByRole('button', { name: 'Choose Color: Black' }));
+    // Still incomplete — Size has not been chosen.
+    expect(within(card).getByRole('img', { name: 'TOTE-BASE product image' })).toHaveAttribute('src', '/tote.jpg');
+
+    await user.click(within(card).getByRole('button', { name: 'Choose Size: Small' }));
+    expect(within(card).getByRole('img', { name: 'TOTE-BASE product image' })).toHaveAttribute('src', '/tote-black-small.jpg');
+  });
+
+  it('switches the product image to the selected variant’s effective image (desktop)', async () => {
+    mocks.mobile = false;
+    const user = userEvent.setup();
+    render(<OrderProductPicker {...pickerProps()} />);
+
+    const header = await screen.findByRole('button', { name: /TOTE-BASE options/ });
+    expect(header.querySelector('img')).toHaveAttribute('src', '/tote.jpg');
+
+    await user.click(header);
+    await user.click(screen.getByRole('button', { name: 'Choose Color: Black' }));
+    expect(header.querySelector('img')).toHaveAttribute('src', '/tote.jpg');
+
+    await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
+    expect(header.querySelector('img')).toHaveAttribute('src', '/tote-black-small.jpg');
+  });
+});
+
+describe('order product picker quantity controls', () => {
+  it('keeps the selected-items quantity controls compact on mobile', async () => {
+    render(<OrderProductPicker {...pickerProps(vi.fn(), [selectedLine])} />);
+    const line = await screen.findByTestId('order-picker-selected-line');
+    for (const name of ['Decrease TOTE-BLK-S', 'Increase TOTE-BLK-S', 'Remove TOTE-BLK-S']) {
+      const button = within(line).getByRole('button', { name });
+      expect(button.className).toContain('size-8');
+      expect(button.className).toContain('min-h-8');
+      expect(button.className).toContain('min-w-8');
+    }
+  });
+
+  it('keeps the selected-items quantity controls compact on desktop', async () => {
+    mocks.mobile = false;
+    render(<OrderProductPicker {...pickerProps(vi.fn(), [selectedLine])} />);
+    const line = await screen.findByTestId('order-picker-selected-line');
+    for (const name of ['Decrease TOTE-BLK-S', 'Increase TOTE-BLK-S', 'Remove TOTE-BLK-S']) {
+      const button = within(line).getByRole('button', { name });
+      expect(button.className).toContain('size-8');
+      expect(button.className).toContain('min-h-8');
+      expect(button.className).toContain('min-w-8');
+    }
   });
 });

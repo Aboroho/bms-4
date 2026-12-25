@@ -1,0 +1,195 @@
+'use client';
+
+import * as React from 'react';
+import { Minus, PackageSearch, Plus, Trash2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { COMPACT_ICON_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
+import type { PickerAxisValue, PickerProduct, PickerVariant } from '@/features/orders/application/queries/picker';
+
+/**
+ * Presentation pieces shared by the order product picker's desktop and mobile
+ * renderers. Both layouts must behave identically — SKU-only identity, the
+ * effective variant image, compact attribute options and compact quantity
+ * controls — so the markup and the small rules behind them live here once
+ * rather than being written twice and drifting apart.
+ */
+
+/**
+ * The picture the product area shows: the fully selected variant's effective
+ * image, as resolved on the server by the catalogue's inheritance rules
+ * (variant -> attribute -> product). While the selection is incomplete the
+ * product's own image stands in.
+ */
+export function effectiveProductImage(
+  product: Pick<PickerProduct, 'imageUrl'>,
+  selectedVariant: Pick<PickerVariant, 'imageUrl'> | null,
+): string | null {
+  return selectedVariant?.imageUrl ?? product.imageUrl;
+}
+
+/** The product (or selected variant) image with the shared placeholder. */
+export function PickerProductImage({
+  src,
+  alt,
+  className,
+  iconClassName,
+}: {
+  src: string | null;
+  alt: string;
+  className?: string;
+  iconClassName?: string;
+}) {
+  if (src) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img loading="lazy" decoding="async" src={src} alt={alt} className={cn('shrink-0 object-cover', className)} />
+    );
+  }
+  return (
+    <span className={cn('flex shrink-0 items-center justify-center bg-muted text-muted-foreground', className)}>
+      <PackageSearch className={cn('size-4', iconClassName)} aria-hidden />
+    </span>
+  );
+}
+
+/**
+ * One attribute value option: compact (about 32px tall, tight vertical padding
+ * and compact text) with its own swatch when — and only when — an image is
+ * attached to that exact product attribute value. A value without an image
+ * renders with no swatch at all; a picture is never borrowed from a variant
+ * that happens to carry the same value.
+ */
+export function AttributeValueOption({
+  value,
+  picked,
+  reachable,
+  onSelect,
+  ariaLabel,
+}: {
+  value: PickerAxisValue;
+  picked: boolean;
+  /** False when no active variant carries this value, so it cannot be chosen. */
+  reachable: boolean;
+  onSelect: () => void;
+  ariaLabel?: string;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={!reachable}
+      aria-pressed={picked}
+      aria-label={ariaLabel}
+      onClick={onSelect}
+      data-attribute-value-option=""
+      className={cn(
+        'inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs leading-tight font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        picked ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:border-primary/35 hover:bg-primary/[0.04]',
+        !reachable && 'cursor-not-allowed opacity-40',
+      )}
+    >
+      {value.imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img loading="lazy" decoding="async" src={value.imageUrl} alt="" data-testid="attribute-value-swatch" data-attribute-value-swatch="" className="size-4 shrink-0 rounded-full border object-cover" />
+      ) : null}
+      <span className="break-words">{value.value}</span>
+    </button>
+  );
+}
+
+/**
+ * A descriptive (non-selectable) attribute value. It carries the same swatch
+ * rule as the selectable options: only the image attached to that exact value.
+ */
+export function AttributeValueChip({ value }: { value: PickerAxisValue }) {
+  return (
+    <span
+      data-attribute-value-chip=""
+      className="inline-flex min-h-8 max-w-full items-center gap-1 rounded-full border bg-muted/40 px-2.5 py-0.5 text-xs leading-tight break-words"
+    >
+      {value.imageUrl ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img loading="lazy" decoding="async" src={value.imageUrl} alt="" data-testid="attribute-value-swatch" data-attribute-value-swatch="" className="size-4 shrink-0 rounded-full border object-cover" />
+      ) : null}
+      {value.value}
+    </span>
+  );
+}
+
+/**
+ * Quantity control for one selected item: compact ~32px steppers around a
+ * narrow, fixed-width figure, applied the same way in both layouts.
+ */
+export function PickerQuantityControl({
+  sku,
+  quantity,
+  onDecrease,
+  onIncrease,
+  onRemove,
+}: {
+  sku: string;
+  quantity: number;
+  onDecrease: () => void;
+  onIncrease: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div className="flex shrink-0 items-center gap-0.5">
+      <Button type="button" size="icon-sm" variant="outline" className={COMPACT_ICON_ACTION_CLASS} onClick={onDecrease} aria-label={`Decrease ${sku}`}>
+        <Minus className="size-3.5" />
+      </Button>
+      <span data-quantity-figure="" className="w-8 text-center text-xs tabular-nums">
+        {quantity}
+      </span>
+      <Button type="button" size="icon-sm" variant="outline" className={COMPACT_ICON_ACTION_CLASS} onClick={onIncrease} aria-label={`Increase ${sku}`}>
+        <Plus className="size-3.5" />
+      </Button>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        className={cn(COMPACT_ICON_ACTION_CLASS, 'text-muted-foreground hover:text-destructive')}
+        onClick={onRemove}
+        aria-label={`Remove ${sku}`}
+      >
+        <Trash2 className="size-3.5" />
+      </Button>
+    </div>
+  );
+}
+
+/**
+ * One selected item in the picker's "Selected items" list.
+ *
+ * The variant SKU is the line's identifier here — the product title and the
+ * attribute chips are deliberately not repeated, because the SKU already names
+ * the exact variant. The product title is untouched in the order-line data and
+ * snapshots elsewhere in the application. `indicator` is the caller's own
+ * availability/status badge, which each layout already reported.
+ */
+export function PickerSelectedLine({
+  line,
+  indicator,
+  onDecrease,
+  onIncrease,
+  onRemove,
+}: {
+  line: { variantId: string; sku: string; imageUrl: string | null; quantity: number };
+  indicator?: React.ReactNode;
+  onDecrease: () => void;
+  onIncrease: () => void;
+  onRemove: () => void;
+}) {
+  return (
+    <div data-testid="order-picker-selected-line" data-sku={line.sku} className="flex min-w-0 items-center gap-2 rounded-xl border border-border/80 bg-background p-2">
+      <PickerProductImage src={line.imageUrl} alt="" className="size-9 rounded border" />
+      <div className="min-w-0 flex-1">
+        <p data-testid="order-picker-selected-sku" className="break-all font-mono text-xs font-medium">
+          {line.sku}
+        </p>
+        {indicator ? <p className="flex flex-wrap items-center gap-1">{indicator}</p> : null}
+      </div>
+      <PickerQuantityControl sku={line.sku} quantity={line.quantity} onDecrease={onDecrease} onIncrease={onIncrease} onRemove={onRemove} />
+    </div>
+  );
+}

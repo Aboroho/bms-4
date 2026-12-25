@@ -20,10 +20,25 @@ import type { SessionUser } from '@/lib/auth/session';
 
 export const ORDER_PICKER_PAGE_SIZE = 20;
 
+/**
+ * One attribute value as the picker shows it.
+ *
+ * `imageUrl` is the image attached to THIS product's own attribute value — the
+ * product-specific record — and nothing else. It is null when no image is
+ * attached to that value, and always null for an attribute that does not
+ * support images. A value's picture is never borrowed from a variant that
+ * happens to carry it: only what is genuinely attached to the value itself.
+ */
+export type PickerAxisValue = {
+  id: string;
+  value: string;
+  imageUrl: string | null;
+};
+
 export type PickerAxis = {
   attributeId: string;
   name: string;
-  values: Array<{ id: string; value: string }>;
+  values: PickerAxisValue[];
 };
 
 export type PickerVariant = {
@@ -176,19 +191,32 @@ function mapProduct(product: PickerRow): PickerProduct {
     prices.length > 0
       ? { min: Math.min(...prices).toFixed(2), max: Math.max(...prices).toFixed(2) }
       : { min: product.sellingPrice.toString(), max: product.sellingPrice.toString() };
+  /*
+   * The image attached to one of this product's attribute values. The
+   * product-specific records (`attribute.values`) already carry the URL — it was
+   * simply dropped on the way to the client. An attribute that does not support
+   * images never reports one, whatever happens to be stored against it, and a
+   * value with no image of its own reports null so the option renders with no
+   * swatch at all. Nothing here reads a variant's picture.
+   */
+  const valueImageOf = (attribute: PickerRow['attributes'][number], attributeValueId: string): string | null => {
+    if (!attribute.attribute.supportsImages) return null;
+    return attribute.values.find((entry) => entry.attributeValueId === attributeValueId)?.imageUrl ?? null;
+  };
+
   const axes = product.attributes.map((attribute) => ({
     attributeId: attribute.attributeId,
     name: attribute.attribute.name,
-    values: attribute.attribute.values,
+    values: attribute.attribute.values.map((value) => ({ ...value, imageUrl: valueImageOf(attribute, value.id) })),
   }));
   // The picker cards need every value configured for THIS product, including
   // descriptive attributes that are not used to resolve a variant.
   const attributes = product.attributes.map((attribute) => ({
     attributeId: attribute.attributeId,
     name: attribute.attribute.name,
-    values: attribute.attribute.values.filter((value) =>
-      attribute.values.some(({ attributeValueId }) => attributeValueId === value.id),
-    ),
+    values: attribute.attribute.values
+      .filter((value) => attribute.values.some(({ attributeValueId }) => attributeValueId === value.id))
+      .map((value) => ({ ...value, imageUrl: valueImageOf(attribute, value.id) })),
   }));
 
   return {

@@ -1,12 +1,18 @@
 'use client';
 
-import {AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Loader2, Minus, PackageSearch, Plus, Search, Trash2} from 'lucide-react';
+import {AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Loader2, PackageSearch, Plus, Search} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/empty-state';
+import {
+  AttributeValueOption,
+  PickerProductImage,
+  PickerSelectedLine,
+  effectiveProductImage,
+} from './order-picker-shared';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order-product-picker';
@@ -83,74 +89,31 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                 <p className="text-xs text-muted-foreground">Nothing selected yet.</p>
               ) : (
                 lines.map((line) => (
-                  <div key={line.variantId} className="flex items-center gap-2 rounded-xl border border-border/80 bg-background p-2">
-                    {line.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="size-9 shrink-0 rounded border object-cover" />
-                    ) : (
-                      <span className="flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                        <PackageSearch className="size-4" aria-hidden />
-                      </span>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="break-words text-xs font-medium">{line.productTitle}</p>
-                      <p className="flex flex-wrap items-center gap-1">
-                        <span className="font-mono text-xs text-muted-foreground">{line.sku}</span>
-                        {line.chips.map((chip) => (
-                          <Badge key={chip} variant="secondary" className="text-xs">
-                            {chip}
+                  <PickerSelectedLine
+                    key={line.variantId}
+                    line={line}
+                    /*
+                     * Only once the figure has arrived AND it falls short.
+                     * An unanswered availability call used to paint every
+                     * selected line as a pre-order.
+                     */
+                    indicator={
+                      available[line.stockItemId] !== undefined && available[line.stockItemId] < line.quantity ? (
+                        visibleScope[line.stockItemId] !== undefined && line.quantity > visibleScope[line.stockItemId] ? (
+                          <Badge variant="destructive" className="text-xs">
+                            Pre-order, short everywhere
                           </Badge>
-                        ))}
-                        {/*
-                          Only once the figure has arrived AND it falls short.
-                          An unanswered availability call used to paint every
-                          selected line as a pre-order.
-                        */}
-                        {available[line.stockItemId] !== undefined && available[line.stockItemId] < line.quantity ? (
-                          visibleScope[line.stockItemId] !== undefined && line.quantity > visibleScope[line.stockItemId] ? (
-                            <Badge variant="destructive" className="text-xs">
-                              Pre-order, short everywhere
-                            </Badge>
-                          ) : (
-                            <Badge variant="info" className="text-xs">
-                              On hold · transfer requested
-                            </Badge>
-                          )
-                        ) : null}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        variant="outline"
-                        onClick={() => setQuantity(line.variantId, line.quantity - 1)}
-                        aria-label={`Decrease ${line.sku}`}
-                      >
-                        <Minus className="size-3" />
-                      </Button>
-                      <span className="w-8 text-center text-xs tabular-nums">{line.quantity}</span>
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        variant="outline"
-                        onClick={() => setQuantity(line.variantId, line.quantity + 1)}
-                        aria-label={`Increase ${line.sku}`}
-                      >
-                        <Plus className="size-3" />
-                      </Button>
-                      <Button
-                        type="button"
-                        size="icon-sm"
-                        variant="ghost"
-                        className="text-muted-foreground hover:text-destructive"
-                        onClick={() => setQuantity(line.variantId, 0)}
-                        aria-label={`Remove ${line.sku}`}
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
-                    </div>
-                  </div>
+                        ) : (
+                          <Badge variant="info" className="text-xs">
+                            On hold · transfer requested
+                          </Badge>
+                        )
+                      ) : null
+                    }
+                    onDecrease={() => setQuantity(line.variantId, line.quantity - 1)}
+                    onIncrease={() => setQuantity(line.variantId, line.quantity + 1)}
+                    onRemove={() => setQuantity(line.variantId, 0)}
+                  />
                 ))
               )}
             </div>
@@ -233,7 +196,20 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                 const resolved = resolveVariant(product$, picked);
                 // undefined, not 0: "not loaded yet" must not read as "none left".
                 const resolvedAvailable = resolved?.stockItemId ? available[resolved.stockItemId] : undefined;
-                const singleVariant = product$.axes.length === 0 ? product$.variants[0] : null;
+                const singleVariant = product$.axes.length === 0 ? product$.variants[0] ?? null : null;
+                /*
+                 * A complete selection shows that variant's effective image;
+                 * an incomplete one falls back to the product's own picture.
+                 * Both come from the server-resolved catalogue image chain.
+                 */
+                const headerImage = effectiveProductImage(product$, singleVariant ?? resolved);
+                const headerPrice = singleVariant
+                  ? formatMoney(singleVariant.unitPrice)
+                  : product$.priceRange && product$.priceRange.min !== product$.priceRange.max
+                    ? `${formatMoney(product$.priceRange.min)} – ${formatMoney(product$.priceRange.max)}`
+                    : product$.priceRange
+                      ? formatMoney(product$.priceRange.min)
+                      : '';
                 return (
                   <li key={product.id} className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm shadow-foreground/[0.02]">
                     <button
@@ -242,25 +218,20 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                       className="group flex min-h-16 w-full items-center gap-3 p-3 text-left transition-colors hover:bg-primary/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       aria-expanded={isOpen}
                       aria-controls={isOpen ? `order-picker-product-${product.id}` : undefined}
+                      aria-label={`${product$.baseSku} options`}
                     >
-                      {product.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img loading="lazy" decoding="async" src={product.imageUrl} alt="" className="size-10 shrink-0 rounded-md border object-cover" />
-                      ) : (
-                        <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
-                          <PackageSearch className="size-4" aria-hidden />
-                        </span>
-                      )}
+                      <PickerProductImage
+                        src={headerImage}
+                        alt=""
+                        className="size-10 rounded-md border"
+                      />
                       <span className="min-w-0 flex-1">
-                        <span className="block break-words text-sm font-medium">{product.title}</span>
-                        <span className="block break-words text-xs text-muted-foreground">
-                          <span className="font-mono">{product.baseSku}</span>
-                          {product.priceRange && product.priceRange.min !== product.priceRange.max
-                            ? ` · ${formatMoney(product.priceRange.min)} – ${formatMoney(product.priceRange.max)}`
-                            : product.priceRange
-                              ? ` · ${formatMoney(product.priceRange.min)}`
-                              : ''}
+                        {/* The base SKU is the card's identity; the product title
+                            is never repeated in the picker. */}
+                        <span data-testid="order-picker-product-sku" className="block break-all font-mono text-sm font-semibold">
+                          {product$.baseSku}
                         </span>
+                        <span className="block break-words text-xs text-muted-foreground">{headerPrice}</span>
                       </span>
                       <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-[transform,color] group-hover:text-primary', isOpen && 'rotate-180 text-primary')} />
                     </button>
@@ -307,17 +278,14 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                     const isPicked = picked[axis.attributeId] === value.id;
                                     // A value is only enabled if some active variant carries it.
                                     const reachable = product$.variants.some((variant) => variant.attributeValueIds.includes(value.id));
-                                    // Colour swatch: the photo of a variant that
-                                    // carries this value, so "Black" looks black.
-                                    const swatch = product$.variants.find(
-                                      (variant) => variant.attributeValueIds.includes(value.id) && variant.imageUrl,
-                                    )?.imageUrl;
                                     return (
-                                      <button
+                                      <AttributeValueOption
                                         key={value.id}
-                                        type="button"
-                                        disabled={!reachable}
-                                        onClick={() =>
+                                        value={value}
+                                        picked={isPicked}
+                                        reachable={reachable}
+                                        ariaLabel={`Choose ${axis.name}: ${value.value}`}
+                                        onSelect={() =>
                                           setChoices((current) => ({
                                             ...current,
                                             [product$.id]: {
@@ -326,18 +294,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                             },
                                           }))
                                         }
-                                        className={cn(
-                                          'inline-flex min-h-9 items-center gap-1 rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-                                          isPicked ? 'border-primary bg-primary text-primary-foreground' : 'bg-background hover:border-primary/35 hover:bg-primary/[0.04]',
-                                          !reachable && 'cursor-not-allowed opacity-40',
-                                        )}
-                                      >
-                                        {swatch ? (
-                                          // eslint-disable-next-line @next/next/no-img-element
-                                          <img loading="lazy" decoding="async" src={swatch} alt="" className="size-4 rounded-full border object-cover" />
-                                        ) : null}
-                                        {value.value}
-                                      </button>
+                                      />
                                     );
                                   })}
                                 </div>
@@ -352,18 +309,11 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                     row of colour options all looked the same and
                                     staff had to trust the label alone.
                                   */}
-                                  {resolved.imageUrl || product$.imageUrl ? (
-                                    // eslint-disable-next-line @next/next/no-img-element
-                                    <img loading="lazy" decoding="async"
-                                      src={resolved.imageUrl ?? product$.imageUrl ?? ''}
-                                      alt=""
-                                      className="size-10 shrink-0 rounded border object-cover"
-                                    />
-                                  ) : (
-                                    <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                                      <PackageSearch className="size-4" aria-hidden />
-                                    </span>
-                                  )}
+                                  <PickerProductImage
+                                    src={effectiveProductImage(product$, resolved)}
+                                    alt=""
+                                    className="size-10 rounded border"
+                                  />
                                   <span>
                                     <span className="font-mono text-muted-foreground">{resolved.sku}</span>
                                     <span className="ml-2 font-medium">{formatMoney(resolved.unitPrice)}</span>
