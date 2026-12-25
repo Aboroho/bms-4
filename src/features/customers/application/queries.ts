@@ -194,24 +194,54 @@ export async function listCustomers(params: {
    * the numeric total is returned as a Decimal (never a binary float), so the
    * displayed value is exact and the same as a row-by-row sum.
    */
-  const [revenueRows, recency] = await Promise.all([
-    ids.length === 0
-      ? Promise.resolve([] as Array<{ customerId: string; total: Prisma.Decimal | string }>)
-      : prisma.$queryRaw<Array<{ customerId: string; total: Prisma.Decimal | string }>>(Prisma.sql`
-          SELECT o."customerId" AS "customerId", SUM(oc."amount") AS total
-          FROM "OrderCollectable" oc
-          JOIN "Order" o ON o."id" = oc."orderId"
-          WHERE o."customerId" IN (${Prisma.join(ids)})
-            AND o."status" NOT IN (${Prisma.join(revenueStatuses.notIn.map((status) => Prisma.sql`${status}::"OrderStatus"`))})
-          GROUP BY o."customerId"
-        `),
-    prisma.order.groupBy({ by: ['customerId'], where: { customerId: { in: ids } }, _max: { orderDate: true } }),
-  ]);
+  /*
+   * Revenue and last-order-date are folded in ONE grouped query over the same
+   * page of customer ids. They used to be two separate statements — a raw
+   * SUM over OrderCollectable joined to Order, plus a Prisma groupBy over Order
+   * again — so every customer-list page scanned the Order rows of those 25
+   * customers twice. On the benchmark dataset that was an extra round trip and a
+   * second pass over the same orders.
+   *
+   * The two figures deliberately apply DIFFERENT rules, and that is preserved
+   * exactly by the conditional aggregation below:
+   *
+   *   • revenue excludes cancelled, returned and damaged orders, and counts only
+   *     orders that actually have an OrderCollectable row — an order without one
+   *     contributes nothing, which is what the previous INNER JOIN did. The
+   *     LEFT JOIN plus `SUM(...) FILTER (...)` reproduces this, because SUM
+   *     ignores the NULLs a missing collectable produces;
+   *   • last order date is ANY order, cancelled included — it still happened,
+   *     and hiding it makes an active customer look dormant. It is therefore
+   *     MAX over every order in the group, unfiltered by status.
+   *
+   * A customer whose orders are all excluded, or who has orders but no
+   * collectable row, now comes back with a NULL total and is mapped to zero —
+   * precisely what the previous "no row at all" path produced.
+   *
+   * When the page is empty there is nothing to aggregate, so no query runs at
+   * all; the previous code still issued the order groupBy for an empty id list.
+   * Every value is bound through `Prisma.sql`/`Prisma.join`, never interpolated.
+   */
+  const orderTotals = ids.length === 0
+    ? []
+    : await prisma.$queryRaw<Array<{ customerId: string; total: Prisma.Decimal | string | null; lastOrderDate: Date | null }>>(Prisma.sql`
+        SELECT
+          o."customerId" AS "customerId",
+          SUM(oc."amount") FILTER (
+            WHERE o."status" NOT IN (${Prisma.join(revenueStatuses.notIn.map((status) => Prisma.sql`${status}::"OrderStatus"`))})
+          ) AS total,
+          MAX(o."orderDate") AS "lastOrderDate"
+        FROM "Order" o
+        LEFT JOIN "OrderCollectable" oc ON oc."orderId" = o."id"
+        WHERE o."customerId" IN (${Prisma.join(ids)})
+        GROUP BY o."customerId"
+      `);
   const revenueByCustomer = new Map<string, Prisma.Decimal>();
-  for (const row of revenueRows) {
-    revenueByCustomer.set(row.customerId, money(dec(row.total)));
+  const lastOrderByCustomer = new Map<string, Date | null>();
+  for (const row of orderTotals) {
+    revenueByCustomer.set(row.customerId, money(dec(row.total ?? 0)));
+    lastOrderByCustomer.set(row.customerId, row.lastOrderDate ?? null);
   }
-  const lastOrderByCustomer = new Map(recency.map((entry) => [entry.customerId, entry._max.orderDate ?? null]));
 
   // Phones are deliberately not unique, so surface shared numbers instead of
   // silently merging people (spec 6.1 / BP-28).

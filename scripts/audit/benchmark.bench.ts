@@ -249,6 +249,32 @@ it('measures every audited read path', async () => {
   await measure('order-detail', 'full page load', () => loadOrderDetailPage(sampleOrder.id));
   await measure('order-detail', 'core order aggregate', () => getOrderDetail(sampleOrder.id));
 
+  /* ----------------------------------------- order detail cost breakdown */
+  // The page-level figure above is the sum of several independent reads.
+  // Measuring each separately is what makes the audit actionable.
+  await measure('od-breakdown', 'getOrderTitle (metadata)', async () => {
+    const { getOrderTitle } = await import('../../src/features/orders/application/queries/order-detail');
+    return getOrderTitle(sampleOrder.id);
+  });
+  await measure('od-breakdown', 'getReturnContext', async () => {
+    const { getReturnContext } = await import('../../src/features/returns/application/queries/return-context');
+    return getReturnContext(sampleOrder.id, admin);
+  });
+  await measure('od-breakdown', 'catalogue options', async () => {
+    const { getCatalogueOptions } = await import('../../src/features/catalogue/application/queries');
+    return getCatalogueOptions();
+  });
+  await measure('od-breakdown', 'courier configuration', async () => {
+    const { courierConfigurationSummary } = await import('../../src/integrations/courier');
+    return courierConfigurationSummary();
+  });
+  await measure('od-breakdown', 'order delivery log keys', async () =>
+    prisma.orderDeliveryLog.findMany({ where: { orderId: sampleOrder.id, courierEventId: { not: null } }, select: { event: true, createdAt: true } }), countRows);
+  await measure('od-breakdown', 'order communication history', async () => {
+    const { orderCommunicationHistory } = await import('../../src/features/communications/application/queries/communication-history');
+    return orderCommunicationHistory(admin, sampleOrder.id);
+  });
+
   /* --------------------------------------------------- conversations inbox */
   await measure('inbox', 'filter options', () => inboxFilterOptions(admin));
   await measure('inbox', 'conversations page 1', () => inboxConversations(admin, { page: 1, pageSize: 25 } as never));
