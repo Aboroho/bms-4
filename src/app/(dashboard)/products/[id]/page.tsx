@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Package, Pencil, Star } from 'lucide-react';
+
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { CopyButton } from '@/components/shared/copy-button';
@@ -9,17 +10,29 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
-import { ProductStatusActions } from '@/features/catalogue/ui/components//product-status-actions';
-import { ProductDetailTabs } from '@/features/catalogue/ui/components//product-detail-tabs';
-import { VariantTable, type VariantRow } from '@/features/catalogue/ui/components//variant-table';
+import { ProductStatusActions } from '@/features/catalogue/ui/components/product-status-actions';
+import { ProductDeleteAction, ProductDeletionBlockedNote } from '@/features/catalogue/ui/components/product-delete-action';
+import { ProductDetailTabs } from '@/features/catalogue/ui/components/product-detail-tabs';
+import { ProductOverviewLayout } from '@/features/catalogue/ui/components/product-overview';
+import { RichContent } from '@/features/catalogue/ui/components/rich-content';
+import { SizeGuideChart } from '@/features/catalogue/ui/components/size-guide-chart';
+import { ProductInventoryPanel } from '@/features/catalogue/ui/components/product-inventory-panel';
+import { VariantTable, type VariantRow } from '@/features/catalogue/ui/components/variant-table';
+import { ProductReviewsPanel } from '@/features/catalogue/ui/components/product-reviews-panel';
 import {
   AttributePriorityDialog,
   ClassificationDialog,
   ProductPricingDialog,
   StockPolicyDialog,
-} from '@/features/catalogue/ui/components//quick-edit-dialogs';
-import { getCatalogueOptions, getProductTitle, loadProductDetailPage } from '@/features/catalogue/server';
-import { ProductReviewsPanel } from '@/features/catalogue/ui/components/product-reviews-panel';
+} from '@/features/catalogue/ui/components/quick-edit-dialogs';
+import {
+  getCatalogueOptions,
+  getProductDeletionCheck,
+  getProductOverviewData,
+  getProductTitle,
+  loadProductDetailPage,
+} from '@/features/catalogue/server';
+import { getProductStockVisibility } from '@/features/stock/server';
 import { getProductReviewsAcrossSites } from '@/features/ecommerce/server';
 import { resolveEffectiveSizeGuide } from '@/features/catalogue/domain/size-guide';
 import { BUCKET_LABELS } from '@/features/inventory/shared';
@@ -29,8 +42,7 @@ import { effectiveLowStockThreshold } from '@/features/catalogue/domain/stock-po
 import { canEditCosts } from '@/features/catalogue/domain/policies/cost-visibility.policy';
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
-import { can } from '@/lib/auth/authorize';
-import { canAny } from '@/lib/auth/authorize';
+import { can, canAny } from '@/lib/auth/authorize';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -38,6 +50,26 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
   return { title: title ?? 'Product' };
 }
 
+/**
+ * Product Detail.
+ *
+ * The **Overview** tab is now a proper ecommerce single-product page: gallery,
+ * title, base SKU, effective price and discount, attribute selection resolving
+ * to a real variant, quantity and Add to Cart, followed by descriptions,
+ * specifications, category attributes, dimensions and weight, warranty and the
+ * actual size-guide chart. The former "Content & media" tab is merged into it,
+ * and no description is rendered twice.
+ *
+ * The remaining tabs stay separate and unchanged in purpose: Variants &
+ * pricing, Inventory, Ecommerce, Reviews and Activity. Site-specific ecommerce
+ * information and customer reviews are NOT mixed into the core product
+ * information — they keep their own tabs and their own permissions.
+ *
+ * The Inventory tab renders `StockItemRow`, the same component the Stock page
+ * uses, over the Stock feature's own product-scoped read model — so both
+ * surfaces show identical figures for the same stock item and permission
+ * scope. Stock ledger history stays in Activity.
+ */
 export default async function ProductDetailPage({
   params,
   searchParams,
@@ -48,24 +80,40 @@ export default async function ProductDetailPage({
   const { id } = await params;
   const query = await searchParams;
   const variantParam = (Array.isArray(query.variant) ? query.variant[0] : query.variant) ?? '';
-  const { user, showCosts, canViewMovements, stockStores, product, balances, scopedBalances, movements, totalStock, estimatedValue } =
-    await loadProductDetailPage(id);
+  const { user, showCosts, canViewMovements, product, scopedBalances, movements } = await loadProductDetailPage(id);
   const options = await getCatalogueOptions();
   const attributeImages = attributeImageMap(product.attributes);
   const mayEditCosts = canEditCosts(user);
+
   // Reviews are strictly site-scoped; loading them requires ecommerce.view and
   // the query enforces that server-side as well.
   const canViewReviews = user.isSuperAdmin || can(user, 'ecommerce.view');
   const productReviews = canViewReviews ? await getProductReviewsAcrossSites(user, product.id) : null;
+
   const effectiveSizeGuide = resolveEffectiveSizeGuide({
     productOverride: product.sizeGuideOverride ?? null,
     categoryGuide: product.category.sizeGuide ? { ...product.category.sizeGuide, categoryName: product.category.name } : null,
   });
-  const canEdit = user.isSuperAdmin || canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
+
+  const canEdit =
+    user.isSuperAdmin || canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
+  const canDelete = user.isSuperAdmin || can(user, 'products.delete');
 
   // `?variant=<stockItemId>` preserves variant context when arriving from a
-  // variant row: the Variants tab opens with that variant highlighted.
+  // stock row: the Overview preselects it, and the Variants and Inventory tabs
+  // open with that stock item highlighted.
   const focusedStockItemId = product.stockItems.some((item) => item.id === variantParam) ? variantParam : null;
+
+  const [overviewData, stockVisibility, deletionCheck] = await Promise.all([
+    getProductOverviewData(user, product.id),
+    // The Stock feature's product-scoped read model — NOT the product-detail
+    // balance query, whose figures and scope differ from the Stock page.
+    getProductStockVisibility(user, product.id),
+    // Only asked for someone who could actually delete: no one else needs the
+    // association counts, and the Delete control is not rendered without the
+    // permission anyway.
+    canDelete ? getProductDeletionCheck(user, product.id) : Promise.resolve(null),
+  ]);
 
   const stockFor = (stockItemId: string) =>
     scopedBalances.filter((balance) => balance.stockItemId === stockItemId).reduce((sum, balance) => sum + balance.onHand, 0);
@@ -103,61 +151,77 @@ export default async function ProductDetailPage({
   const regularStockItem = product.stockItems.find((item) => item.variantId === null) ?? null;
   const productThreshold = effectiveLowStockThreshold(null, product.lowStockThreshold);
 
-  const overview = (
-    <>
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-          <CardTitle className="text-base">Overview</CardTitle>
-          {canEdit ? (
-            <div className="flex flex-wrap gap-2">
-              <ClassificationDialog
-                productId={product.id}
-                categoryId={product.category.id}
-                brandId={product.brand?.id ?? null}
-                isFeatured={product.isFeatured}
-                categories={options.categories.map((category) => ({ id: category.id, name: category.name }))}
-                brands={options.brands.map((brand) => ({ id: brand.id, name: brand.name }))}
-              />
-              {showCosts || canEdit ? (
-                <ProductPricingDialog
-                  productId={product.id}
-                  sellingPrice={product.sellingPrice.toString()}
-                  discountPrice={product.discountPrice?.toString() ?? null}
-                  variantCount={product.variants.length}
-                />
-              ) : null}
-              <StockPolicyDialog
-                productId={product.id}
-                lowStockThreshold={product.lowStockThreshold?.toString() ?? ''}
-              />
-            </div>
-          ) : null}
-        </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          <Field label="Category" value={product.category.name} />
-          <Field label="Brand" value={product.brand?.name ?? '—'} />
-          <Field label="Base price" value={formatMoney(product.sellingPrice)} />
-          <Field label="Discount" value={product.discountPrice ? formatMoney(product.discountPrice) : 'None'} />
-          <Field label="Low-stock threshold" value={productThreshold === null ? 'No warning' : `${productThreshold} units`} />
-          <Field label="Stock on hand" value={`${totalStock} ${stockStores.length === 1 ? 'in this store' : 'across permitted stores'}`} />
-          <Field label="Product weight" value={product.weightGrams === null ? '—' : `${product.weightGrams} g`} />
-          <Field label="Updated" value={formatDateTime(product.updatedAt)} />
-        </CardContent>
-      </Card>
+  /** Current unit cost per stock item, redacted unless the viewer holds costs.view. */
+  const costByStockItemId: Record<string, string | null> = Object.fromEntries(
+    product.stockItems.map((item) => [item.id, showCosts ? (item.currentCost?.toString() ?? null) : null]),
+  );
 
-      {product.shortDescriptionHtml || product.shortDescription ? (
+  const overview = overviewData ? (
+    <ProductOverviewLayout
+      product={overviewData.product}
+      axes={overviewData.axes}
+      variants={overviewData.variants}
+      galleryImages={overviewData.galleryImages}
+      focusedStockItemId={focusedStockItemId}
+      badges={
+        <>
+          <span className="font-mono text-xs text-muted-foreground">{product.baseSku}</span>
+          <Badge variant="outline">{product.productType === 'REGULAR' ? 'Regular' : 'Variant'}</Badge>
+          <StatusBadge status={product.status} />
+          {product.isFeatured ? (
+            <Badge variant="warning">
+              <Star className="size-3" /> Featured
+            </Badge>
+          ) : null}
+        </>
+      }
+      summary={
+        product.shortDescriptionHtml || product.shortDescription ? (
+          <RichContent html={product.shortDescriptionHtml} text={product.shortDescription} />
+        ) : null
+      }
+      editActions={
+        canEdit ? (
+          <>
+            <Button asChild size="sm" variant="outline">
+              <Link href={`/products/${product.id}/edit`}>
+                <Pencil className="size-3.5" /> Edit product
+              </Link>
+            </Button>
+            <ClassificationDialog
+              productId={product.id}
+              categoryId={product.category.id}
+              brandId={product.brand?.id ?? null}
+              isFeatured={product.isFeatured}
+              categories={options.categories.map((category) => ({ id: category.id, name: category.name }))}
+              brands={options.brands.map((brand) => ({ id: brand.id, name: brand.name }))}
+            />
+            {showCosts || canEdit ? (
+              <ProductPricingDialog
+                productId={product.id}
+                sellingPrice={product.sellingPrice.toString()}
+                discountPrice={product.discountPrice?.toString() ?? null}
+                variantCount={product.variants.length}
+              />
+            ) : null}
+            <StockPolicyDialog productId={product.id} lowStockThreshold={product.lowStockThreshold?.toString() ?? ''} />
+          </>
+        ) : null
+      }
+    >
+      {/*
+        Core product information only. Site-specific ecommerce publication and
+        customer reviews deliberately stay in their own tabs — they are not part
+        of the product itself.
+      */}
+      {product.descriptionHtml || product.description ? (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Summary</CardTitle>
+            <CardTitle className="text-base">Description</CardTitle>
           </CardHeader>
           <CardContent>
-            {product.shortDescriptionHtml ? (
-              // Server-rendered allowlist-sanitized HTML (rich-content domain);
-              // the ONLY HTML ever rendered for the short description.
-              <div className="prose-sm max-w-none space-y-2 text-sm text-muted-foreground [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_img]:rounded-lg [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: product.shortDescriptionHtml }} />
-            ) : (
-              <p className="whitespace-pre-line text-sm text-muted-foreground">{product.shortDescription}</p>
-            )}
+            {/* Rendered once. The former "Content & media" tab repeated it. */}
+            <RichContent html={product.descriptionHtml} text={product.description} className="text-muted-foreground" />
           </CardContent>
         </Card>
       ) : null}
@@ -170,16 +234,160 @@ export default async function ProductDetailPage({
           <CardContent>
             <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
               {product.specifications.map((specification) => (
-                <div key={specification.id} className="flex justify-between gap-3 border-b pb-1.5 last:border-0">
+                <div key={specification.id} className="flex min-w-0 justify-between gap-3 border-b pb-1.5 last:border-0">
                   <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{specification.label}</dt>
-                  <dd className="text-right text-sm">{specification.value}</dd>
+                  <dd className="break-words text-right text-sm">{specification.value}</dd>
                 </div>
               ))}
             </dl>
           </CardContent>
         </Card>
       ) : null}
-    </>
+
+      {product.categoryAttributes.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Product details</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {/* Material and the other configured category attributes. */}
+            <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
+              {product.categoryAttributes.map((attribute) => (
+                <div key={attribute.categoryAttributeId} className="flex min-w-0 justify-between gap-3 border-b pb-1.5 last:border-0">
+                  <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{attribute.categoryAttribute.name}</dt>
+                  <dd className="break-words text-right text-sm">{attribute.value}</dd>
+                </div>
+              ))}
+            </dl>
+          </CardContent>
+        </Card>
+      ) : null}
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Additional information</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+          <DetailField label="Category" value={product.category.name} />
+          <DetailField label="Brand" value={product.brand?.name ?? '—'} />
+          <DetailField
+            label="Dimensions (L × W × H)"
+            value={
+              product.productLengthMm === null && product.productWidthMm === null && product.productHeightMm === null
+                ? '—'
+                : `${product.productLengthMm ?? '—'} × ${product.productWidthMm ?? '—'} × ${product.productHeightMm ?? '—'} mm`
+            }
+          />
+          <DetailField label="Weight" value={product.weightGrams === null ? '—' : `${product.weightGrams} g`} />
+          <DetailField label="Capacity" value={product.capacityMl === null ? '—' : `${product.capacityMl} ml`} />
+          <DetailField label="Strap drop / handle height" value={product.strapDropMm === null ? '—' : `${product.strapDropMm} mm`} />
+          <DetailField label="Country of origin" value={product.countryOfOrigin ?? '—'} />
+          <DetailField label="Low-stock threshold" value={productThreshold === null ? 'No warning' : `${productThreshold} units`} />
+          <DetailField label="Updated" value={formatDateTime(product.updatedAt)} />
+        </CardContent>
+      </Card>
+
+      {product.warrantyMonths !== null || product.warrantyDetails ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Warranty</CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-1">
+            <p className="text-sm font-medium">
+              {product.warrantyMonths !== null ? `${product.warrantyMonths} month${product.warrantyMonths === 1 ? '' : 's'}` : 'Warranty details'}
+            </p>
+            {product.warrantyDetails ? <p className="whitespace-pre-line text-sm text-muted-foreground">{product.warrantyDetails}</p> : null}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {effectiveSizeGuide ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Size guide</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {/* The real chart, resolved product-override-first with the category
+                guide as fallback — never just the guide's title. */}
+            <SizeGuideChart guide={effectiveSizeGuide} categoryName={product.category.name} />
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {product.tags.length > 0 ? (
+        <div className="flex flex-wrap gap-1.5">
+          {product.tags.map((tag) => (
+            <Badge key={tag.id} variant="outline">
+              {tag.label}
+            </Badge>
+          ))}
+        </div>
+      ) : null}
+
+      {product.attributes.length > 0 ? (
+        <Card>
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base">Attribute images</CardTitle>
+            {canEdit ? (
+              <AttributePriorityDialog
+                productId={product.id}
+                attributes={product.attributes.map((row) => ({
+                  attributeId: row.attributeId,
+                  name: row.attribute.name,
+                  imagePriority: row.imagePriority,
+                  supportsImages: row.attribute.supportsImages,
+                  hasImages: row.values.some((value) => Boolean(value.imageUrl)),
+                }))}
+              />
+            ) : null}
+          </CardHeader>
+          <CardContent className="space-y-3">
+            <p className="text-xs text-muted-foreground">
+              A variant without its own photo uses the first attribute value below that has one, in this product’s priority
+              order — never the global attribute order used in settings.
+            </p>
+            {[...product.attributes]
+              .sort((left, right) => left.imagePriority - right.imagePriority || left.attributeId.localeCompare(right.attributeId))
+              .map((row) => (
+                <div key={row.attributeId} className="rounded-lg border p-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-medium">{row.attribute.name}</p>
+                    <Badge variant={row.attribute.supportsImages ? 'outline' : 'muted'}>
+                      {row.attribute.supportsImages ? `Priority ${row.imagePriority + 1}` : 'No photos'}
+                    </Badge>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {row.values.map((value) => (
+                      <span key={value.attributeValueId} className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">
+                        {value.attributeValue.value}
+                        {value.imageUrl ? (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img src={value.imageUrl} alt="" className="size-5 rounded-full border object-cover" />
+                        ) : (
+                          <span className="text-muted-foreground">no photo</span>
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              ))}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {canDelete && deletionCheck && deletionCheck.blockers.length > 0 ? (
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Deletion</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ProductDeletionBlockedNote productTitle={product.title} blockers={deletionCheck.blockers} />
+          </CardContent>
+        </Card>
+      ) : null}
+    </ProductOverviewLayout>
+  ) : (
+    <EmptyState icon={Package} title="Product unavailable" description="This product could not be loaded." />
   );
 
   const variantsTab = (
@@ -222,281 +430,15 @@ export default async function ProductDetailPage({
     </Card>
   );
 
-  const inventoryTab = (
-    <>
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Balances</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {stockStores.length === 0 ? (
-            <EmptyState
-              icon={Package}
-              title="Stock balances are not visible"
-              description="You need the View Stock Page permission in at least one store to read stock balances here."
-            />
-          ) : (
-            <>
-              <div className="space-y-2 md:hidden">
-                {balances.map((balance) => (
-                  <div
-                    key={`${balance.stockItemId}-${balance.storeId}`}
-                    className={`rounded-lg border bg-card p-3 ${balance.isBusinessWideTotal ? 'border-primary/30 bg-muted/30' : ''}`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium">{balance.storeName}</p>
-                        <p className="font-mono text-xs text-muted-foreground">
-                          {product.stockItems.find((item) => item.id === balance.stockItemId)?.sku}
-                        </p>
-                      </div>
-                      {balance.isBusinessWideTotal ? <Badge variant="outline">Total</Badge> : null}
-                    </div>
-                    <dl className="mt-2 grid grid-cols-2 gap-x-2 gap-y-2 text-xs">
-                      <StockBalanceFigure label="On hand" value={balance.onHand} />
-                      <StockBalanceFigure label="Available" value={balance.available} />
-                      <StockBalanceFigure label="Booked" value={balance.booked} />
-                      <StockBalanceFigure label="Incoming" value={balance.incomingTransit} />
-                      <StockBalanceFigure label="Outgoing" value={balance.outgoingTransit} />
-                      <StockBalanceFigure label="Damaged" value={balance.damaged} />
-                    </dl>
-                  </div>
-                ))}
-              </div>
-              <div className="hidden overflow-x-auto rounded-xl border bg-card md:block">
-                <Table>
-                  <TableHeader>
-                    <TableRow className="bg-muted/40 hover:bg-muted/40">
-                      <TableHead>Store</TableHead>
-                      <TableHead>SKU</TableHead>
-                      <TableHead className="text-right">On hand</TableHead>
-                      <TableHead className="text-right">Booked</TableHead>
-                      <TableHead className="text-right">Available</TableHead>
-                      <TableHead className="text-right">Incoming</TableHead>
-                      <TableHead className="text-right">Outgoing</TableHead>
-                      <TableHead className="text-right">Damaged</TableHead>
-                      <TableHead className="text-right">Lost</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {balances.map((balance) => (
-                      <TableRow key={`${balance.stockItemId}-${balance.storeId}`} className={balance.isBusinessWideTotal ? 'bg-muted/30 font-semibold' : ''}>
-                        <TableCell>{balance.storeName}</TableCell>
-                        <TableCell className="font-mono text-xs">{product.stockItems.find((item) => item.id === balance.stockItemId)?.sku}</TableCell>
-                        <TableCell className="text-right tabular-nums">{balance.onHand}</TableCell>
-                        <TableCell className="text-right tabular-nums">{balance.booked}</TableCell>
-                        <TableCell className="text-right tabular-nums">{balance.available}</TableCell>
-                        <TableCell className="text-right tabular-nums">{balance.incomingTransit}</TableCell>
-                        <TableCell className="text-right tabular-nums">{balance.outgoingTransit}</TableCell>
-                        <TableCell className="text-right tabular-nums">{balance.damaged}</TableCell>
-                        <TableCell className="text-right tabular-nums">{balance.lost}</TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            </>
-          )}
-        </CardContent>
-      </Card>
-
-      {showCosts ? (
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base">Valuation snapshot</CardTitle>
-          </CardHeader>
-          <CardContent className="space-y-2 text-sm">
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Units on hand</span>
-              <span className="font-medium tabular-nums">{totalStock}</span>
-            </div>
-            <div className="flex justify-between border-t pt-2">
-              <span className="text-muted-foreground">Estimated value</span>
-              <span className="font-semibold tabular-nums">{formatMoney(estimatedValue)}</span>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Current cost × on-hand units. Receipts keep the cost they were recorded at and no average costing is applied, so this is an estimate only.
-            </p>
-          </CardContent>
-        </Card>
-      ) : null}
-    </>
-  );
-
-  const contentTab = (
-    <>
-      <Card>
-        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-          <CardTitle className="text-base">Descriptions &amp; SEO</CardTitle>
-          {canEdit ? (
-            <Button asChild size="sm" variant="outline">
-              <Link href={`/products/${product.id}/edit`}>
-                <Pencil className="size-3.5" /> Edit content
-              </Link>
-            </Button>
-          ) : null}
-        </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="space-y-1">
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Short description</p>
-            {product.shortDescriptionHtml ? (
-              // Same server-rendered sanitized HTML as the Summary card.
-              <div className="prose-sm max-w-none space-y-2 text-sm [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_img]:rounded-lg [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: product.shortDescriptionHtml }} />
-            ) : (
-              <p className="whitespace-pre-line text-sm">{product.shortDescription ?? '—'}</p>
-            )}
-          </div>
-          <div className="space-y-1">
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Description</p>
-            {product.descriptionHtml ? (
-              // Server-rendered allowlist-sanitized HTML (rich-content domain);
-              // this is the ONLY HTML ever rendered for a description.
-              <div className="prose-sm max-w-none space-y-2 text-sm text-muted-foreground [&_a]:text-primary [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:pl-3 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:text-base [&_h2]:font-semibold [&_h3]:text-sm [&_h3]:font-semibold [&_img]:rounded-lg [&_ol]:list-decimal [&_ol]:pl-5 [&_ul]:list-disc [&_ul]:pl-5" dangerouslySetInnerHTML={{ __html: product.descriptionHtml }} />
-            ) : (
-              <p className="whitespace-pre-line text-sm text-muted-foreground">{product.description ?? '—'}</p>
-            )}
-          </div>
-          <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="SEO title" value={product.seoTitle ?? '—'} />
-            <Field label="SEO description" value={product.seoDescription ?? '—'} />
-            <Field label="Social title" value={product.socialTitle ?? '—'} />
-            <Field label="Social description" value={product.socialDescription ?? '—'} />
-          </div>
-          {product.tags.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {product.tags.map((tag) => (
-                <Badge key={tag.id} variant="outline">
-                  {tag.label}
-                </Badge>
-              ))}
-            </div>
-          ) : null}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Additional information</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          {product.categoryAttributes.length > 0 ? (
-            <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
-              {product.categoryAttributes.map((attribute) => (
-                <div key={attribute.categoryAttributeId} className="flex justify-between gap-3 border-b pb-1.5 last:border-0">
-                  <dt className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{attribute.categoryAttribute.name}</dt>
-                  <dd className="text-right text-sm">{attribute.value}</dd>
-                </div>
-              ))}
-            </dl>
-          ) : (
-            <p className="text-xs text-muted-foreground">No category attributes set. Category attributes (Material, Closure, …) are reusable fields defined per category in the product form.</p>
-          )}
-          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-            <Field
-              label="Product dimensions (L×W×H)"
-              value={
-                product.productLengthMm === null && product.productWidthMm === null && product.productHeightMm === null
-                  ? '—'
-                  : `${product.productLengthMm ?? '—'} × ${product.productWidthMm ?? '—'} × ${product.productHeightMm ?? '—'} mm`
-              }
-            />
-            <Field label="Capacity" value={product.capacityMl === null ? '—' : `${product.capacityMl} ml`} />
-            <Field label="Strap drop / handle height" value={product.strapDropMm === null ? '—' : `${product.strapDropMm} mm`} />
-            <Field label="Country of origin" value={product.countryOfOrigin ?? '—'} />
-            <Field
-              label="Warranty"
-              value={
-                product.warrantyMonths === null && !product.warrantyDetails
-                  ? '—'
-                  : `${product.warrantyMonths !== null ? `${product.warrantyMonths} month(s)` : 'No duration'}${product.warrantyDetails ? ` · ${product.warrantyDetails}` : ''}`
-              }
-            />
-            <Field
-              label="Size guide"
-              value={effectiveSizeGuide ? `${effectiveSizeGuide.source === 'PRODUCT' ? 'Product override' : `Category guide (${product.category.name})`}${effectiveSizeGuide.title ? ` · ${effectiveSizeGuide.title}` : ''}` : 'None'}
-            />
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-base">Media</CardTitle>
-        </CardHeader>
-        <CardContent>
-          {product.primaryImage ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={product.primaryImage} alt={product.title} className="aspect-square w-full max-w-48 rounded-lg border object-cover" />
-          ) : (
-            <div className="flex aspect-square w-full max-w-48 items-center justify-center rounded-lg border border-dashed text-muted-foreground">
-              <Package className="size-8" aria-hidden />
-            </div>
-          )}
-          {product.images.length > 0 ? (
-            // @mobile-ok thumbnails are square and ~64px wide even on the narrowest phone
-            <div className="mt-3 grid grid-cols-4 gap-1.5 sm:gap-2">
-              {product.images.map((image) => (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img key={image.id} src={image.url} alt={image.alt ?? ''} className="aspect-square rounded border object-cover" />
-              ))}
-            </div>
-          ) : (
-            <p className="mt-2 text-xs text-muted-foreground">No gallery images yet.</p>
-          )}
-        </CardContent>
-      </Card>
-
-      {product.attributes.length > 0 ? (
-        <Card>
-          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-base">Attribute images</CardTitle>
-            {canEdit ? (
-              <AttributePriorityDialog
-                productId={product.id}
-                attributes={product.attributes.map((row) => ({
-                  attributeId: row.attributeId,
-                  name: row.attribute.name,
-                  imagePriority: row.imagePriority,
-                  supportsImages: row.attribute.supportsImages,
-                  hasImages: row.values.some((value) => Boolean(value.imageUrl)),
-                }))}
-              />
-            ) : null}
-          </CardHeader>
-          <CardContent className="space-y-3">
-            <p className="text-xs text-muted-foreground">
-              A variant without its own photo uses the first attribute value below that has one, in this product’s priority order — never the global
-              attribute order used in settings.
-            </p>
-            {[...product.attributes]
-              .sort((left, right) => left.imagePriority - right.imagePriority || left.attributeId.localeCompare(right.attributeId))
-              .map((row) => (
-                <div key={row.attributeId} className="rounded-lg border p-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-medium">{row.attribute.name}</p>
-                    <Badge variant={row.attribute.supportsImages ? 'outline' : 'muted'}>
-                      {row.attribute.supportsImages ? `Priority ${row.imagePriority + 1}` : 'No photos'}
-                    </Badge>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {row.values.map((value) => (
-                      <span key={value.attributeValueId} className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs">
-                        {value.attributeValue.value}
-                        {value.imageUrl ? (
-                          // eslint-disable-next-line @next/next/no-img-element
-                          <img src={value.imageUrl} alt="" className="size-5 rounded-full border object-cover" />
-                        ) : (
-                          <span className="text-muted-foreground">no photo</span>
-                        )}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              ))}
-          </CardContent>
-        </Card>
-      ) : null}
-    </>
+  const inventoryTab = stockVisibility ? (
+    <ProductInventoryPanel
+      stock={stockVisibility}
+      focusedStockItemId={focusedStockItemId}
+      showCosts={showCosts}
+      costByStockItemId={costByStockItemId}
+    />
+  ) : (
+    <EmptyState icon={Package} title="Inventory unavailable" description="This product's stock could not be loaded." />
   );
 
   const ecommerceTab = (
@@ -509,12 +451,12 @@ export default async function ProductDetailPage({
           This is what the public Ecommerce API publishes for this product. Costs, suppliers, store balances and internal users are never included.
         </p>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Slug" value={product.slug} />
-          <Field label="Featured" value={product.isFeatured ? 'Yes' : 'No'} />
-          <Field label="Short description" value={product.shortDescription ? 'Provided' : 'Missing'} />
-          <Field label="Gallery images" value={String(product.images.length)} />
-          <Field label="SEO title" value={product.seoTitle ? 'Provided' : 'Missing'} />
-          <Field label="Social image" value={product.socialImage ? 'Provided' : 'Missing'} />
+          <DetailField label="Slug" value={product.slug} />
+          <DetailField label="Featured" value={product.isFeatured ? 'Yes' : 'No'} />
+          <DetailField label="Short description" value={product.shortDescription ? 'Provided' : 'Missing'} />
+          <DetailField label="Gallery images" value={String(product.images.length)} />
+          <DetailField label="SEO title" value={product.seoTitle ? 'Provided' : 'Missing'} />
+          <DetailField label="Social image" value={product.socialImage ? 'Provided' : 'Missing'} />
         </div>
         {variants.length > 0 ? (
           <div className="overflow-x-auto rounded-lg border">
@@ -534,12 +476,23 @@ export default async function ProductDetailPage({
                     <TableCell className="text-sm">{variant.label}</TableCell>
                     <TableCell className="text-xs text-muted-foreground">
                       {variant.attributes
-                        .map((attribute) => product.attributes.find((row) => row.attributeId === attribute.attributeId)?.values.find((value) => value.attributeValueId === attribute.attributeValueId)?.attributeValue.value ?? '')
+                        .map(
+                          (attribute) =>
+                            product.attributes
+                              .find((row) => row.attributeId === attribute.attributeId)
+                              ?.values.find((value) => value.attributeValueId === attribute.attributeValueId)?.attributeValue.value ?? '',
+                        )
                         .filter(Boolean)
                         .join(' / ') || '—'}
                     </TableCell>
-                    <TableCell className="text-right tabular-nums">{variants[index]?.effectiveDiscount ? formatMoney(variants[index].effectiveDiscount) : formatMoney(variants[index]?.effectiveSelling ?? null)}</TableCell>
-                    <TableCell className="text-right tabular-nums">{variants[index]?.effectiveDiscount ? formatMoney(variants[index]?.effectiveSelling ?? null) : '—'}</TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {variants[index]?.effectiveDiscount
+                        ? formatMoney(variants[index].effectiveDiscount)
+                        : formatMoney(variants[index]?.effectiveSelling ?? null)}
+                    </TableCell>
+                    <TableCell className="text-right tabular-nums">
+                      {variants[index]?.effectiveDiscount ? formatMoney(variants[index]?.effectiveSelling ?? null) : '—'}
+                    </TableCell>
                     <TableCell className="text-right tabular-nums">{variants[index]?.stock ?? 0}</TableCell>
                   </TableRow>
                 ))}
@@ -637,6 +590,11 @@ export default async function ProductDetailPage({
               canArchive={user.isSuperAdmin || can(user, 'products.archive')}
               canRestore={user.isSuperAdmin || can(user, 'products.restore')}
             />
+            {/* Offered only when the viewer holds products.delete AND the product
+                is eligible; the server re-checks both inside the transaction. */}
+            {canDelete && deletionCheck && deletionCheck.permitted && deletionCheck.eligible ? (
+              <ProductDeleteAction productId={product.id} productTitle={product.title} baseSku={product.baseSku} blockers={deletionCheck.blockers} />
+            ) : null}
             {canEdit ? (
               <Button asChild size="sm">
                 <Link href={`/products/${product.id}/edit`}>
@@ -648,15 +606,27 @@ export default async function ProductDetailPage({
         }
       />
 
+      {/*
+        Overview and the former Content & media tab are now one Overview tab.
+        The rest stay distinct: Variants & pricing, Inventory, Ecommerce,
+        Reviews and Activity.
+      */}
       <ProductDetailTabs
-        defaultTab={focusedStockItemId ? 'variants' : undefined}
+        defaultTab={focusedStockItemId ? 'inventory' : undefined}
         tabs={[
           { id: 'overview', label: 'Overview', content: overview },
           { id: 'variants', label: `Variants & pricing (${Math.max(variants.length, 1)})`, content: variantsTab },
           { id: 'inventory', label: 'Inventory', content: inventoryTab },
-          { id: 'content', label: 'Content & media', content: contentTab },
           { id: 'ecommerce', label: 'Ecommerce', content: ecommerceTab },
-          ...(productReviews ? [{ id: 'reviews', label: `Reviews (${productReviews.sites.length} site${productReviews.sites.length === 1 ? '' : 's'})`, content: <ProductReviewsPanel data={productReviews} /> }] : []),
+          ...(productReviews
+            ? [
+                {
+                  id: 'reviews',
+                  label: `Reviews (${productReviews.sites.length} site${productReviews.sites.length === 1 ? '' : 's'})`,
+                  content: <ProductReviewsPanel data={productReviews} />,
+                },
+              ]
+            : []),
           { id: 'activity', label: 'Activity', content: activityTab },
         ]}
       />
@@ -664,7 +634,7 @@ export default async function ProductDetailPage({
   );
 }
 
-function Field({ label, value }: { label: string; value: string }) {
+function DetailField({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0 space-y-1">
       <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
@@ -675,13 +645,4 @@ function Field({ label, value }: { label: string; value: string }) {
 
 function bucketLabel(bucket: string | null): string {
   return bucket ? BUCKET_LABELS[bucket as keyof typeof BUCKET_LABELS] ?? bucket.replaceAll('_', ' ') : '—';
-}
-
-function StockBalanceFigure({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="min-w-0">
-      <dt className="text-xs uppercase tracking-wide text-muted-foreground">{label}</dt>
-      <dd className="mt-0.5 font-medium tabular-nums">{value}</dd>
-    </div>
-  );
 }

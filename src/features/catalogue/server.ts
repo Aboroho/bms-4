@@ -28,6 +28,7 @@ export * from './application/queries/product-extras';
 export * from './application/queries/product-detail-page';
 export * from './application/queries/product-duplication-source';
 export * from './application/queries/product-grid';
+export * from './application/queries/product-overview';
 export * from './application/transfer/export-products';
 export * from './application/transfer/import-workflow';
 export * from './server/actions';
