@@ -15,7 +15,7 @@ const PAGE_SIZE = 20;
 export default async function RackTransferPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser();
   if (!user.isSuperAdmin && !can(user, 'inventory.racks.transfer')) {
-    return <div className="space-y-4"><PageHeader title="Rack transfer" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks', href: '/inventory/racks' }, { label: 'Rack transfer' }]} /><EmptyState icon={ArrowLeftRight} title="No rack-transfer access" description="Ask an administrator to grant permission to move stock between racks." /></div>;
+    return <div className="space-y-4"><PageHeader title="Rack transfer" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks', href: '/inventory/racks' }, { label: 'Rack transfer' }]} /><EmptyState icon={ArrowLeftRight} title="No rack-transfer access" description="Ask an administrator for rack transfer permission." /></div>;
   }
   const context = await getStoreContext();
   const params = await searchParams;
@@ -23,7 +23,7 @@ export default async function RackTransferPage({ searchParams }: { searchParams:
   const selection = await getRackStoreSelection(user, context, first('store'));
   const storeId = selection.storeId;
   if (!storeId || !selection.store) {
-    return <div className="space-y-4"><PageHeader title="Rack transfer" /><EmptyState title="No accessible stores" description="Assign this account to an active store before opening rack transfer." /></div>;
+    return <div className="space-y-4"><PageHeader title="Rack transfer" /><EmptyState title="No accessible stores" description="Ask an administrator to assign you to a store." /></div>;
   }
   const racks = await listRackOptions(user, storeId, ['inventory.racks.transfer']);
   const rackAId = racks.some((rack) => rack.id === first('rackA')) ? first('rackA') : racks[0]?.id ?? '';

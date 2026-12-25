@@ -1,4 +1,5 @@
 import type { ReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
+import type { ReadyParcelConflict } from '@/features/inventory/domain/ready-parcel-messages';
 
 export type ReadyParcelOrderLineSnapshot = {
   id: string;
@@ -63,7 +64,8 @@ export type ReadyParcelEntryView = {
   order: ReadyParcelOrderSnapshot;
   savedAllocation: ReadyParcelAllocation | null;
   suggestion: ReadyParcelAllocation;
-  conflicts: string[];
+  /** Deduplicated, staff-ready sentences. Never a database ID. */
+  conflicts: ReadyParcelConflict[];
 };
 
 export type ReadyParcelRackMutationSnapshot = {
@@ -112,11 +114,42 @@ export type ReadyParcelWorkflowView = {
   canStart: boolean;
 };
 
+/**
+ * Rack work that must be finished before a new batch can start. Every field is
+ * display-ready: the product name and SKU are resolved on the server so no raw
+ * database ID is ever sent to the browser.
+ */
+export type ReadyParcelPendingWorkBlocker = {
+  stockItemId: string;
+  productId: string;
+  productName: string;
+  sku: string;
+  variantLabel: string | null;
+  pendingIn: number;
+  pendingOut: number;
+};
+
+export type ReadyParcelStartReadiness = {
+  blocked: boolean;
+  blockers: ReadyParcelPendingWorkBlocker[];
+  pendingInHref: string | null;
+  pendingOutHref: string | null;
+};
+
+export type ReadyParcelHistoryResult = {
+  batches: ReadyParcelBatchSummary[];
+};
+
+/**
+ * The Ready Parcel page payload. Batch history is deliberately absent: it is
+ * fetched on demand by a separate permission-checked read, so opening the page
+ * never loads historical batch records.
+ */
 export type ReadyParcelPageData = {
   store: { id: string; name: string };
   eligibleOrderCount: number;
   canStart: boolean;
   activeBatch: ReadyParcelBatchSummary | null;
-  history: ReadyParcelBatchSummary[];
+  startReadiness: ReadyParcelStartReadiness;
   workspace: ReadyParcelWorkflowView | null;
 };

@@ -18,7 +18,7 @@ export default async function ReadyParcelPage({ searchParams }: {
   const user = await requireUser();
   const canView = user.isSuperAdmin || can(user, 'inventory.ready_parcel.view');
   if (!canView) {
-    return <div className="space-y-4"><PageHeader title="Ready Parcel" /><EmptyState icon={PackageCheck} title="No Ready Parcel access" description="Ask an administrator for permission to view parcel batches and history." /></div>;
+    return <div className="space-y-4"><PageHeader title="Ready Parcel" /><EmptyState icon={PackageCheck} title="No Ready Parcel access" description="Ask an administrator for Ready Parcel permission." /></div>;
   }
   const context = await getStoreContext();
   const params = await searchParams;
@@ -26,7 +26,7 @@ export default async function ReadyParcelPage({ searchParams }: {
   const selection = await getRackStoreSelection(user, context, first('store'));
   const storeId = selection.storeId;
   if (!storeId || !selection.store) {
-    return <div className="space-y-4"><PageHeader title="Ready Parcel" /><EmptyState icon={PackageCheck} title="No accessible stores" description="Assign this account to an active store before opening Ready Parcel batches." /></div>;
+    return <div className="space-y-4"><PageHeader title="Ready Parcel" /><EmptyState icon={PackageCheck} title="No accessible stores" description="Ask an administrator to assign you to a store." /></div>;
   }
 
   const data = await getReadyParcelPageData(user, storeId, first('batch') || null);
@@ -44,7 +44,7 @@ export default async function ReadyParcelPage({ searchParams }: {
     <div className="space-y-4">
       <RackPageHeader
         title="Ready Parcel"
-        description={`${selection.store.name} · prepare a persistent parcel batch from the selected store’s Ready-to-dispatch orders. Packaging reduces physical rack quantities; ledger stock remains Booked until courier dispatch.`}
+        description={selection.store.name}
         active="ready-parcel"
         stores={selection.stores}
         storeId={storeId}

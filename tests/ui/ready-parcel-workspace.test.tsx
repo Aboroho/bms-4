@@ -138,7 +138,7 @@ function pageData(
     eligibleOrderCount: 0,
     canStart: false,
     activeBatch: batch,
-    history: [],
+    startReadiness: { blocked: false, blockers: [], pendingInHref: null, pendingOutHref: null },
     workspace: {
       batch: { ...batch, createdById: 'user-1', snapshot: null },
       entries,
@@ -170,10 +170,17 @@ describe('Ready Parcel workspace', () => {
     expect(dialog.querySelector('main.overflow-y-auto')).toBeInTheDocument();
     expect(dialog.querySelector('.shrink-0.border-t')).toBeInTheDocument();
     expect(screen.getByText('Parcel 1 of 3', { exact: false })).toBeInTheDocument();
+    // Rack allocations render as two separate chips: the rack and the quantity.
+    expect(screen.getAllByTestId('rack-allocation-rack')[0]).toHaveTextContent('Rack 1');
+    expect(screen.getAllByTestId('rack-allocation-quantity')[0]).toHaveTextContent('1');
     expect(screen.getByText('ORD-PACKAGED')).toBeInTheDocument();
     expect(screen.queryByText('ORD-SKIPPED')).not.toBeInTheDocument();
     expect(screen.queryByText('ORD-UNPROCESSED')).not.toBeInTheDocument();
-    expect(screen.getByRole('checkbox', { name: 'I have completed packaging this parcel.' })).toBeChecked();
+    // The packaging checkbox now lives inside this order's own card and its
+    // label names the order, so it is unambiguous which parcel it applies to.
+    expect(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' })).toBeChecked();
+    const card = document.querySelector('[data-order-code="ORD-PACKAGED"]')!;
+    expect(card.contains(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' }))).toBe(true);
     expect(screen.getByRole('navigation', { name: 'Parcel step navigation' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Open parcel 2, skipped' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Previous' })).toBeDisabled();
@@ -187,7 +194,7 @@ describe('Ready Parcel workspace', () => {
     mocks.actions.navigate.mockResolvedValue({ ok: true, data: { saved: true } });
     const view = renderWorkspace(pageData(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
 
-    fireEvent.click(screen.getByRole('checkbox', { name: 'I have completed packaging this parcel.' }));
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' }));
     await waitFor(() => expect(mocks.actions.setDecision).toHaveBeenCalledWith(expect.objectContaining({
       entryId: 'entry-1',
       decision: 'PACKAGED',
@@ -235,17 +242,16 @@ describe('Ready Parcel workspace', () => {
   it('shows a separate final overview with parcel review, confirmation, and cancel actions', () => {
     renderWorkspace(pageData(4, ['PACKAGED', 'SKIPPED', 'PACKAGED']));
 
-    expect(screen.getByText('Final batch overview')).toBeInTheDocument();
-    expect(screen.getByText('Review decisions before rack-out')).toBeInTheDocument();
+    expect(screen.getByText('Review before rack-out')).toBeInTheDocument();
     expect(screen.getByText('ORD-PACKAGED')).toBeInTheDocument();
     expect(screen.getByText('ORD-SKIPPED')).toBeInTheDocument();
     expect(screen.getByText('ORD-UNPROCESSED')).toBeInTheDocument();
     expect(screen.queryByLabelText('Products in this parcel')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Review parcel 1' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Review parcels' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Confirm physical rack-out' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Confirm rack-out' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Cancel batch' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Discard batch' })).toBeInTheDocument();
   });
 
   it('requires skip confirmation and invokes the save-and-advance action for the current parcel', async () => {
@@ -254,8 +260,8 @@ describe('Ready Parcel workspace', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
-    expect(screen.getByText(/ORD-SKIPPED will have no physical rack-out/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm skip' }));
+    expect(screen.getByText(/ORD-SKIPPED stays ready to dispatch/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Skip order' }));
 
     await waitFor(() => expect(mocks.actions.skip).toHaveBeenCalledWith(expect.objectContaining({
       entryId: 'entry-2',

@@ -3,12 +3,14 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ValidationError, VersionConflictError } from '@/lib/errors';
+import { logger } from '@/lib/logging';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { applyReadyParcelRackOutInTransaction } from '@/features/inventory/application/commands/racks';
 import { rackStockKey, suggestReadyParcelAllocation, validateReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
+import { firstReadyParcelMessage, formatItemLabel, stockItemLabelsFromLines } from '@/features/inventory/domain/ready-parcel-messages';
 import type { ReadyParcelCompletedOrderSnapshot, ReadyParcelFinalSnapshot, ReadyParcelOrderSnapshot } from '@/features/inventory/domain/ready-parcel.types';
-import { READY_ORDER_INCLUDE, ReadyParcelOrderRecord, UNFINISHED, allocationFrom, assertStoreAccess, entryRecord, loadRackState, orderSnapshot, packagedAllocations, readOrderSnapshot, requireCapability, snapshotLines } from '../queries/ready-parcel-page';
+import { READY_ORDER_INCLUDE, ReadyParcelOrderRecord, UNFINISHED, allocationFrom, assertStoreAccess, entryRecord, loadRackState, orderSnapshot, packagedAllocations, pendingWorkBlockedMessage, readOrderSnapshot, readStartReadiness, requireCapability, snapshotLines } from '../queries/ready-parcel-page';
 import { READY_PARCEL_SCOPE, createEvent, rackShortages, assertOrderSnapshotStillReady } from './ready-parcel-support';
 import { lockStore, lockBatch, lockEntries, lockOrders, lockOrderLines } from './ready-parcel-locks';
 import { type SessionUser } from '@/lib/auth/session';
@@ -53,7 +55,31 @@ export async function startReadyParcelBatch(
     if (orders.length !== lockedIds.length || orders.some((order) => !stableOrderIds.has(order.id))) {
       throw new ConflictError('Eligible orders changed while the batch was being created. Retry the start action.');
     }
-    const rackState = await loadRackState(tx, input.storeId, orders.flatMap((order) => order.lines.map((line) => line.stockItemId)));
+    const requiredStockItemIds = orders.flatMap((order) => order.lines.map((line) => line.stockItemId));
+    const rackState = await loadRackState(tx, input.storeId, requiredStockItemIds);
+
+    /*
+     * Re-check pending rack work INSIDE the transaction. The page warns before
+     * the user presses Start, but rack-in and rack-out work can be created
+     * between that page load and this command, so the authoritative check runs
+     * here under the same store lock. Only pending work on products that these
+     * eligible orders actually require blocks the batch — unrelated pending
+     * work elsewhere in the store does not.
+     */
+    const readiness = await readStartReadiness(tx, input.storeId);
+    if (readiness.blocked) {
+      logger.warn('Ready Parcel batch start blocked by pending rack work', {
+        storeId: input.storeId,
+        blockers: readiness.blockers.map((blocker) => ({
+          stockItemId: blocker.stockItemId,
+          sku: blocker.sku,
+          pendingIn: blocker.pendingIn,
+          pendingOut: blocker.pendingOut,
+        })),
+      });
+      throw new ConflictError(pendingWorkBlockedMessage(readiness));
+    }
+
     const batch = await tx.readyParcelBatch.create({
       data: {
         storeId: input.storeId,
@@ -139,8 +165,9 @@ export async function confirmReadyParcelBatch(
     for (const entry of allPackaged) {
       const frozenOrder = frozenOrders.get(entry.id)!;
       const allocation = allocationFrom(entry.savedAllocation);
-      if (!allocation) throw new ConflictError(`Order ${frozenOrder.code} has no persisted rack allocation. Nothing was moved.`);
+      if (!allocation) throw new ConflictError(`${frozenOrder.code} has no saved rack selection. Nothing was moved.`);
       const otherPackaged = packagedAllocations(entries, entry.id);
+      const orderLabels = stockItemLabelsFromLines(frozenOrder.lines);
       const shortages = rackShortages(frozenOrder, rackState, otherPackaged);
       if (shortages.length > 0) throw new ConflictError(`${frozenOrder.code}: ${shortages.join(' ')}`);
       const conflicts = validateReadyParcelAllocation({
@@ -150,7 +177,15 @@ export async function confirmReadyParcelBatch(
         packagedAllocations: otherPackaged,
         pendingByStockItem: rackState.pendingByStockItem,
       });
-      if (conflicts.length > 0) throw new ConflictError(`Order ${frozenOrder.code} cannot be packed from its frozen rack pick: ${conflicts[0]} Nothing was moved.`);
+      if (conflicts.length > 0) {
+        // Staff get one plain sentence; the precise issue codes and stock-item
+        // IDs go to the server log where support can use them.
+        logger.warn('Ready Parcel confirmation blocked by an invalid frozen rack pick', {
+          orderCode: frozenOrder.code,
+          issues: conflicts,
+        });
+        throw new ConflictError(`${frozenOrder.code}: ${firstReadyParcelMessage(conflicts, orderLabels)} Nothing was moved.`);
+      }
     }
 
     const liveRackStocks = new Map(rackState.rackStocks.map((stock) => [rackStockKey(stock.rackId, stock.stockItemId), {
@@ -170,6 +205,8 @@ export async function confirmReadyParcelBatch(
     }>>();
     for (const entry of allPackaged) {
       const allocation = allocationFrom(entry.savedAllocation)!;
+      const entryOrder = frozenOrders.get(entry.id)!;
+      const entryLabels = stockItemLabelsFromLines(entryOrder.lines);
       const mutationsForEntry: NonNullable<ReturnType<typeof rackMutationsByEntry.get>> = [];
       for (const variant of allocation.variants) {
         if (variant.allocations.length === 0) continue;
@@ -189,6 +226,7 @@ export async function confirmReadyParcelBatch(
           stockItemId: variant.stockItemId,
           rows,
           referenceLabel: `Ready Parcel ${batch.id}`,
+          itemLabel: formatItemLabel(entryLabels.get(variant.stockItemId)) ?? undefined,
         });
         for (const mutation of result.rackMutations) {
           liveRackStocks.set(rackStockKey(mutation.rackId, variant.stockItemId), {

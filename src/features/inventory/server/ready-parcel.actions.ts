@@ -7,6 +7,7 @@ import {
   readyParcelBatchActionSchema,
   readyParcelDecisionSchema,
   readyParcelDiscardSchema,
+  readyParcelHistorySchema,
   readyParcelNavigateSchema,
   readyParcelResetSuggestionSchema,
   readyParcelSkipSchema,
@@ -24,6 +25,7 @@ import {
   skipReadyParcelOrder,
   startReadyParcelBatch,
 } from '@/features/inventory/application/workflows/ready-parcel';
+import { listReadyParcelBatchHistory } from '@/features/inventory/application/queries/ready-parcel-page';
 
 export const startReadyParcelBatchAction = storeAction({ permissions: ['inventory.ready_parcel.start'], schema: readyParcelStartSchema, module: 'inventory.ready-parcel', action: 'START_BATCH', entityType: 'ReadyParcelBatch' },
   async ({ input, user }) => {
@@ -95,6 +97,16 @@ export const discardReadyParcelBatchAction = storeAction({ permissions: ['invent
     revalidateReadyParcel();
     return { saved: true };
   },
+);
+
+/**
+ * Batch history, fetched only when the user asks for it. Reading history is
+ * gated by the existing Ready Parcel view permission in the named store — the
+ * same permission that reveals the page — so no new permission key is needed
+ * and an unauthorised caller can never enumerate another store's batches.
+ */
+export const loadReadyParcelHistoryAction = storeAction({ permissions: ['inventory.ready_parcel.view'], schema: readyParcelHistorySchema, module: 'inventory.ready-parcel', action: 'VIEW_BATCH_HISTORY', entityType: 'ReadyParcelBatch' },
+  async ({ input, user }) => listReadyParcelBatchHistory(user, input.storeId, input.limit ?? 30),
 );
 
 export const confirmReadyParcelBatchAction = storeAction({ permissions: ['inventory.ready_parcel.confirm', 'inventory.racks.out'], schema: readyParcelBatchActionSchema, module: 'inventory.ready-parcel', action: 'CONFIRM_BATCH', entityType: 'ReadyParcelBatch' },

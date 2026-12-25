@@ -75,3 +75,9 @@ export const readyParcelResetSuggestionSchema = z.object({
   entryId: id,
   expectedEntryVersion: version,
 });
+
+/** Batch history is fetched on demand, so it has its own small input. */
+export const readyParcelHistorySchema = z.object({
+  storeId: id,
+  limit: z.number().int().min(1).max(100).optional(),
+});

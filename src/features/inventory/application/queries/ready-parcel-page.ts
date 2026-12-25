@@ -4,8 +4,9 @@ import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 
 import { validateReadyParcelAllocation, type ReadyParcelAllocation, type ReadyParcelRackStock, type RackPendingSnapshot } from '@/features/inventory/domain/policies/ready-parcel.policy';
+import { readyParcelConflicts, stockItemLabelsFromLines, type ReadyParcelConflict, type ReadyParcelLabelLookup } from '@/features/inventory/domain/ready-parcel-messages';
 import { parseReadyParcelAllocation } from '@/features/inventory/schemas/ready-parcel.schema';
-import type { ReadyParcelBatchState, ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelFinalSnapshot, ReadyParcelOrderSnapshot, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
+import type { ReadyParcelBatchState, ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelFinalSnapshot, ReadyParcelHistoryResult, ReadyParcelOrderSnapshot, ReadyParcelPendingWorkBlocker, ReadyParcelStartReadiness, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
 import { can, hasStoreAccess } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
@@ -18,7 +19,7 @@ export async function getReadyParcelPageData(
   eligibleOrderCount: number;
   canStart: boolean;
   activeBatch: ReadyParcelBatchSummary | null;
-  history: ReadyParcelBatchSummary[];
+  startReadiness: ReadyParcelStartReadiness;
   workspace: ReadyParcelWorkflowView | null;
 }> {
   requireCapability(user, 'inventory.ready_parcel.view');
@@ -26,16 +27,16 @@ export async function getReadyParcelPageData(
   const store = await prisma.store.findFirst({ where: { id: storeId }, select: { id: true, name: true } });
   if (!store) throw new NotFoundError('Store');
 
-  const [activeBatch, history, eligibleOrderCount] = await Promise.all([
+  /*
+   * Historical batches are intentionally NOT read here. The page only needs the
+   * store, the count of eligible orders, the unfinished batch (if any) and the
+   * resolved workspace; history is fetched on demand by
+   * listReadyParcelBatchHistory() below, behind its own permission check.
+   */
+  const [activeBatch, eligibleOrderCount] = await Promise.all([
     prisma.readyParcelBatch.findFirst({
       where: { storeId, status: { in: [...UNFINISHED] } },
       orderBy: { createdAt: 'desc' },
-      include: { store: { select: { name: true } }, entries: { select: { decision: true } } },
-    }),
-    prisma.readyParcelBatch.findMany({
-      where: { storeId, status: { in: ['COMPLETED', 'DISCARDED'] } },
-      orderBy: { createdAt: 'desc' },
-      take: 30,
       include: { store: { select: { name: true } }, entries: { select: { decision: true } } },
     }),
     prisma.order.count({
@@ -47,10 +48,21 @@ export async function getReadyParcelPageData(
     }),
   ]);
   const activeSummary = activeBatch ? summary(activeBatch, activeBatch.entries) : null;
-  const historySummaries = history.map((batch) => summary(batch, batch.entries));
+
+  /*
+   * An unfinished batch is always the resolved workspace unless the user asked
+   * for a specific historical snapshot. Opening the page therefore restores an
+   * unfinished batch automatically, and completed or discarded batches can
+   * never take its place.
+   */
   const chosenBatchId = selectedBatchId || activeBatch?.id;
+  const canStart = !activeBatch && eligibleOrderCount > 0;
+  const startReadiness = canStart
+    ? await getReadyParcelStartReadiness(user, storeId)
+    : emptyStartReadiness();
+
   if (!chosenBatchId) {
-    return { store, eligibleOrderCount, canStart: !activeBatch && eligibleOrderCount > 0, activeBatch: activeSummary, history: historySummaries, workspace: null };
+    return { store, eligibleOrderCount, canStart, activeBatch: activeSummary, startReadiness, workspace: null };
   }
   const batch = await prisma.readyParcelBatch.findFirst({
     where: { id: chosenBatchId, storeId },
@@ -71,9 +83,9 @@ export async function getReadyParcelPageData(
   return {
     store,
     eligibleOrderCount,
-    canStart: !activeBatch && eligibleOrderCount > 0,
+    canStart,
     activeBatch: activeSummary,
-    history: historySummaries,
+    startReadiness,
     workspace: {
       batch: {
         ...batchSummary,
@@ -82,9 +94,145 @@ export async function getReadyParcelPageData(
       },
       entries: entriesView,
       eligibleOrderCount,
-      canStart: !activeBatch && eligibleOrderCount > 0,
+      canStart,
     },
   };
+}
+
+/**
+ * Completed and discarded batches for this store. Fetched only when the user
+ * opens Batch history, so a normal Ready Parcel page load never reads them.
+ */
+export async function listReadyParcelBatchHistory(
+  user: SessionUser,
+  storeId: string,
+  limit = 30,
+): Promise<ReadyParcelHistoryResult> {
+  requireCapability(user, 'inventory.ready_parcel.view');
+  assertStoreAccess(user, storeId);
+  const history = await prisma.readyParcelBatch.findMany({
+    where: { storeId, status: { in: ['COMPLETED', 'DISCARDED'] } },
+    orderBy: { createdAt: 'desc' },
+    take: Math.min(100, Math.max(1, Math.floor(limit))),
+    include: { store: { select: { name: true } }, entries: { select: { decision: true } } },
+  });
+  return { batches: history.map((batch) => summary(batch, batch.entries)) };
+}
+
+export function emptyStartReadiness(): ReadyParcelStartReadiness {
+  return { blocked: false, blockers: [], pendingInHref: null, pendingOutHref: null };
+}
+
+/** Direct link into Pending Rack Assign, pre-filtered to the affected SKU. */
+export function pendingRackWorkHref(storeId: string, task: 'IN' | 'OUT', sku: string): string {
+  const query = new URLSearchParams({ store: storeId, task, q: sku });
+  return `/inventory/racks/pending?${query.toString()}`;
+}
+
+/**
+ * Rack work that must be finished before a batch can start.
+ *
+ * Only pending work belonging to products in this store's *eligible* orders
+ * blocks the start. Pending rack work for anything else in the store is
+ * irrelevant to these parcels and must not hold the batch up.
+ */
+export async function getReadyParcelStartReadiness(
+  user: SessionUser,
+  storeId: string,
+  db: Pick<Prisma.TransactionClient, 'order' | 'rackPending'> = prisma,
+): Promise<ReadyParcelStartReadiness> {
+  requireCapability(user, 'inventory.ready_parcel.view');
+  assertStoreAccess(user, storeId);
+  return readStartReadiness(db, storeId);
+}
+
+/**
+ * Shared by the page read and by the batch-start transaction, so the warning
+ * shown before starting and the validation enforced inside the transaction
+ * cannot disagree. Runs against whichever client it is handed, so the
+ * transaction re-reads live pending work instead of trusting the page.
+ */
+export async function readStartReadiness(
+  db: Pick<Prisma.TransactionClient, 'order' | 'rackPending'>,
+  storeId: string,
+): Promise<ReadyParcelStartReadiness> {
+  const orders = await db.order.findMany({
+    where: {
+      storeId,
+      status: 'READY_TO_DISPATCH',
+      lines: { some: { status: 'READY_TO_DISPATCH' } },
+    },
+    select: {
+      lines: {
+        where: { status: 'READY_TO_DISPATCH' },
+        select: {
+          stockItemId: true,
+          productTitle: true,
+          variantLabel: true,
+          sku: true,
+          productType: true,
+          stockItem: { select: { productId: true } },
+        },
+      },
+    },
+  });
+  const labels: ReadyParcelLabelLookup = new Map();
+  const productIdByStockItem = new Map<string, string>();
+  for (const order of orders) {
+    for (const line of order.lines) {
+      if (!labels.has(line.stockItemId)) {
+        labels.set(line.stockItemId, {
+          productName: line.variantLabel ? `${line.productTitle} · ${line.variantLabel}` : line.productTitle,
+          sku: line.sku,
+        });
+        productIdByStockItem.set(line.stockItemId, line.stockItem.productId);
+      }
+    }
+  }
+  if (labels.size === 0) return emptyStartReadiness();
+
+  const pendingRows = await db.rackPending.findMany({
+    where: {
+      storeId,
+      stockItemId: { in: [...labels.keys()] },
+      OR: [{ pendingIn: { gt: 0 } }, { pendingOut: { gt: 0 } }],
+    },
+    select: { stockItemId: true, pendingIn: true, pendingOut: true },
+  });
+  if (pendingRows.length === 0) return emptyStartReadiness();
+
+  const blockers: ReadyParcelPendingWorkBlocker[] = pendingRows
+    .map((row) => {
+      const label = labels.get(row.stockItemId)!;
+      return {
+        stockItemId: row.stockItemId,
+        productId: productIdByStockItem.get(row.stockItemId) ?? '',
+        productName: label.productName,
+        sku: label.sku,
+        variantLabel: null,
+        pendingIn: row.pendingIn,
+        pendingOut: row.pendingOut,
+      };
+    })
+    .sort((left, right) => left.productName.localeCompare(right.productName) || left.sku.localeCompare(right.sku));
+
+  const firstIn = blockers.find((blocker) => blocker.pendingIn > 0);
+  const firstOut = blockers.find((blocker) => blocker.pendingOut > 0);
+  return {
+    blocked: blockers.length > 0,
+    blockers,
+    pendingInHref: firstIn ? pendingRackWorkHref(storeId, 'IN', firstIn.sku) : null,
+    pendingOutHref: firstOut ? pendingRackWorkHref(storeId, 'OUT', firstOut.sku) : null,
+  };
+}
+
+/** The staff-facing refusal raised when required rack work is still pending. */
+export function pendingWorkBlockedMessage(readiness: ReadyParcelStartReadiness): string {
+  const names = readiness.blockers.map((blocker) => `${blocker.productName} (${blocker.sku})`);
+  const unique = [...new Set(names)];
+  const listed = unique.slice(0, 3).join(', ');
+  const rest = unique.length - Math.min(3, unique.length);
+  return `Finish the pending rack work for ${listed}${rest > 0 ? ` and ${rest} more` : ''} before starting a batch.`;
 }
 
 export const UNFINISHED = ['IN_PROGRESS', 'PAUSED'] as const;
@@ -343,13 +491,19 @@ function makeEntryViews(
     const suggestion = allocationFrom(entry.suggestion) ?? emptyAllocation();
     const checkAllocation = savedAllocation ?? suggestion;
     const otherReservations = packagedAllocations(entries, entry.id);
-    const conflicts = entry.decision === 'SKIPPED' ? [] : validateReadyParcelAllocation({
+    /*
+     * The frozen order snapshot already carries each line's product title and
+     * SKU, so conflicts can be written in terms staff recognise without an
+     * extra query — and without ever exposing a stock-item ID.
+     */
+    const labels = stockItemLabelsFromLines(order.lines);
+    const conflicts: ReadyParcelConflict[] = entry.decision === 'SKIPPED' ? [] : readyParcelConflicts(validateReadyParcelAllocation({
       allocation: checkAllocation,
       lines: snapshotLines(order),
       rackStocks: rackState.rackStocks,
       packagedAllocations: otherReservations,
       pendingByStockItem: rackState.pendingByStockItem,
-    });
+    }), labels);
     return {
       id: entry.id,
       sequence: entry.sequence,

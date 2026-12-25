@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { ArrowLeftRight, ArrowRight, Loader2, PackageOpen, Search } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUp, Loader2, PackageOpen, Search } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -205,7 +205,7 @@ export function RackTransferWorkspace({
     <div className="space-y-4">
       <RackPageHeader
         title="Rack transfer"
-        description={`${store.name} · stage net stock moves between two racks. Nothing is saved until the whole transfer is submitted.`}
+        description={`${store.name} · move stock between two racks.`}
         active="transfer"
         stores={stores}
         storeId={store.id}
@@ -214,7 +214,7 @@ export function RackTransferWorkspace({
       />
 
       {racks.length < 2 ? (
-        <Card><CardContent className="p-6 text-center"><PackageOpen className="mx-auto size-8 text-muted-foreground" /><h2 className="mt-2 font-semibold">Two racks are needed</h2><p className="mt-1 text-sm text-muted-foreground">Create at least two rack locations before transferring stock.</p><Button asChild variant="outline" className="mt-4 min-h-11"><Link href={`/inventory/racks?store=${encodeURIComponent(store.id)}`}>Open rack list</Link></Button></CardContent></Card>
+        <Card><CardContent className="p-6 text-center"><PackageOpen className="mx-auto size-8 text-muted-foreground" /><h2 className="mt-2 font-semibold">Two racks are needed</h2><p className="mt-1 text-sm text-muted-foreground">Add two racks before transferring stock.</p><Button asChild variant="outline" className="mt-4 min-h-11"><Link href={`/inventory/racks?store=${encodeURIComponent(store.id)}`}>Open rack list</Link></Button></CardContent></Card>
       ) : (
         <>
           <Card><CardContent className="grid gap-3 p-4 sm:grid-cols-2">
@@ -230,13 +230,13 @@ export function RackTransferWorkspace({
 
           {hasUnsavedChanges ? (
             <Card className="border-primary/30 bg-primary/5"><CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
-              <div className="min-w-0 flex-1"><p className="font-semibold">{staged.size} staged variant move(s)</p><p className="text-sm text-muted-foreground">Changes are local until saved. Staged totals stay available while you search or change pages.</p><ul className="mt-2 flex flex-wrap gap-2">{[...staged.values()].map((move) => <li key={move.stockItemId}><Badge variant="secondary">{move.sku}: {move.netQuantity > 0 ? `${rackA?.number} → ${rackB?.number}` : `${rackB?.number} → ${rackA?.number}`} · {Math.abs(move.netQuantity)}</Badge></li>)}</ul></div>
+              <div className="min-w-0 flex-1"><p className="font-semibold">{staged.size} staged variant move(s)</p><p className="text-sm text-muted-foreground">Not saved yet.</p><ul className="mt-2 flex flex-wrap gap-2">{[...staged.values()].map((move) => <li key={move.stockItemId}><Badge variant="secondary">{move.sku}: {move.netQuantity > 0 ? `${rackA?.number} → ${rackB?.number}` : `${rackB?.number} → ${rackA?.number}`} · {Math.abs(move.netQuantity)}</Badge></li>)}</ul></div>
               <div className="flex shrink-0 gap-2"><Button type="button" variant="outline" className="min-h-11" onClick={() => { if (window.confirm('Discard all staged rack moves?')) setStaged(new Map()); }} disabled={saving}>Discard</Button><Button type="button" className="min-h-11" onClick={() => void saveMoves()} disabled={saving}>{saving ? <Loader2 className="size-4 animate-spin" /> : <ArrowLeftRight className="size-4" />} Save all</Button></div>
             </CardContent></Card>
           ) : null}
 
           {loading ? <div className="flex min-h-24 items-center justify-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Loading rack stock…</div> : rows.length === 0 ? (
-            <Card><CardContent className="p-6 text-center"><PackageOpen className="mx-auto size-8 text-muted-foreground" /><h2 className="mt-2 font-semibold">No matching rack stock</h2><p className="mt-1 text-sm text-muted-foreground">Only variants currently held in either rack are listed.</p></CardContent></Card>
+            <Card><CardContent className="p-6 text-center"><PackageOpen className="mx-auto size-8 text-muted-foreground" /><h2 className="mt-2 font-semibold">No stock in these racks</h2><p className="mt-1 text-sm text-muted-foreground">Only items held in either rack are listed.</p></CardContent></Card>
           ) : (
             <div className="space-y-3">
               {rows.map((row) => {
@@ -261,12 +261,30 @@ export function RackTransferWorkspace({
                       </div>
                       <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end">
                         <div className="grid grid-cols-[minmax(0,1fr)_6rem] items-end gap-2 rounded-xl border p-3">
-                          <div><p className="text-xs text-muted-foreground">Rack {rackA?.number} quantity</p><p className="mt-1 text-xl font-semibold tabular-nums">{effectiveA}</p></div>
+                          <div><p className="text-xs text-muted-foreground">Rack {rackA?.number}</p><p className="mt-1 text-xl font-semibold tabular-nums text-success">{effectiveA}</p></div>
                           <div className="space-y-1"><Label htmlFor={`transfer-a-${row.stockItemId}`} className="text-xs">Move to B</Label><Input id={`transfer-a-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={Math.max(0, effectiveA)} value={amounts[row.stockItemId] ?? ''} onChange={(event) => setAmounts((current) => ({ ...current, [row.stockItemId]: event.target.value }))} className="min-h-11 text-right tabular-nums" disabled={saving || isStale || effectiveA <= 0} /></div>
                         </div>
-                        <div className="flex justify-center gap-2 md:flex-col"><Button type="button" variant="outline" className="min-h-11 min-w-11" aria-label={`Move ${row.sku} from Rack ${rackA?.number} to Rack ${rackB?.number}`} onClick={() => stageMove(row, 'A_TO_B')} disabled={saving || isStale || effectiveA <= 0}><ArrowRight className="size-4" /></Button><Button type="button" variant="outline" className="min-h-11 min-w-11 md:rotate-180" aria-label={`Move ${row.sku} from Rack ${rackB?.number} to Rack ${rackA?.number}`} onClick={() => stageMove(row, 'B_TO_A')} disabled={saving || isStale || effectiveB <= 0}><ArrowRight className="size-4" /></Button></div>
+                        {/*
+                          The arrow always points the way stock actually travels
+                          on screen. Below `md` the two rack blocks are stacked
+                          (Rack A above Rack B), so A → B is down and B → A is
+                          up. From `md` they sit side by side (A left, B right),
+                          so the same moves read as right and left. The icons
+                          are swapped by breakpoint rather than rotated, so the
+                          visible direction always matches the layout.
+                        */}
+                        <div className="flex justify-center gap-2 md:flex-col">
+                          <Button type="button" variant="outline" className="min-h-11 min-w-11" aria-label={`Move ${row.sku} from Rack ${rackA?.number} to Rack ${rackB?.number}`} onClick={() => stageMove(row, 'A_TO_B')} disabled={saving || isStale || effectiveA <= 0}>
+                            <ArrowDown className="size-4 md:hidden" aria-hidden="true" />
+                            <ArrowRight className="hidden size-4 md:block" aria-hidden="true" />
+                          </Button>
+                          <Button type="button" variant="outline" className="min-h-11 min-w-11" aria-label={`Move ${row.sku} from Rack ${rackB?.number} to Rack ${rackA?.number}`} onClick={() => stageMove(row, 'B_TO_A')} disabled={saving || isStale || effectiveB <= 0}>
+                            <ArrowUp className="size-4 md:hidden" aria-hidden="true" />
+                            <ArrowLeft className="hidden size-4 md:block" aria-hidden="true" />
+                          </Button>
+                        </div>
                         <div className="grid grid-cols-[minmax(0,1fr)_6rem] items-end gap-2 rounded-xl border p-3">
-                          <div><p className="text-xs text-muted-foreground">Rack {rackB?.number} quantity</p><p className="mt-1 text-xl font-semibold tabular-nums">{effectiveB}</p></div>
+                          <div><p className="text-xs text-muted-foreground">Rack {rackB?.number}</p><p className="mt-1 text-xl font-semibold tabular-nums text-success">{effectiveB}</p></div>
                           <div className="space-y-1"><Label htmlFor={`transfer-b-${row.stockItemId}`} className="text-xs">Move to A</Label><Input id={`transfer-b-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={Math.max(0, effectiveB)} value={amounts[row.stockItemId] ?? ''} onChange={(event) => setAmounts((current) => ({ ...current, [row.stockItemId]: event.target.value }))} className="min-h-11 text-right tabular-nums" disabled={saving || isStale || effectiveB <= 0} /></div>
                         </div>
                       </div>

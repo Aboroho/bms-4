@@ -21,7 +21,7 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
   const canView = user.isSuperAdmin || can(user, 'inventory.racks.view');
   const canManage = user.isSuperAdmin || can(user, 'inventory.racks.manage');
   if (!canView && !canManage) {
-    return <div className="space-y-4"><PageHeader title="Rack list" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks' }]} /><EmptyState icon={Boxes} title="No rack access" description="Ask an administrator for rack viewing or rack management permission." /></div>;
+    return <div className="space-y-4"><PageHeader title="Rack list" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks' }]} /><EmptyState icon={Boxes} title="No rack access" description="Ask an administrator for rack permission." /></div>;
   }
 
   const context = await getStoreContext();
@@ -30,7 +30,7 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
   const selection = await getRackStoreSelection(user, context, first('store'));
   const storeId = selection.storeId;
   if (!storeId || !selection.store) {
-    return <div className="space-y-4"><PageHeader title="Rack list" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks' }]} /><EmptyState icon={Boxes} title="No accessible stores" description="Assign this account to an active store before opening its racks." /></div>;
+    return <div className="space-y-4"><PageHeader title="Rack list" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks' }]} /><EmptyState icon={Boxes} title="No accessible stores" description="Ask an administrator to assign you to a store." /></div>;
   }
   const q = first('q').trim();
   const requestedView = first('view') === 'variants' ? 'variants' : 'racks';
@@ -52,7 +52,7 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
     <div className="space-y-4">
       <RackPageHeader
         title="Rack list"
-        description={`${selection.store.name} · physical rack locations and rack-held quantities. Inventory balances remain separate from rack stock.`}
+        description={selection.store.name}
         active="list"
         stores={selection.stores}
         storeId={storeId}

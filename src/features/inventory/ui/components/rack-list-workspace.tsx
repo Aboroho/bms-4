@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Boxes, ChevronDown, Loader2, Plus, Trash2, Warehouse } from 'lucide-react';
+import { Boxes, ChevronDown, Loader2, MoreVertical, Pencil, Plus, Trash2, Warehouse } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -11,14 +11,30 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { generateIdempotencyKey } from '@/lib/utils';
 import { mutateRackManagementAction, loadRackCardDetailsAction, loadVariantRackDetailsAction } from '@/features/inventory/server/rack.actions';
 import type { RackManagementInput } from '@/features/inventory/schemas/rack.schema';
 import type { RackSummaryRow, RackVariantSummary } from '@/features/inventory/application/queries/rack-queries';
-import { can } from '@/lib/auth/authorize';
 
-type Mutation = (scope: string, payload: Record<string, unknown>) => void;
+type Mutation = (scope: string, payload: Record<string, unknown>, onDone?: () => void) => void;
 
+/**
+ * Rack list and variant list.
+ *
+ * Creation and renumbering happen in a modal; per-rack actions live behind a
+ * three-dot menu; deletion uses a proper confirmation dialog instead of
+ * `window.confirm`. The server still owns every rule — a rack number must be
+ * unique in its store, and only an empty rack can be renumbered or deleted —
+ * so the interface only reflects those rules, it never re-decides them.
+ */
 export function RackListWorkspace({
   storeId,
   view,
@@ -35,9 +51,11 @@ export function RackListWorkspace({
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
   const keys = React.useRef(new Map<string, string>());
-  const [newNumber, setNewNumber] = React.useState('');
+  const [createOpen, setCreateOpen] = React.useState(false);
+  const [editing, setEditing] = React.useState<RackSummaryRow | null>(null);
+  const [deleting, setDeleting] = React.useState<RackSummaryRow | null>(null);
 
-  const runMutation: Mutation = (scope, payload) => {
+  const runMutation: Mutation = (scope, payload, onDone) => {
     const idempotencyKey = keys.current.get(scope) ?? generateIdempotencyKey();
     keys.current.set(scope, idempotencyKey);
     startTransition(async () => {
@@ -45,6 +63,7 @@ export function RackListWorkspace({
       if (result.ok) {
         keys.current.set(scope, generateIdempotencyKey());
         toast.success('Rack saved.');
+        onDone?.();
         router.refresh();
       } else {
         toast.error(result.error);
@@ -52,42 +71,39 @@ export function RackListWorkspace({
     });
   };
 
+  const racks = view === 'racks' ? (rows as RackSummaryRow[]) : [];
+
   return (
     <div className="space-y-4">
       {view === 'racks' && canManage ? (
-        <Card>
-          <CardContent className="p-4">
-            <form
-              className="flex flex-col gap-2 sm:flex-row sm:items-end"
-              onSubmit={(event) => {
-                event.preventDefault();
-                runMutation(`create-${storeId}`, { operation: 'CREATE', storeId, number: newNumber });
-              }}
-            >
-              <div className="w-full space-y-1.5 sm:max-w-xs">
-                <Label htmlFor="new-rack-number">New rack number</Label>
-                <Input id="new-rack-number" type="text" inputMode="numeric" pattern="[1-9][0-9]*" value={newNumber} onChange={(event) => setNewNumber(event.target.value)} placeholder="e.g. 1" required disabled={pending} />
-              </div>
-              <Button type="submit" className="min-h-11" disabled={pending || !newNumber.trim()}>
-                {pending ? <Loader2 className="size-4 animate-spin" /> : <Plus className="size-4" />} Create rack
-              </Button>
-            </form>
-          </CardContent>
-        </Card>
+        <div className="flex justify-end">
+          <Button type="button" className="min-h-11" onClick={() => setCreateOpen(true)} disabled={pending}>
+            <Plus className="size-4" /> Add rack
+          </Button>
+        </div>
       ) : null}
 
       {rows.length === 0 ? (
         <Card>
           <EmptyState
             icon={view === 'racks' ? Warehouse : Boxes}
-            title={view === 'racks' ? 'No racks found' : 'No rack variants found'}
-            description={view === 'racks' ? (canManage ? 'Create the first rack for this store.' : 'No racks are set up for this store yet.') : 'Try another SKU or product name.'}
+            title={view === 'racks' ? 'No racks yet' : 'No variants in racks'}
+            description={view === 'racks' ? (canManage ? 'Add the first rack for this store.' : 'No racks are set up for this store yet.') : 'Try another SKU or product name.'}
           />
         </Card>
       ) : view === 'racks' ? (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {(rows as RackSummaryRow[]).map((rack) => (
-            <RackCard key={rack.id} rack={rack} storeId={storeId} canManage={canManage} canView={canView} disabled={pending} onSubmit={runMutation} />
+          {racks.map((rack) => (
+            <RackCard
+              key={rack.id}
+              rack={rack}
+              storeId={storeId}
+              canManage={canManage}
+              canView={canView}
+              disabled={pending}
+              onEdit={() => setEditing(rack)}
+              onDelete={() => setDeleting(rack)}
+            />
           ))}
         </div>
       ) : (
@@ -97,7 +113,137 @@ export function RackListWorkspace({
           ))}
         </div>
       )}
+
+      {canManage ? (
+        <>
+          <RackNumberDialog
+            open={createOpen}
+            onOpenChange={setCreateOpen}
+            title="Add rack"
+            description="Choose a rack number for this store."
+            label="Rack number"
+            submitLabel="Add rack"
+            initialValue=""
+            pending={pending}
+            onSubmit={(number) => runMutation(`create-${storeId}`, { operation: 'CREATE', storeId, number }, () => setCreateOpen(false))}
+          />
+          <RackNumberDialog
+            open={editing !== null}
+            onOpenChange={(open) => { if (!open) setEditing(null); }}
+            title={editing ? `Renumber Rack ${editing.number}` : 'Renumber rack'}
+            description="Only an empty rack can be renumbered."
+            label="New rack number"
+            submitLabel="Save number"
+            initialValue={editing ? String(editing.number) : ''}
+            pending={pending}
+            onSubmit={(number) => {
+              if (!editing) return;
+              runMutation(
+                `renumber-${editing.id}`,
+                { operation: 'RENUMBER', rackId: editing.id, number, expectedVersion: editing.version },
+                () => setEditing(null),
+              );
+            }}
+          />
+          <ConfirmDialog
+            open={deleting !== null}
+            onOpenChange={(open) => { if (!open) setDeleting(null); }}
+            title={deleting ? `Delete Rack ${deleting.number}?` : 'Delete rack?'}
+            description={deleting && deleting.totalItems > 0
+              ? `Rack ${deleting.number} still holds ${deleting.totalItems} item(s). Only an empty rack can be deleted.`
+              : 'This removes the rack permanently. Only an empty rack can be deleted.'}
+            confirmLabel="Delete rack"
+            cancelLabel="Keep rack"
+            loading={pending}
+            onConfirm={() => {
+              if (!deleting) return;
+              if (deleting.totalItems > 0) {
+                toast.error(`Rack ${deleting.number} still holds stock. Move every item out first.`);
+                setDeleting(null);
+                return;
+              }
+              runMutation(
+                `delete-${deleting.id}`,
+                { operation: 'DELETE', rackId: deleting.id, expectedVersion: deleting.version },
+                () => setDeleting(null),
+              );
+            }}
+          />
+        </>
+      ) : null}
     </div>
+  );
+}
+
+/** Shared by "Add rack" and "Renumber rack" — one field, one action. */
+function RackNumberDialog({
+  open,
+  onOpenChange,
+  title,
+  description,
+  label,
+  submitLabel,
+  initialValue,
+  pending,
+  onSubmit,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+  label: string;
+  submitLabel: string;
+  initialValue: string;
+  pending: boolean;
+  onSubmit: (number: string) => void;
+}) {
+  const [value, setValue] = React.useState(initialValue);
+  React.useEffect(() => {
+    if (open) setValue(initialValue);
+  }, [open, initialValue]);
+  const valid = /^[1-9]\d*$/.test(value.trim());
+
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!valid) return;
+    onSubmit(value.trim());
+  };
+
+  return (
+    <ResponsiveDialog
+      open={open}
+      onOpenChange={onOpenChange}
+      title={title}
+      description={description}
+      maxWidth="sm:max-w-md"
+      mobileDefaultHeight={0.5}
+      footer={(
+        <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+          <Button type="button" variant="outline" className="min-h-11" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
+          <Button type="submit" form="rack-number-form" className="min-h-11" disabled={pending || !valid}>
+            {pending ? <Loader2 className="size-4 animate-spin" /> : null} {submitLabel}
+          </Button>
+        </div>
+      )}
+    >
+      <form id="rack-number-form" onSubmit={submit} className="space-y-1.5">
+        <Label htmlFor="rack-number-field">{label}</Label>
+        <Input
+          id="rack-number-field"
+          type="text"
+          inputMode="numeric"
+          pattern="[1-9][0-9]*"
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          placeholder="e.g. 101"
+          required
+          autoFocus
+          disabled={pending}
+          className="min-h-11"
+        />
+        {!valid && value.trim() ? <p className="text-xs text-destructive">Enter a positive whole number.</p> : null}
+      </form>
+    </ResponsiveDialog>
   );
 }
 
@@ -107,19 +253,20 @@ function RackCard({
   canManage,
   canView,
   disabled,
-  onSubmit,
+  onEdit,
+  onDelete,
 }: {
   rack: RackSummaryRow;
   storeId: string;
   canManage: boolean;
   canView: boolean;
   disabled: boolean;
-  onSubmit: Mutation;
+  onEdit: () => void;
+  onDelete: () => void;
 }) {
-  const [number, setNumber] = React.useState(String(rack.number));
   const [details, setDetails] = React.useState<Awaited<ReturnType<typeof loadRackCardDetailsAction>> | null>(null);
   const [loading, setLoading] = React.useState(false);
-  React.useEffect(() => setNumber(String(rack.number)), [rack.number]);
+  const occupied = rack.totalItems > 0;
 
   const toggleDetails = (event: React.SyntheticEvent<HTMLDetailsElement>) => {
     if (!event.currentTarget.open || details || loading) return;
@@ -137,37 +284,34 @@ function RackCard({
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h2 className="flex items-center gap-2 text-lg font-semibold"><Warehouse className="size-4 text-primary" /> Rack {rack.number}</h2>
-            {canView ? <p className="mt-1 text-sm text-muted-foreground">{rack.totalItems.toLocaleString()} total items · {rack.totalVariants.toLocaleString()} variants</p> : null}
+            {canView ? (
+              occupied ? (
+                <p className="mt-1 text-sm">
+                  <span className="font-semibold tabular-nums text-success">{rack.totalItems.toLocaleString()}</span>
+                  <span className="text-muted-foreground"> item{rack.totalItems === 1 ? '' : 's'} · {rack.totalVariants.toLocaleString()} variant{rack.totalVariants === 1 ? '' : 's'}</span>
+                </p>
+              ) : <p className="mt-1 text-sm text-muted-foreground">Empty rack</p>
+            ) : null}
           </div>
           {canManage ? (
-            <div className="flex shrink-0 items-center gap-1">
-              <form
-                className="flex items-center gap-1.5"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  onSubmit(`renumber-${rack.id}`, { operation: 'RENUMBER', rackId: rack.id, number, expectedVersion: rack.version });
-                }}
-              >
-                <Label htmlFor={`rack-number-${rack.id}`} className="sr-only">New rack number</Label>
-                <Input id={`rack-number-${rack.id}`} value={number} inputMode="numeric" pattern="[1-9][0-9]*" className="h-10 w-20" aria-label={`New number for rack ${rack.number}`} onChange={(event) => setNumber(event.target.value)} disabled={disabled || rack.totalItems > 0} title={rack.totalItems > 0 ? 'Only empty racks can be renumbered.' : undefined} />
-                <Button type="submit" variant="outline" className="min-h-10 px-2" disabled={disabled || rack.totalItems > 0 || !number.trim()}>Save</Button>
-              </form>
-              <Button
-                type="button"
-                variant="ghost"
-                className="size-10 text-destructive hover:text-destructive"
-                aria-label={`Delete rack ${rack.number}`}
-                title={rack.totalItems > 0 ? 'Only empty racks can be deleted.' : 'Delete empty rack'}
-                disabled={disabled || rack.totalItems > 0}
-                onClick={() => {
-                  if (window.confirm(`Delete rack ${rack.number}? Only an empty rack can be deleted.`)) {
-                    onSubmit(`delete-${rack.id}`, { operation: 'DELETE', rackId: rack.id, expectedVersion: rack.version });
-                  }
-                }}
-              ><Trash2 className="size-4" /></Button>
-            </div>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button type="button" variant="ghost" size="icon" className="size-10 shrink-0" aria-label={`Actions for Rack ${rack.number}`} disabled={disabled}>
+                  <MoreVertical className="size-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onSelect={onEdit} disabled={occupied}>
+                  <Pencil className="size-4" /> Edit
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={onDelete} disabled={occupied} className="text-destructive focus:text-destructive">
+                  <Trash2 className="size-4" /> Delete
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           ) : null}
         </div>
+        {canManage && occupied ? <p className="text-xs text-muted-foreground">Empty this rack to edit or delete it.</p> : null}
         {canView ? (
           <details className="group border-t pt-2" onToggle={toggleDetails}>
             <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-md px-1 text-sm font-medium hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
@@ -182,7 +326,7 @@ function RackCard({
                     <p className="truncate text-sm font-medium">{item.sku}</p>
                     <p className="truncate text-xs text-muted-foreground">{item.title}{item.variantLabel ? ` · ${item.variantLabel}` : ''}</p>
                   </div>
-                  <span className="shrink-0 text-sm font-semibold tabular-nums">× {item.quantity}</span>
+                  <span className="shrink-0 text-sm font-semibold tabular-nums text-success">× {item.quantity}</span>
                   <Button asChild size="sm" variant="outline" className="min-h-10 shrink-0 px-2">
                     <Link href={`/products/${item.productId}`}>View product</Link>
                   </Button>
@@ -222,10 +366,10 @@ function VariantCard({ variant, storeId }: { variant: RackVariantSummary; storeI
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Badge variant="outline">On hand {variant.onHand}</Badge>
+          <Badge variant="outline">On hand <span className="ml-1 font-semibold tabular-nums text-success">{variant.onHand}</span></Badge>
           <Badge variant="secondary">{variant.rackCount} {variant.rackCount === 1 ? 'rack' : 'racks'}</Badge>
-          {variant.pendingIn > 0 ? <Badge className="border-warning/30 bg-warning/10 text-warning-foreground">Rack-in pending {variant.pendingIn}</Badge> : null}
-          {variant.pendingOut > 0 ? <Badge className="border-warning/30 bg-warning/10 text-warning-foreground">Rack-out pending {variant.pendingOut}</Badge> : null}
+          {variant.pendingIn > 0 ? <Badge className="border-warning/40 bg-warning/10 text-warning-foreground">Rack-in pending <span className="ml-1 tabular-nums">{variant.pendingIn}</span></Badge> : null}
+          {variant.pendingOut > 0 ? <Badge className="border-warning/40 bg-warning/10 text-warning-foreground">Rack-out pending <span className="ml-1 tabular-nums">{variant.pendingOut}</span></Badge> : null}
         </div>
         <details className="group border-t pt-2" onToggle={toggleDetails}>
           <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-md px-1 text-sm font-medium hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
@@ -235,9 +379,10 @@ function VariantCard({ variant, storeId }: { variant: RackVariantSummary; storeI
           <div className="space-y-2 pb-1 pt-2">
             {details?.ok ? details.data.racks.length ? details.data.racks.map((rack) => (
               <div key={rack.id} className="flex min-h-11 items-center justify-between rounded-lg border px-3 py-2 text-sm">
-                <span>Rack {rack.number}</span><span className="font-semibold tabular-nums">{rack.quantity}</span>
+                <span>Rack {rack.number}</span>
+                <span className="font-semibold tabular-nums text-success">{rack.quantity}</span>
               </div>
-            )) : <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">No stock is currently assigned to a rack.</p> : null}
+            )) : <p className="rounded-lg border border-dashed p-3 text-sm text-muted-foreground">No stock is assigned to a rack yet.</p> : null}
             {details && !details.ok ? <p className="text-sm text-destructive">Could not load rack quantities.</p> : null}
           </div>
         </details>

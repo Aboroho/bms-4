@@ -22,7 +22,7 @@ export default async function PendingRackPage({ searchParams }: { searchParams: 
   const canRackIn = user.isSuperAdmin || can(user, 'inventory.racks.in');
   const canRackOut = user.isSuperAdmin || can(user, 'inventory.racks.out');
   if (!canView && !canRackIn && !canRackOut) {
-    return <div className="space-y-4"><PageHeader title="Pending rack assign" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks', href: '/inventory/racks' }, { label: 'Pending rack assign' }]} /><EmptyState title="No rack work access" description="Ask an administrator for rack viewing, rack-in, or rack-out permission." /></div>;
+    return <div className="space-y-4"><PageHeader title="Pending rack assign" breadcrumbs={[{ label: 'Catalog', href: '/inventory' }, { label: 'Racks', href: '/inventory/racks' }, { label: 'Pending rack assign' }]} /><EmptyState title="No rack work access" description="Ask an administrator for rack permission." /></div>;
   }
   const context = await getStoreContext();
   const params = await searchParams;
@@ -30,7 +30,7 @@ export default async function PendingRackPage({ searchParams }: { searchParams: 
   const selection = await getRackStoreSelection(user, context, first('store'));
   const storeId = selection.storeId;
   if (!storeId || !selection.store) {
-    return <div className="space-y-4"><PageHeader title="Pending rack assign" /><EmptyState title="No accessible stores" description="Assign this account to an active store before opening rack tasks." /></div>;
+    return <div className="space-y-4"><PageHeader title="Pending rack assign" /><EmptyState title="No accessible stores" description="Ask an administrator to assign you to a store." /></div>;
   }
 
   const requestedTask = first('task') === 'OUT' ? 'OUT' : 'IN';
@@ -60,13 +60,13 @@ export default async function PendingRackPage({ searchParams }: { searchParams: 
 
   return (
     <div className="space-y-4">
-      <RackPageHeader title="Pending rack assign" description={`${selection.store.name} · complete physical put-away and pull-out work without changing inventory buckets.`} active="pending" stores={selection.stores} storeId={storeId} availableSections={availableSections} />
+      <RackPageHeader title="Pending rack assign" description={selection.store.name} active="pending" stores={selection.stores} storeId={storeId} availableSections={availableSections} />
       <nav aria-label="Pending rack task" role="tablist" className="flex min-h-11 w-fit max-w-full items-center gap-1 rounded-xl border bg-card p-1">
         {(canView || canRackIn) ? <Link href={taskHref('IN')} role="tab" aria-selected={task === 'IN'} className={`rounded-lg px-3 py-2 text-sm font-medium ${task === 'IN' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Rack in</Link> : null}
         {(canView || canRackOut) ? <Link href={taskHref('OUT')} role="tab" aria-selected={task === 'OUT'} className={`rounded-lg px-3 py-2 text-sm font-medium ${task === 'OUT' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Rack out</Link> : null}
       </nav>
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <p className="text-sm text-muted-foreground">{task === 'IN' ? 'Only variants with pending rack-in quantity are listed.' : 'Only variants with pending rack-out quantity are listed.'}</p>
+        <p className="text-sm text-muted-foreground">{result.total} item{result.total === 1 ? '' : 's'} waiting.</p>
         <form method="get" action="/inventory/racks/pending" role="search" className="flex w-full items-center gap-2 sm:max-w-sm">
           <input type="hidden" name="store" value={storeId} /><input type="hidden" name="task" value={task} />
           <label htmlFor="pending-rack-search" className="sr-only">Search by SKU or variant name</label>

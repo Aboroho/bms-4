@@ -378,6 +378,8 @@ export async function applyReadyParcelRackOutInTransaction(
       expectedStockVersion: number;
     }>;
     referenceLabel: string;
+    /** Product name and SKU used in staff-facing messages — never the ID. */
+    itemLabel?: string;
   },
 ): Promise<{
   stockItemId: string;
@@ -395,6 +397,7 @@ export async function applyReadyParcelRackOutInTransaction(
   }>;
 }> {
   requireRackPermission(user, 'inventory.racks.out');
+  const itemName = input.itemLabel ?? 'this product';
   if (input.rows.length === 0) throw new ValidationError('There is no rack stock in this Ready Parcel allocation to remove.');
   const rackIds = input.rows.map((row) => row.rackId);
   if (new Set(rackIds).size !== rackIds.length) throw new ValidationError('A rack can appear only once in a Ready Parcel allocation.');
@@ -410,7 +413,7 @@ export async function applyReadyParcelRackOutInTransaction(
   await lockStore(tx, input.storeId, user);
   const pending = await lockRackPending(tx, input.storeId, input.stockItemId);
   if (pending.pendingIn !== 0 || pending.pendingOut !== 0) {
-    throw new ConflictError(`Pending rack work for ${input.stockItemId} changed before Ready Parcel confirmation. Nothing was removed.`);
+    throw new ConflictError(`Complete the pending rack work for ${itemName} before packaging this product. Nothing was removed.`);
   }
   const lockedRacks = await tx.$queryRaw<LockedRack[]>`
     SELECT "id", "storeId", "number", "version" FROM "InventoryRack"
@@ -429,13 +432,13 @@ export async function applyReadyParcelRackOutInTransaction(
     const rack = racksById.get(row.rackId)!;
     const stock = stocks.get(row.rackId)!;
     if (rack.number !== row.rackNumber) {
-      throw new ConflictError(`Rack ${row.rackNumber} changed its number. Nothing was removed.`);
+      throw new ConflictError(`Rack ${row.rackNumber} was renumbered. Review the allocation again. Nothing was removed.`);
     }
     if (stock.version !== row.expectedStockVersion || stock.quantity !== row.expectedRackQuantity) {
-      throw new ConflictError(`Rack ${rack.number} stock changed after this Ready Parcel pick was saved. Nothing was removed.`);
+      throw new ConflictError(`Rack quantity changed. Review the allocation again. Nothing was removed.`);
     }
     if (stock.quantity < row.quantity) {
-      throw new ConflictError(`Rack ${rack.number} no longer has enough stock for ${input.stockItemId}. Nothing was removed.`);
+      throw new ConflictError(`Not enough stock is available in Rack ${rack.number} for ${itemName}. Nothing was removed.`);
     }
   }
 
@@ -557,11 +560,11 @@ export async function transferRackStock(
         rackAStock.quantity !== move.expectedRackAQuantity || rackAStock.version !== move.expectedRackAVersion ||
         rackBStock.quantity !== move.expectedRackBQuantity || rackBStock.version !== move.expectedRackBVersion
       ) {
-        throw new ConflictError(`Rack stock for ${move.stockItemId} changed after this transfer was staged. Nothing was moved; refresh the quantities and stage it again.`);
+        throw new ConflictError('Rack quantity changed after this transfer was staged. Nothing was moved — refresh the quantities and stage it again.');
       }
       const source = lockedStocks.get(`${move.fromRackId}:${move.stockItemId}`)!;
       if (source.quantity < move.quantity) {
-        throw new ConflictError(`Only ${source.quantity} unit(s) remain in the source rack for ${move.stockItemId}. Nothing was moved; refresh the page.`);
+        throw new ConflictError(`Only ${source.quantity} unit(s) remain in the source rack. Nothing was moved — refresh the page.`);
       }
       const destination = lockedStocks.get(`${move.toRackId}:${move.stockItemId}`)!;
       assertQuantity(destination.quantity + move.quantity);

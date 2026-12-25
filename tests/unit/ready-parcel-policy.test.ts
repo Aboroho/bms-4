@@ -67,27 +67,56 @@ describe('Ready Parcel virtual rack stock', () => {
     expect(plan.lines[0]?.allocations).toEqual([]);
   });
 
+  /*
+   * The policy now reports machine-readable issue codes instead of finished
+   * sentences, so the interface can render a plain message with a product name
+   * and SKU rather than a stock-item ID. The conditions being detected are
+   * unchanged — these assertions pin the same two situations as before.
+   */
   it('rejects stale frozen picks instead of silently recalculating them', () => {
     const frozen = allocation(2, 'rack-2', 2, 3);
     const changedStock = stock.map((row) => row.rackId === 'rack-2' ? { ...row, quantity: 2, version: 2 } : row);
-    expect(validateReadyParcelAllocation({
+    const issues = validateReadyParcelAllocation({
       allocation: frozen,
       lines: [{ lineId: 'line-a', stockItemId: 'item-a', quantity: 2 }],
       rackStocks: changedStock,
       packagedAllocations: [],
       pendingByStockItem: new Map(),
-    })).toContain('Rack 2 stock changed after this pick was saved.');
+    });
+    expect(issues).toContainEqual({ code: 'ALLOCATION_RACK_STOCK_CHANGED', stockItemId: 'item-a', rackNumber: 2 });
   });
 
   it('rejects conflicts with another packaged parcel using the same rack stock', () => {
     const first = allocation(3, 'rack-2', 2, 3);
     const second = allocation(1, 'rack-2', 2, 3);
-    expect(validateReadyParcelAllocation({
+    const issues = validateReadyParcelAllocation({
       allocation: second,
       lines: [{ lineId: 'line-a', stockItemId: 'item-a', quantity: 1 }],
       rackStocks: stock,
       packagedAllocations: [first],
       pendingByStockItem: new Map(),
-    }).some((error) => error.includes('no longer has enough unreserved stock'))).toBe(true);
+    });
+    expect(issues.some((issue) => issue.code === 'ALLOCATION_INSUFFICIENT_UNRESERVED')).toBe(true);
+  });
+
+  it('reports pending rack work as its own code, separately for in and out', () => {
+    const frozen = allocation(2, 'rack-2', 2, 3);
+    const issues = validateReadyParcelAllocation({
+      allocation: frozen,
+      lines: [{ lineId: 'line-a', stockItemId: 'item-a', quantity: 2 }],
+      rackStocks: stock,
+      packagedAllocations: [],
+      pendingByStockItem: new Map([['item-a', { pendingIn: 2, pendingOut: 0 }]]),
+    });
+    expect(issues).toContainEqual({ code: 'ALLOCATION_PENDING_RACK_IN', stockItemId: 'item-a' });
+
+    const outIssues = validateReadyParcelAllocation({
+      allocation: frozen,
+      lines: [{ lineId: 'line-a', stockItemId: 'item-a', quantity: 2 }],
+      rackStocks: stock,
+      packagedAllocations: [],
+      pendingByStockItem: new Map([['item-a', { pendingIn: 0, pendingOut: 3 }]]),
+    });
+    expect(outIssues).toContainEqual({ code: 'ALLOCATION_PENDING_RACK_OUT', stockItemId: 'item-a' });
   });
 });

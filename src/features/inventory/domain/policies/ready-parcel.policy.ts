@@ -1,5 +1,5 @@
 import { planRackPick } from '@/features/inventory/domain/policies/rack.policy';
-import { can } from '@/lib/auth/authorize';
+import type { ReadyParcelAllocationIssue } from '@/features/inventory/domain/ready-parcel-messages';
 
 export type ReadyParcelLineInput = {
   lineId: string;
@@ -167,15 +167,30 @@ export function suggestReadyParcelAllocation(input: {
   return { policyVersion: 'lowest-quantity-v1', variants, lines };
 }
 
-/** Validate a persisted pick without substituting a fresh suggestion. */
+/**
+ * Validate a persisted pick without substituting a fresh suggestion.
+ *
+ * Returns machine-readable issues rather than sentences: the wording staff see
+ * is produced by `ready-parcel-messages.ts`, which resolves stock-item IDs to a
+ * product name and SKU. Every condition below is unchanged — only the shape of
+ * the report is.
+ */
 export function validateReadyParcelAllocation(input: {
   allocation: ReadyParcelAllocation;
   lines: ReadyParcelLineInput[];
   rackStocks: ReadyParcelRackStock[];
   packagedAllocations: ReadyParcelAllocation[];
   pendingByStockItem: Map<string, RackPendingSnapshot>;
-}): string[] {
-  const errors = new Set<string>();
+}): ReadyParcelAllocationIssue[] {
+  const issues: ReadyParcelAllocationIssue[] = [];
+  const seen = new Set<string>();
+  const report = (issue: ReadyParcelAllocationIssue) => {
+    const key = `${issue.code}:${issue.stockItemId ?? ''}:${issue.lineId ?? ''}:${issue.rackNumber ?? ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    issues.push(issue);
+  };
+
   const expectedLines = new Map(input.lines.map((line) => [line.lineId, line]));
   const rackByKey = new Map(input.rackStocks.map((rack) => [rackStockKey(rack.rackId, rack.stockItemId), rack]));
   const virtual = virtualRackQuantities(input.rackStocks, input.packagedAllocations);
@@ -190,49 +205,50 @@ export function validateReadyParcelAllocation(input: {
   }
 
   for (const variant of input.allocation.variants) {
-    if (variantsByStock.has(variant.stockItemId)) errors.add('The saved allocation repeats a product variant.');
+    if (variantsByStock.has(variant.stockItemId)) report({ code: 'ALLOCATION_DUPLICATE_VARIANT', stockItemId: variant.stockItemId });
     variantsByStock.set(variant.stockItemId, variant);
   }
-  if (variantsByStock.size !== expectedByStock.size) errors.add('The saved allocation does not match the parcel products.');
+  if (variantsByStock.size !== expectedByStock.size) report({ code: 'ALLOCATION_VARIANT_SET_MISMATCH' });
 
   const allocationByStockRack = new Map<string, number>();
   for (const [stockItemId, required] of expectedByStock) {
     const variant = variantsByStock.get(stockItemId);
     if (!variant) {
-      errors.add(`The saved allocation is missing a product variant (${stockItemId}).`);
+      report({ code: 'ALLOCATION_MISSING_VARIANT', stockItemId });
       continue;
     }
     const pending = input.pendingByStockItem.get(stockItemId) ?? { pendingIn: 0, pendingOut: 0 };
-    if (pending.pendingIn > 0 || pending.pendingOut > 0) {
-      errors.add(`${stockItemId} has pending rack movement work (in ${pending.pendingIn}, out ${pending.pendingOut}).`);
-    }
+    if (pending.pendingIn > 0 && pending.pendingOut > 0) report({ code: 'ALLOCATION_PENDING_RACK_BOTH', stockItemId });
+    else if (pending.pendingIn > 0) report({ code: 'ALLOCATION_PENDING_RACK_IN', stockItemId });
+    else if (pending.pendingOut > 0) report({ code: 'ALLOCATION_PENDING_RACK_OUT', stockItemId });
+
     if (variant.requested !== required || variant.planned !== required || variant.shortfall !== 0 || variant.blockedByPending) {
-      errors.add(`${stockItemId} is not fully covered by the saved rack allocation.`);
+      report({ code: 'ALLOCATION_NOT_FULLY_COVERED', stockItemId });
     }
     let allocated = 0;
     const seenRacks = new Set<string>();
     for (const row of variant.allocations) {
-      if (seenRacks.has(row.rackId)) errors.add(`${stockItemId} repeats one rack in its saved allocation.`);
+      if (seenRacks.has(row.rackId)) report({ code: 'ALLOCATION_DUPLICATE_RACK', stockItemId, rackNumber: row.rackNumber });
       seenRacks.add(row.rackId);
       const current = rackByKey.get(rackStockKey(row.rackId, stockItemId));
       if (!current) {
-        errors.add(`Rack ${row.rackNumber} no longer contains ${stockItemId} in this store.`);
+        report({ code: 'ALLOCATION_RACK_MISSING', stockItemId, rackNumber: row.rackNumber });
         continue;
       }
-      if (current.rackNumber !== row.rackNumber) errors.add(`Rack ${row.rackNumber} changed its number.`);
+      if (current.rackNumber !== row.rackNumber) report({ code: 'ALLOCATION_RACK_RENUMBERED', stockItemId, rackNumber: row.rackNumber });
       if (current.quantity !== row.expectedRackQuantity || current.version !== row.expectedStockVersion) {
-        errors.add(`Rack ${row.rackNumber} stock changed after this pick was saved.`);
+        report({ code: 'ALLOCATION_RACK_STOCK_CHANGED', stockItemId, rackNumber: row.rackNumber });
       }
-      if (row.quantity <= 0) errors.add(`Rack ${row.rackNumber} has an invalid saved quantity.`);
+      if (row.quantity <= 0) report({ code: 'ALLOCATION_RACK_QUANTITY_INVALID', stockItemId, rackNumber: row.rackNumber });
       allocated += row.quantity;
       const key = rackStockKey(row.rackId, stockItemId);
       allocationByStockRack.set(key, (allocationByStockRack.get(key) ?? 0) + row.quantity);
     }
-    if (allocated !== required) errors.add(`${stockItemId} does not have a complete rack allocation.`);
+    if (allocated !== required) report({ code: 'ALLOCATION_INCOMPLETE', stockItemId });
   }
 
   for (const stockItemId of variantsByStock.keys()) {
-    if (!expectedByStock.has(stockItemId)) errors.add(`The saved allocation includes an unexpected variant (${stockItemId}).`);
+    if (!expectedByStock.has(stockItemId)) report({ code: 'ALLOCATION_UNEXPECTED_VARIANT', stockItemId });
   }
 
   const lineAllocationByStockRack = new Map<string, number>();
@@ -240,24 +256,24 @@ export function validateReadyParcelAllocation(input: {
   for (const line of input.allocation.lines) {
     const expected = expectedLines.get(line.lineId);
     if (!expected || seenLines.has(line.lineId)) {
-      errors.add('The saved allocation line list does not match this parcel.');
+      report({ code: 'ALLOCATION_LINE_MISMATCH', lineId: line.lineId });
       continue;
     }
     seenLines.add(line.lineId);
     if (line.stockItemId !== expected.stockItemId || line.requiredQuantity !== expected.quantity || line.shortfall !== 0) {
-      errors.add(`The saved allocation for line ${line.lineId} is incomplete or outdated.`);
+      report({ code: 'ALLOCATION_LINE_INCOMPLETE', lineId: line.lineId });
     }
     const total = line.allocations.reduce((sum, rack) => sum + rack.quantity, 0);
-    if (total !== expected.quantity) errors.add(`The saved allocation for line ${line.lineId} does not cover its required quantity.`);
+    if (total !== expected.quantity) report({ code: 'ALLOCATION_LINE_INCOMPLETE', lineId: line.lineId });
     for (const rack of line.allocations) {
       const key = rackStockKey(rack.rackId, expected.stockItemId);
       lineAllocationByStockRack.set(key, (lineAllocationByStockRack.get(key) ?? 0) + rack.quantity);
     }
   }
-  if (seenLines.size !== expectedLines.size) errors.add('The saved allocation is missing one or more order lines.');
+  if (seenLines.size !== expectedLines.size) report({ code: 'ALLOCATION_LINES_MISSING' });
   for (const key of new Set([...allocationByStockRack.keys(), ...lineAllocationByStockRack.keys()])) {
     if ((allocationByStockRack.get(key) ?? 0) !== (lineAllocationByStockRack.get(key) ?? 0)) {
-      errors.add('The rack allocation does not match the saved order-line allocations.');
+      report({ code: 'ALLOCATION_LINE_RACK_MISMATCH' });
       break;
     }
   }
@@ -266,10 +282,10 @@ export function validateReadyParcelAllocation(input: {
     if (quantity > (virtual.get(key) ?? 0)) {
       const [rackId, stockItemId] = key.split(':');
       const rack = input.rackStocks.find((row) => row.rackId === rackId && row.stockItemId === stockItemId);
-      errors.add(`Rack ${rack?.rackNumber ?? rackId} no longer has enough unreserved stock for ${stockItemId}.`);
+      report({ code: 'ALLOCATION_INSUFFICIENT_UNRESERVED', stockItemId, rackNumber: rack?.rackNumber });
     }
   }
-  return [...errors];
+  return issues;
 }
 
 export function sumFrozenAllocations(allocations: ReadyParcelAllocation[]): Map<string, number> {

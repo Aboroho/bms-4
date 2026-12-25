@@ -13,10 +13,10 @@ export default function ReadyParcelError({ error, reset }: { error: Error & { di
     <div className="mx-auto max-w-2xl space-y-4 py-8">
       <Alert variant="destructive">
         <AlertTriangle className="size-4" />
-        <AlertTitle>Ready Parcel could not be loaded</AlertTitle>
-        <AlertDescription>Saved batch data could not be read. No action was applied. Check the connection and retry.</AlertDescription>
+        <AlertTitle>Could not load Ready Parcel</AlertTitle>
+        <AlertDescription>Nothing was changed. Try again.</AlertDescription>
       </Alert>
-      <Button type="button" className="min-h-11" onClick={reset}><RefreshCw className="size-4" /> Retry loading</Button>
+      <Button type="button" className="min-h-11" onClick={reset}><RefreshCw className="size-4" /> Try again</Button>
     </div>
   );
 }

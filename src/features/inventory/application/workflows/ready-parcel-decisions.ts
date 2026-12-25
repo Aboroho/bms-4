@@ -3,9 +3,11 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, NotFoundError, VersionConflictError } from '@/lib/errors';
+import { logger } from '@/lib/logging';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { suggestReadyParcelAllocation, validateReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
+import { firstReadyParcelMessage, stockItemLabelsFromLines } from '@/features/inventory/domain/ready-parcel-messages';
 import { allocationFrom, assertStoreAccess, entryRecord, loadRackState, packagedAllocations, readOrderSnapshot, requireCapability, snapshotLines } from '../queries/ready-parcel-page';
 import { READY_PARCEL_SCOPE, createEvent, rackShortages, assertOrderSnapshotStillReady, refreshUnfrozenSuggestions } from './ready-parcel-support';
 import { lockStore, lockBatch, lockEntries, lockOrders } from './ready-parcel-locks';
@@ -49,7 +51,7 @@ export async function setReadyParcelDecision(
     let savedAllocation = allocationFrom(entry.savedAllocation);
     if (input.decision === 'PACKAGED') {
       const allocation = savedAllocation ?? allocationFrom(entry.suggestion);
-      if (!allocation) throw new DomainError('This parcel has no valid saved rack suggestion. Refresh the page.', 'INVALID_RACK_SUGGESTION');
+      if (!allocation) throw new DomainError('The rack suggestion for this parcel is missing. Refresh the page and try again.', 'INVALID_RACK_SUGGESTION');
       const itemIds = entries.flatMap((row) => readOrderSnapshot(row.orderSnapshot)?.lines.map((line) => line.stockItemId) ?? []);
       const rackState = await loadRackState(tx, input.storeId, itemIds);
       const otherPackaged = packagedAllocations(entries, entry.id);
@@ -63,7 +65,11 @@ export async function setReadyParcelDecision(
         pendingByStockItem: rackState.pendingByStockItem,
       });
       if (conflicts.length > 0) {
-        throw new ConflictError(`This frozen rack pick is no longer valid: ${conflicts[0]} Refresh the suggestion only if no allocation has been frozen.`);
+        logger.warn('Ready Parcel package decision blocked by an invalid frozen rack pick', {
+          orderCode: frozenOrder.code,
+          issues: conflicts,
+        });
+        throw new ConflictError(firstReadyParcelMessage(conflicts, stockItemLabelsFromLines(frozenOrder.lines)));
       }
       if (!savedAllocation) savedAllocation = allocation;
     }
@@ -211,7 +217,7 @@ export async function refreshReadyParcelSuggestion(
     if (entry.sequence !== batch.currentSequence) throw new ConflictError('Navigate to this parcel before refreshing its suggestion.');
     if (entry.version !== input.expectedEntryVersion) throw new VersionConflictError('Ready Parcel parcel');
     if (entry.decision === 'PACKAGED' || allocationFrom(entry.savedAllocation)) {
-      throw new ConflictError('This parcel has a frozen rack allocation. It cannot be silently recalculated; uncheck it or discard the batch.');
+      throw new ConflictError('This parcel already has a saved rack selection. Uncheck it first, or discard the batch.');
     }
     const frozenOrder = readOrderSnapshot(entry.orderSnapshot);
     if (!frozenOrder) throw new DomainError('The saved order snapshot is invalid. Discard this batch and start a new one.', 'INVALID_BATCH_SNAPSHOT');

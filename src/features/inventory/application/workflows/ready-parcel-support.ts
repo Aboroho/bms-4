@@ -3,7 +3,9 @@ import 'server-only';
 import { type Tx } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { ConflictError, NotFoundError } from '@/lib/errors';
+import { logger } from '@/lib/logging';
 import { suggestReadyParcelAllocation, type ReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
+import { INSUFFICIENT_RACK_STOCK_MESSAGE, formatItemLabel, stockItemLabelsFromLines, type ReadyParcelLabelLookup } from '@/features/inventory/domain/ready-parcel-messages';
 import type { ReadyParcelOrderSnapshot } from '@/features/inventory/domain/ready-parcel.types';
 import { READY_ORDER_INCLUDE, RackState, ReadyParcelEntryRecord, ReadyParcelOrderRecord, loadRackState, orderSnapshot, packagedAllocations, readOrderSnapshot, snapshotLines } from '../queries/ready-parcel-page';
 import { type SessionUser } from '@/lib/auth/session';
@@ -43,23 +45,48 @@ export async function assertOrderSnapshotStillReady(
   return order;
 }
 
+/**
+ * Rack shortfalls written for staff: product name and SKU, no stock-item IDs,
+ * no "Required: x | Available in racks: y" diagnostics. The measured numbers
+ * are kept in the server log for support.
+ */
 export function rackShortages(
   order: ReadyParcelOrderSnapshot,
   rackState: RackState,
   packaged: ReadyParcelAllocation[],
 ): string[] {
+  const labels = stockItemLabelsFromLines(order.lines);
   const availability = suggestReadyParcelAllocation({
     lines: snapshotLines(order),
     rackStocks: rackState.rackStocks,
     packagedAllocations: packaged,
     pendingByStockItem: rackState.pendingByStockItem,
   });
-  return availability.variants
-    .filter((variant) => variant.shortfall > 0)
-    .map((variant) => {
-      const skus = [...new Set(order.lines.filter((line) => line.stockItemId === variant.stockItemId).map((line) => line.sku))];
-      return `${skus.join(', ')}: Insufficient quantity in the rack. Required: ${variant.requested} | Available in racks: ${variant.planned}.`;
+  const messages: string[] = [];
+  const seen = new Set<string>();
+  for (const variant of availability.variants) {
+    if (variant.shortfall <= 0) continue;
+    logger.warn('Ready Parcel rack shortage', {
+      orderCode: order.code,
+      stockItemId: variant.stockItemId,
+      requested: variant.requested,
+      planned: variant.planned,
+      shortfall: variant.shortfall,
     });
+    const label = formatItemLabel(labels.get(variant.stockItemId));
+    const message = label
+      ? `Not enough stock is available in the selected racks for ${label}.`
+      : INSUFFICIENT_RACK_STOCK_MESSAGE;
+    if (seen.has(message)) continue;
+    seen.add(message);
+    messages.push(message);
+  }
+  return messages;
+}
+
+/** Product name and SKU for a stock item, taken from a frozen order snapshot. */
+export function labelForOrder(order: ReadyParcelOrderSnapshot): ReadyParcelLabelLookup {
+  return stockItemLabelsFromLines(order.lines);
 }
 
 export async function refreshUnfrozenSuggestions(
