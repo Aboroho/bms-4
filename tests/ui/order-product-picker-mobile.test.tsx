@@ -175,7 +175,13 @@ beforeEach(() => {
     ok: true,
     data: [product, secondProduct].find((candidate) => candidate.id === id) ?? null,
   }));
-  mocks.availability.mockResolvedValue({ ok: true, data: {} });
+  // Answer every requested stock item with a healthy figure: unresolved
+  // availability (unknown) now blocks Add by design (§7), so a bare `{}`
+  // would leave every variant un-addable.
+  mocks.availability.mockImplementation(async (input: { stockItemIds: string[] }) => ({
+    ok: true,
+    data: Object.fromEntries((input.stockItemIds ?? []).map((id) => [id, { store: 10, visible: 10 }])),
+  }));
 });
 
 afterEach(() => cleanup());

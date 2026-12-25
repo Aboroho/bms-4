@@ -373,22 +373,36 @@ export async function applyMovements(
   if (!context.suppressRackPendingUpdate) await updateRackPending(tx, normalized);
 
   /*
-   * One set-based update for every balance whose quantity actually changed
-   * (version +1 each — the same increment the former per-row writes applied).
-   * All rows are already locked by this transaction, so the update cannot
-   * block or partially apply.
+   * One set-based update for every touched balance. The version advances by
+   * the number of movements that touched the bucket — exactly the count the
+   * former per-movement writes produced (each touched bucket was rewritten
+   * once per movement, incrementing once) — so a batched call leaves every
+   * row byte-identical to sequential application, including net-zero
+   * batches whose quantities end where they started. All rows are already
+   * locked by this transaction, so the update cannot block or partially apply.
    */
-  const changedBalances: Array<{ id: string; quantity: number }> = [];
+  const touchCounts = new Map<string, number>();
+  for (const entry of normalized) {
+    if (entry.source.bucket !== 'NULL') {
+      const key = balanceKey(entry.source);
+      touchCounts.set(key, (touchCounts.get(key) ?? 0) + 1);
+    }
+    if (entry.destination.bucket !== 'NULL') {
+      const key = balanceKey(entry.destination);
+      touchCounts.set(key, (touchCounts.get(key) ?? 0) + 1);
+    }
+  }
+  const changedBalances: Array<{ id: string; quantity: number; versionDelta: number }> = [];
   for (const [key, quantity] of running) {
     const row = balances.get(key);
-    if (!row || row.quantity === quantity) continue;
-    changedBalances.push({ id: row.id, quantity });
+    if (!row) continue;
+    changedBalances.push({ id: row.id, quantity, versionDelta: touchCounts.get(key) ?? 0 });
   }
   if (changedBalances.length > 0) {
     await tx.$executeRaw`
       UPDATE "InventoryBalance" b
-      SET "quantity" = v.quantity, "version" = b.version + 1, "updatedAt" = CURRENT_TIMESTAMP(3)
-      FROM (VALUES ${Prisma.join(changedBalances.map((balance) => Prisma.sql`(${balance.id}::text, ${balance.quantity}::int)`))}) AS v(id, quantity)
+      SET "quantity" = v.quantity, "version" = b.version + v.versionDelta, "updatedAt" = CURRENT_TIMESTAMP(3)
+      FROM (VALUES ${Prisma.join(changedBalances.map((balance) => Prisma.sql`(${balance.id}::text, ${balance.quantity}::int, ${balance.versionDelta}::int)`))}) AS v(id, quantity, versionDelta)
       WHERE b."id" = v.id
     `;
   }

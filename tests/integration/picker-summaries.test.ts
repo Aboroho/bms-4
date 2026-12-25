@@ -192,6 +192,65 @@ describe('order picker summaries match the full detail', () => {
     expect(outOfStock.rows.map((row) => row.id)).toEqual([emptyId]);
   });
 
+  it('charges the canonical effective price: discount price wins, otherwise selling price (§6)', async () => {
+    const id = await makeProduct({
+      productType: 'VARIANT',
+      attributeIds: [colourId],
+      variants: [
+        { sku: unique('PKP').toUpperCase(), label: 'Red', attributeValueIds: { [colourId]: redId }, sellingPrice: '800.00', discountPrice: '700.00', cost: '400.00', isActive: true },
+        { sku: unique('PKQ').toUpperCase(), label: 'Blue', attributeValueIds: { [colourId]: blueId }, sellingPrice: '1200.00', cost: '400.00', isActive: true },
+      ],
+    });
+    const detail = await orderPickerProduct(id);
+    const byLabel = new Map(detail!.variants.map((variant) => [variant.label, variant]));
+    // unitPrice — the figure the order line is seeded with — is the canonical
+    // effective price (resolveEffectivePricing), never the raw selling price
+    // when a discount price exists.
+    expect(Number(byLabel.get('Red')!.unitPrice)).toBe(700);
+    expect(Number(byLabel.get('Red')!.sellingPrice)).toBe(800);
+    expect(Number(byLabel.get('Red')!.discountPrice)).toBe(700);
+    expect(Number(byLabel.get('Blue')!.unitPrice)).toBe(1200);
+    expect(byLabel.get('Blue')!.discountPrice).toBeNull();
+
+    // A discounted REGULAR product charges its discount price, and the
+    // collapsed summary agrees with the detail.
+    const regularId = await makeProduct({ sellingPrice: '1500.00', discountPrice: '1200.00' });
+    const regularDetail = await orderPickerProduct(regularId);
+    expect(Number(regularDetail!.variants[0]!.unitPrice)).toBe(1200);
+    expect(Number(regularDetail!.variants[0]!.sellingPrice)).toBe(1500);
+    const list = await listOrderPickerProducts({ storeId, page: 1, pageSize: 50 });
+    const summary = list.rows.find((row) => row.id === regularId)!;
+    expect(Number(summary.singleVariantPrice!.unitPrice)).toBe(1200);
+    expect(Number(summary.priceRange!.min)).toBe(1200);
+    expect(Number(summary.priceRange!.max)).toBe(1200);
+  });
+
+  it('applies the availability filter in the database before pagination and counting (§7)', async () => {
+    // Titles sort empties ('AAA') before stockeds ('ZZZ'): if the filter ran
+    // only on the returned page, IN_STOCK page 1 (size 10) would be empty and
+    // the total would still count all 30 products.
+    const stockedIds: string[] = [];
+    for (let index = 0; index < 25; index += 1) {
+      await makeProduct({ title: `AAA empty ${unique('E')}` });
+    }
+    for (let index = 0; index < 5; index += 1) {
+      stockedIds.push(await makeProduct({ title: `ZZZ stocked ${unique('S')}` }));
+    }
+    for (const stockedId of stockedIds) {
+      const item = await prisma.stockItem.findFirstOrThrow({ where: { productId: stockedId } });
+      await stockIn(prisma, { storeId, stockItemId: item.id, quantity: 3, actorName: actor.name });
+    }
+
+    const inStock = await listOrderPickerProducts({ storeId, availability: 'IN_STOCK', page: 1, pageSize: 10 });
+    expect(inStock.total).toBe(5);
+    expect(inStock.rows.map((row) => row.id).sort()).toEqual([...stockedIds].sort());
+
+    const outOfStock = await listOrderPickerProducts({ storeId, availability: 'OUT_OF_STOCK', page: 1, pageSize: 10 });
+    expect(outOfStock.total).toBe(25);
+    expect(outOfStock.rows).toHaveLength(10);
+    expect(outOfStock.rows.some((row) => stockedIds.includes(row.id))).toBe(false);
+  });
+
   it('reads a page in a bounded number of round trips', async () => {
     for (let i = 0; i < 5; i += 1) await makeProduct();
     await profileOperation('picker/orders-list', () => listOrderPickerProducts({ storeId, page: 1, pageSize: 50 }));

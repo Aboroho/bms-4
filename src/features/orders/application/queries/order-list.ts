@@ -146,8 +146,9 @@ async function listOrdersWithSelect<S extends Prisma.OrderSelect>(
  * A search matches an order when the (trimmed) query is exactly its order
  * code, its canonical order id, the complete normalized customer phone or
  * alternative phone, or its courier consignment id — or, only when the query
- * consists exclusively of Unicode letters and whitespace (Bangla and Latin
- * names alike; any digit or symbol disqualifies it), a partial customer-name
+ * consists exclusively of Unicode letters, combining marks and whitespace
+ * (Bangla and Latin names alike; any digit or symbol disqualifies it), a
+ * partial customer-name
  * match. Tracking codes are deliberately not searchable. Phones are stored
  * in canonical 01XXXXXXXXX form (normalized at write time), so a complete
  * number typed as 01…, +880… or 880… all resolve to the same stored value;
@@ -162,7 +163,10 @@ function buildOrderSearch(query: string): OrderSearchTerms {
   const phoneValues = normalized && /^01[3-9]\d{8}$/.test(normalized)
     ? [...new Set([normalized, query])]
     : [];
-  const namePartial = /^[\p{L}\s]+$/u.test(query) ? query : null;
+  // Letters, combining marks and whitespace: Indic scripts write vowel signs
+  // as combining marks (e.g. Bengali ি U+09BF is category Mc), so a
+  // letters-only class would wrongly reject ordinary Bangla names.
+  const namePartial = /^[\p{L}\p{M}\s]+$/u.test(query) ? query : null;
   return { phoneValues, namePartial };
 }
 
