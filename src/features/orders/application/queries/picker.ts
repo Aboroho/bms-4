@@ -5,6 +5,7 @@ import { prisma } from '@/lib/db';
 import { ForbiddenError } from '@/lib/errors';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { getAvailability, getAvailabilityForStores } from '@/features/inventory/server';
+import { resolveEffectivePricing } from '@/features/catalogue/domain/pricing';
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import type { SessionUser } from '@/lib/auth/session';
 
@@ -108,6 +109,7 @@ const PICKER_SELECT = {
       label: true,
       sellingPrice: true,
       discountPrice: true,
+      discountDisabled: true,
       imageUrl: true,
       isActive: true,
       attributes: {
@@ -173,7 +175,7 @@ const PICKER_SUMMARY_SELECT = {
   // mapping does.
   variants: {
     where: { isActive: true },
-    select: { id: true, sellingPrice: true, discountPrice: true, imageUrl: true },
+    select: { id: true, sellingPrice: true, discountPrice: true, discountDisabled: true, imageUrl: true },
   },
   stockItems: {
     where: { isActive: true },
@@ -185,24 +187,37 @@ type PickerSummaryRow = Prisma.ProductGetPayload<{ select: typeof PICKER_SUMMARY
 
 function mapProductSummary(product: PickerSummaryRow): PickerProductSummary {
   const itemByVariant = new Map(product.stockItems.filter((item) => item.variantId).map((item) => [item.variantId!, item]));
+  /*
+   * Every unit's prices come from the one catalogue pricing policy
+   * (`resolveEffectivePricing`): variant overrides, inherited product
+   * selling/discount, an explicit `discountDisabled`, and the rule that a
+   * discount at or above the selling price is not honoured. The picker used
+   * to re-derive prices inline, which missed the inherited product discount
+   * (charging full selling where the storefront charged the discount) and
+   * honoured stale variant discounts at or above list.
+   */
   const units = [
     ...product.variants.map((variant) => {
       const item = itemByVariant.get(variant.id);
+      const pricing = resolveEffectivePricing(product, variant);
       return {
-        unitPrice: (variant.discountPrice ?? variant.sellingPrice ?? product.sellingPrice).toString(),
-        sellingPrice: (variant.sellingPrice ?? product.sellingPrice).toString(),
-        discountPrice: variant.discountPrice?.toString() ?? null,
+        unitPrice: pricing.effectivePrice.toString(),
+        sellingPrice: pricing.sellingPrice.toString(),
+        discountPrice: pricing.discountPrice?.toString() ?? null,
         imageUrl: item?.imageUrl ?? variant.imageUrl ?? product.primaryImage,
       };
     }),
     ...product.stockItems
       .filter((item) => !item.variantId)
-      .map((item) => ({
-        unitPrice: (item.discountPrice ?? item.sellingPrice).toString(),
-        sellingPrice: item.sellingPrice.toString(),
-        discountPrice: item.discountPrice?.toString() ?? null,
-        imageUrl: item.imageUrl ?? product.primaryImage,
-      })),
+      .map((item) => {
+        const pricing = resolveEffectivePricing(product, null);
+        return {
+          unitPrice: pricing.effectivePrice.toString(),
+          sellingPrice: pricing.sellingPrice.toString(),
+          discountPrice: pricing.discountPrice?.toString() ?? null,
+          imageUrl: item.imageUrl ?? product.primaryImage,
+        };
+      }),
   ];
   const prices = units.map((unit) => Number(unit.unitPrice)).filter((value) => Number.isFinite(value));
   const priceRange =
@@ -225,14 +240,6 @@ function mapProductSummary(product: PickerSummaryRow): PickerProductSummary {
   };
 }
 
-function unitPriceOf(
-  variant: { sellingPrice: Prisma.Decimal | null; discountPrice: Prisma.Decimal | null },
-  productPrice: Prisma.Decimal,
-): string {
-  // A variant without its own price inherits the product's (spec 7.4 D).
-  return (variant.discountPrice ?? variant.sellingPrice ?? productPrice).toString();
-}
-
 function mapProduct(product: PickerRow): PickerProduct {
   const itemByVariant = new Map(product.stockItems.filter((item) => item.variantId).map((item) => [item.variantId!, item]));
   // Inheritance is applied here, once, so the picker, the order line and the
@@ -242,15 +249,19 @@ function mapProduct(product: PickerRow): PickerProduct {
 
   const variantRows: PickerVariant[] = product.variants.map((variant) => {
     const item = itemByVariant.get(variant.id);
+    // Canonical catalogue pricing — the same resolution the StockItem price
+    // projection is synced from, so picker, storefront and order creation can
+    // never disagree about what a variant costs.
+    const pricing = resolveEffectivePricing(product, variant);
     return {
       // The variant id is the line identity; the stock item is what gets reserved.
       id: variant.id,
       stockItemId: item?.id ?? null,
       sku: variant.sku,
       label: variant.label,
-      sellingPrice: (variant.sellingPrice ?? product.sellingPrice).toString(),
-      discountPrice: variant.discountPrice?.toString() ?? null,
-      unitPrice: unitPriceOf(variant, product.sellingPrice),
+      sellingPrice: pricing.sellingPrice.toString(),
+      discountPrice: pricing.discountPrice?.toString() ?? null,
+      unitPrice: pricing.effectivePrice.toString(),
       imageUrl: resolveStockItemImage({
         stockItemImage: item?.imageUrl,
         variant: {
@@ -269,6 +280,7 @@ function mapProduct(product: PickerRow): PickerProduct {
   // sellable unit, presented here as a "Default" variant so the picker has one
   // uniform shape.
   const looseItems = product.stockItems.filter((item) => !item.variantId);
+  const loosePricing = resolveEffectivePricing(product, null);
   const variants: PickerVariant[] = [
     ...variantRows,
     ...looseItems.map((item) => ({
@@ -276,9 +288,9 @@ function mapProduct(product: PickerRow): PickerProduct {
       stockItemId: item.id,
       sku: item.sku,
       label: 'Default',
-      sellingPrice: item.sellingPrice.toString(),
-      discountPrice: item.discountPrice?.toString() ?? null,
-      unitPrice: (item.discountPrice ?? item.sellingPrice).toString(),
+      sellingPrice: loosePricing.sellingPrice.toString(),
+      discountPrice: loosePricing.discountPrice?.toString() ?? null,
+      unitPrice: loosePricing.effectivePrice.toString(),
       imageUrl: item.imageUrl ?? productImage,
       isActive: true,
       attributeValueIds: [],
@@ -365,11 +377,42 @@ export async function listOrderPickerProducts(params: {
   pageSize?: number;
 }): Promise<{ rows: PickerProductSummary[]; total: number; page: number; pageCount: number }> {
   const pageSize = Math.min(Math.max(params.pageSize ?? ORDER_PICKER_PAGE_SIZE, 1), 50);
+  /*
+   * Availability is part of the database predicate, applied BEFORE pagination
+   * and counting — it used to filter only the returned page, so an
+   * "In stock" search returned short pages and a total that included the
+   * out-of-stock products it had just hidden. The sellable units are exactly
+   * the ones the full mapping builds: active loose stock items plus items of
+   * ACTIVE variants. Only the selected store's AVAILABLE balance counts —
+   * never a cross-store sum — and only a positive balance is "in stock".
+   * Without a selected store availability cannot be judged, so the filter is
+   * not applied (and never silently treated as zero stock everywhere).
+   */
+  const availableSellableItem: Prisma.StockItemWhereInput | null =
+    params.availability && params.storeId
+      ? {
+          isActive: true,
+          balances: { some: { storeId: params.storeId, bucket: 'AVAILABLE', quantity: { gt: 0 } } },
+          OR: [{ variantId: null }, { variant: { isActive: true } }],
+        }
+      : null;
   const where: Prisma.ProductWhereInput = {
     status: 'ACTIVE',
     // A product is sellable when it has an active stock item either through a
-    // variant (VARIANT products) or directly (REGULAR products).
-    stockItems: { some: { isActive: true } },
+    // variant (VARIANT products) or directly (REGULAR products). With an
+    // availability filter the same relation also carries the stock predicate:
+    // IN_STOCK needs an available sellable item; OUT_OF_STOCK needs a sellable
+    // product with none.
+    ...(availableSellableItem && params.availability === 'IN_STOCK'
+      ? { stockItems: { some: availableSellableItem } }
+      : availableSellableItem
+        ? {
+            AND: [
+              { stockItems: { some: { isActive: true } } },
+              { NOT: { stockItems: { some: availableSellableItem } } },
+            ],
+          }
+        : { stockItems: { some: { isActive: true } } }),
     /*
      * One search vocabulary on every layout: product title, base SKU, variant
      * SKU and stock-item SKU. The desktop picker used to match only title and
@@ -404,29 +447,7 @@ export async function listOrderPickerProducts(params: {
     prisma.product.count({ where }),
   ]);
 
-  // Availability is per store, so it cannot be a SQL predicate on the product;
-  // it is applied to the returned page instead (the page is 20 rows at most).
-  // The stock items considered are exactly the sellable units the full mapping
-  // builds: loose items, plus items of ACTIVE variants.
-  let rows = products.map(mapProductSummary);
-  if (params.availability) {
-    const sellableItemIdsOf = (product: PickerSummaryRow) => {
-      const activeVariantIds = new Set(product.variants.map((variant) => variant.id));
-      return product.stockItems
-        .filter((item) => item.variantId === null || activeVariantIds.has(item.variantId))
-        .map((item) => item.id);
-    };
-    const stockItemIds = products.flatMap(sellableItemIdsOf);
-    // Availability is always per store now; a picker without a store cannot say.
-    const availability = params.storeId && stockItemIds.length > 0 ? await getAvailability(params.storeId, stockItemIds) : null;
-    const itemIdsByProduct = new Map(products.map((product) => [product.id, sellableItemIdsOf(product)]));
-    rows = rows.filter((product) => {
-      const hasStock = params.storeId
-        ? (itemIdsByProduct.get(product.id) ?? []).some((stockItemId) => (availability?.get(stockItemId)?.available ?? 0) > 0)
-        : true;
-      return params.availability === 'IN_STOCK' ? hasStock : !hasStock;
-    });
-  }
+  const rows = products.map(mapProductSummary);
 
   return {
     page: Math.max(params.page, 1),

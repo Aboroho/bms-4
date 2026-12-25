@@ -99,7 +99,7 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
           variantLabel: pick.variantLabel,
           imageUrl: pick.imageUrl,
           chips: pick.chips,
-          available: existing?.available ?? available[pick.stockItemId] ?? 0,
+          available: existing?.available ?? available[pick.stockItemId],
           listPrice: pick.listPrice,
           quantity: String(pick.quantity),
           unitPrice: existing?.unitPrice ?? pick.unitPrice,
@@ -246,7 +246,12 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
 
   // Spec 7.4 F: online orders may exceed stock, but the consequence must be on
   // screen before saving, not discovered afterwards.
-  const shortLines = inStore ? [] : lines.filter((line) => Number(line.quantity) > line.available);
+  // A line whose availability is still unknown is not "short" — the server
+  // revalidates at save; guessing zero here turned every unchecked line into
+  // a false pre-order.
+  const shortLines = inStore
+    ? []
+    : lines.filter((line) => line.available !== undefined && Number(line.quantity) > line.available);
   /*
    * Short across every store this user may draw from. Requires the visible
    * figure for every line: without it the server — which recalculates both
@@ -263,6 +268,25 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
   const combinedShort = visibleLoaded && shortVisibleLines.length > 0;
   /** Short at the selected store but covered by the combined visible scope. */
   const transferResolvable = visibleLoaded && shortLines.length > 0 && shortVisibleLines.length === 0;
+  /*
+   * Changing the order store invalidates every availability figure gathered
+   * for the previous one: figures are cleared (unknown, not zero) and each
+   * line's snapshot is reset, so nothing from the old shelf can be shown —
+   * or acted on — for the new store while the recheck below is in flight.
+   */
+  const previousStoreRef = React.useRef(storeId);
+  React.useEffect(() => {
+    if (previousStoreRef.current === storeId) return;
+    previousStoreRef.current = storeId;
+    setAvailable({});
+    setVisibleScope({});
+    setLines((current) =>
+      current.some((line) => line.available !== undefined)
+        ? current.map((line) => (line.available === undefined ? line : { ...line, available: undefined }))
+        : current,
+    );
+  }, [storeId]);
+
   // Recheck against the server whenever the basket, a quantity, or the store
   // changes. Picker availability is only a snapshot; another order may reserve
   // stock while this form is open.

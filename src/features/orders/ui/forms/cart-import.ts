@@ -25,7 +25,7 @@ export type CartImportIssue = {
   sku: string;
   productTitle: string;
   quantity: number;
-  reason: 'INVALID' | 'INACTIVE' | 'OUT_OF_STOCK_IN_STORE';
+  reason: 'INVALID' | 'INACTIVE' | 'OUT_OF_STOCK_IN_STORE' | 'UNCHECKED';
   message: string;
 };
 
@@ -97,7 +97,25 @@ export function mergeCartIntoLines(params: {
       });
       continue;
     }
-    const availableAtStore = availability[request.stockItemId]?.store ?? 0;
+    /*
+     * Unknown availability is not zero: if the scope check produced no figure
+     * for this item, the line is not added at all (and says why) instead of
+     * being imported as if the shelf were empty — or, worse, as if it were
+     * full. The caller can simply import again once the check answers.
+     */
+    const scopeAtStore = availability[request.stockItemId];
+    if (!scopeAtStore) {
+      issues.push({
+        stockItemId: request.stockItemId,
+        sku: record.sku,
+        productTitle: record.productTitle,
+        quantity,
+        reason: 'UNCHECKED',
+        message: 'Stock at this store could not be checked, so this item was not added. Import again when the check completes.',
+      });
+      continue;
+    }
+    const availableAtStore = scopeAtStore.store;
     if (inStore && availableAtStore <= 0) {
       issues.push({
         stockItemId: request.stockItemId,
@@ -134,7 +152,6 @@ export function mergeCartIntoLines(params: {
       continue;
     }
 
-    const scope = availability[request.stockItemId];
     const newLine: OrderDraftLine = {
       key: record.variantId,
       stockItemId: record.stockItemId,
@@ -143,7 +160,7 @@ export function mergeCartIntoLines(params: {
       variantLabel: record.variantLabel,
       imageUrl: record.imageUrl,
       chips: record.chips,
-      available: scope?.store ?? 0,
+      available: availableAtStore,
       listPrice: record.listPrice,
       quantity: String(quantity),
       unitPrice: record.unitPrice,

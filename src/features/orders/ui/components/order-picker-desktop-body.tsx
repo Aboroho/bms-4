@@ -48,6 +48,8 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
     setChoices,
     available,
     visibleScope,
+    scopesError,
+    retryScopes,
     panelOpen,
     setPanelOpen,
     toggleProduct,
@@ -178,6 +180,15 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-3 md:px-6">
+          {scopesError ? (
+            <div className="mb-3 flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground" role="alert">
+              <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+              <span className="flex-1">Stock levels could not be checked: {scopesError}</span>
+              <Button type="button" size="sm" variant="outline" className="h-7 shrink-0 px-2 text-xs" onClick={retryScopes}>
+                Retry
+              </Button>
+            </div>
+          ) : null}
           {loading ? (
             <div className="space-y-2">
               {Array.from({ length: 6 }).map((_, index) => (

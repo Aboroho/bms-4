@@ -248,6 +248,8 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
     rows,
     pageCount,
     error,
+    scopesError,
+    retryScopes,
     available,
     panelOpen,
     setPanelOpen,
@@ -321,6 +323,15 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
         </div>
 
         <div className="px-3 py-3">
+          {scopesError ? (
+            <div className="mb-3 flex items-center gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground" role="alert">
+              <AlertTriangle className="size-4 shrink-0" aria-hidden="true" />
+              <span className="flex-1">Stock levels could not be checked: {scopesError}</span>
+              <Button type="button" size="sm" variant="outline" className="h-7 shrink-0 px-2 text-xs" onClick={retryScopes}>
+                Retry
+              </Button>
+            </div>
+          ) : null}
           {loading ? (
             <ul aria-label="Loading products" className="grid grid-cols-2 items-start gap-3">
               {Array.from({ length: 6 }).map((_, index) => (

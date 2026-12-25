@@ -32,7 +32,13 @@ export type OrderDraftLine = {
   variantLabel: string | null;
   imageUrl: string | null;
   chips: string[];
-  available: number;
+  /**
+   * AVAILABLE at the selected store when known. `undefined` means the figure
+   * has not been answered yet (picker still checking, store just changed, or
+   * the check failed) — unknown is not zero and must never render as a
+   * shortage.
+   */
+  available: number | undefined;
   listPrice: string;
   quantity: string;
   unitPrice: string;
@@ -56,7 +62,7 @@ export function pickedToDraftLines(picked: PickedOrderLine[], available: Record<
     variantLabel: line.variantLabel,
     imageUrl: line.imageUrl,
     chips: line.chips,
-    available: available[line.stockItemId] ?? 0,
+    available: available[line.stockItemId],
     listPrice: line.listPrice,
     quantity: String(line.quantity),
     unitPrice: line.unitPrice,
@@ -103,7 +109,7 @@ export function OrderLineTable({
        */}
       <ul className="mobile-data-card space-y-2 md:hidden">
         {lines.map((line) => {
-          const short = Number(line.quantity) - line.available;
+          const short = line.available === undefined ? 0 : Number(line.quantity) - line.available;
           return (
             <li key={line.key} className="space-y-2 rounded-lg border bg-card p-3">
               <div className="flex items-start gap-2">
@@ -132,7 +138,7 @@ export function OrderLineTable({
                         ) : null}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    {line.available} available at {storeName}
+                    {line.available === undefined ? 'Checking stock…' : `${line.available} available at ${storeName}`}
                   </p>
                 </div>
                 <Button
@@ -223,7 +229,7 @@ export function OrderLineTable({
         </TableHeader>
         <TableBody>
           {lines.map((line) => {
-            const short = Number(line.quantity) - line.available;
+            const short = line.available === undefined ? 0 : Number(line.quantity) - line.available;
             return (
               <TableRow key={line.key}>
                 <TableCell>
@@ -258,7 +264,7 @@ export function OrderLineTable({
                             ) : null}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        {line.available} available at {storeName}
+                        {line.available === undefined ? 'Checking stock…' : `${line.available} available at ${storeName}`}
                       </p>
                       {short > 0 ? (
                         <Badge variant={inStore ? 'warning' : 'info'} className="mt-0.5 text-xs">

@@ -103,6 +103,61 @@ export function useOrderProductPicker({
     onStockScopesChangeRef.current?.(reported);
   }, []);
 
+  /*
+   * Availability figures are only meaningful for the store they were fetched
+   * for. Unknown (still loading, store just changed, or the check failed) is
+   * never treated as zero: the maps simply have no entry, Add is blocked, and
+   * a failure surfaces `scopesError` with a retry instead of silently
+   * looking like an empty shelf.
+   */
+  const [scopesError, setScopesError] = React.useState<string | null>(null);
+  const storeIdRef = React.useRef(storeId);
+  storeIdRef.current = storeId;
+  const linesRef = React.useRef(lines);
+  linesRef.current = lines;
+  /** Stock items of every product detail loaded this session — refetched on store change/reopen. */
+  const detailIdsRef = React.useRef<Set<string>>(new Set());
+
+  const fetchScopes = React.useCallback(async (ids: string[]) => {
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    if (uniqueIds.length === 0) return;
+    const requestedStoreId = storeIdRef.current;
+    const result = await orderPickerStockScopesAction({ stockItemIds: uniqueIds, storeId: requestedStoreId });
+    // A response for a store the user has since left must not land in the new
+    // store's figures.
+    if (storeIdRef.current !== requestedStoreId) return;
+    if (!result.ok) {
+      setScopesError(result.error);
+      return;
+    }
+    setScopesError(null);
+    applyScopes(result.data);
+  }, [applyScopes]);
+
+  const retryScopes = React.useCallback(() => {
+    const ids = new Set<string>(detailIdsRef.current);
+    for (const line of linesRef.current) ids.add(line.stockItemId);
+    void fetchScopes([...ids]);
+  }, [fetchScopes]);
+
+  /*
+   * Store change: every figure gathered for the previous store is dropped
+   * (figures become unknown, not zero) and the known stock items are
+   * rechecked against the new store immediately.
+   */
+  const previousStoreRef = React.useRef(storeId);
+  React.useEffect(() => {
+    if (previousStoreRef.current === storeId) return;
+    previousStoreRef.current = storeId;
+    setAvailable({});
+    setVisibleScope({});
+    setScopesError(null);
+    if (!open) return;
+    const ids = new Set<string>(detailIdsRef.current);
+    for (const line of linesRef.current) ids.add(line.stockItemId);
+    void fetchScopes([...ids]);
+  }, [storeId, open, fetchScopes]);
+
   React.useEffect(() => {
     const handle = setTimeout(() => setDebounced(query.trim()), 220);
     return () => clearTimeout(handle);
@@ -157,15 +212,15 @@ export function useOrderProductPicker({
     if (!open) return;
     const ids = lineIdsKey ? lineIdsKey.split(',') : [];
     if (ids.length === 0) return;
-    let cancelled = false;
-    void orderPickerStockScopesAction({ stockItemIds: ids, storeId }).then((result) => {
-      if (cancelled || !result.ok) return;
-      applyScopes(result.data);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, lineIdsKey, storeId, applyScopes]);
+    void fetchScopes(ids);
+  }, [open, lineIdsKey, fetchScopes]);
+
+  // Reopening the picker rechecks the variants of products expanded earlier in
+  // this session: their cached detail survives, but stock may have moved.
+  React.useEffect(() => {
+    if (!open || detailIdsRef.current.size === 0) return;
+    void fetchScopes([...detailIdsRef.current]);
+  }, [open, fetchScopes]);
 
   // Reopening clears transient UI but keeps the caller's selection intact.
   React.useEffect(() => {
@@ -208,11 +263,8 @@ export function useOrderProductPicker({
         const loaded = result.data;
         setDetail((current) => ({ ...current, [product.id]: loaded }));
         const ids = loaded.variants.map((variant) => variant.stockItemId).filter((id): id is string => Boolean(id));
-        if (ids.length > 0) {
-          void orderPickerStockScopesAction({ stockItemIds: ids, storeId }).then((scopes) => {
-            if (scopes.ok) applyScopes(scopes.data);
-          });
-        }
+        for (const id of ids) detailIdsRef.current.add(id);
+        if (ids.length > 0) void fetchScopes(ids);
       })
       .catch(() => {
         setDetailLoading((current) => ({ ...current, [product.id]: false }));
@@ -252,7 +304,19 @@ export function useOrderProductPicker({
       toast.error(`${variant.sku} has no stock item and cannot be ordered.`);
       return;
     }
-    const availableUnits = available[variant.stockItemId] ?? 0;
+    /*
+     * Unresolved availability blocks the add outright: the figure has not
+     * arrived (or the check failed), and treating "unknown" as zero would
+     * either refuse good stock in-store or silently oversell online. The
+     * server revalidates at save regardless; this keeps the picker honest
+     * before that.
+     */
+    const knownAvailable = available[variant.stockItemId];
+    if (knownAvailable === undefined) {
+      toast.error(`${variant.sku}: still checking stock at this store — try again in a moment.`);
+      return;
+    }
+    const availableUnits = knownAvailable;
     /*
      * Counter stock cannot go negative, so an in-store sale of something that is
      * no Available stock is refused rather than quietly oversold.
@@ -364,6 +428,8 @@ export function useOrderProductPicker({
     setAvailable,
     visibleScope,
     applyScopes,
+    scopesError,
+    retryScopes,
     panelOpen,
     setPanelOpen,
     onStockScopesChangeRef,

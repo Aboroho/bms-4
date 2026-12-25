@@ -376,7 +376,7 @@ export function OrderForm(props: OrderFormProps) {
                   <ul className="mt-1 list-disc pl-4">
                     {shortLines.map((line) => {
                       const required = Number(line.quantity) || 0;
-                      const availableNow = Math.max(0, line.available);
+                      const availableNow = Math.max(0, line.available ?? 0);
                       const visibleNow = visibleScope[line.stockItemId];
                       const combined = visibleNow !== undefined
                         ? `${visibleNow} across your assigned stores`
