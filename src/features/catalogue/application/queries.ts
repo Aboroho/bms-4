@@ -124,6 +124,21 @@ export async function listProducts(filters: ProductListFilters): Promise<{ rows:
   return { rows, total };
 }
 
+/**
+ * Category/brand filter options only — the two reference lists the order
+ * pickers offer as filters. Split out of `getCatalogueOptions` so consumers
+ * that need just the filters (the order-detail line editor, which loads them
+ * when the editor opens rather than on every page render) do not also pay
+ * for the attributes read.
+ */
+export async function getCatalogueFilterOptions() {
+  const [categories, brands] = await Promise.all([
+    prisma.category.findMany({ where: { isActive: true }, select: { id: true, name: true, parentId: true }, orderBy: { name: 'asc' } }),
+    prisma.brand.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+  ]);
+  return { categories, brands };
+}
+
 export async function getCatalogueOptions() {
   const [categories, brands, attributes] = await Promise.all([
     prisma.category.findMany({ where: { isActive: true }, select: { id: true, name: true, parentId: true }, orderBy: { name: 'asc' } }),

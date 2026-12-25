@@ -7,6 +7,7 @@ import type { OrderDetailTabProps } from '@/features/orders/ui/components/order-
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() } }));
 vi.mock('@/features/orders/server/actions', () => ({ updateOrderAction: vi.fn(), changeOrderStatusAction: vi.fn() }));
+vi.mock('@/features/orders/server/picker.actions', () => ({ orderCatalogueFilterOptionsAction: vi.fn() }));
 vi.mock('@/features/orders/ui/components//order-product-picker', () => ({ OrderProductPicker: () => null }));
 
 afterEach(() => cleanup());
@@ -67,7 +68,6 @@ function tabProps() {
     },
     requiresEditReason: false,
     canEditLineItems: false,
-    catalogueOptions: { categories: [], brands: [] },
     orderEditorLines: [],
     exchangeRelationshipBlocks: [
       {

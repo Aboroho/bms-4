@@ -15,6 +15,7 @@ import {
   type PickerStockScope,
 } from '@/features/orders/application/queries/picker';
 import { requireAggregatePermission, requirePermission } from '@/lib/auth/authorize';
+import { getCatalogueFilterOptions } from '@/features/catalogue/server';
 
 /** Paginated base-product search for the order picker (spec 7.4 C). */
 export async function searchOrderProductsAction(
@@ -120,6 +121,24 @@ export async function hydrateOrderCartItemsAction(
     const okIds = items.filter((item) => item.status === 'OK').map((item) => item.stockItemId);
     const availability = okIds.length > 0 ? await pickerStockScopes(user, okIds, storeId) : {};
     return ok({ items, availability });
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/**
+ * Category/brand filter options for the order-detail line editor's product
+ * picker. Loaded when the editor OPENS (see OrderLineEditor) instead of on
+ * every order-detail page render, where most viewers never edit lines.
+ * Gated on `orders.view` — the same gate as the order page that hosts the
+ * editor; the line-edit command itself re-checks `orders.edit`.
+ */
+export async function orderCatalogueFilterOptionsAction(): Promise<
+  ActionResult<{ categories: Array<{ id: string; name: string; parentId: string | null }>; brands: Array<{ id: string; name: string }> }>
+> {
+  try {
+    await requirePermission('orders.view');
+    return ok(await getCatalogueFilterOptions());
   } catch (error) {
     return toActionResult(error);
   }

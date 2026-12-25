@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
-import { createProduct } from '@/features/catalogue/server';
+import { createProduct, getCatalogueFilterOptions, getCatalogueOptions } from '@/features/catalogue/server';
+import { orderCatalogueFilterOptionsAction } from '@/features/orders/server/picker.actions';
 import { createOrder, getOrderDetail, loadOrderDetailPage } from '@/features/orders/server';
 import { getReturnContext } from '@/features/returns/server';
 import { orderHasCommunicationHistory } from '@/features/communications/server';
@@ -342,5 +343,39 @@ describe('lazy order communication history', () => {
     expect((await orderCommunicationHistoryAction('')).ok).toBe(false);
     expect((await orderCommunicationHistoryAction(42)).ok).toBe(false);
     expect((await orderCommunicationHistoryAction('no-such-order')).ok).toBe(false);
+  });
+});
+
+describe('lazy catalogue filter options for the line editor (§5C)', () => {
+  it('the lean query returns exactly the categories/brands of the full options', async () => {
+    // beforeEach creates one active category; add an inactive one and an
+    // active + inactive brand to pin the active-only behaviour.
+    const ghostName = unique('Ghost cat');
+    await prisma.category.create({ data: { name: ghostName, slug: ghostName.toLowerCase(), isActive: false } });
+    const activeBrand = unique('Active brand');
+    const ghostBrand = unique('Ghost brand');
+    await prisma.brand.create({ data: { name: activeBrand, slug: activeBrand.toLowerCase(), isActive: true } });
+    await prisma.brand.create({ data: { name: ghostBrand, slug: ghostBrand.toLowerCase(), isActive: false } });
+
+    const lean = await getCatalogueFilterOptions();
+    const full = await getCatalogueOptions();
+    expect(lean.categories).toEqual(full.categories);
+    expect(lean.brands).toEqual(full.brands);
+    expect(lean.categories).toHaveLength(1);
+    expect(lean.brands).toHaveLength(1);
+  });
+
+  it('the action serves orders.view users and refuses everyone else', async () => {
+    actorState.user = admin;
+    const allowed = await orderCatalogueFilterOptionsAction();
+    expect(allowed.ok).toBe(true);
+    if (allowed.ok) expect(allowed.data.categories).toHaveLength(1);
+
+    // A staffer with no orders.view anywhere.
+    const noOrders = await createUserContext(prisma, { storeIds: [storeId] });
+    actorState.user = noOrders as never;
+    expect((await orderCatalogueFilterOptionsAction()).ok).toBe(false);
+
+    actorState.user = admin;
   });
 });

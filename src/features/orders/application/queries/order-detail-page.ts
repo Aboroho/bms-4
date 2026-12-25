@@ -18,7 +18,6 @@ import {
 import { computeOrderFinancials, outstandingAfterCollections } from '@/features/financials/shared';
 import { fromPrismaOrderLabelType } from '@/features/orders/server';
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
-import { getCatalogueOptions } from '@/features/catalogue/server';
 import { RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import { can, canAny, canInStore, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
@@ -337,12 +336,11 @@ export async function loadOrderDetailPage(id: string) {
   const shortageLines = order.lines
     .filter((line) => ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'].includes(line.status))
     .map((line) => ({ id: line.id, stockItemId: line.stockItemId, sku: line.sku, productTitle: line.productTitle, quantity: line.quantity, status: line.status }));
-  const [preOrderAvailable, catalogueOptions, returns] = await Promise.all([
+  const [preOrderAvailable, returns] = await Promise.all([
     order.status === 'PRE_ORDER'
       ? getAvailabilityForStores([order.store.id], shortageLines.map((line) => line.stockItemId))
           .then((availability) => stockShortagesForLines(shortageLines, availability, order.store.id).length === 0)
       : Promise.resolve(false),
-    canEditLineItems ? getCatalogueOptions() : Promise.resolve({ categories: [], brands: [] }),
     // The return/exchange context derived from the aggregate loaded above —
     // no second read of the same order. `returnContextFromAggregate` returns
     // null when derivation could differ from the dedicated read (a bounded
@@ -956,7 +954,6 @@ export async function loadOrderDetailPage(id: string) {
     canViewExchanges,
     canStartExchange,
     showFullOrderEdit,
-    catalogueOptions,
     returns,
     returnStores,
     exchangeGoodsAlreadyReceived,

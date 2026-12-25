@@ -59,7 +59,6 @@ export function OrderDetailLineItemsTab({
   order,
   requiresEditReason,
   canEditLineItems,
-  catalogueOptions,
   orderEditorLines,
   exchangeRelationshipBlocks,
   activityTimeline,
@@ -84,8 +83,6 @@ export function OrderDetailLineItemsTab({
                 // What has already come in reduces the amount due on the edited order.
                 amountPaid={order.collections.reduce((total, collection) => total.plus(collection.amount), dec(0)).toString()}
                 lines={orderEditorLines}
-                categories={catalogueOptions.categories}
-                brands={catalogueOptions.brands}
                 customer={{
                   name: order.customerName,
                   phone: order.customerPhone ?? '',

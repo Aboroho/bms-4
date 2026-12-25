@@ -50,7 +50,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     canViewExchanges,
     canStartExchange,
     showFullOrderEdit,
-    catalogueOptions,
     returns,
     returnStores,
     exchangeGoodsAlreadyReceived,
@@ -281,7 +280,6 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         canCancelExchange={canCancelExchange}
         canViewExchanges={canViewExchanges}
         canStartExchange={canStartExchange}
-        catalogueOptions={catalogueOptions}
         returns={returns}
         returnStores={returnStores}
         pendingExchangeReceipts={pendingExchangeReceipts}

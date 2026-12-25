@@ -11,6 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
 import { updateOrderLinesAction } from '@/features/orders/server/actions';
+import { orderCatalogueFilterOptionsAction } from '@/features/orders/server/picker.actions';
 import { actionErrorMessage } from '@/lib/forms/action-error';
 import { payableAfterAdvance, priceOrder } from '@/features/orders/domain/pricing';
 import { formatMoney } from '@/lib/money';
@@ -57,8 +58,8 @@ export function OrderLineEditor({
   amountPaid,
   canEdit,
   requiresReason = false,
-  categories,
-  brands,
+  categories: preloadCategories,
+  brands: preloadBrands,
   storeId,
   customer,
   notes,
@@ -73,8 +74,15 @@ export function OrderLineEditor({
   amountPaid: string | null;
   canEdit: boolean;
   requiresReason?: boolean;
-  categories: Array<{ id: string; name: string }>;
-  brands: Array<{ id: string; name: string }>;
+  /**
+   * Optional — preferred to omit. When absent (the order-detail page), the
+   * editor loads the picker's category/brand filters itself when it opens,
+   * via `orderCatalogueFilterOptionsAction`, instead of making every
+   * page render pay for them. Callers that already hold the lists (the
+   * order form) may pass them through.
+   */
+  categories?: Array<{ id: string; name: string }>;
+  brands?: Array<{ id: string; name: string }>;
   storeId: string;
   /**
    * Still accepted so every existing call site keeps working, but no longer
@@ -103,7 +111,21 @@ export function OrderLineEditor({
 
   if (!canEdit) return null;
 
+  const [filterOptions, setFilterOptions] = React.useState<{
+    categories: Array<{ id: string; name: string }>;
+    brands: Array<{ id: string; name: string }>;
+  } | null>(null);
+  const categories = filterOptions?.categories ?? preloadCategories ?? [];
+  const brands = filterOptions?.brands ?? preloadBrands ?? [];
+
   const openEditor = () => {
+    // Load the picker's category/brand filters on first open only; failures
+    // leave the picker with an empty filter list rather than blocking edits.
+    if (!filterOptions && !preloadCategories) {
+      void orderCatalogueFilterOptionsAction().then((result) => {
+        if (result.ok) setFilterOptions(result.data);
+      });
+    }
     setLines(initialLines.map(toPicked));
     setDelivery(deliveryCharge);
     setDiscountType(orderDiscountType ?? 'FIXED');
