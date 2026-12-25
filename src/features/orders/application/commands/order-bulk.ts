@@ -565,7 +565,18 @@ async function runStatusWideTransitions(
     if (batch.length === 0) break;
     for (const candidate of batch) {
       try {
-        await changeOrderStatus(user, { orderId: candidate.id, status: target });
+        /*
+         * Dispatching a Ready-to-dispatch order creates pending rack-out work;
+         * the standard workflow insists a human acknowledged that warning.
+         * The sweep's confirmation dialog is that acknowledgement (its copy
+         * states exactly this), so the flag is passed here — every other
+         * dispatch validation still runs inside the workflow.
+         */
+        await changeOrderStatus(user, {
+          orderId: candidate.id,
+          status: target,
+          ...(target === 'DISPATCHED' ? { confirmRackOutWarning: true } : {}),
+        });
         result.updated.push({ orderId: candidate.id, code: candidate.code });
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'The transition failed.';

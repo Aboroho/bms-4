@@ -78,7 +78,7 @@ export async function bookConsignmentsBulk(
         orderId,
         provider: providerId,
         consignmentId: consignmentIds?.[orderId],
-      }));
+      }, { demoConsignmentIdOptional: true }));
     } catch (error) {
       failed.push({ orderId, code: orderId, reason: error instanceof Error ? error.message : 'Order is not eligible for courier booking.' });
     }
@@ -430,6 +430,13 @@ async function prepareCourierBooking(
     note?: string | null;
     consignmentId?: string | null;
   },
+  /*
+   * Bulk callers may omit demo consignment ids: the simulator generates one
+   * per parcel (its `book` already falls back to a generated id), and a
+   * status-wide sweep cannot pause to collect ids for hundreds of orders.
+   * The single-booking path keeps requiring an explicit id, unchanged.
+   */
+  options: { demoConsignmentIdOptional?: boolean } = {},
 ): Promise<PreparedBooking> {
   requireCourierPermission(user);
   const order = await loadBookingOrder(input.orderId);
@@ -461,7 +468,7 @@ async function prepareCourierBooking(
     throw new DomainError('The demo courier only runs in development builds.', 'DEMO_FORBIDDEN');
   }
   const consignmentId = input.consignmentId?.trim() || null;
-  if (provider.info.id === DEMO_PROVIDER_ID && !consignmentId) {
+  if (provider.info.id === DEMO_PROVIDER_ID && !consignmentId && !options.demoConsignmentIdOptional) {
     throw new ValidationError('Enter the courier consignment ID for the demo booking.', { consignmentId: ['Required'] });
   }
 

@@ -1733,7 +1733,7 @@ describe('bulk order guardrails (spec 3 / 11)', () => {
   it('refuses Send All for an order that is not inside the eligible Confirmed scope', async () => {
     const pending = await createOrder(clerk, baseOrder());
 
-    await expect(bulkBookAllConfirmed(clerk, { storeId: null, orderIds: [pending.id] })).rejects.toMatchObject({
+    await expect(bulkBookAllConfirmed(clerk, { orderIds: [pending.id] })).rejects.toMatchObject({
       code: 'BULK_COURIER_SCOPE',
     });
     expect(await prisma.courierConsignment.count({ where: { orderId: pending.id } })).toBe(0);
@@ -1746,7 +1746,6 @@ describe('bulk order guardrails (spec 3 / 11)', () => {
     const pending = await createOrder(clerk, baseOrder());
 
     const result = await bulkBookAllConfirmed(clerk, {
-      storeId: null,
       consignmentIds: { [confirmed.id]: unique('DEMO-C') },
     });
     expect(result.updated.map((entry) => entry.orderId)).toContain(confirmed.id);
