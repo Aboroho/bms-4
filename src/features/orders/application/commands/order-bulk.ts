@@ -4,7 +4,7 @@ import type { CourierStatus, OrderStatus, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 
 import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
-import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
+import { stockShortagesFor, stockShortagesForOrders, type StockShortage } from '@/features/orders/application/queries/order-detail';
 import { allowedOrderTransitions, lineStatusHoldsReservation, MANUAL_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 
 import { DomainError, NotFoundError, ValidationError } from '@/lib/errors';
@@ -109,6 +109,7 @@ async function blockReasonFor(
   target: OrderStatus,
   override: boolean,
   allowStockOverride: boolean,
+  preloadedShortages?: StockShortage[],
 ): Promise<string | null> {
   const from = order.status;
   if (from === 'PACKAGED' && target !== 'DISPATCHED' && !['ON_HOLD', 'PRE_ORDER', 'CANCELLED'].includes(target)) {
@@ -175,7 +176,9 @@ async function blockReasonFor(
   }
   const advancingPreOrder = from === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(target);
   if (advancingPreOrder || (!override && (target === 'CONFIRMED' || target === 'PRE_ORDER'))) {
-    const shortages = await stockShortagesFor(order.id);
+    // The batch preview preloads shortages for the whole selection in one
+    // availability read; the per-order query remains the fallback.
+    const shortages = preloadedShortages ?? (await stockShortagesFor(order.id));
     if (advancingPreOrder && shortages.length > 0) {
       const details = shortages
         .map((line) => `${line.productTitle} (${line.sku}): required ${line.required}, available ${line.available}, short by ${line.shortBy}`)
@@ -250,11 +253,28 @@ export async function previewBulkStatus(
       courierStatus: true,
       readyParcelRackOutBatchId: true,
       consignment: { select: { cancelledAt: true } },
-      lines: { select: { quantity: true, status: true } },
+      lines: { select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true, status: true } },
     },
   });
   const allowStockOverride = user.isSuperAdmin || can(user, 'orders.stock_override');
   const byId = new Map(orders.map((order) => [order.id, order]));
+
+  /*
+   * Batch-load stock shortages for every order this preview will actually
+   * stock-check (mirrors the predicate inside `blockReasonFor`), instead of
+   * two queries per order. This preview stays non-authoritative: execution
+   * revalidates through the transition services inside their transactions.
+   */
+  const previewOverride = Boolean(input.override);
+  const needsStockCheck = (status: OrderStatus) => {
+    const advancingPreOrder = status === 'PRE_ORDER' && !['PRE_ORDER', 'CANCELLED'].includes(input.target);
+    return advancingPreOrder || (!previewOverride && (input.target === 'CONFIRMED' || input.target === 'PRE_ORDER'));
+  };
+  const shortagesByOrder = await stockShortagesForOrders(
+    orders
+      .filter((order) => hasStoreAccess(user, order.storeId) && needsStockCheck(order.status))
+      .map((order) => ({ id: order.id, storeId: order.storeId, lines: order.lines })),
+  );
 
   const eligible: BulkPreview['eligible'] = [];
   const blocked: BulkBlockReason[] = [];
@@ -274,7 +294,7 @@ export async function previewBulkStatus(
     }
     const override = Boolean(input.override);
     const activeStatuses = order.lines.filter((line) => line.status !== 'CANCELLED').map((line) => line.status);
-    let reason = await blockReasonFor(order, input.target, override, allowStockOverride);
+    let reason = await blockReasonFor(order, input.target, override, allowStockOverride, shortagesByOrder.get(order.id));
     if (mixesReadyAndPackaged) {
       reason = `${order.code}: Ready-to-dispatch and Packaged orders cannot be bulk-dispatched together. Split the selection by status.`;
     }

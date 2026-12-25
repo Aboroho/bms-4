@@ -1,7 +1,8 @@
 import 'server-only';
+import type { OrderLineStatus } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
-import { getAvailability } from '@/features/inventory/server';
+import { getAvailability, getAvailabilityForStores } from '@/features/inventory/server';
 
 import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs } from '@/features/orders/infrastructure/cache/order-cache';
 import { can, hasStoreAccess } from '@/lib/auth/authorize';
@@ -24,6 +25,9 @@ type ShortageLine = {
   quantity: number;
   status: string;
 };
+
+const SHORTAGE_LINE_STATUSES: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
+const SHORTAGE_LINE_STATUS_SET: ReadonlySet<string> = new Set(SHORTAGE_LINE_STATUSES);
 
 /**
  * Pure shortage calculation shared by the standalone query and the order-detail
@@ -63,7 +67,7 @@ export async function stockShortagesFor(orderId: string, user?: SessionUser): Pr
     select: {
       storeId: true,
       lines: {
-        where: { status: { in: ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'] } },
+        where: { status: { in: SHORTAGE_LINE_STATUSES } },
         select: { id: true, stockItemId: true, sku: true, productTitle: true, quantity: true, status: true },
       },
     },
@@ -72,6 +76,35 @@ export async function stockShortagesFor(orderId: string, user?: SessionUser): Pr
   if (user && !hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   const availability = await getAvailability(order.storeId, order.lines.map((line) => line.stockItemId));
   return stockShortagesForLines(order.lines, availability, order.storeId);
+}
+
+
+/**
+ * Batched shortages for many orders at once — one availability read for every
+ * (store, stock item) pair instead of two queries per order (the bulk-status
+ * preview used to pay that per selected order). Same line set and same pure
+ * calculation as `stockShortagesFor`; the caller supplies each order's lines
+ * (already loaded for its own reasons) and store.
+ */
+export async function stockShortagesForOrders(
+  orders: Array<{ id: string; storeId: string; lines: ShortageLine[] }>,
+): Promise<Map<string, StockShortage[]>> {
+  const result = new Map<string, StockShortage[]>();
+  if (orders.length === 0) return result;
+  const storeIds = [...new Set(orders.map((order) => order.storeId))];
+  const stockItemIds = [
+    ...new Set(
+      orders.flatMap((order) =>
+        order.lines.filter((line) => SHORTAGE_LINE_STATUS_SET.has(line.status)).map((line) => line.stockItemId),
+      ),
+    ),
+  ];
+  const availability = await getAvailabilityForStores(storeIds, stockItemIds);
+  for (const order of orders) {
+    const lines = order.lines.filter((line) => SHORTAGE_LINE_STATUS_SET.has(line.status));
+    result.set(order.id, stockShortagesForLines(lines, availability, order.storeId));
+  }
+  return result;
 }
 
 export async function getOrderDetail(id: string) {
