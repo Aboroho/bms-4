@@ -1,0 +1,389 @@
+[
+  {
+    "group": "overview",
+    "label": "order stats",
+    "queryCount": 4,
+    "queryMs": 26.09,
+    "durationMs": 23.13,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "orders",
+    "label": "list page 1",
+    "queryCount": 15,
+    "queryMs": 404.34,
+    "durationMs": 79.29,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "orders",
+    "label": "list page 50 (deep)",
+    "queryCount": 15,
+    "queryMs": 153.19,
+    "durationMs": 42.44,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "orders",
+    "label": "list status filter",
+    "queryCount": 15,
+    "queryMs": 152.16,
+    "durationMs": 35.23,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "orders",
+    "label": "status counts",
+    "queryCount": 1,
+    "queryMs": 4.08,
+    "durationMs": 5.68,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "orders",
+    "label": "customer order summaries",
+    "queryCount": 3,
+    "queryMs": 10.87,
+    "durationMs": 11.32,
+    "rows": 5,
+    "error": null
+  },
+  {
+    "group": "order-detail",
+    "label": "full page load",
+    "queryCount": 54,
+    "queryMs": 506.87,
+    "durationMs": 119.91,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "order-detail",
+    "label": "core order aggregate",
+    "queryCount": 28,
+    "queryMs": 231.44,
+    "durationMs": 31.97,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "inbox",
+    "label": "filter options",
+    "queryCount": 3,
+    "queryMs": 4.63,
+    "durationMs": 7.9,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "inbox",
+    "label": "conversations page 1",
+    "queryCount": 41,
+    "queryMs": 822.31,
+    "durationMs": 65.31,
+    "rows": 30,
+    "error": null
+  },
+  {
+    "group": "inbox",
+    "label": "conversations page 5",
+    "queryCount": 41,
+    "queryMs": 375.77,
+    "durationMs": 31.32,
+    "rows": 30,
+    "error": null
+  },
+  {
+    "group": "inbox",
+    "label": "conversations unread only",
+    "queryCount": 130,
+    "queryMs": 4210.64,
+    "durationMs": 89.99,
+    "rows": 30,
+    "error": null
+  },
+  {
+    "group": "inbox",
+    "label": "messages first page",
+    "queryCount": 9,
+    "queryMs": 13.4,
+    "durationMs": 20.93,
+    "rows": 30,
+    "error": null
+  },
+  {
+    "group": "inbox",
+    "label": "messages incremental poll",
+    "queryCount": 9,
+    "queryMs": 7.99,
+    "durationMs": 7.83,
+    "rows": 0,
+    "error": null
+  },
+  {
+    "group": "search",
+    "label": "by exact phone",
+    "queryCount": 14,
+    "queryMs": 61.12,
+    "durationMs": 19.96,
+    "rows": 0,
+    "error": null
+  },
+  {
+    "group": "search",
+    "label": "by order code",
+    "queryCount": 2,
+    "queryMs": 2.37,
+    "durationMs": 2.79,
+    "rows": 0,
+    "error": null
+  },
+  {
+    "group": "search",
+    "label": "by exact sku",
+    "queryCount": 14,
+    "queryMs": 37.71,
+    "durationMs": 21.71,
+    "rows": 0,
+    "error": null
+  },
+  {
+    "group": "catalogue",
+    "label": "product grid page 1",
+    "queryCount": 16,
+    "queryMs": 37.34,
+    "durationMs": 19.1,
+    "rows": 24,
+    "error": null
+  },
+  {
+    "group": "catalogue",
+    "label": "product grid page 20",
+    "queryCount": 16,
+    "queryMs": 31.31,
+    "durationMs": 9.67,
+    "rows": 0,
+    "error": null
+  },
+  {
+    "group": "catalogue",
+    "label": "product grid search",
+    "queryCount": 16,
+    "queryMs": 78.86,
+    "durationMs": 26.44,
+    "rows": 24,
+    "error": null
+  },
+  {
+    "group": "catalogue",
+    "label": "product cart options",
+    "queryCount": 16,
+    "queryMs": 27.65,
+    "durationMs": 18.56,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "catalogue",
+    "label": "product overview (detail)",
+    "queryCount": 22,
+    "queryMs": 33.15,
+    "durationMs": 25.46,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "catalogue",
+    "label": "product stock visibility",
+    "queryCount": 11,
+    "queryMs": 12.64,
+    "durationMs": 11.34,
+    "rows": 2,
+    "error": null
+  },
+  {
+    "group": "picker",
+    "label": "picker list page 1",
+    "queryCount": 11,
+    "queryMs": 20.06,
+    "durationMs": 13.35,
+    "rows": 20,
+    "error": null
+  },
+  {
+    "group": "picker",
+    "label": "picker search",
+    "queryCount": 11,
+    "queryMs": 28.01,
+    "durationMs": 10.87,
+    "rows": 20,
+    "error": null
+  },
+  {
+    "group": "picker",
+    "label": "picker expand product",
+    "queryCount": 10,
+    "queryMs": 23.53,
+    "durationMs": 11.94,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "picker",
+    "label": "picker availability",
+    "queryCount": 1,
+    "queryMs": 0.88,
+    "durationMs": 2.37,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "picker",
+    "label": "cart hydration (20 items)",
+    "queryCount": 14,
+    "queryMs": 70.56,
+    "durationMs": 40.54,
+    "rows": 20,
+    "error": null
+  },
+  {
+    "group": "picker",
+    "label": "batched availability 3 stores",
+    "queryCount": 1,
+    "queryMs": 1.22,
+    "durationMs": 1.95,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "stock",
+    "label": "stock visibility page 1",
+    "queryCount": 13,
+    "queryMs": 24.68,
+    "durationMs": 18.69,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "stock",
+    "label": "stock visibility search",
+    "queryCount": 13,
+    "queryMs": 106.39,
+    "durationMs": 78.11,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "stock",
+    "label": "store breakdown",
+    "queryCount": 0,
+    "queryMs": 0,
+    "durationMs": 0.43,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "inventory",
+    "label": "overview page 1 (no filter)",
+    "queryCount": 13,
+    "queryMs": 46.77,
+    "durationMs": 25.82,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "inventory",
+    "label": "overview no value",
+    "queryCount": 13,
+    "queryMs": 65.16,
+    "durationMs": 26.16,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "inventory",
+    "label": "overview status filter LOW",
+    "queryCount": 4,
+    "queryMs": 22.08,
+    "durationMs": 31.41,
+    "rows": 0,
+    "error": null
+  },
+  {
+    "group": "inventory",
+    "label": "overview status filter OUT",
+    "queryCount": 4,
+    "queryMs": 29.51,
+    "durationMs": 42.24,
+    "rows": 0,
+    "error": null
+  },
+  {
+    "group": "inventory",
+    "label": "summary with value",
+    "queryCount": 2,
+    "queryMs": 12.97,
+    "durationMs": 14.04,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "inventory",
+    "label": "summary no value",
+    "queryCount": 2,
+    "queryMs": 13.04,
+    "durationMs": 14.15,
+    "rows": null,
+    "error": null
+  },
+  {
+    "group": "customers",
+    "label": "list page 1",
+    "queryCount": 6,
+    "queryMs": 15.25,
+    "durationMs": 18.25,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "customers",
+    "label": "list search",
+    "queryCount": 6,
+    "queryMs": 15.27,
+    "durationMs": 15.92,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "customers",
+    "label": "list activity filter",
+    "queryCount": 6,
+    "queryMs": 18.72,
+    "durationMs": 14.78,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "purchases",
+    "label": "list page 1",
+    "queryCount": 4,
+    "queryMs": 8.66,
+    "durationMs": 5.83,
+    "rows": 25,
+    "error": null
+  },
+  {
+    "group": "purchases",
+    "label": "detail",
+    "queryCount": 20,
+    "queryMs": 31.86,
+    "durationMs": 15.94,
+    "rows": null,
+    "error": null
+  }
+]

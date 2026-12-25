@@ -182,14 +182,34 @@ beforeAll(async () => {
   stores = await prisma.store.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { code: 'asc' } });
   storeId = stores[0]!.id;
 
-  const order = await prisma.order.findFirst({ where: { storeId }, orderBy: { orderDate: 'desc' }, select: { id: true, code: true, customerPhone: true } });
+  // Prefer an order that actually has a customer phone and several lines, so
+  // the search and detail measurements exercise real data rather than an empty
+  // result set.
+  const order =
+    (await prisma.order.findFirst({
+      where: { storeId, customerPhone: { not: null } },
+      orderBy: { orderDate: 'desc' },
+      select: { id: true, code: true, customerPhone: true },
+    })) ??
+    (await prisma.order.findFirst({ where: { storeId }, orderBy: { orderDate: 'desc' }, select: { id: true, code: true, customerPhone: true } }));
   if (!order) throw new Error('No orders in the benchmark database; run scripts/audit/seed-benchmark-volume.mjs first');
   sampleOrder = order;
   const product = await prisma.product.findFirst({ where: { status: 'ACTIVE' }, orderBy: { id: 'asc' }, select: { id: true, baseSku: true } });
   if (!product) throw new Error('No products in the benchmark database');
   sampleProduct = product;
   sampleCustomer = (await prisma.customer.findFirst({ orderBy: { code: 'asc' }, select: { id: true, primaryPhone: true } }))!;
-  sampleConversation = await prisma.communicationConversation.findFirst({ orderBy: { lastMessageAt: 'desc' }, select: { id: true } });
+  // Pick the conversation with the most real (non-system) messages, so message
+  // pagination and incremental polling are measured against a populated thread.
+  const busiest = await prisma.communicationMessage.groupBy({
+    by: ['conversationId'],
+    where: { isSystemReference: false },
+    _count: { conversationId: true },
+    orderBy: { _count: { conversationId: 'desc' } },
+    take: 1,
+  });
+  sampleConversation = busiest[0]
+    ? { id: busiest[0].conversationId }
+    : await prisma.communicationConversation.findFirst({ orderBy: { lastMessageAt: 'desc' }, select: { id: true } });
   sampleStockItem = (await prisma.stockItem.findFirst({ where: { isActive: true }, orderBy: { sku: 'asc' }, select: { id: true, sku: true } }))!;
   samplePurchase = await prisma.purchase.findFirst({ select: { id: true } });
 }, 120_000);
