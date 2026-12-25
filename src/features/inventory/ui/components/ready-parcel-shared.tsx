@@ -11,7 +11,6 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { formatDateTime } from '@/lib/dates';
 import type { ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
 import type { ReadyParcelConflict } from '@/features/inventory/domain/ready-parcel-messages';
-import { can } from '@/lib/auth/authorize';
 
 /** Shared ready-parcel components: step nav, batch cards, status badges, helpers. */
 export function ParcelStepNavigation({

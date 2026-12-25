@@ -440,3 +440,207 @@ describe('store-scoped physical racks', () => {
     expect(await bucket(storeId, 'AVAILABLE')).toBe(6);
   });
 });
+
+/*
+ * Rack management validation and the wording staff see. The rules themselves
+ * are unchanged — unique rack numbers within a store, and only an empty rack
+ * may be renumbered or deleted — and are asserted here against the real
+ * commands rather than the mocked UI.
+ */
+describe('rack management rules enforced on the server', () => {
+  it('rejects a duplicate rack number in the same store but allows it in another', async () => {
+    await createRack(actor, { storeId, number: 5, idempotencyKey: 'rack-dup-1' });
+    await expect(createRack(actor, { storeId, number: 5, idempotencyKey: 'rack-dup-2' }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+    // The same number is fine in a different store.
+    await expect(createRack(actor, { storeId: otherStoreId, number: 5, idempotencyKey: 'rack-dup-3' }))
+      .resolves.toMatchObject({ number: 5 });
+  });
+
+  it('protects an occupied rack from both renumbering and deletion', async () => {
+    await postMovement({ source: 'NULL', destination: 'AVAILABLE', quantity: 4 });
+    const rack = await createRack(actor, { storeId, number: 9, idempotencyKey: 'rack-occupied-1' });
+    const pending = await pendingFor(storeId);
+    await applyRackTask(actor, {
+      rackId: rack.id, stockItemId, task: 'IN', quantity: 2,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-occupied-in',
+    });
+    const current = await prisma.inventoryRack.findUniqueOrThrow({ where: { id: rack.id } });
+
+    const renumberError = await renumberRack(actor, {
+      rackId: rack.id, number: 10, expectedVersion: current.version, idempotencyKey: 'rack-occupied-renumber',
+    }).catch((error) => error);
+    expect(renumberError).toMatchObject({ code: 'CONFLICT' });
+    expect(String(renumberError.message)).toContain('Only empty racks can be renumbered');
+    expect(String(renumberError.message)).not.toContain(rack.id);
+
+    const deleteError = await deleteRack(actor, {
+      rackId: rack.id, expectedVersion: current.version, idempotencyKey: 'rack-occupied-delete',
+    }).catch((error) => error);
+    expect(deleteError).toMatchObject({ code: 'CONFLICT' });
+    expect(String(deleteError.message)).toContain('still contains stock');
+    // The rack is untouched.
+    expect(await prisma.inventoryRack.findUnique({ where: { id: rack.id } })).not.toBeNull();
+    expect((await prisma.inventoryRack.findUniqueOrThrow({ where: { id: rack.id } })).number).toBe(9);
+  });
+
+  it('allows renumbering and deletion once the rack is emptied', async () => {
+    await postMovement({ source: 'NULL', destination: 'AVAILABLE', quantity: 3 });
+    const rack = await createRack(actor, { storeId, number: 9, idempotencyKey: 'rack-empty-1' });
+    let pending = await pendingFor(storeId);
+    await applyRackTask(actor, {
+      rackId: rack.id, stockItemId, task: 'IN', quantity: 3,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-empty-in',
+    });
+    let current = await prisma.inventoryRack.findUniqueOrThrow({ where: { id: rack.id } });
+    await expect(deleteRack(actor, { rackId: rack.id, expectedVersion: current.version, idempotencyKey: 'rack-empty-delete-1' }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+
+    // Take everything back out of the rack.
+    const stock = await prisma.rackStock.findFirstOrThrow({ where: { rackId: rack.id, stockItemId } });
+    await prisma.rackPending.updateMany({ where: { storeId, stockItemId }, data: { pendingOut: 3 } });
+    pending = await pendingFor(storeId);
+    await applyRackTask(actor, {
+      rackId: rack.id, stockItemId, task: 'OUT', quantity: 3,
+      expectedStockVersion: stock.version, expectedPendingVersion: pending.version,
+      idempotencyKey: 'rack-empty-out',
+    });
+
+    current = await prisma.inventoryRack.findUniqueOrThrow({ where: { id: rack.id } });
+    const renumbered = await renumberRack(actor, {
+      rackId: rack.id, number: 11, expectedVersion: current.version, idempotencyKey: 'rack-empty-renumber',
+    });
+    expect(renumbered.number).toBe(11);
+    await expect(deleteRack(actor, { rackId: rack.id, expectedVersion: renumbered.version, idempotencyKey: 'rack-empty-delete-2' }))
+      .resolves.toBeTruthy();
+    expect(await prisma.inventoryRack.findUnique({ where: { id: rack.id } })).toBeNull();
+  });
+});
+
+describe('partial rack assignments', () => {
+  it('leaves the remainder pending and returns the new remaining quantity and version', async () => {
+    await postMovement({ source: 'NULL', destination: 'AVAILABLE', quantity: 10 });
+    const rack = await createRack(actor, { storeId, number: 3, idempotencyKey: 'rack-partial-1' });
+    let pending = await pendingFor(storeId);
+    expect(pending.pendingIn).toBe(10);
+
+    const first = await applyRackTask(actor, {
+      rackId: rack.id, stockItemId, task: 'IN', quantity: 4,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-partial-in-1',
+    });
+    // A partial assignment reports what is left rather than completing the task.
+    expect(first).toMatchObject({ quantity: 4, pendingRemaining: 6 });
+    expect(first.pendingVersion).toBeGreaterThan(pending.version);
+
+    pending = await pendingFor(storeId);
+    expect(pending.pendingIn).toBe(6);
+    const second = await applyRackTask(actor, {
+      rackId: rack.id, stockItemId, task: 'IN', quantity: 6,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-partial-in-2',
+    });
+    // The final assignment completes the task.
+    expect(second.pendingRemaining).toBe(0);
+    expect((await pendingFor(storeId)).pendingIn).toBe(0);
+    expect(await prisma.rackStock.findFirstOrThrow({ where: { rackId: rack.id, stockItemId } })).toMatchObject({ quantity: 10 });
+    // Inventory buckets are untouched by either assignment.
+    expect(await bucket(storeId, 'AVAILABLE')).toBe(10);
+  });
+
+  it('refuses an assignment larger than the pending quantity without changing anything', async () => {
+    await postMovement({ source: 'NULL', destination: 'AVAILABLE', quantity: 3 });
+    const rack = await createRack(actor, { storeId, number: 3, idempotencyKey: 'rack-over-1' });
+    const pending = await pendingFor(storeId);
+    const error = await applyRackTask(actor, {
+      rackId: rack.id, stockItemId, task: 'IN', quantity: 9,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-over-in',
+    }).catch((caught) => caught);
+    expect(error).toMatchObject({ code: 'CONFLICT' });
+    expect(String(error.message)).toContain('Only 3 units are currently pending rack-in');
+    expect((await pendingFor(storeId)).pendingIn).toBe(3);
+    expect(await prisma.rackStock.count({ where: { rackId: rack.id } })).toBe(0);
+  });
+
+  it('still rejects a stale pending version', async () => {
+    await postMovement({ source: 'NULL', destination: 'AVAILABLE', quantity: 5 });
+    const rack = await createRack(actor, { storeId, number: 3, idempotencyKey: 'rack-stale-1' });
+    const pending = await pendingFor(storeId);
+    await applyRackTask(actor, {
+      rackId: rack.id, stockItemId, task: 'IN', quantity: 1,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-stale-in-1',
+    });
+    // Replaying the old version is refused rather than silently applied.
+    await expect(applyRackTask(actor, {
+      rackId: rack.id, stockItemId, task: 'IN', quantity: 1,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-stale-in-2',
+    })).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+  });
+});
+
+describe('rack error messages contain no database IDs', () => {
+  it('reports a stale transfer snapshot in plain words', async () => {
+    await postMovement({ source: 'NULL', destination: 'AVAILABLE', quantity: 6 });
+    const rackA = await createRack(actor, { storeId, number: 1, idempotencyKey: 'rack-msg-a' });
+    const rackB = await createRack(actor, { storeId, number: 2, idempotencyKey: 'rack-msg-b' });
+    const pending = await pendingFor(storeId);
+    await applyRackTask(actor, {
+      rackId: rackA.id, stockItemId, task: 'IN', quantity: 6,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-msg-in',
+    });
+    const stockA = await prisma.rackStock.findFirstOrThrow({ where: { rackId: rackA.id, stockItemId } });
+
+    const error = await transferRackStock(actor, {
+      storeId, rackAId: rackA.id, rackBId: rackB.id,
+      moves: [{
+        stockItemId, fromRackId: rackA.id, toRackId: rackB.id, quantity: 2,
+        expectedRackAQuantity: 99, expectedRackAVersion: stockA.version,
+        expectedRackBQuantity: 0, expectedRackBVersion: 0,
+      }],
+      idempotencyKey: 'rack-msg-transfer',
+    }).catch((caught) => caught);
+    expect(error).toMatchObject({ code: 'CONFLICT' });
+    const message = String(error.message);
+    expect(message).toContain('Rack quantity changed');
+    expect(message).not.toContain(stockItemId);
+    expect(message).not.toContain(rackA.id);
+    expect(message).not.toContain(rackB.id);
+  });
+
+  it('reports an over-large transfer in plain words', async () => {
+    await postMovement({ source: 'NULL', destination: 'AVAILABLE', quantity: 6 });
+    const rackA = await createRack(actor, { storeId, number: 1, idempotencyKey: 'rack-msg2-a' });
+    const rackB = await createRack(actor, { storeId, number: 2, idempotencyKey: 'rack-msg2-b' });
+    const pending = await pendingFor(storeId);
+    await applyRackTask(actor, {
+      rackId: rackA.id, stockItemId, task: 'IN', quantity: 6,
+      expectedPendingVersion: pending.version, idempotencyKey: 'rack-msg2-in',
+    });
+    const stockA = await prisma.rackStock.findFirstOrThrow({ where: { rackId: rackA.id, stockItemId } });
+
+    const error = await transferRackStock(actor, {
+      storeId, rackAId: rackA.id, rackBId: rackB.id,
+      moves: [{
+        stockItemId, fromRackId: rackA.id, toRackId: rackB.id, quantity: 4,
+        expectedRackAQuantity: stockA.quantity, expectedRackAVersion: stockA.version,
+        expectedRackBQuantity: 0, expectedRackBVersion: 0,
+      }],
+      idempotencyKey: 'rack-msg2-transfer',
+    }).catch((caught) => caught);
+    // The source rack genuinely has 6, so this succeeds — assert the happy path
+    // here and the shortage wording separately below.
+    expect(error).toMatchObject({ movedUnits: 4 });
+
+    const stockB = await prisma.rackStock.findFirstOrThrow({ where: { rackId: rackB.id, stockItemId } });
+    const shortageError = await transferRackStock(actor, {
+      storeId, rackAId: rackA.id, rackBId: rackB.id,
+      moves: [{
+        stockItemId, fromRackId: rackB.id, toRackId: rackA.id, quantity: 9,
+        expectedRackAQuantity: 2, expectedRackAVersion: stockA.version + 1,
+        expectedRackBQuantity: stockB.quantity, expectedRackBVersion: stockB.version,
+      }],
+      idempotencyKey: 'rack-msg2-transfer-2',
+    }).catch((caught) => caught);
+    const message = String(shortageError.message);
+    expect(message).toContain('remain in the source rack');
+    expect(message).not.toContain(stockItemId);
+  });
+});

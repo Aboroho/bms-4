@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const mocks = vi.hoisted(() => ({
   router: { replace: vi.fn(), refresh: vi.fn() },
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
     setDecision: vi.fn(),
     skip: vi.fn(),
     start: vi.fn(),
+    history: vi.fn(),
   },
 }));
 
@@ -31,6 +32,7 @@ vi.mock('@/features/inventory/server/ready-parcel.actions', () => ({
   setReadyParcelDecisionAction: mocks.actions.setDecision,
   skipReadyParcelOrderAction: mocks.actions.skip,
   startReadyParcelBatchAction: mocks.actions.start,
+  loadReadyParcelHistoryAction: mocks.actions.history,
 }));
 
 import { ReadyParcelWorkspace } from '@/features/inventory/ui/components//ready-parcel-workspace';
@@ -161,6 +163,57 @@ function renderWorkspace(data = pageData()) {
   );
 }
 
+/** A page with no unfinished batch, so the Start card is offered. */
+function startablePageData(overrides: Partial<ReadyParcelPageData> = {}): ReadyParcelPageData {
+  return {
+    store: { id: 'store-1', name: 'Central store' },
+    eligibleOrderCount: 2,
+    canStart: true,
+    activeBatch: null,
+    startReadiness: { blocked: false, blockers: [], pendingInHref: null, pendingOutHref: null },
+    workspace: null,
+    ...overrides,
+  };
+}
+
+/** A completed historical batch, viewed on its own. */
+function historicalPageData(activeBatch: ReadyParcelPageData['activeBatch']): ReadyParcelPageData {
+  const base = pageData(1, ['PACKAGED', 'SKIPPED', 'UNPROCESSED']);
+  const completed = {
+    ...base.workspace!.batch,
+    id: 'batch-history-87654321',
+    status: 'COMPLETED' as const,
+    completedAt: '2026-12-12T10:00:00.000Z',
+    snapshot: {
+      snapshotVersion: 1 as const,
+      batchId: 'batch-history-87654321',
+      store: { id: 'store-1', name: 'Central store' },
+      createdBy: { id: 'user-1', name: 'Test user' },
+      confirmedBy: { id: 'user-2', name: 'Confirmer' },
+      createdAt: '2026-12-12T09:00:00.000Z',
+      completedAt: '2026-12-12T10:00:00.000Z',
+      rackMutations: [],
+      totalOrders: 3,
+      packagedCount: 1,
+      skippedCount: 1,
+      orders: [],
+    },
+  };
+  return {
+    store: { id: 'store-1', name: 'Central store' },
+    eligibleOrderCount: 0,
+    canStart: false,
+    activeBatch,
+    startReadiness: { blocked: false, blockers: [], pendingInHref: null, pendingOutHref: null },
+    workspace: {
+      batch: completed,
+      entries: base.workspace!.entries.map((row) => ({ ...row, conflicts: [] })),
+      eligibleOrderCount: 0,
+      canStart: false,
+    },
+  };
+}
+
 describe('Ready Parcel workspace', () => {
   it('opens one saved parcel in a full-screen modal with fixed controls and compact numbered navigation', () => {
     renderWorkspace();
@@ -268,6 +321,219 @@ describe('Ready Parcel workspace', () => {
       expectedSequence: 2,
       confirmation: 'SKIP',
     })));
+  });
+
+  /* ---------------- lazy batch history ---------------- */
+
+  /*
+   * Batch history sits on the page behind the batch modal, so these scenarios
+   * render a page with no open workspace — the same state a user is in when
+   * they reach for "Batch history".
+   */
+  it('shows a Batch history button and fetches nothing until it is pressed', () => {
+    renderWorkspace(startablePageData());
+    // The page payload contains no history at all, and nothing was requested.
+    expect(screen.getByRole('button', { name: 'Batch history' })).toBeInTheDocument();
+    expect(screen.queryByTestId('batch-history')).toBeNull();
+    expect(mocks.actions.history).not.toHaveBeenCalled();
+  });
+
+  it('fetches history once on click, showing a loading state then the batches', async () => {
+    let resolveHistory: (value: unknown) => void = () => {};
+    mocks.actions.history.mockReturnValue(new Promise((resolve) => { resolveHistory = resolve; }));
+    renderWorkspace(startablePageData());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Batch history' }));
+    expect(mocks.actions.history).toHaveBeenCalledTimes(1);
+    expect(mocks.actions.history).toHaveBeenCalledWith({ storeId: 'store-1' });
+    expect(screen.getByText('Loading batch history…')).toBeInTheDocument();
+
+    resolveHistory({
+      ok: true,
+      data: {
+        batches: [{
+          id: 'batch-history-87654321', storeId: 'store-1', storeName: 'Central store', status: 'COMPLETED',
+          creatorName: 'Test user', discardedByName: null, createdAt: '2026-12-12T09:00:00.000Z',
+          completedAt: '2026-12-12T10:00:00.000Z', currentSequence: 1, totalOrders: 3,
+          packagedCount: 2, skippedCount: 1, unprocessedCount: 0, version: 1,
+        }],
+      },
+    });
+    await waitFor(() => expect(screen.getByTestId('batch-history')).toBeInTheDocument());
+    expect(screen.getByText(/Batch 87654321/)).toBeInTheDocument();
+    // The snapshot can still be opened.
+    expect(screen.getByRole('link', { name: 'View snapshot' })).toHaveAttribute(
+      'href', '/inventory/racks/ready-parcel?store=store-1&batch=batch-history-87654321',
+    );
+  });
+
+  it('surfaces a clear error when history cannot be loaded, and allows a retry', async () => {
+    mocks.actions.history.mockResolvedValue({ ok: false, error: 'You do not have access to the selected store.' });
+    renderWorkspace(startablePageData());
+
+    fireEvent.click(screen.getByRole('button', { name: 'Batch history' }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('You do not have access to the selected store.'));
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
+  });
+
+  /* ---------------- pending rack work blocks starting ---------------- */
+
+  it('warns before the batch is started and disables Start when required rack work is pending', () => {
+    renderWorkspace(startablePageData({
+      startReadiness: {
+        blocked: true,
+        blockers: [{ stockItemId: 'si-1', productId: 'p1', productName: 'Canvas bag', sku: 'BAG-001', variantLabel: null, pendingIn: 4, pendingOut: 0 }],
+        pendingInHref: '/inventory/racks/pending?store=store-1&task=IN&q=BAG-001',
+        pendingOutHref: null,
+      },
+    }));
+
+    const warning = screen.getByTestId('pending-rack-work-warning');
+    expect(within(warning).getByText('Finish pending rack work first')).toBeInTheDocument();
+    // Named by product and SKU — never a database ID.
+    expect(within(warning).getByText('Canvas bag')).toBeInTheDocument();
+    expect(within(warning).getByText('BAG-001')).toBeInTheDocument();
+    expect(warning.textContent).not.toContain('si-1');
+    expect(warning.textContent).not.toContain('p1');
+    // Pending rack-in and rack-out are separate, and link straight through.
+    const link = within(warning).getByRole('link', { name: /Rack-in pending/ });
+    expect(link).toHaveAttribute('href', '/inventory/racks/pending?task=IN&q=BAG-001');
+    expect(link).toHaveTextContent('4');
+    expect(screen.getByRole('button', { name: /Start batch/ })).toBeDisabled();
+  });
+
+  it('reports rack-in and rack-out quantities separately for the same product', () => {
+    renderWorkspace(startablePageData({
+      startReadiness: {
+        blocked: true,
+        blockers: [{ stockItemId: 'si-1', productId: 'p1', productName: 'Canvas bag', sku: 'BAG-001', variantLabel: null, pendingIn: 2, pendingOut: 5 }],
+        pendingInHref: '/inventory/racks/pending?store=store-1&task=IN&q=BAG-001',
+        pendingOutHref: '/inventory/racks/pending?store=store-1&task=OUT&q=BAG-001',
+      },
+    }));
+    const warning = screen.getByTestId('pending-rack-work-warning');
+    expect(within(warning).getByRole('link', { name: /Rack-in pending/ })).toHaveTextContent('2');
+    expect(within(warning).getByRole('link', { name: /Rack-out pending/ })).toHaveTextContent('5');
+    expect(within(warning).getByRole('link', { name: 'Open pending rack-in' })).toBeInTheDocument();
+    expect(within(warning).getByRole('link', { name: 'Open pending rack-out' })).toBeInTheDocument();
+  });
+
+  it('allows starting when nothing required is pending', () => {
+    renderWorkspace(startablePageData());
+    expect(screen.queryByTestId('pending-rack-work-warning')).toBeNull();
+    expect(screen.getByRole('button', { name: /Start batch/ })).toBeEnabled();
+  });
+
+  it('shows the server refusal in plain words when pending work appears between load and start', async () => {
+    mocks.actions.start.mockResolvedValue({
+      ok: false,
+      code: 'CONFLICT',
+      error: 'Finish the pending rack work for Canvas bag (BAG-001) before starting a batch.',
+    });
+    renderWorkspace(startablePageData());
+
+    fireEvent.click(screen.getByRole('button', { name: /Start batch/ }));
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Finish the pending rack work for Canvas bag (BAG-001)'));
+  });
+
+  /* ---------------- friendly conflicts, no raw IDs ---------------- */
+
+  it('reports conflicts by product name and SKU, once, with no database IDs', () => {
+    const data = pageData(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']);
+    const target = data.workspace!.entries[0]!;
+    target.conflicts = [{ key: 'ALLOCATION_RACK_STOCK_CHANGED:si-1:1', message: 'Rack quantity changed. Review the allocation again.' }];
+    target.suggestion = {
+      ...allocation,
+      variants: [{ ...allocation.variants[0]!, blockedByPending: true, pendingIn: 2, shortfall: 3, planned: 0 }],
+    };
+    renderWorkspace(data);
+
+    const conflicts = screen.getByTestId('parcel-conflicts');
+    const text = conflicts.textContent ?? '';
+    expect(text).toContain('Rack quantity changed. Review the allocation again.');
+    // Product name and SKU, resolved from the order line.
+    expect(text).toContain('Canvas bag');
+    expect(text).toContain('BAG-001');
+    // No raw identifiers anywhere in the alert.
+    expect(text).not.toContain('stock-1');
+    expect(text).not.toContain('si-1');
+    expect(text).not.toMatch(/line-\d/);
+    // One consolidated alert, not several near-identical ones.
+    expect(screen.getAllByTestId('parcel-conflicts')).toHaveLength(1);
+  });
+
+  it('shows a single ready-to-pack message when nothing is wrong', () => {
+    renderWorkspace(pageData(1, ['PACKAGED', 'SKIPPED', 'UNPROCESSED']));
+    expect(screen.queryByTestId('parcel-conflicts')).toBeNull();
+    expect(screen.getByText('Ready to pack')).toBeInTheDocument();
+  });
+
+  /* ---------------- unfinished batch recovery ---------------- */
+
+  it('opens the unfinished batch automatically when the page is opened', () => {
+    renderWorkspace(pageData());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText('ORD-PACKAGED')).toBeInTheDocument();
+  });
+
+  it('reopens the unfinished batch after the user closes it', async () => {
+    renderWorkspace(pageData());
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close Ready Parcel workspace' }));
+    // An unfinished batch is always restored rather than dismissed.
+    await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith(
+      '/inventory/racks/ready-parcel?store=store-1&batch=batch-ready-12345678',
+      { scroll: false },
+    ));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('returns to the unfinished batch after a historical snapshot is closed', async () => {
+    const unfinished = pageData().activeBatch;
+    renderWorkspace(historicalPageData(unfinished));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    // The completed snapshot is what is open, not the unfinished batch.
+    expect(within(screen.getByRole('dialog')).getByText('Confirmation record')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close Ready Parcel workspace' }));
+    await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith(
+      '/inventory/racks/ready-parcel?store=store-1&batch=batch-ready-12345678',
+      { scroll: false },
+    ));
+  });
+
+  it('closes normally when there is no unfinished batch to restore', async () => {
+    renderWorkspace(historicalPageData(null));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close Ready Parcel workspace' }));
+    await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith(
+      '/inventory/racks/ready-parcel?store=store-1',
+      { scroll: false },
+    ));
+  });
+
+  it('offers a way back to the unfinished batch while a historical one is open', () => {
+    const unfinished = pageData().activeBatch;
+    const { container } = renderWorkspace(historicalPageData(unfinished));
+    /*
+     * The notice sits on the page behind the modal, and a Radix modal marks the
+     * rest of the page aria-hidden, so it is queried from the container rather
+     * than by accessible role. The user sees it once the modal is dismissed.
+     */
+    const link = container.querySelector('a[href="/inventory/racks/ready-parcel?store=store-1&batch=batch-ready-12345678"]');
+    expect(link).not.toBeNull();
+    expect(link!.textContent).toBe('Open batch');
+    expect(container.textContent).toContain('You have an unfinished batch');
+  });
+
+  it('does not let a completed batch take the place of an unfinished one', () => {
+    // With no ?batch= the server resolves the unfinished batch, so the workspace
+    // shown is the in-progress one, never the completed snapshot.
+    renderWorkspace(pageData());
+    expect(screen.queryByText('Completed batch')).toBeNull();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
   });
 
   it('recognizes Packaged lines as dispatchable and distinguishes direct rack-out warnings in order rows', () => {
