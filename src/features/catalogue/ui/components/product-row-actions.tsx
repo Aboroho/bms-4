@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Copy, ExternalLink, MoreHorizontal, PauseCircle, PlayCircle } from 'lucide-react';
+import { Archive, ArchiveRestore, Copy, ExternalLink, MoreHorizontal, PauseCircle, PlayCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -13,7 +13,15 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { activateProductAction, deactivateProductAction, getProductDuplicationSourceAction } from '@/features/catalogue/server/actions';
+import {
+  activateProductAction,
+  archiveProductAction,
+  deactivateProductAction,
+  getProductDuplicationSourceAction,
+  restoreProductAction,
+} from '@/features/catalogue/server/actions';
+import { ConfirmDialog } from '@/components/shared/confirm-dialog';
+import { productLifecycleActions, type ProductLifecycleActionId } from '@/features/catalogue/domain/product-lifecycle-actions';
 import { buildProductDraft } from '@/features/catalogue/domain/product-draft';
 import { saveProductDraft } from '@/features/catalogue/ui/drafts/product-draft-store';
 
@@ -28,7 +36,12 @@ import { saveProductDraft } from '@/features/catalogue/ui/drafts/product-draft-s
  *
  * Activate/Deactivate manage the existing ACTIVE/INACTIVE record status —
  * inactive products are only ever visible on this list, so their management
- * actions live here.
+ * actions live here. An archived product is offered Restore instead: it used to
+ * show no lifecycle action at all, even to a user holding `products.restore`.
+ *
+ * Which entries appear is decided by `productLifecycleActions`, the same rule
+ * the Product Detail menu uses, so the two cannot disagree. The server actions
+ * enforce `products.archive` / `products.restore` regardless of what is shown.
  */
 export function ProductRowActions({
   productId,
@@ -53,6 +66,7 @@ export function ProductRowActions({
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
+  const [archiveOpen, setArchiveOpen] = React.useState(false);
 
   const run = (action: () => Promise<{ ok: boolean; error?: string }>, success: string) => {
     startTransition(async () => {
@@ -101,9 +115,30 @@ export function ProductRowActions({
       return result.ok ? { ok: true } : { ok: false, error: result.error };
     }, `“${title}” is now active.`);
 
+  const restore = () =>
+    run(async () => {
+      const result = await restoreProductAction({ productId });
+      return result.ok ? { ok: true } : { ok: false, error: result.error };
+    }, `“${title}” is restored to the active catalogue.`);
+
+  const archive = (reason: string) =>
+    run(async () => {
+      const result = await archiveProductAction({ productId, reason });
+      return result.ok ? { ok: true } : { ok: false, error: result.error };
+    }, `“${title}” is archived.`);
+
   const showDuplicate = canCreate;
-  const showDeactivate = canArchive && status === 'ACTIVE';
-  const showActivate = canRestore && status === 'INACTIVE';
+  /*
+   * One shared rule with the Product Detail menu: Deactivate and Archive need
+   * `products.archive`, Activate and Restore need `products.restore`, and the
+   * entry offered always matches the product's actual current status.
+   */
+  const lifecycle = productLifecycleActions(status, { canArchive, canRestore });
+  const has = (id: ProductLifecycleActionId) => lifecycle.some((action) => action.id === id);
+  const showDeactivate = has('deactivate');
+  const showActivate = has('activate');
+  const showRestore = has('restore');
+  const showArchive = has('archive');
 
   return (
     <DropdownMenu>
@@ -118,7 +153,7 @@ export function ProductRowActions({
             <ExternalLink className="size-4" /> Open
           </Link>
         </DropdownMenuItem>
-        {showDuplicate || showDeactivate || showActivate ? <DropdownMenuSeparator /> : null}
+        {showDuplicate || lifecycle.length > 0 ? <DropdownMenuSeparator /> : null}
         {showDuplicate ? (
           <DropdownMenuItem
             onSelect={(event) => {
@@ -149,7 +184,46 @@ export function ProductRowActions({
             <PlayCircle className="size-4" /> Activate
           </DropdownMenuItem>
         ) : null}
+        {showRestore ? (
+          <DropdownMenuItem
+            onSelect={(event) => {
+              event.preventDefault();
+              restore();
+            }}
+          >
+            <ArchiveRestore className="size-4" /> Restore
+          </DropdownMenuItem>
+        ) : null}
+        {/* Archiving takes the product out of every picker, so it is separated
+            from the reversible entries above and asks for a reason. */}
+        {showArchive ? <DropdownMenuSeparator /> : null}
+        {showArchive ? (
+          <DropdownMenuItem
+            onSelect={(event) => {
+              event.preventDefault();
+              setArchiveOpen(true);
+            }}
+            className="text-destructive focus:text-destructive"
+          >
+            <Archive className="size-4" /> Archive
+          </DropdownMenuItem>
+        ) : null}
       </DropdownMenuContent>
+      <ConfirmDialog
+        open={archiveOpen}
+        onOpenChange={setArchiveOpen}
+        title={`Archive “${title}”?`}
+        description="The product and its stock items stop appearing in pickers. History, orders and stock movements are kept intact."
+        effects={<p>Archiving never deletes inventory records or financial history.</p>}
+        confirmLabel="Archive product"
+        requireReason
+        reasonLabel="Reason for archiving"
+        loading={pending}
+        onConfirm={(reason) => {
+          setArchiveOpen(false);
+          archive(reason);
+        }}
+      />
     </DropdownMenu>
   );
 }

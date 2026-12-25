@@ -498,7 +498,7 @@ function ManageCategoryFieldsDialog({ categoryId, categoryName, onClose }: { cat
             </div>
           </div>
           {draft.inputType === 'SELECT' ? (
-            <FormField id="catfield-options" label="Options" hint="One per line. Products choose exactly one of these.">
+            <FormField id="catfield-options" label="Options" description="One per line. Products choose exactly one of these.">
               <Textarea id="catfield-options" rows={4} value={draft.optionsText} onChange={(event) => setDraft({ ...draft, optionsText: event.target.value })} placeholder={'Leather\nCanvas\nSuede'} />
             </FormField>
           ) : null}

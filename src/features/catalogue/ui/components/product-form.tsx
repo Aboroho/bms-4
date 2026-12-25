@@ -17,7 +17,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { FormSection } from '@/features/catalogue/ui/components/form-section';
 import { Switch } from '@/components/ui/switch';
 import { FormField } from '@/components/shared/form-field';
-import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
+import { FORM_ACTION_BAR_SPACE_ALWAYS, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { FormBanner } from '@/components/shared/form-banner';
 import { FormErrorSummary } from '@/components/shared/form-error-summary';
 import { applyServerFieldErrors, focusField, focusOnInvalid } from '@/lib/forms/focus';
@@ -673,16 +673,7 @@ export function ProductForm({
     capacityMl: 'Capacity', strapDropMm: 'Strap drop / handle height',
   };
 
-  const saveButtons = (
-    <>
-      <Button type="submit" loading={pending} disabled={!canSubmit}>
-        <Save className="size-4" /> {isEdit ? 'Save changes' : 'Create product'}
-      </Button>
-      <Button type="button" variant="outline" onClick={() => router.back()}>
-        Cancel
-      </Button>
-    </>
-  );
+
 
   const sectionProps = (id: SectionId) => ({
     id: `section-${id}`,
@@ -693,7 +684,7 @@ export function ProductForm({
   });
 
   return (
-    <form onSubmit={onSubmit} className={`mx-auto max-w-5xl space-y-5 ${FORM_ACTION_BAR_SPACE}`} noValidate>
+    <form onSubmit={onSubmit} className={`mx-auto max-w-5xl space-y-5 ${FORM_ACTION_BAR_SPACE_ALWAYS}`} noValidate>
       {serverError ? <FormBanner title="Could not save product" description={serverError} /> : null}
       {draftEnabled && draft ? (
         <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
@@ -875,7 +866,7 @@ export function ProductForm({
             <FormField
               id="description"
               label="Long description"
-              hint="Headings, lists, links, quotes and images — type “/” to insert blocks, paste or drop images to upload them. The formatted content is stored as structured data and rendered safely on the storefront."
+              description="Headings, lists, links, quotes and images — type “/” to insert blocks, paste or drop images to upload them. The formatted content is stored as structured data and rendered safely on the storefront."
             >
               <RichTextEditor value={descriptionContent as Record<string, unknown> | null} onChange={setDescriptionContent} legacyDescription={initial.description || undefined} />
             </FormField>
@@ -1001,7 +992,7 @@ export function ProductForm({
               <FormField
                 id="discountPrice"
                 label="Discount price (৳)"
-                hint="Optional. Must be lower than the selling price."
+                description="Optional. Must be lower than the selling price."
                 error={form.formState.errors.discountPrice?.message}
               >
                 <Input id="discountPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('discountPrice')} />
@@ -1012,7 +1003,7 @@ export function ProductForm({
                     <FormField
                       id="baseCost"
                       label={productType === 'REGULAR' ? 'Current cost (৳)' : 'Default cost (৳)'}
-                      hint={
+                      description={
                         productType === 'REGULAR'
                           ? 'The one authoritative cost of this product. Receipts and orders keep their own snapshots.'
                           : 'Optional starting cost for the Default variant. Variant costs are set in the variant grid.'
@@ -1146,7 +1137,7 @@ export function ProductForm({
               <FormField
                 id="weightGrams"
                 label="Product weight (g)"
-                hint="The actual weight of the product itself. Informational — not a shipping or parcel weight."
+                description="The actual weight of the product itself. Informational — not a shipping or parcel weight."
               >
                 <Input id="weightGrams" inputMode="numeric" className="text-right tabular-nums sm:max-w-40" {...form.register('weightGrams')} />
               </FormField>
@@ -1163,19 +1154,19 @@ export function ProductForm({
                 </FormField>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
-                <FormField id="capacityMl" label="Capacity (ml)" hint="e.g. bag capacity. Leave empty when it does not apply.">
+                <FormField id="capacityMl" label="Capacity (ml)" description="e.g. bag capacity. Leave empty when it does not apply.">
                   <Input id="capacityMl" inputMode="numeric" className="text-right tabular-nums" {...form.register('capacityMl')} />
                 </FormField>
-                <FormField id="strapDropMm" label="Strap drop / handle height (mm)" hint="e.g. bag strap drop. Leave empty when it does not apply.">
+                <FormField id="strapDropMm" label="Strap drop / handle height (mm)" description="e.g. bag strap drop. Leave empty when it does not apply.">
                   <Input id="strapDropMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('strapDropMm')} />
                 </FormField>
-                <FormField id="countryOfOrigin" label="Country of origin" hint="Where this product was made — distinct from the brand's country and the supplier.">
+                <FormField id="countryOfOrigin" label="Country of origin" description="Where this product was made — distinct from the brand's country and the supplier.">
                   <Input id="countryOfOrigin" maxLength={80} placeholder="e.g. Bangladesh" {...form.register('countryOfOrigin')} />
                 </FormField>
-                <FormField id="warrantyMonths" label="Warranty (months)" hint="Optional. Leave empty when no warranty applies.">
+                <FormField id="warrantyMonths" label="Warranty (months)" description="Optional. Leave empty when no warranty applies.">
                   <Input id="warrantyMonths" inputMode="numeric" className="text-right tabular-nums" {...form.register('warrantyMonths')} />
                 </FormField>
-                <FormField id="warrantyDetails" label="Warranty details" className="sm:col-span-2" hint="What the warranty covers, in plain words.">
+                <FormField id="warrantyDetails" label="Warranty details" className="sm:col-span-2" description="What the warranty covers, in plain words.">
                   <Textarea id="warrantyDetails" rows={2} maxLength={500} {...form.register('warrantyDetails')} />
                 </FormField>
               </div>
@@ -1218,14 +1209,22 @@ export function ProductForm({
         </div>
       </div>
 
-      <div className="hidden items-center gap-2 lg:flex">{saveButtons}</div>
+      {/*
+        One action bar, pinned to the bottom at every width.
 
-      {/* Phone action bar — the catalogue form is long; keep save reachable. */}
-      <MobileFormActions>
+        This form is long enough that its submit button used to exist twice: a
+        plain pair at the very end on desktop, and a separate phone-only strip.
+        The desktop copy sat below every section, so saving meant scrolling the
+        whole page. There is now a single bar that stays reachable throughout the
+        form on desktop and on mobile, with the loading and disabled states the
+        form already computed, and the form reserves matching bottom padding so
+        the bar never covers the last control or its validation message.
+      */}
+      <MobileFormActions showOnDesktop>
         <Button type="button" variant="outline" onClick={() => router.back()} className="shrink-0">
           Cancel
         </Button>
-        <Button type="submit" loading={pending} disabled={!canSubmit} className="min-w-0 flex-1">
+        <Button type="submit" loading={pending} disabled={!canSubmit} className="min-w-0 flex-1 sm:flex-none">
           <Save className="size-4" /> {isEdit ? 'Save changes' : 'Create product'}
         </Button>
       </MobileFormActions>

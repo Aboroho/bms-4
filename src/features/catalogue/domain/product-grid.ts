@@ -47,6 +47,10 @@ export type ProductGridCard = {
 export type ProductCartOption = {
   stockItemId: string;
   sku: string;
+  /** The variant this item belongs to; null for a regular product's default item. */
+  variantId: string | null;
+  /** Attribute value ids of that variant, used to resolve an attribute selection. */
+  attributeValueIds: string[];
   /** Attribute values in catalogue order, e.g. ['Red', 'M']. Empty for a regular product. */
   attributeValues: Array<{ attributeName: string; value: string }>;
   /** Null for a regular product's default stock item. */
@@ -60,15 +64,33 @@ export type ProductCartOption = {
   inStock: boolean;
 };
 
+/** One selectable attribute axis offered by the Add to Cart selector. */
+export type ProductCartAxisValue = {
+  id: string;
+  value: string;
+  /** The image attached to THIS product's own attribute value, when it has one. */
+  imageUrl: string | null;
+};
+
+export type ProductCartAxis = {
+  attributeId: string;
+  name: string;
+  values: ProductCartAxisValue[];
+};
+
 export type ProductCartOptions = {
   productId: string;
   title: string;
   baseSku: string;
   productType: ProductType;
+  /** The product's own base image, shown until a selection refines it. */
+  imageUrl: string | null;
   /** True when the product may be added to the cart at all. */
   sellable: boolean;
   /** Why not, when `sellable` is false. */
   reason: string | null;
+  /** Attributes the customer picks from. Empty when there is nothing to choose. */
+  axes: ProductCartAxis[];
   options: ProductCartOption[];
 };
 

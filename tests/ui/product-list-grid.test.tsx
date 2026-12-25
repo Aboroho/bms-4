@@ -183,65 +183,172 @@ describe('product card grid', () => {
 });
 
 describe('Add to Cart dialog', () => {
-  const twoVariants = {
+  /*
+   * The ecommerce-style selector: base image and base SKU first, then one
+   * compact row of options per attribute axis, resolved against the real
+   * sellable variants the server returned. Red/M and Blue/L exist; Red/L and
+   * Blue/M do NOT, so those combinations must stay unavailable.
+   */
+  const colourAxis = {
+    attributeId: 'attr-colour',
+    name: 'Colour',
+    values: [
+      { id: 'v-red', value: 'Red', imageUrl: '/swatch-red.jpg' },
+      { id: 'v-blue', value: 'Blue', imageUrl: null },
+    ],
+  };
+  const sizeAxis = {
+    attributeId: 'attr-size',
+    name: 'Size',
+    values: [
+      { id: 'v-m', value: 'M', imageUrl: null },
+      { id: 'v-l', value: 'L', imageUrl: null },
+    ],
+  };
+  const variantOptions = {
     ok: true,
     data: {
       productId: 'p1',
       title: 'Leather bag',
       baseSku: 'BAG-001',
       productType: 'VARIANT',
+      imageUrl: '/bag-base.jpg',
       sellable: true,
       reason: null,
+      axes: [colourAxis, sizeAxis],
       options: [
-        { stockItemId: 'si-red', sku: 'BAG-001-RED', attributeValues: [{ attributeName: 'Colour', value: 'Red' }], variantLabel: 'Red', imageUrl: null, price: '1500.00', listPrice: null, inStock: true },
-        { stockItemId: 'si-blue', sku: 'BAG-001-BLUE', attributeValues: [{ attributeName: 'Colour', value: 'Blue' }], variantLabel: 'Blue', imageUrl: null, price: '1700.00', listPrice: null, inStock: false },
+        {
+          stockItemId: 'si-red-m',
+          sku: 'BAG-001-RED-M',
+          variantId: 'var-red-m',
+          attributeValueIds: ['v-red', 'v-m'],
+          attributeValues: [{ attributeName: 'Colour', value: 'Red' }, { attributeName: 'Size', value: 'M' }],
+          variantLabel: 'Red · M',
+          imageUrl: '/bag-red-m.jpg',
+          price: '1500.00',
+          listPrice: '1800.00',
+          inStock: true,
+        },
+        {
+          stockItemId: 'si-blue-l',
+          sku: 'BAG-001-BLUE-L',
+          variantId: 'var-blue-l',
+          attributeValueIds: ['v-blue', 'v-l'],
+          attributeValues: [{ attributeName: 'Colour', value: 'Blue' }, { attributeName: 'Size', value: 'L' }],
+          variantLabel: 'Blue · L',
+          imageUrl: null,
+          price: '1700.00',
+          listPrice: null,
+          inStock: false,
+        },
       ],
     },
   };
 
-  it('lists every real variant with its SKU, attributes and effective price', async () => {
-    getProductCartOptionsAction.mockResolvedValue(twoVariants);
+  const openDialog = async () => {
     renderGrid([card({ productType: 'VARIANT', sellableCount: 2 })]);
     await userEvent.click(screen.getByRole('button', { name: /Add Leather bag to cart/ }));
+    await waitFor(() => expect(screen.getByTestId('add-to-cart-sku')).toBeInTheDocument());
+    return within(screen.getByRole('dialog'));
+  };
 
-    await waitFor(() => expect(screen.getByText('BAG-001-RED')).toBeInTheDocument());
-    // Queries are scoped to the dialog: the product card behind it shows a
-    // price too, and both are correct.
-    const dialog = within(screen.getByRole('dialog'));
-    expect(dialog.getByText('BAG-001-RED')).toBeInTheDocument();
-    expect(dialog.getByText('BAG-001-BLUE')).toBeInTheDocument();
-    expect(dialog.getByText('Colour: Red')).toBeInTheDocument();
-    expect(dialog.getByText('৳1,500.00')).toBeInTheDocument();
-    expect(dialog.getByText('৳1,700.00')).toBeInTheDocument();
-    expect(dialog.getByText('Out of stock')).toBeInTheDocument();
+  it('shows the base image and base SKU before anything is chosen', async () => {
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
+    const dialog = await openDialog();
+    expect(dialog.getByTestId('add-to-cart-sku')).toHaveTextContent('BAG-001');
+    expect(dialog.getByTestId('add-to-cart-image')).toHaveAttribute('data-src', '/bag-base.jpg');
+    // Nothing is resolved yet, so there is no price and Add to cart is refused.
+    expect(dialog.queryByTestId('add-to-cart-price')).not.toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: /Add to cart/ })).toBeDisabled();
   });
 
-  it('lets staff select several variants with a different quantity each and adds them together', async () => {
-    getProductCartOptionsAction.mockResolvedValue(twoVariants);
-    renderGrid([card({ productType: 'VARIANT', sellableCount: 2 })]);
-    await userEvent.click(screen.getByRole('button', { name: /Add Leather bag to cart/ }));
-    await waitFor(() => expect(screen.getByText('BAG-001-RED')).toBeInTheDocument());
+  it('offers only values that belong to a real variant, as compact option buttons', async () => {
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
+    const dialog = await openDialog();
+    expect(dialog.getByRole('button', { name: 'Colour: Red' })).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Colour: Blue' })).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Size: M' })).toBeInTheDocument();
+    expect(dialog.getByRole('button', { name: 'Size: L' })).toBeInTheDocument();
+    // Only Red has an image attached to this product, so only it shows a swatch.
+    expect(within(dialog.getByRole('button', { name: 'Colour: Red' })).getByTestId('attribute-option-swatch')).toBeInTheDocument();
+    expect(within(dialog.getByRole('button', { name: 'Colour: Blue' })).queryByTestId('attribute-option-swatch')).not.toBeInTheDocument();
+  });
 
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Select BAG-001-RED' }));
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Select BAG-001-BLUE' }));
+  it('previews a chosen attribute image immediately, before the selection is complete', async () => {
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
+    const dialog = await openDialog();
+    await userEvent.click(dialog.getByRole('button', { name: 'Colour: Red' }));
+    expect(dialog.getByTestId('add-to-cart-image')).toHaveAttribute('data-src', '/swatch-red.jpg');
+    // Still incomplete, so still no resolved variant.
+    expect(dialog.getByTestId('add-to-cart-sku')).toHaveTextContent('BAG-001');
+  });
 
-    const dialog = within(screen.getByRole('dialog'));
-    fireEvent.change(dialog.getByLabelText('Quantity of BAG-001-RED'), { target: { value: '2' } });
-    fireEvent.change(dialog.getByLabelText('Quantity of BAG-001-BLUE'), { target: { value: '5' } });
+  it('resolves one actual variant and shows its SKU, price, original price, attributes and availability', async () => {
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
+    const dialog = await openDialog();
+    await userEvent.click(dialog.getByRole('button', { name: 'Colour: Red' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Size: M' }));
 
-    // Two variants selected, 2 + 5 = 7 units in one action.
-    const addButton = dialog.getByRole('button', { name: /Add 2 selected \(7\)/ });
-    await userEvent.click(addButton);
+    expect(dialog.getByTestId('add-to-cart-sku')).toHaveTextContent('BAG-001-RED-M');
+    // The variant's effective image replaces the attribute swatch.
+    expect(dialog.getByTestId('add-to-cart-image')).toHaveAttribute('data-src', '/bag-red-m.jpg');
+    // Effective price in the success colour, original neutral and struck through.
+    const price = dialog.getByTestId('add-to-cart-price');
+    expect(price).toHaveTextContent('৳1,500.00');
+    expect(price).toHaveClass('text-success');
+    expect(dialog.getByText('৳1,800.00')).toHaveClass('line-through');
+    expect(dialog.getByTestId('add-to-cart-attributes')).toHaveTextContent('Colour: Red');
+    expect(dialog.getByTestId('add-to-cart-availability')).toHaveTextContent('In stock');
+    expect(dialog.getByRole('button', { name: /Add to cart/ })).toBeEnabled();
+  });
+
+  it('never offers a combination that does not exist', async () => {
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
+    const dialog = await openDialog();
+    // Red only exists in M, so L is unavailable once Red is chosen.
+    await userEvent.click(dialog.getByRole('button', { name: 'Colour: Red' }));
+    expect(dialog.getByRole('button', { name: 'Size: L' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Size: M' })).toBeEnabled();
+    // And Blue only exists in L, so M becomes unavailable when Blue is chosen.
+    await userEvent.click(dialog.getByRole('button', { name: 'Colour: Blue' }));
+    expect(dialog.getByRole('button', { name: 'Size: M' })).toBeDisabled();
+    expect(dialog.getByRole('button', { name: 'Size: L' })).toBeEnabled();
+  });
+
+  it('never borrows an image from an unrelated variant', async () => {
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
+    const dialog = await openDialog();
+    // Blue has no attached image and Blue/L has no variant image, so the base
+    // image stands rather than some other variant's picture being shown.
+    await userEvent.click(dialog.getByRole('button', { name: 'Colour: Blue' }));
+    expect(dialog.getByTestId('add-to-cart-image')).toHaveAttribute('data-src', '/bag-base.jpg');
+    await userEvent.click(dialog.getByRole('button', { name: 'Size: L' }));
+    expect(dialog.getByTestId('add-to-cart-image')).toHaveAttribute('data-src', '/bag-base.jpg');
+    expect(dialog.getByTestId('add-to-cart-availability')).toHaveTextContent('Out of stock');
+  });
+
+  it('sets a quantity and adds the resolved variant through the existing cart', async () => {
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
+    const dialog = await openDialog();
+    await userEvent.click(dialog.getByRole('button', { name: 'Colour: Red' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Size: M' }));
+    fireEvent.change(dialog.getByLabelText('Quantity'), { target: { value: '3' } });
+    await userEvent.click(dialog.getByRole('button', { name: /Add to cart/ }));
 
     const stored = parseStoredCart(window.localStorage.getItem(cartStorageKey(USER_ID)));
-    expect(stored).toHaveLength(2);
-    expect(stored.find((item) => item.stockItemId === 'si-red')!.quantity).toBe(2);
-    expect(stored.find((item) => item.stockItemId === 'si-blue')!.quantity).toBe(5);
-    // The snapshots are the existing cart shape.
-    expect(stored[0]!.snapshot).toMatchObject({ sku: expect.any(String), productTitle: 'Leather bag', unitPrice: expect.any(String) });
+    expect(stored).toHaveLength(1);
+    expect(stored[0]!.stockItemId).toBe('si-red-m');
+    expect(stored[0]!.quantity).toBe(3);
+    // The cart's existing snapshot contract is unchanged.
+    expect(stored[0]!.snapshot).toMatchObject({
+      sku: 'BAG-001-RED-M',
+      productTitle: 'Leather bag',
+      variantLabel: 'Red · M',
+      unitPrice: expect.any(String),
+    });
   });
 
-  it('shows a single default stock item for a regular product and preselects it', async () => {
+  it('supports a product with no selectable attributes', async () => {
     getProductCartOptionsAction.mockResolvedValue({
       ok: true,
       data: {
@@ -249,35 +356,50 @@ describe('Add to Cart dialog', () => {
         title: 'Leather bag',
         baseSku: 'BAG-001',
         productType: 'REGULAR',
+        imageUrl: '/bag-base.jpg',
         sellable: true,
         reason: null,
-        options: [{ stockItemId: 'si-default', sku: 'BAG-001', attributeValues: [], variantLabel: null, imageUrl: null, price: '1500.00', listPrice: null, inStock: true }],
+        axes: [],
+        options: [
+          {
+            stockItemId: 'si-default',
+            sku: 'BAG-001',
+            variantId: null,
+            attributeValueIds: [],
+            attributeValues: [],
+            variantLabel: null,
+            imageUrl: '/bag-base.jpg',
+            price: '1500.00',
+            listPrice: null,
+            inStock: true,
+          },
+        ],
       },
     });
     renderGrid([card()]);
     await userEvent.click(screen.getByRole('button', { name: /Add Leather bag to cart/ }));
-    await waitFor(() => expect(screen.getByText('Default')).toBeInTheDocument());
-    // A single option starts selected, so one click adds it.
-    expect(screen.getByRole('checkbox', { name: 'Select BAG-001' })).toBeChecked();
-    await userEvent.click(screen.getByRole('button', { name: /Add 1 selected \(1\)/ }));
+    await waitFor(() => expect(screen.getByTestId('add-to-cart-sku')).toBeInTheDocument());
+    const dialog = within(screen.getByRole('dialog'));
+    // Nothing to choose: the single sellable item is resolved immediately.
+    expect(dialog.queryAllByRole('group')).toHaveLength(0);
+    expect(dialog.getByTestId('add-to-cart-sku')).toHaveTextContent('BAG-001');
+    expect(dialog.getByRole('button', { name: /Add to cart/ })).toBeEnabled();
+    await userEvent.click(dialog.getByRole('button', { name: /Add to cart/ }));
     const stored = parseStoredCart(window.localStorage.getItem(cartStorageKey(USER_ID)));
-    expect(stored).toHaveLength(1);
     expect(stored[0]!.stockItemId).toBe('si-default');
   });
 
   it('merges into an existing cart and persists across a remount', async () => {
-    getProductCartOptionsAction.mockResolvedValue(twoVariants);
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
     const view = renderGrid([card({ productType: 'VARIANT', sellableCount: 2 })]);
-    await userEvent.click(screen.getByRole('button', { name: /Add Leather bag to cart/ }));
-    await waitFor(() => expect(screen.getByText('BAG-001-RED')).toBeInTheDocument());
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Select BAG-001-RED' }));
-    await userEvent.click(screen.getByRole('button', { name: /Add 1 selected \(1\)/ }));
-
-    // Add the same variant again — quantities merge, they do not duplicate.
-    await userEvent.click(screen.getByRole('button', { name: /Add Leather bag to cart/ }));
-    await waitFor(() => expect(screen.getByText('BAG-001-RED')).toBeInTheDocument());
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Select BAG-001-RED' }));
-    await userEvent.click(screen.getByRole('button', { name: /Add 1 selected \(1\)/ }));
+    for (let round = 0; round < 2; round += 1) {
+      await userEvent.click(screen.getByRole('button', { name: /Add Leather bag to cart/ }));
+      await waitFor(() => expect(screen.getByTestId('add-to-cart-sku')).toBeInTheDocument());
+      const dialog = within(screen.getByRole('dialog'));
+      await userEvent.click(dialog.getByRole('button', { name: 'Colour: Red' }));
+      await userEvent.click(dialog.getByRole('button', { name: 'Size: M' }));
+      await userEvent.click(dialog.getByRole('button', { name: /Add to cart/ }));
+    }
 
     const stored = parseStoredCart(window.localStorage.getItem(cartStorageKey(USER_ID)));
     expect(stored).toHaveLength(1);
@@ -295,22 +417,31 @@ describe('Add to Cart dialog', () => {
   it('refuses to add when the server says the product is not sellable', async () => {
     getProductCartOptionsAction.mockResolvedValue({
       ok: true,
-      data: { productId: 'p1', title: 'Leather bag', baseSku: 'BAG-001', productType: 'REGULAR', sellable: false, reason: 'Archived products cannot be added to the cart.', options: [] },
+      data: {
+        productId: 'p1',
+        title: 'Leather bag',
+        baseSku: 'BAG-001',
+        productType: 'REGULAR',
+        imageUrl: null,
+        sellable: false,
+        reason: 'Archived products cannot be added to the cart.',
+        axes: [],
+        options: [],
+      },
     });
     renderGrid([card()]);
     await userEvent.click(screen.getByRole('button', { name: /Add Leather bag to cart/ }));
     await waitFor(() => expect(screen.getByText('Archived products cannot be added to the cart.')).toBeInTheDocument());
-    expect(screen.getByRole('button', { name: /Add selected to cart/ })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Add to cart/ })).toBeDisabled();
     expect(parseStoredCart(window.localStorage.getItem(cartStorageKey(USER_ID)))).toEqual([]);
   });
 
   it('never mutates stock — the only call it makes is the read', async () => {
-    getProductCartOptionsAction.mockResolvedValue(twoVariants);
-    renderGrid([card({ productType: 'VARIANT', sellableCount: 2 })]);
-    await userEvent.click(screen.getByRole('button', { name: /Add Leather bag to cart/ }));
-    await waitFor(() => expect(screen.getByText('BAG-001-RED')).toBeInTheDocument());
-    await userEvent.click(screen.getByRole('checkbox', { name: 'Select BAG-001-RED' }));
-    await userEvent.click(screen.getByRole('button', { name: /Add 1 selected \(1\)/ }));
+    getProductCartOptionsAction.mockResolvedValue(variantOptions);
+    const dialog = await openDialog();
+    await userEvent.click(dialog.getByRole('button', { name: 'Colour: Red' }));
+    await userEvent.click(dialog.getByRole('button', { name: 'Size: M' }));
+    await userEvent.click(dialog.getByRole('button', { name: /Add to cart/ }));
     expect(getProductCartOptionsAction).toHaveBeenCalledTimes(1);
     expect(getProductCartOptionsAction).toHaveBeenCalledWith({ productId: 'p1' });
   });

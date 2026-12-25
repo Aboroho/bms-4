@@ -263,11 +263,13 @@ export async function getProductCartOptions(productId: string): Promise<ProductC
       title: product.title,
       baseSku: product.baseSku,
       productType: product.productType,
+      imageUrl: product.primaryImage ?? product.images[0]?.url ?? null,
       sellable: false,
       reason:
         product.archivedAt !== null || product.status === 'ARCHIVED'
           ? 'Archived products cannot be added to the cart.'
           : 'Inactive products cannot be added to the cart.',
+      axes: [],
       options: [],
     };
   }
@@ -334,6 +336,8 @@ export async function getProductCartOptions(productId: string): Promise<ProductC
     return {
       stockItemId: item.id,
       sku: item.sku,
+      variantId: item.variant?.id ?? null,
+      attributeValueIds: (item.variant?.attributes ?? []).map((attribute) => attribute.attributeValueId),
       attributeValues,
       variantLabel: item.variant?.label ?? null,
       imageUrl,
@@ -343,13 +347,41 @@ export async function getProductCartOptions(productId: string): Promise<ProductC
     };
   });
 
+  /*
+   * The attribute selector's axes.
+   *
+   * Only values carried by a real, active, sellable option are offered — a
+   * value that exists in the shared attribute definition but in none of this
+   * product's buyable variants is never sent, so the dialog cannot render a
+   * choice that leads nowhere. An axis left with no values is dropped entirely.
+   * An attribute that does not support images never reports a swatch.
+   */
+  const usedValueIds = new Set(options.flatMap((option) => option.attributeValueIds));
+  const axes = product.attributes
+    .map((attribute) => ({
+      attributeId: attribute.attributeId,
+      name: attribute.attribute.name,
+      values: attribute.attribute.values
+        .filter((row) => usedValueIds.has(row.id))
+        .map((row) => ({
+          id: row.id,
+          value: row.value,
+          imageUrl: attribute.attribute.supportsImages
+            ? attribute.values.find((entry) => entry.attributeValueId === row.id)?.imageUrl ?? null
+            : null,
+        })),
+    }))
+    .filter((axis) => axis.values.length > 0);
+
   return {
     productId: product.id,
     title: product.title,
     baseSku: product.baseSku,
     productType: product.productType,
+    imageUrl: product.primaryImage ?? product.images[0]?.url ?? null,
     sellable: options.length > 0,
     reason: options.length > 0 ? null : 'This product has no active sellable variant.',
+    axes,
     options,
   };
 }

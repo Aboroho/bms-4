@@ -133,8 +133,12 @@ describe('cart order-integration contracts', () => {
     expect(okBranch).toBeGreaterThan(-1);
     expect(editReturn).toBeGreaterThan(okBranch);
     expect(consume).toBeGreaterThan(editReturn);
-    // And the failure branch (result.ok false → error banner) is separate.
-    expect(submission).toContain('setServerError(result.error)');
+    // And the failure branch (result.ok false → error banner) is separate. The
+    // banner text is the mapped message rather than the raw server string, so a
+    // rejection naming a field this form does not render is spelled out instead
+    // of pointing at a highlight that is not there.
+    expect(submission).toContain('setServerError(message)');
+    expect(submission).toContain('const message = actionErrorMessage(result, FIELD_IDS_ON_FORM);');
     // The import path itself never consumes: importing only feeds line state.
     const lineSelection = read('src/features/orders/ui/hooks/use-order-line-selection.ts');
     const importFn = lineSelection.slice(lineSelection.indexOf('const importCartLines'));

@@ -98,16 +98,26 @@ describe('responsive layout', () => {
      */
     for (const file of [
       'src/features/orders/ui/components//order-form.tsx',
-      'src/features/catalogue/ui/components//product-form.tsx',
       'src/features/purchases/ui/components//purchase-form.tsx',
     ]) {
       const source = read(file);
       expect(source, file).toContain('<MobileFormActions>');
       expect(source, file).toContain('FORM_ACTION_BAR_SPACE');
     }
+    /*
+     * The product form is the longest of the three and is now reachable at every
+     * width rather than only on a phone: one bar, pinned to the bottom on desktop
+     * and mobile alike, with the bottom padding reserved at every width too.
+     */
+    const productForm = read('src/features/catalogue/ui/components//product-form.tsx');
+    expect(productForm).toContain('<MobileFormActions showOnDesktop>');
+    expect(productForm).toContain('FORM_ACTION_BAR_SPACE_ALWAYS');
+    // The old desktop-only pair of buttons at the end of the form is gone.
+    expect(productForm).not.toContain('hidden items-center gap-2 lg:flex');
     const actions = read('src/components/shared/mobile-form-actions.tsx');
     expect(actions).toContain('env(safe-area-inset-bottom)');
-    expect(actions).toContain('lg:hidden');
+    // Other long forms keep the phone-only bar they already had.
+    expect(actions).toContain("'lg:hidden'");
   });
 
   it('keeps mobile content and fixed actions aligned to the safe-area-aware bottom navigation', () => {
@@ -289,9 +299,13 @@ describe('responsive layout', () => {
   it('makes a cancelled exchange read-only in detail and list views while allowing admin deletion', () => {
     const page = readOrderDetailPage();
     expect(page).toContain("const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';");
-    expect(page).toContain('canEditOrder = !isCancelledExchange');
-    expect(page).toContain('canEditLineItems = !isCancelledExchange');
-    expect(page).toContain('!EDITABLE_STATUSES.includes(order.status)');
+    expect(page).toContain('const canEditOrder = !isCancelledExchange && canEditThisOrder;');
+    expect(page).toContain('const canEditLineItems = !isCancelledExchange && canEditThisOrder;');
+    // Whether an order is still editable is decided by one shared rule, so the
+    // page, the server action and the command cannot disagree about a cancelled
+    // exchange, a settled order or a live courier booking.
+    expect(page).toContain('orderEditRestrictions({');
+    expect(page).toContain("from '@/features/orders/domain/order-editability';");
     expect(page).toContain('!order.isExchange || (isCancelledExchange && user.isSuperAdmin)');
     expect(page).toContain("canDelete={order.isExchange ? user.isSuperAdmin : can('orders.delete')}");
     // The status workflow moved into the order action bar, which keeps the same
