@@ -109,7 +109,13 @@ export function useOrderCustomer({ initial, exchange, customerPrefill, setErrors
       // than carried into a delivery that would be mis-sorted.
       district: canonicalDistrict(match.defaultAddress?.district),
       upazila: isUpazilaOf(match.defaultAddress?.district, match.defaultAddress?.upazila) ? (match.defaultAddress?.upazila ?? '') : '',
-      note: '',
+      /*
+       * The delivery note is kept, not cleared. The form no longer shows a
+       * Delivery note field, so there is nowhere to retype it: picking a
+       * customer while editing an order must not silently blank the note that
+       * order already carries. A new order has nothing typed in it anyway.
+       */
+      note: customer.note,
       saveCustomer: true,
     });
     // Picking a customer is a fresh start: clear the errors it just resolved.

@@ -4,6 +4,7 @@ import * as React from 'react';
 import { CheckCircle2, Loader2, MapPin, Plus, Search, UserPlus, UserRound, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { FormField } from '@/components/shared/form-field';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
@@ -65,6 +66,11 @@ export function CustomerPanel({
   address: string;
   district: string;
   upazila: string;
+  /**
+   * The order's delivery note. Still part of this panel's contract — the field
+   * is hidden in the UI, never removed from the order model, its server mapping
+   * or the API — so it is accepted and carried, just no longer typed into here.
+   */
   note: string;
   errors: CustomerErrors;
   onChange: (
@@ -84,6 +90,9 @@ export function CustomerPanel({
    */
   detailsOptional?: boolean;
 }) {
+  // The delivery note is accepted but never rendered as an input; the value is
+  // carried straight back out to the order, so it stays untouched.
+  void note;
   const [matches, setMatches] = React.useState<CustomerMatch[] | null>(null);
   const [looking, setLooking] = React.useState(false);
   const [lookedUpPhone, setLookedUpPhone] = React.useState<string | null>(null);
@@ -362,9 +371,10 @@ export function CustomerPanel({
           error={errors.deliveryAddress}
           hint={addressChoices.length > 0 ? 'Pick a saved address above, or type a new one.' : 'House, road, area.'}
         >
-          <Input
+          <Textarea
             id="deliveryAddress"
             autoComplete="street-address"
+            rows={2}
             value={address}
             onChange={(event) => onChange('deliveryAddress', event.target.value)}
             placeholder="House, road, area"
@@ -397,9 +407,13 @@ export function CustomerPanel({
         <FormField id="deliveryUpazila" label="Upazila / Thana" optionalLabel="(optional)" error={errors.deliveryUpazila} hint={district ? undefined : 'Pick a district first.'}>
           <UpazilaSelect id="deliveryUpazila" district={district} value={upazila} onChange={(value) => onChange('deliveryUpazila', value)} />
         </FormField>
-        <FormField id="deliveryNote" label="Delivery note" optionalLabel="(optional)" className="sm:col-span-2">
-          <Input id="deliveryNote" value={note} onChange={(event) => onChange('deliveryNote', event.target.value)} placeholder="Call before delivery, landmark, etc." />
-        </FormField>
+        {/*
+          The Delivery note field is deliberately not rendered. The order model,
+          its server mapping and the API contract all still carry `deliveryNote`;
+          the panel keeps the value in state and passes it straight through, and
+          the order form sends an existing note back unchanged, so hiding the
+          input can never blank a note that is already saved on an order.
+        */}
       </div>
 
       {!customerId ? (

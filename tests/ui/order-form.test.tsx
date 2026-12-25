@@ -4,6 +4,8 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { businessDateKey } from '@/lib/dates';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 /*
  * The create path is where "it doesn't work" keeps landing, and every server-side
@@ -496,5 +498,195 @@ describe('delivery charge calculation', () => {
     fireEvent.change(field, { target: { value: '5.00' } });
     await press(user, /restore calculated amount/i);
     expect((screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement).value).toBe('40.00');
+  });
+});
+
+/*
+ * Order setup, customer & delivery and the compact line-editor controls. These
+ * are layout and data-preservation requirements rather than order policy: the
+ * same fields, the same validation and the same payload, arranged as two
+ * explicit rows and without the Delivery note input.
+ */
+describe('order setup layout', () => {
+  it('groups Store with Channel and Order date with Hold until, in two columns at every width', () => {
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    const store = document.querySelector('[data-field="storeId"]')!;
+    const channel = document.querySelector('[data-field="channel"]')!;
+    const orderDate = document.querySelector('[data-field="orderDate"]')!;
+    const holdUntil = document.querySelector('[data-field="holdUntil"]')!;
+
+    // One grid holds all four, two columns wide on mobile as well as desktop.
+    const grid = store.parentElement!;
+    expect(grid.className).toContain('grid-cols-2');
+    expect(grid.className).not.toContain('sm:grid-cols-3');
+    for (const field of [store, channel, orderDate, holdUntil]) {
+      expect(field.parentElement).toBe(grid);
+    }
+    // The DOM order is the two explicit rows: Store, Channel, then Order date,
+    // then Hold until.
+    const order = Array.from(grid.children).map((child) => child.getAttribute('data-field'));
+    expect(order.slice(0, 4)).toEqual(['storeId', 'channel', 'orderDate', 'holdUntil']);
+    // Neither row-1 field spans the grid, so they sit side by side.
+    expect(store.className).not.toContain('col-span-2');
+    expect(channel.className).not.toContain('col-span-2');
+    expect(orderDate.className).not.toContain('col-span-2');
+    // Start as sits below both rows and uses the full width.
+    const initialStatus = document.querySelector('[data-field="initialStatus"]')!;
+    expect(initialStatus.className).toContain('col-span-2');
+    expect(order[4]).toBe('initialStatus');
+  });
+
+  it('lets Order date take the whole row when Hold until is hidden for an in-store order', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    expect(document.querySelector('[data-field="holdUntil"]')).not.toBeNull();
+    expect(document.querySelector('[data-field="orderDate"]')!.className).not.toContain('col-span-2');
+
+    // Switch the channel to In store: Hold until disappears and Order date
+    // spreads across the row instead of leaving an empty column beside it.
+    const channel = screen.getByRole('combobox', { name: /channel/i });
+    await user.click(channel);
+    await user.click(await screen.findByRole('option', { name: /in store/i }));
+
+    await waitFor(() => expect(document.querySelector('[data-field="holdUntil"]')).toBeNull());
+    expect(document.querySelector('[data-field="orderDate"]')!.className).toContain('col-span-2');
+    // The rest of the setup row is unchanged.
+    expect(document.querySelector('[data-field="storeId"]')).not.toBeNull();
+    expect(document.querySelector('[data-field="initialStatus"]')).toBeNull();
+  });
+});
+
+describe('customer and delivery fields', () => {
+  it('renders Delivery address as a two-row textarea', () => {
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const address = screen.getByLabelText(/delivery address/i);
+    expect(address.tagName).toBe('TEXTAREA');
+    expect(address).toHaveAttribute('rows', '2');
+  });
+
+  it('hides the Delivery note field but keeps Courier note available and editable', () => {
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    // The Delivery note input is gone from the frontend…
+    expect(document.querySelector('#deliveryNote')).toBeNull();
+    expect(screen.queryByLabelText(/delivery note/i)).not.toBeInTheDocument();
+    expect(screen.queryByPlaceholderText(/call before delivery/i)).not.toBeInTheDocument();
+
+    // …while Courier note and Internal note remain, and Courier note is editable.
+    const courier = screen.getByLabelText(/courier note/i);
+    expect(courier).toBeInTheDocument();
+    expect(courier.tagName).toBe('TEXTAREA');
+    expect(courier).not.toHaveAttribute('readonly');
+    expect(screen.getByLabelText(/internal note/i)).toBeInTheDocument();
+  });
+
+  it('keeps the internal note unchanged', () => {
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const internal = screen.getByLabelText(/internal note/i);
+    expect(internal.tagName).toBe('TEXTAREA');
+    expect(internal).toHaveAttribute('rows', '2');
+  });
+});
+
+describe('delivery note preservation on edit', () => {
+  const initial = {
+    orderId: 'order-9',
+    code: 'ORD-000009',
+    expectedVersion: 3,
+    orderDate: '2026-12-19',
+    holdUntil: '',
+    channel: 'OTHER' as const,
+    deliveryCharge: '',
+    orderDiscountType: null,
+    orderDiscountValue: '',
+    internalNote: '',
+    courierNote: '',
+    customer: {
+      id: 'customer-1',
+      name: 'Existing Buyer',
+      phone: '01712345678',
+      altPhone: '',
+      address: '9 Existing Road',
+      district: 'Bogura',
+      upazila: '',
+      // The order already carries a delivery note saved before the field was hidden.
+      note: 'Call before delivery, blue gate',
+    },
+    lines: [
+      {
+        key: 'line-1',
+        stockItemId: 'item-1',
+        sku: 'SKU-1',
+        title: 'Test Shoe',
+        variantLabel: null,
+        imageUrl: null,
+        chips: [],
+        unitPrice: '1000.00',
+        listPrice: '1000.00',
+        quantity: '1',
+        discountType: 'FIXED' as const,
+        discountValue: '',
+        available: 5,
+      },
+    ],
+  };
+
+  it('sends an existing delivery note back unchanged instead of blanking it', async () => {
+    updateOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-9', code: 'ORD-000009' } });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" initial={initial} />);
+
+    // The field is hidden, so there is nothing to type into.
+    expect(document.querySelector('#deliveryNote')).toBeNull();
+    // The prefilled customer details are all there.
+    expect(screen.getByLabelText(/customer name/i)).toHaveValue('Existing Buyer');
+
+    // Change something unrelated and save.
+    fireEvent.change(screen.getByLabelText(/courier note/i), { target: { value: 'Handle with care' } });
+    await press(user, /save changes|update order|^save$/i);
+
+    await waitFor(() => expect(updateOrderAction).toHaveBeenCalled());
+    const payload = updateOrderAction.mock.calls[0][0] as Record<string, unknown>;
+    // Hiding the field must never overwrite existing data with an empty value.
+    expect(payload.deliveryNote).toBe('Call before delivery, blue gate');
+    expect(payload.courierNote).toBe('Handle with care');
+  });
+});
+
+describe('compact quantity controls in the order line editor', () => {
+  it('uses ~32px steppers and a 32px × 48px quantity input, without touching the global control defaults', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+
+    // The line editor renders a mobile card list and a desktop table; both must
+    // carry the same compact sizing.
+    const inputs = screen.getAllByLabelText(/quantity for SKU-1/i);
+    expect(inputs.length).toBeGreaterThan(0);
+    for (const input of inputs) {
+      expect(input.className).toContain('h-8');
+      expect(input.className).toContain('min-h-8');
+      expect(input.className).toContain('w-12');
+    }
+
+    const steppers = [
+      ...screen.getAllByRole('button', { name: 'Decrease SKU-1' }),
+      ...screen.getAllByRole('button', { name: 'Increase SKU-1' }),
+    ];
+    expect(steppers.length).toBeGreaterThan(0);
+    for (const button of steppers) {
+      expect(button.className).toContain('size-8');
+      expect(button.className).toContain('min-h-8');
+      expect(button.className).toContain('min-w-8');
+    }
+
+    // The shared Input and Button keep their 44px mobile minimum for every
+    // other module — the compact sizing is applied only at these call sites.
+    const inputSource = readFileSync(path.resolve(__dirname, '../../src/components/ui/input.tsx'), 'utf8');
+    expect(inputSource).toContain('min-h-11');
+    const buttonSource = readFileSync(path.resolve(__dirname, '../../src/components/ui/button.tsx'), 'utf8');
+    expect(buttonSource).toContain('min-h-11');
   });
 });

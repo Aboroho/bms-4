@@ -256,7 +256,13 @@ export function useOrderSubmission({
       deliveryAddress: customer.address.trim(),
       deliveryDistrict: customer.district.trim(),
       deliveryUpazila: customer.upazila.trim() || null,
-      deliveryNote: customer.note.trim() || null,
+      /*
+       * Delivery note is hidden on this form but still part of the order
+       * contract. While editing, a blank draft therefore means "untouched",
+       * never "erase it" — the note the order already carries is sent back
+       * unchanged so saving an unrelated field cannot wipe it.
+       */
+      deliveryNote: customer.note.trim() || initial?.customer.note?.trim() || null,
       holdUntil: values.holdUntil || null,
       internalNote: values.internalNote.trim() || null,
       courierNote: values.courierNote.trim() || null,

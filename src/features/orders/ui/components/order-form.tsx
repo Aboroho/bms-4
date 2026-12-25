@@ -130,7 +130,14 @@ export function OrderForm(props: OrderFormProps) {
           <CardHeader>
             <CardTitle className="text-base">1. Order setup</CardTitle>
           </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-3">
+          {/*
+            Order setup is two explicit rows of two columns — Store with Channel,
+            then Order date with Hold until — at every width, so a phone lays the
+            fields out exactly like a desktop instead of stacking five controls.
+            A counter sale has no Hold until field, so Order date takes the whole
+            second row; Start as always sits below both rows.
+          */}
+          <CardContent className="grid grid-cols-2 gap-x-3 gap-y-4 sm:gap-x-4">
             <FormField
               id="storeId"
               label="Store"
@@ -172,6 +179,9 @@ export function OrderForm(props: OrderFormProps) {
               id="orderDate"
               label="Order date"
               required
+              // With Hold until hidden for a counter sale, Order date spans the
+              // whole row rather than leaving an empty column beside it.
+              className={inStore ? 'col-span-2' : undefined}
               description={isEdit ? 'The placed date is fixed after the order is created.' : 'Business date when this order was placed.'}
             >
               <Input id="orderDate" type="date" readOnly={isEdit} {...form.register('orderDate')} />
@@ -203,6 +213,7 @@ export function OrderForm(props: OrderFormProps) {
               <FormField
                 id="initialStatus"
                 label="Start as"
+                className="col-span-2"
                 description={combinedShort
                   ? 'Pre-order: a line cannot be covered from any store you may draw stock from. No stock is reserved.'
                   : transferResolvable

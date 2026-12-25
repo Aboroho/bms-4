@@ -14,6 +14,7 @@ import { updateOrderAction } from '@/features/orders/server/actions';
 import { payableAfterAdvance, priceOrder } from '@/features/orders/domain/pricing';
 import { formatMoney } from '@/lib/money';
 import { generateIdempotencyKey } from '@/lib/utils';
+import { COMPACT_ICON_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
 
 export type EditableLine = {
   id: string;
@@ -250,14 +251,14 @@ export function OrderLineEditor({
                         )
                       }
                       inputMode="numeric"
-                      className="h-8 w-14 text-right tabular-nums"
+                      className="h-8 min-h-8 w-12 px-1 text-center text-sm tabular-nums md:min-h-8 md:text-sm"
                       aria-label={`Quantity for ${line.sku}`}
                     />
                     <Button
                       type="button"
                       size="icon-sm"
                       variant="ghost"
-                      className="text-muted-foreground hover:text-destructive"
+                      className={`${COMPACT_ICON_ACTION_CLASS} text-muted-foreground hover:text-destructive`}
                       onClick={() => setLines((current) => current.filter((entry) => entry.variantId !== line.variantId))}
                       aria-label={`Remove ${line.sku}`}
                     >

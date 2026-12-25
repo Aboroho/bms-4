@@ -9,7 +9,20 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { formatMoney, lineAmount, dec, discountAmount, money } from '@/lib/money';
 import type { PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
+import { COMPACT_ICON_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
 import { can } from '@/lib/auth/authorize';
+
+/**
+ * Compact quantity controls for the order line editor.
+ *
+ * The shared `Button` and `Input` carry a 44px minimum tap target on small
+ * screens, which left a quantity stepper taller than the rest of a line card.
+ * These are applied at the order-line call sites only, so the global control
+ * defaults stay untouched for every other module: roughly 32px buttons with a
+ * 32px-high, 48px-wide quantity input beside them.
+ */
+const QUANTITY_BUTTON_CLASS = COMPACT_ICON_ACTION_CLASS;
+const QUANTITY_INPUT_CLASS = 'h-8 min-h-8 w-12 px-1 text-center text-sm tabular-nums md:min-h-8 md:text-sm';
 
 export type OrderDraftLine = {
   key: string;
@@ -143,18 +156,18 @@ export function OrderLineTable({
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs text-muted-foreground">Quantity</span>
                 <div className="flex items-center gap-1">
-                  <Button type="button" size="icon-sm" variant="outline" onClick={() => setQuantity(line, Number(line.quantity) - 1)} aria-label={`Decrease ${line.sku}`}>
-                    <Minus className="size-3" />
+                  <Button type="button" size="icon-sm" variant="outline" className={QUANTITY_BUTTON_CLASS} onClick={() => setQuantity(line, Number(line.quantity) - 1)} aria-label={`Decrease ${line.sku}`}>
+                    <Minus className="size-3.5" />
                   </Button>
                   <Input
                     value={line.quantity}
                     onChange={(event) => update(line.key, { quantity: event.target.value.replace(/[^\d]/g, '') })}
                     inputMode="numeric"
-                    className="h-9 w-14 text-center tabular-nums"
+                    className={QUANTITY_INPUT_CLASS}
                     aria-label={`Quantity for ${line.sku}`}
                   />
-                  <Button type="button" size="icon-sm" variant="outline" onClick={() => setQuantity(line, Number(line.quantity) + 1)} aria-label={`Increase ${line.sku}`}>
-                    <Plus className="size-3" />
+                  <Button type="button" size="icon-sm" variant="outline" className={QUANTITY_BUTTON_CLASS} onClick={() => setQuantity(line, Number(line.quantity) + 1)} aria-label={`Increase ${line.sku}`}>
+                    <Plus className="size-3.5" />
                   </Button>
                 </div>
               </div>
@@ -257,18 +270,18 @@ export function OrderLineTable({
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center justify-end gap-1">
-                    <Button type="button" size="icon-sm" variant="outline" onClick={() => setQuantity(line, Number(line.quantity) - 1)} aria-label={`Decrease ${line.sku}`}>
-                      <Minus className="size-3" />
+                    <Button type="button" size="icon-sm" variant="outline" className={QUANTITY_BUTTON_CLASS} onClick={() => setQuantity(line, Number(line.quantity) - 1)} aria-label={`Decrease ${line.sku}`}>
+                      <Minus className="size-3.5" />
                     </Button>
                     <Input
                       value={line.quantity}
                       onChange={(event) => update(line.key, { quantity: event.target.value.replace(/[^\d]/g, '') })}
                       inputMode="numeric"
-                      className="h-8 w-12 text-center tabular-nums"
+                      className={QUANTITY_INPUT_CLASS}
                       aria-label={`Quantity for ${line.sku}`}
                     />
-                    <Button type="button" size="icon-sm" variant="outline" onClick={() => setQuantity(line, Number(line.quantity) + 1)} aria-label={`Increase ${line.sku}`}>
-                      <Plus className="size-3" />
+                    <Button type="button" size="icon-sm" variant="outline" className={QUANTITY_BUTTON_CLASS} onClick={() => setQuantity(line, Number(line.quantity) + 1)} aria-label={`Increase ${line.sku}`}>
+                      <Plus className="size-3.5" />
                     </Button>
                   </div>
                 </TableCell>
