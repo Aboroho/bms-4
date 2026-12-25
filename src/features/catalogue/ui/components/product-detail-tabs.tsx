@@ -29,8 +29,6 @@ export function ProductDetailTabs({ tabs, defaultTab }: { tabs: DetailTab[]; def
   );
   const listRef = React.useRef<HTMLDivElement | null>(null);
 
-  if (tabs.length === 0) return null;
-
   /*
    * Keep the selected trigger on screen. Called whenever the selection changes,
    * including the initial render, so arriving on `?variant=…` — which opens the
@@ -44,6 +42,8 @@ export function ProductDetailTabs({ tabs, defaultTab }: { tabs: DetailTab[]; def
     // `nearest` scrolls the strip itself and never the page.
     trigger.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [active]);
+
+  if (tabs.length === 0) return null;
 
   return (
     <Tabs value={active} onValueChange={setActive} className="min-w-0 space-y-3">
