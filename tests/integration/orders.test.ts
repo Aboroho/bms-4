@@ -668,6 +668,23 @@ describe('Ready Parcel dispatch handoff', () => {
     await changeOrderStatus(clerk, { orderId: firstOrder.id, status: 'CONFIRMED' });
     await bookOrder(firstOrder.id);
 
+    // A Ready Parcel batch cannot start while a required product still has
+    // pending rack work, so the put-away is completed first — the same thing a
+    // staff member is now required to do. Starting before it is refused.
+    await expect(startReadyParcelBatch(admin, { storeId, idempotencyKey: unique('ready-parcel-persist-blocked') }))
+      .rejects.toMatchObject({ code: 'CONFLICT' });
+    const membershipRack = await createRack(admin, { storeId, number: 1, idempotencyKey: unique('ready-parcel-persist-rack') });
+    const membershipPending = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId } } });
+    await applyRackTask(admin, {
+      rackId: membershipRack.id,
+      stockItemId,
+      task: 'IN',
+      quantity: membershipPending.pendingIn,
+      expectedStockVersion: 0,
+      expectedPendingVersion: membershipPending.version,
+      idempotencyKey: unique('ready-parcel-persist-rack-in'),
+    });
+
     const started = await startReadyParcelBatch(admin, { storeId, idempotencyKey: unique('ready-parcel-persist-start') });
     let batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: started.batchId } });
     let entry = await prisma.readyParcelBatchOrder.findFirstOrThrow({ where: { batchId: batch.id } });
