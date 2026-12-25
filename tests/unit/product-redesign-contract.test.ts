@@ -236,9 +236,24 @@ describe('§3 product detail overview', () => {
   it('preserves the editing entry points and permissions', () => {
     expect(page).toContain("canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage')");
     expect(page).toContain('/edit');
-    expect(page).toContain('ClassificationDialog');
-    expect(page).toContain('ProductPricingDialog');
-    expect(page).toContain('StockPolicyDialog');
+  });
+
+  it('keeps the quick-edit dialogs on the client side of the boundary', () => {
+    /*
+     * The page used to render ClassificationDialog / ProductPricingDialog /
+     * StockPolicyDialog itself, passing each a `trigger` FUNCTION. A Server
+     * Component cannot serialise a function to a Client Component, so every
+     * product page render threw and those menu rows never appeared in the app.
+     * The page now sends plain values and the dialogs are built inside the
+     * client menu. This test exists so the bug cannot be reintroduced.
+     */
+    const menu = read('features/catalogue/ui/components/product-detail-actions.tsx');
+    expect(menu).toContain('<ClassificationDialog');
+    expect(menu).toContain('<ProductPricingDialog');
+    expect(menu).toContain('<StockPolicyDialog');
+    expect(page).not.toContain('<ClassificationDialog');
+    expect(page).not.toContain('<ProductPricingDialog');
+    expect(page).not.toContain('<StockPolicyDialog');
   });
 
   it('resolves variants through the existing pricing and image-inheritance rules', () => {
