@@ -23,13 +23,12 @@ export async function searchOrderProductsAction(
 ): Promise<ActionResult<{ rows: PickerProductSummary[]; total: number; page: number; pageCount: number }>> {
   try {
     await requirePermission('products.lookup', 'orders.create');
-    const payload = (input ?? {}) as { q?: unknown; skuOnly?: unknown; categoryId?: unknown; brandId?: unknown; availability?: unknown; storeId?: unknown; page?: unknown };
+    const payload = (input ?? {}) as { q?: unknown; categoryId?: unknown; brandId?: unknown; availability?: unknown; storeId?: unknown; page?: unknown };
     const text = (value: unknown, limit: number) => (typeof value === 'string' ? value.trim().slice(0, limit) : '');
     const page = Number(payload.page) > 0 ? Math.floor(Number(payload.page)) : 1;
     const availability = payload.availability === 'IN_STOCK' || payload.availability === 'OUT_OF_STOCK' ? payload.availability : undefined;
     const result = await listOrderPickerProducts({
       q: text(payload.q, 80) || undefined,
-      skuOnly: payload.skuOnly === true,
       categoryId: text(payload.categoryId, 40) || undefined,
       brandId: text(payload.brandId, 40) || undefined,
       availability,

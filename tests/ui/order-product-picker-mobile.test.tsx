@@ -187,14 +187,14 @@ describe('order product picker responsive layout', () => {
     const title = await screen.findByRole('heading', { name: 'Add Product' });
     expect(title).toBeInTheDocument();
     expect(screen.queryByText(/Choose a product, pick one value per attribute/)).not.toBeInTheDocument();
-    expect(screen.getByRole('textbox', { name: 'Search products by SKU' })).toBeInTheDocument();
+    expect(screen.getByRole('textbox', { name: 'Search products' })).toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Filter by category' })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Filter by brand' })).not.toBeInTheDocument();
     expect(screen.queryByRole('combobox', { name: 'Filter by availability' })).not.toBeInTheDocument();
 
     const scrollArea = screen.getByTestId('order-picker-mobile-scroll');
     expect(scrollArea).toContainElement(title);
-    expect(scrollArea).toContainElement(screen.getByRole('textbox', { name: 'Search products by SKU' }));
+    expect(scrollArea).toContainElement(screen.getByRole('textbox', { name: 'Search products' }));
     expect(scrollArea).toContainElement(await screen.findByTestId('order-picker-mobile-grid'));
     expect(scrollArea).toHaveClass('overflow-y-auto');
     expect(scrollArea.querySelectorAll('.overflow-y-auto')).toHaveLength(0);
@@ -238,7 +238,6 @@ describe('order product picker responsive layout', () => {
     await waitFor(() => {
       expect(mocks.searchProducts).toHaveBeenCalledWith(expect.objectContaining({
         q: '',
-        skuOnly: false,
         categoryId: '',
         brandId: '',
         availability: '',
@@ -247,17 +246,16 @@ describe('order product picker responsive layout', () => {
     });
   });
 
-  it('searches active SKUs only on mobile and keeps variant selection/add behaviour', async () => {
+  it('searches by SKU on mobile (one shared search vocabulary) and keeps variant selection/add behaviour', async () => {
     const user = userEvent.setup();
     const onLinesChange = vi.fn();
     render(<OrderProductPicker {...pickerProps(onLinesChange)} />);
 
-    const search = await screen.findByRole('textbox', { name: 'Search products by SKU' });
+    const search = await screen.findByRole('textbox', { name: 'Search products' });
     await user.type(search, 'TOTE-BLK');
     await waitFor(() => {
       expect(mocks.searchProducts).toHaveBeenCalledWith(expect.objectContaining({
         q: 'TOTE-BLK',
-        skuOnly: true,
         categoryId: '',
         brandId: '',
         availability: '',

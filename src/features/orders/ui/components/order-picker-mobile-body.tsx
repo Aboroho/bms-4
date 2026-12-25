@@ -312,9 +312,9 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
             <Input
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="Search by SKU"
+              placeholder="Search by product name or SKU"
               className="pl-8 pr-9"
-              aria-label="Search products by SKU"
+              aria-label="Search products"
             />
             {loading ? <Loader2 className="absolute right-2.5 top-1/2 size-4 -translate-y-1/2 animate-spin text-muted-foreground" aria-hidden /> : null}
           </div>
@@ -337,7 +337,7 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
           ) : error ? (
             <p className="py-6 text-center text-sm text-destructive">{error}</p>
           ) : rows.length === 0 ? (
-            <EmptyState icon={PackageSearch} title="No products match" description="Try a different SKU search." />
+            <EmptyState icon={PackageSearch} title="No products match" description="Try a different search." />
           ) : (
             /*
              * A fixed two-column grid: every card occupies exactly one column,

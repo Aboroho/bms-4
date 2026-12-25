@@ -357,8 +357,6 @@ function mapProduct(product: PickerRow): PickerProduct {
 
 export async function listOrderPickerProducts(params: {
   q?: string;
-  /** Mobile picker searches all active SKUs without matching product names. */
-  skuOnly?: boolean;
   categoryId?: string;
   brandId?: string;
   availability?: 'IN_STOCK' | 'OUT_OF_STOCK';
@@ -372,15 +370,21 @@ export async function listOrderPickerProducts(params: {
     // A product is sellable when it has an active stock item either through a
     // variant (VARIANT products) or directly (REGULAR products).
     stockItems: { some: { isActive: true } },
+    /*
+     * One search vocabulary on every layout: product title, base SKU, variant
+     * SKU and stock-item SKU. The desktop picker used to match only title and
+     * base SKU — so its "Search by product name or SKU" box silently found
+     * nothing for a variant SKU — while the phone picker matched SKUs only and
+     * could not find a product by name at all. Both now run this predicate.
+     */
     ...(params.q
       ? {
-          OR: params.skuOnly
-            ? [
-                { baseSku: { contains: params.q, mode: 'insensitive' } },
-                { variants: { some: { isActive: true, sku: { contains: params.q, mode: 'insensitive' } } } },
-                { stockItems: { some: { isActive: true, sku: { contains: params.q, mode: 'insensitive' } } } },
-              ]
-            : [{ title: { contains: params.q, mode: 'insensitive' } }, { baseSku: { contains: params.q, mode: 'insensitive' } }],
+          OR: [
+            { title: { contains: params.q, mode: 'insensitive' } },
+            { baseSku: { contains: params.q, mode: 'insensitive' } },
+            { variants: { some: { isActive: true, sku: { contains: params.q, mode: 'insensitive' } } } },
+            { stockItems: { some: { isActive: true, sku: { contains: params.q, mode: 'insensitive' } } } },
+          ],
         }
       : {}),
     ...(params.categoryId ? { categoryId: params.categoryId } : {}),

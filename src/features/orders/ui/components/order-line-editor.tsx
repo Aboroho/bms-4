@@ -109,14 +109,17 @@ export function OrderLineEditor({
   const [error, setError] = React.useState<string | null>(null);
   const [reason, setReason] = React.useState('');
 
-  if (!canEdit) return null;
-
+  // Hooks must run before the early return below: `canEdit` is decided by the
+  // server-rendered tab, and a conditional hook makes React throw (or silently
+  // misalign state) the moment that flag ever flips between renders.
   const [filterOptions, setFilterOptions] = React.useState<{
     categories: Array<{ id: string; name: string }>;
     brands: Array<{ id: string; name: string }>;
   } | null>(null);
   const categories = filterOptions?.categories ?? preloadCategories ?? [];
   const brands = filterOptions?.brands ?? preloadBrands ?? [];
+
+  if (!canEdit) return null;
 
   const openEditor = () => {
     // Load the picker's category/brand filters on first open only; failures

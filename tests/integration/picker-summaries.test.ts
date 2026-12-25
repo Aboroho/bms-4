@@ -156,6 +156,29 @@ describe('order picker summaries match the full detail', () => {
     expect(summary.priceRange).toEqual({ min: '300.00', max: '800.00' });
   });
 
+  it('search finds a product by variant SKU, stock-item SKU, base SKU and title alike', async () => {
+    const variantSku = unique('SRV').toUpperCase();
+    const id = await makeProduct({
+      title: unique('Searchable garment'),
+      baseSku: unique('SRB').toUpperCase(),
+      productType: 'VARIANT',
+      attributeIds: [colourId],
+      variants: [
+        { sku: variantSku, label: 'Red', attributeValueIds: { [colourId]: redId }, sellingPrice: '800.00', cost: '400.00', isActive: true },
+      ],
+    });
+    const stockItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: id } });
+    const byVariantSku = await listOrderPickerProducts({ q: variantSku.toLowerCase(), storeId, page: 1, pageSize: 50 });
+    expect(byVariantSku.rows.map((row) => row.id)).toEqual([id]);
+    const byStockSku = await listOrderPickerProducts({ q: stockItem.sku, storeId, page: 1, pageSize: 50 });
+    expect(byStockSku.rows.map((row) => row.id)).toEqual([id]);
+    const product = await prisma.product.findUniqueOrThrow({ where: { id } });
+    const byTitle = await listOrderPickerProducts({ q: product.title, storeId, page: 1, pageSize: 50 });
+    expect(byTitle.rows.map((row) => row.id)).toEqual([id]);
+    const byBaseSku = await listOrderPickerProducts({ q: product.baseSku.toLowerCase(), storeId, page: 1, pageSize: 50 });
+    expect(byBaseSku.rows.map((row) => row.id)).toEqual([id]);
+  });
+
   it('availability filtering still applies to the summarized page', async () => {
     const stockedId = await makeProduct();
     const emptyId = await makeProduct();
