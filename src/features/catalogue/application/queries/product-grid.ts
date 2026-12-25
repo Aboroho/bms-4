@@ -88,7 +88,26 @@ const GRID_SELECT = {
     },
   },
   images: { select: { url: true, position: true }, orderBy: { position: 'asc' }, take: 1 },
+  /*
+   * Sellability is applied by POSTGRESQL, not in Node.js.
+   *
+   * The relation used to be selected unfiltered, so every card loaded inactive
+   * stock items and items belonging to inactive variants — together with each
+   * one's variant row and its attribute links — and `isSellableItem()` then threw
+   * them away in JavaScript. On a catalogue with discontinued variants that is a
+   * large amount of transferred-and-discarded data per page.
+   *
+   * The predicate below is the SAME rule `isSellableItem()` expresses, and the
+   * same one `getProductCartOptions()` already applies to this relation in this
+   * very file: an item is sellable when it is active and is either a regular
+   * product's default item (no variant) or belongs to an active variant. So the
+   * rows that reach `toCard()` are exactly the rows it kept before.
+   */
   stockItems: {
+    where: {
+      isActive: true,
+      OR: [{ variantId: null }, { variant: { is: { isActive: true } } }],
+    },
     select: {
       id: true,
       isActive: true,
@@ -121,6 +140,11 @@ type GridProductSource = Prisma.ProductGetPayload<{ select: typeof GRID_SELECT }
  * default item or belongs to an active variant. This is the same rule the
  * order pickers apply, spelled out so an inactive variant can never reach the
  * cart.
+ *
+ * `GRID_SELECT` now applies this in SQL, so every row that reaches here already
+ * satisfies it. The check is retained as a cheap, defensive assertion: it costs
+ * nothing, and if the relation filter is ever relaxed this still guarantees an
+ * inactive variant can never reach a card, a price or the cart.
  */
 function isSellableItem(item: GridProductSource['stockItems'][number]): boolean {
   if (!item.isActive) return false;
@@ -206,7 +230,7 @@ export async function listProductGrid(filters: ProductGridFilters): Promise<{
   const shared = baseWhere(filters);
   const where: Prisma.ProductWhereInput = { AND: [shared, statusWhere(filters.status)] };
 
-  const [products, total, activeCount, inactiveCount, archivedCount] = await Promise.all([
+  const [products, activeCount, inactiveCount, archivedCount] = await Promise.all([
     prisma.product.findMany({
       where,
       orderBy: { title: 'asc' },
@@ -214,16 +238,35 @@ export async function listProductGrid(filters: ProductGridFilters): Promise<{
       take: filters.pageSize,
       select: GRID_SELECT,
     }),
-    prisma.product.count({ where }),
     prisma.product.count({ where: { AND: [shared, statusWhere('ACTIVE')] } }),
     prisma.product.count({ where: { AND: [shared, statusWhere('INACTIVE')] } }),
     prisma.product.count({ where: { AND: [shared, statusWhere('ARCHIVED')] } }),
   ]);
 
+  /*
+   * `total` is the count of the CURRENTLY SELECTED tab, and one of the three
+   * counts above is computed with a byte-for-byte identical predicate — `where`
+   * is `AND[shared, statusWhere(filters.status)]`, which is exactly the shape
+   * each count uses. It used to be issued as a fourth `count()` running the same
+   * query as one of the other three, so every product-list page paid for a
+   * duplicate round trip. Reading it out of the counts cannot disagree with the
+   * tab badge, which is the invariant the grid documents.
+   *
+   * The three status counts themselves are deliberately still three separate
+   * `count()` calls rather than one hand-written grouped statement. They share
+   * `baseWhere()`, whose search terms use Prisma's case-insensitive `contains`;
+   * Prisma escapes LIKE wildcards inside that term, so re-expressing it as a
+   * raw `ILIKE '%' || $1 || '%'` would silently change results for a query
+   * containing `%` or `_`. The exact ACTIVE/INACTIVE/ARCHIVED classification
+   * (ARCHIVED keys off `status` alone, the other two also require
+   * `archivedAt: null`) is a business rule, so it is preserved verbatim.
+   */
+  const counts: Record<ProductStatusTab, number> = { ACTIVE: activeCount, INACTIVE: inactiveCount, ARCHIVED: archivedCount };
+
   return {
     rows: products.map(toCard),
-    total,
-    counts: { ACTIVE: activeCount, INACTIVE: inactiveCount, ARCHIVED: archivedCount },
+    total: counts[filters.status] ?? 0,
+    counts,
   };
 }
 

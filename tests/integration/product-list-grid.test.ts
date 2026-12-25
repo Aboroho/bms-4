@@ -309,3 +309,87 @@ describe('Add to Cart options', () => {
     expect(stocked!.options[0]!.inStock).toBe(true);
   });
 });
+
+/*
+ * Sellability-in-SQL regression coverage.
+ *
+ * `GRID_SELECT` used to load every stock item of a product — inactive items
+ * and items of inactive variants included — and `toCard()` filtered them out
+ * in Node.js. The filter now lives in the relation selection itself, so these
+ * tests pin the edges where that move could change an answer: a cheaper
+ * INACTIVE variant must not drag the card's price (or its price range) down,
+ * an inactive variant must not inflate the sellable count, and a product whose
+ * only stock item is inactive must fall back to its catalogue price and report
+ * itself not sellable.
+ */
+describe('sellable items are filtered in the database, not in Node.js', () => {
+  it('ignores an inactive variant completely: price, range and sellable count', async () => {
+    const colour = await createAttribute(prisma, 'Colour', ['Red', 'Blue']);
+    const id = await createProduct(
+      admin,
+      input('One live variant', unique('LIVE').toUpperCase(), {
+        productType: 'VARIANT',
+        attributeIds: [colour.id],
+        variants: [
+          { sku: unique('LIVEA').toUpperCase(), label: 'Red', attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '500.00', isActive: true },
+          // Cheaper AND inactive: if it leaked through, the card would show 100.00.
+          { sku: unique('LIVEB').toUpperCase(), label: 'Blue', attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '100.00', cost: '500.00', isActive: false },
+        ],
+      }) as never,
+    );
+    const page = await listProductGrid({ status: 'ACTIVE', page: 1, pageSize: 50 });
+    const card = page.rows.find((row) => row.id === id.id)!;
+    expect(card.price).toBe('1000.00');
+    expect(card.priceRange).toBeNull();
+    expect(card.sellableCount).toBe(1);
+    expect(card.sellable).toBe(true);
+  });
+
+  it('ignores an inactive stock item belonging to an active variant', async () => {
+    const colour = await createAttribute(prisma, 'Colour', ['Red', 'Blue']);
+    const id = await createProduct(
+      admin,
+      input('One live item', unique('ITEM').toUpperCase(), {
+        productType: 'VARIANT',
+        attributeIds: [colour.id],
+        variants: [
+          { sku: unique('ITEMA').toUpperCase(), label: 'Red', attributeValueIds: { [colour.id]: colour.values[0]!.id }, sellingPrice: '1000.00', cost: '500.00', isActive: true },
+          { sku: unique('ITEMB').toUpperCase(), label: 'Blue', attributeValueIds: { [colour.id]: colour.values[1]!.id }, sellingPrice: '2000.00', cost: '500.00', isActive: true },
+        ],
+      }) as never,
+    );
+    // Deactivate the dearer item at the database level; the card must not see it.
+    const dearer = await prisma.stockItem.findFirstOrThrow({ where: { productId: id.id, sellingPrice: '2000.00' } });
+    await prisma.stockItem.update({ where: { id: dearer.id }, data: { isActive: false } });
+
+    const page = await listProductGrid({ status: 'ACTIVE', page: 1, pageSize: 50 });
+    const card = page.rows.find((row) => row.id === id.id)!;
+    expect(card.price).toBe('1000.00');
+    expect(card.priceRange).toBeNull();
+    expect(card.sellableCount).toBe(1);
+  });
+
+  it('falls back to the catalogue price and reports not sellable when nothing is sellable', async () => {
+    const id = await makeProduct('Nothing live', { sellingPrice: '750.00', discountPrice: '700.00' });
+    await prisma.stockItem.updateMany({ where: { productId: id }, data: { isActive: false } });
+
+    const page = await listProductGrid({ status: 'ACTIVE', page: 1, pageSize: 50 });
+    const card = page.rows.find((row) => row.id === id)!;
+    expect(card.sellableCount).toBe(0);
+    expect(card.sellable).toBe(false);
+    // The card stays readable on the product's own effective price.
+    expect(card.price).toBe('700.00');
+  });
+
+  it('keeps total identical to the selected tab count on every tab', async () => {
+    await makeProduct('Tab A');
+    await makeProduct('Tab B');
+    const inactiveId = await makeProduct('Tab C');
+    await deactivateProduct(admin, inactiveId);
+
+    for (const status of ['ACTIVE', 'INACTIVE', 'ARCHIVED'] as const) {
+      const page = await listProductGrid({ status, page: 1, pageSize: 50 });
+      expect(page.total).toBe(page.counts[status]);
+    }
+  });
+});
