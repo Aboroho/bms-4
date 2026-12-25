@@ -193,6 +193,43 @@ describe('cart integration with order creation', () => {
     expect(storedCart()).toEqual([{ stockItemId: 'item-cart', quantity: 3 }]);
   });
 
+  it('imports again when a fresh checkout nonce arrives on the already-mounted form', async () => {
+    seedCart([{ stockItemId: 'item-cart', quantity: 1, sku: 'SKU-CART-1' }]);
+    hydrateOrderCartItemsAction.mockResolvedValue({
+      ok: true,
+      data: { items: [hydratedItem()], availability: { 'item-cart': { store: 8, visible: 8 } } },
+    });
+    // Standing on the plain create page first: nothing imports.
+    const view = renderForm();
+    expect(hydrateOrderCartItemsAction).not.toHaveBeenCalled();
+
+    // Checking out from the drawer on this very page: same-path navigation
+    // delivers a new nonce; the mounted form must import now.
+    view.rerender(
+      <CartProvider userId={USER_ID} enabled>
+        <OrderForm stores={stores} activeStoreId="store-1" customerPrefill={prefill} importCartOnMount cartImportNonce="checkout-1" />
+      </CartProvider>,
+    );
+    await waitFor(() => expect(hydrateOrderCartItemsAction).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getAllByText('SKU-CART-1').length).toBeGreaterThan(0));
+
+    // The same nonce again (re-render / StrictMode) must not re-import…
+    view.rerender(
+      <CartProvider userId={USER_ID} enabled>
+        <OrderForm stores={stores} activeStoreId="store-1" customerPrefill={prefill} importCartOnMount cartImportNonce="checkout-1" />
+      </CartProvider>,
+    );
+    expect(hydrateOrderCartItemsAction).toHaveBeenCalledTimes(1);
+
+    // …but a second checkout (new nonce) imports the cart's current contents.
+    view.rerender(
+      <CartProvider userId={USER_ID} enabled>
+        <OrderForm stores={stores} activeStoreId="store-1" customerPrefill={prefill} importCartOnMount cartImportNonce="checkout-2" />
+      </CartProvider>,
+    );
+    await waitFor(() => expect(hydrateOrderCartItemsAction).toHaveBeenCalledTimes(2));
+  });
+
   it('offers "Add cart items" on a normal new order whenever the cart has items, and merges without clobbering edits', async () => {
     seedCart([{ stockItemId: 'item-1', quantity: 3, sku: 'SKU-1' }]);
     hydrateOrderCartItemsAction.mockResolvedValue({

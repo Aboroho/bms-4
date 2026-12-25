@@ -42,6 +42,7 @@ export function useOrderForm({
   canOverrideDeliveryCharge = false,
   customerPrefill,
   importCartOnMount = false,
+  cartImportNonce = null,
 }: OrderFormProps) {
   const isEdit = Boolean(initial);
   // Spec 10.2: the exchange form starts empty — the new items are chosen here.
@@ -244,16 +245,25 @@ export function useOrderForm({
     [cart],
   );
 
-  // Arriving through the checkout (?fromCart=1) imports the cart exactly once,
-  // after the cart has hydrated from localStorage. The ref keeps re-renders and
-  // StrictMode's double effect from importing twice.
-  const autoImportedRef = React.useRef(false);
+  /*
+   * Arriving through the cart checkout (?fromCart=1) imports the cart once per
+   * checkout, after the cart has hydrated from localStorage. The drawer sends
+   * a fresh cartImport nonce on every checkout, so checking out from the
+   * drawer while already standing on this page (same-path navigation, form
+   * already mounted) imports again instead of being swallowed by a
+   * once-per-mount flag; a plain mount with importCartOnMount uses the
+   * 'initial' nonce. The ref keeps re-renders and StrictMode's double effect
+   * from importing the same checkout twice.
+   */
+  const importedNonceRef = React.useRef<string | null>(null);
   React.useEffect(() => {
-    if (!importCartOnMount || isEdit || autoImportedRef.current) return;
+    if (isEdit || !importCartOnMount) return;
+    const nonce = cartImportNonce ?? 'initial';
+    if (importedNonceRef.current === nonce) return;
     if (!cart.hydrated) return;
-    autoImportedRef.current = true;
+    importedNonceRef.current = nonce;
     if (cart.count > 0) void importCartItems();
-  }, [importCartOnMount, isEdit, cart.hydrated, cart.count, importCartItems]);
+  }, [importCartOnMount, cartImportNonce, isEdit, cart.hydrated, cart.count, importCartItems]);
 
   const deliveryLocationKey = `${channel}|${storeId}|${customer.district}`;
   const lastDeliveryLocationKey = React.useRef(deliveryLocationKey);

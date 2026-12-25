@@ -43,7 +43,9 @@ export function CartDrawer() {
               type="button"
               onClick={() => {
                 cart.setOpen(false);
-                router.push('/orders/new?fromCart=1');
+                // A fresh nonce per checkout: from this page itself the push is
+                // same-path navigation, and the form imports only on a NEW nonce.
+                router.push(`/orders/new?fromCart=1&cartImport=${Date.now()}`);
               }}
             >
               Create order ({cart.count})
@@ -99,7 +101,8 @@ function CartItemCard({
           >
             <Minus className="size-3.5" />
           </Button>
-          <span className="min-w-8 text-center text-sm font-semibold tabular-nums" aria-label={`Quantity of ${item.snapshot.sku}`}>
+          <span className="min-w-8 text-center text-sm font-semibold tabular-nums">
+            <span className="sr-only">Quantity of {item.snapshot.sku}:</span>
             {item.quantity}
           </span>
           <Button

@@ -112,5 +112,13 @@ export type OrderFormProps = {
    * (`/orders/new?fromCart=1`): the cart items are imported once on mount.
    */
   importCartOnMount?: boolean;
+  /**
+   * Changes on every cart-drawer checkout (`?fromCart=1&cartImport=<nonce>`).
+   * The form imports when the nonce changes to a new value — including when
+   * staff check out from the drawer while ALREADY on this page, where a plain
+   * same-path navigation must still import. Absent means the mount-time
+   * `importCartOnMount` behaviour above.
+   */
+  cartImportNonce?: string | null;
 };
 

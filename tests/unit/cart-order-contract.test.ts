@@ -50,7 +50,10 @@ describe('staff cart contracts', () => {
 
   it('checkout goes to /orders/new?fromCart=1 and never clears the cart on navigation', () => {
     const drawer = read('src/features/cart/ui/components/cart-drawer.tsx');
-    expect(drawer).toContain("router.push('/orders/new?fromCart=1')");
+    // Checkout carries a fresh cartImport nonce, so checking out while already
+    // on the create page still imports (same-path navigation, mounted form).
+    expect(drawer).toContain('/orders/new?fromCart=1&cartImport=${Date.now()}');
+    expect(read('src/app/(dashboard)/orders/new/page.tsx')).toContain("first('cartImport')");
     // The only consume path in the whole cart feature is the order-success one.
     expect(drawer).not.toContain('consume(');
     expect(read('src/features/cart/ui/cart-provider.tsx')).toContain('consumeCartQuantities');

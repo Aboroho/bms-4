@@ -101,6 +101,9 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
   // mount (the cart itself lives in the browser's localStorage, so only this
   // flag travels in the URL).
   const fromCart = first('fromCart') === '1';
+  // Fresh on every drawer checkout, so re-checking-out from this very page
+  // re-imports instead of hitting the form's already-imported guard.
+  const cartImportNonce = fromCart ? first('cartImport') || 'initial' : null;
 
   return (
     <div className="space-y-5">
@@ -158,6 +161,7 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
         canOverrideDeliveryCharge={user.isSuperAdmin || can(user, 'orders.edit_price')}
         customerPrefill={customerPrefill}
         importCartOnMount={fromCart}
+        cartImportNonce={cartImportNonce}
         exchange={
           draft
             ? {

@@ -87,7 +87,7 @@ export function addCartItem(items: readonly CartItem[], incoming: Omit<CartItem,
   if (existing) {
     return items.map((item) =>
       item.stockItemId === incoming.stockItemId
-        ? { ...item, quantity: item.quantity + incoming.quantity, snapshot: incoming.snapshot }
+        ? { ...item, quantity: item.quantity + Math.max(1, Math.floor(incoming.quantity)), snapshot: incoming.snapshot }
         : item,
     );
   }
