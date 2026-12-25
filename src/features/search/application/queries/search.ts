@@ -4,7 +4,7 @@ import { prisma } from '@/lib/db';
 import { normalizePhone, isValidPhone } from '@/lib/validation/phone';
 import { ORDER_LIST_SELECT, type OrderListRow } from '@/features/orders/server';
 import { getAvailabilityForStores } from '@/features/inventory/server';
-import { getInventoryOverview, type ProductStockRow } from '@/features/inventory/server';
+import { getProductStockForExactSku, type ProductStockRow } from '@/features/inventory/server';
 import { can } from '@/lib/auth/authorize';
 
 export type SearchKind = 'phone' | 'order_code' | 'sku';
@@ -80,6 +80,26 @@ async function findOrdersByExactCode(code: string, storeScope: { storeId: string
   return enrichPreOrders(rows as unknown as Omit<OrderListRow, 'preOrderAvailability'>[]);
 }
 
+/**
+ * The product (if any) owning an exact SKU, with the stock figures the search
+ * result card displays.
+ *
+ * SKU can belong to a variant stock item or be a product base SKU. Both are
+ * unique and indexed, so this is two point lookups — base-SKU matching is
+ * preserved exactly.
+ *
+ * This used to call `getInventoryOverview()` for the single matched product,
+ * which computed the inventory-WIDE summary — bucket totals, low/out-of-stock
+ * counts and a valuation across every active stock item in every visible store —
+ * plus a catalogue `count()`, all of which this function immediately discarded.
+ * `getProductStockForExactSku()` reads only the matched product, its active
+ * stock items and variants, and the balances of the stores this user is
+ * authorized to see. No inventory-wide counts, no valuation and no unrelated
+ * summary work are performed.
+ *
+ * The returned rows are the same `ProductStockRow` read model, folded by the
+ * same code, so the result card renders exactly as before.
+ */
 async function findProductsByExactSku(
   sku: string,
   storeScope: { stores: Array<{ id: string; name: string }>; storeId: string | null; storeTotalLabel: string },
@@ -92,16 +112,16 @@ async function findProductsByExactSku(
   const productId = stockItem?.productId ?? product?.id;
   if (!productId) return [];
 
-  const { rows } = await getInventoryOverview({
+  // `includeValue: false` matches the previous behaviour exactly — the search
+  // page renders with `showCosts = false`, so unit costs and stock valuation
+  // were never displayed here — and it also means no money calculation runs.
+  return getProductStockForExactSku({
+    productIds: [productId],
     storeId: storeScope.storeId,
     stores: storeScope.stores,
     storeTotalLabel: storeScope.storeTotalLabel,
-    productIds: [productId],
-    page: 1,
-    pageSize: 10,
     includeValue: false,
   });
-  return rows;
 }
 
 /**

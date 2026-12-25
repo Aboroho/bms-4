@@ -184,6 +184,17 @@ export async function getInventorySummary(
   // One aggregate query for the status counts and the (permission-gated)
   // valuation. Thresholds live on the item (override) or its product
   // (inherited); with neither configured, the list's fallback of 5 applies.
+  //
+  // The valuation SUM is only emitted when the caller is actually permitted to
+  // see costs. It used to be computed on every call and then zeroed in
+  // JavaScript, which made every inventory page — and every exact-SKU global
+  // search, which passes includeValue: false — pay for a money calculation it
+  // was never allowed to display. The expression is constant and contains no
+  // user input, so choosing between the two statements is not an injection
+  // surface.
+  const valueExpression = includeValue
+    ? PrismaNs.sql`COALESCE(SUM(si."currentCost" * (a.available + a.booked + a.damaged + a.incoming + a.outgoing)) FILTER (WHERE si."currentCost" IS NOT NULL), 0)::float`
+    : PrismaNs.sql`0::float`;
   const [counts] = await prisma.$queryRaw<
     Array<{ total: number; negative: number; outCount: number; lowCount: number; inventoryValue: number }>
   >`
@@ -192,7 +203,7 @@ export async function getInventorySummary(
       COUNT(*) FILTER (WHERE a.available < 0)::int AS negative,
       COUNT(*) FILTER (WHERE a.available = 0)::int AS "outCount",
       COUNT(*) FILTER (WHERE a.available > 0 AND a.available <= COALESCE(si."lowStockThreshold", p."lowStockThreshold", 5))::int AS "lowCount",
-      COALESCE(SUM(si."currentCost" * (a.available + a.booked + a.damaged + a.incoming + a.outgoing)) FILTER (WHERE si."currentCost" IS NOT NULL), 0)::float AS "inventoryValue"
+      ${valueExpression} AS "inventoryValue"
     FROM "StockItem" si
     JOIN "Product" p ON p.id = si."productId"
     LEFT JOIN (
@@ -389,38 +400,10 @@ export async function getInventoryOverview(params: {
       skip: (params.page - 1) * params.pageSize,
       take: params.pageSize,
       select: {
-        id: true,
-        title: true,
-        baseSku: true,
-        primaryImage: true,
-        lowStockThreshold: true,
-        attributes: {
-          orderBy: { attribute: { position: 'asc' } },
-          select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
-        },
+        ...STOCK_PRODUCT_SELECT,
         stockItems: {
+          ...STOCK_PRODUCT_SELECT.stockItems,
           where: { isActive: true, ...(itemFilters.length ? { AND: itemFilters } : {}) },
-          orderBy: { sku: 'asc' },
-          select: {
-            id: true,
-            sku: true,
-            title: true,
-            variantLabel: true,
-            imageUrl: true,
-            lowStockThreshold: true,
-            currentCost: true,
-            variant: {
-              select: {
-                id: true,
-                label: true,
-                imageUrl: true,
-                attributes: {
-                  orderBy: { attributeValue: { attribute: { position: 'asc' } } },
-                  select: { attributeValueId: true, attributeValue: { select: { value: true } } },
-                },
-              },
-            },
-          },
         },
       },
     }),
@@ -435,7 +418,73 @@ export async function getInventoryOverview(params: {
         select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
       })
     : [];
-  const balancesByItem = new Map<string, typeof balances>();
+
+  const rows = buildProductStockRows(products, balances, {
+    stores,
+    storeId: params.storeId,
+    storeTotalLabel: params.storeTotalLabel,
+    includeValue: params.includeValue,
+  });
+
+  return { rows, total, summary };
+}
+
+/** The product projection every stock read model needs, in one place. */
+const STOCK_PRODUCT_SELECT = {
+  id: true,
+  title: true,
+  baseSku: true,
+  primaryImage: true,
+  lowStockThreshold: true,
+  attributes: {
+    orderBy: { attribute: { position: 'asc' } },
+    select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
+  },
+  stockItems: {
+    orderBy: { sku: 'asc' },
+    select: {
+      id: true,
+      sku: true,
+      title: true,
+      variantLabel: true,
+      imageUrl: true,
+      lowStockThreshold: true,
+      currentCost: true,
+      variant: {
+        select: {
+          id: true,
+          label: true,
+          imageUrl: true,
+          attributes: {
+            orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+            select: { attributeValueId: true, attributeValue: { select: { value: true } } },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ProductSelect;
+
+type StockProductRecord = Prisma.ProductGetPayload<{ select: typeof STOCK_PRODUCT_SELECT }>;
+type StockBalanceRecord = { stockItemId: string; storeId: string | null; bucket: string; quantity: number };
+
+/**
+ * Turns loaded products plus their balances into the `ProductStockRow` read
+ * model. Pure: no database access, so every stock surface folds its figures
+ * through exactly this code and they can never disagree.
+ */
+function buildProductStockRows(
+  products: StockProductRecord[],
+  balances: StockBalanceRecord[],
+  options: {
+    stores: Array<{ id: string; name: string }>;
+    storeId: string | null;
+    storeTotalLabel?: string;
+    includeValue: boolean;
+  },
+): ProductStockRow[] {
+  const { stores } = options;
+  const balancesByItem = new Map<string, StockBalanceRecord[]>();
   for (const balance of balances) {
     const list = balancesByItem.get(balance.stockItemId) ?? [];
     list.push(balance);
@@ -506,7 +555,7 @@ export async function getInventoryOverview(params: {
         };
       });
 
-      const scoped = params.storeId ? byStore.filter((store) => store.storeId === params.storeId) : byStore;
+      const scoped = options.storeId ? byStore.filter((store) => store.storeId === options.storeId) : byStore;
       const sum = (key: keyof Omit<StoreStock, 'storeId' | 'storeName'>) => scoped.reduce((total, store) => total + store[key], 0);
       const onHand = sum('onHand');
       const booked = sum('booked');
@@ -524,7 +573,7 @@ export async function getInventoryOverview(params: {
       const threshold = effectiveLowStockThreshold(product.lowStockThreshold, item.lowStockThreshold);
       const status = statusOf(available, threshold);
       const unitCost = item.currentCost ?? null;
-      const stockValue = params.includeValue && unitCost !== null
+      const stockValue = options.includeValue && unitCost !== null
         ? dec(unitCost).times(onHand + damaged + incomingTransit + outgoingTransit).toNumber()
         : 0;
 
@@ -562,9 +611,9 @@ export async function getInventoryOverview(params: {
         status,
         imageUrl,
         stockValue,
-        unitCost: params.includeValue && unitCost !== null ? dec(unitCost).toNumber() : null,
+        unitCost: options.includeValue && unitCost !== null ? dec(unitCost).toNumber() : null,
         byStore,
-        byStoreTotalLabel: params.storeTotalLabel ?? 'Visible-store total',
+        byStoreTotalLabel: options.storeTotalLabel ?? 'Visible-store total',
         productId: product.id,
       });
 
@@ -588,5 +637,78 @@ export async function getInventoryOverview(params: {
     rows.push(row);
   }
 
-  return { rows, total, summary };
+  return rows;
+}
+
+/**
+ * Stock rows for a small, known set of products — the exact-SKU search read.
+ *
+ * Global search used to call `getInventoryOverview({ productIds: [id] })` to
+ * find the single product owning a SKU. That pulled in the whole inventory
+ * page machinery and, worse, computed the INVENTORY-WIDE summary: bucket
+ * totals, low/out-of-stock variant counts and a valuation summed across every
+ * active stock item in every visible store. Search then destructured `rows`
+ * and threw that summary away, along with a `count()` it also never used.
+ *
+ * This reads only what an exact SKU result actually displays:
+ *
+ *   • the matching product, with its attributes for image inheritance;
+ *   • its active stock items and variants;
+ *   • balances restricted to the authorized store scope, for the per-store
+ *     breakdown and the selected-store figures;
+ *   • images and attribute labels used by the result card.
+ *
+ * Deliberately NOT done here: no inventory-wide counts, no valuation, no
+ * catalogue pagination count, no stock-status filtering, no product filters.
+ * The rows produced are byte-for-byte the same `ProductStockRow` read model
+ * the inventory list produces, because both are folded by the same
+ * `buildProductStockRows()` — so the search card renders identically.
+ *
+ * The caller has already established that the user may see this product
+ * (`products.view`/inventory scope) and supplies only stores the user is
+ * authorized for; balances for any other store are never read.
+ */
+export async function getProductStockForExactSku(params: {
+  productIds: string[];
+  /** null = consolidated across the stores supplied below. */
+  storeId: string | null;
+  /** Stores the signed-in user is authorized to see. */
+  stores: Array<{ id: string; name: string }>;
+  storeTotalLabel?: string;
+  /** Whether unit costs may be shown at all (inventory.cost.view). */
+  includeValue: boolean;
+}): Promise<ProductStockRow[]> {
+  if (params.productIds.length === 0 || params.stores.length === 0) return [];
+
+  const storeIds = params.stores.map((store) => store.id);
+  const products = await prisma.product.findMany({
+    where: {
+      id: { in: params.productIds },
+      archivedAt: null,
+      // Inactive products appear ONLY on the Product List — never in inventory
+      // views. Preserved from the overview read this replaces.
+      status: 'ACTIVE',
+    },
+    orderBy: { title: 'asc' },
+    select: {
+      ...STOCK_PRODUCT_SELECT,
+      stockItems: { ...STOCK_PRODUCT_SELECT.stockItems, where: { isActive: true } },
+    },
+  });
+  if (products.length === 0) return [];
+
+  const stockItemIds = products.flatMap((product) => product.stockItems.map((item) => item.id));
+  const balances = stockItemIds.length
+    ? await prisma.inventoryBalance.findMany({
+        where: { stockItemId: { in: stockItemIds }, storeId: { in: storeIds } },
+        select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+      })
+    : [];
+
+  return buildProductStockRows(products, balances, {
+    stores: params.stores,
+    storeId: params.storeId,
+    storeTotalLabel: params.storeTotalLabel,
+    includeValue: params.includeValue,
+  });
 }

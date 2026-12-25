@@ -108,7 +108,16 @@ function countRows(value: unknown): number | null {
   if (Array.isArray(value)) return value.length;
   if (value && typeof value === 'object') {
     const record = value as Record<string, unknown>;
-    for (const key of ['rows', 'items', 'conversations', 'messages', 'products', 'orders']) {
+    for (const key of ['rows', 'items', 'conversations', 'messages']) {
+      if (Array.isArray(record[key])) return (record[key] as unknown[]).length;
+    }
+    // `GlobalSearchResult` carries BOTH an `orders` and a `products` array, and
+    // exactly one of them is populated. Summing them (rather than taking the
+    // first array found) is what makes the reported row count honest.
+    if (Array.isArray(record.orders) && Array.isArray(record.products)) {
+      return (record.orders as unknown[]).length + (record.products as unknown[]).length;
+    }
+    for (const key of ['products', 'orders']) {
       if (Array.isArray(record[key])) return (record[key] as unknown[]).length;
     }
   }
@@ -210,7 +219,14 @@ beforeAll(async () => {
   sampleConversation = busiest[0]
     ? { id: busiest[0].conversationId }
     : await prisma.communicationConversation.findFirst({ orderBy: { lastMessageAt: 'desc' }, select: { id: true } });
-  sampleStockItem = (await prisma.stockItem.findFirst({ where: { isActive: true }, orderBy: { sku: 'asc' }, select: { id: true, sku: true } }))!;
+  // Must belong to an ACTIVE, non-archived product: inventory surfaces (and
+  // therefore exact-SKU search) deliberately exclude inactive products, so
+  // picking one of those would benchmark an empty result set.
+  sampleStockItem = (await prisma.stockItem.findFirst({
+    where: { isActive: true, product: { status: 'ACTIVE', archivedAt: null } },
+    orderBy: { sku: 'asc' },
+    select: { id: true, sku: true },
+  }))!;
   samplePurchase = await prisma.purchase.findFirst({ select: { id: true } });
 }, 120_000);
 
