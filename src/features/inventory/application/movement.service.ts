@@ -19,7 +19,6 @@ import {
   type MovementInput,
 } from '@/features/inventory/domain/types';
 import { rackPendingDeltas } from '@/features/inventory/domain/policies/rack.policy';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Single write path for stock (policy §5.2–§5.3).
