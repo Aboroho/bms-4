@@ -98,7 +98,14 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
 
   // Switching a tab keeps the search and filters but returns to page 1, since
   // the new tab has its own result set.
-  const tabHref = (nextStatus: ProductStatusTab) => hrefWith({ status: nextStatus, page: null });
+  // Built here, in the Server Component, and passed down as plain data: the
+  // tab strip is a Client Component and cannot receive a function prop. Each
+  // href keeps every other current filter and resets only the page.
+  const tabHrefs: Record<ProductStatusTab, string> = {
+    ACTIVE: hrefWith({ status: 'ACTIVE', page: null }),
+    INACTIVE: hrefWith({ status: 'INACTIVE', page: null }),
+    ARCHIVED: hrefWith({ status: 'ARCHIVED', page: null }),
+  };
   const makeHref = (nextPage: number) => hrefWith({ page: String(nextPage) });
 
   const statusLabel = PRODUCT_STATUS_TABS.find((tab) => tab.id === status)?.label ?? 'Active';
@@ -142,7 +149,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
 
         {/* Three separate status tabs. Search, filters and pagination below all
             operate inside whichever tab is selected. */}
-        <ProductStatusTabs active={status} counts={counts} makeHref={tabHref} />
+        <ProductStatusTabs active={status} counts={counts} hrefs={tabHrefs} />
 
         <ResponsiveFilters
           defaultHeight={0.66}

@@ -83,7 +83,13 @@ beforeEach(() => {
 
 describe('status tabs', () => {
   it('renders three separate tabs with their counts and marks the active one', () => {
-    render(<ProductStatusTabs active="INACTIVE" counts={{ ACTIVE: 5, INACTIVE: 2, ARCHIVED: 1 }} makeHref={(status) => `/products?status=${status}`} />);
+    render(
+      <ProductStatusTabs
+        active="INACTIVE"
+        counts={{ ACTIVE: 5, INACTIVE: 2, ARCHIVED: 1 }}
+        hrefs={{ ACTIVE: '/products?status=ACTIVE', INACTIVE: '/products?status=INACTIVE', ARCHIVED: '/products?status=ARCHIVED' }}
+      />,
+    );
     const tabs = screen.getAllByRole('link').filter((link) => link.hasAttribute('data-status-tab'));
     expect(tabs.map((tab) => tab.getAttribute('data-status-tab'))).toEqual(['ACTIVE', 'INACTIVE', 'ARCHIVED']);
     expect(screen.getByRole('link', { name: /Active/ })).toHaveTextContent('5');
@@ -93,20 +99,23 @@ describe('status tabs', () => {
     expect(screen.getByRole('link', { name: /Active/ })).not.toHaveAttribute('aria-current');
   });
 
-  it('builds each tab href so switching keeps the other filters but drops the page', () => {
-    const seen: string[] = [];
+  it('links each tab to its own href, carrying the other filters but dropping the page', () => {
+    // The hrefs arrive as plain data because this is a Client Component: a
+    // function prop cannot cross the server/client boundary in the App Router.
     render(
       <ProductStatusTabs
         active="ACTIVE"
         counts={{ ACTIVE: 1, INACTIVE: 0, ARCHIVED: 0 }}
-        makeHref={(status) => {
-          const href = `/products?status=${status}`;
-          seen.push(href);
-          return href;
+        hrefs={{
+          ACTIVE: '/products?status=ACTIVE&q=bag&category=c1',
+          INACTIVE: '/products?status=INACTIVE&q=bag&category=c1',
+          ARCHIVED: '/products?status=ARCHIVED&q=bag&category=c1',
         }}
       />,
     );
-    expect(seen).toEqual(['/products?status=ACTIVE', '/products?status=INACTIVE', '/products?status=ARCHIVED']);
+    expect(screen.getByRole('link', { name: /Active/ })).toHaveAttribute('href', '/products?status=ACTIVE&q=bag&category=c1');
+    expect(screen.getByRole('link', { name: /Inactive/ })).toHaveAttribute('href', '/products?status=INACTIVE&q=bag&category=c1');
+    expect(screen.getByRole('link', { name: /Archived/ })).toHaveAttribute('href', '/products?status=ARCHIVED&q=bag&category=c1');
   });
 });
 

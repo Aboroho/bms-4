@@ -2,7 +2,6 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { usePathname, useSearchParams } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { ProductCard } from './product-card';
 import type { ProductGridCard, ProductStatusTab } from '@/features/catalogue/domain/product-grid';
@@ -22,12 +21,17 @@ import type { ProductGridCard, ProductStatusTab } from '@/features/catalogue/dom
 export function ProductStatusTabs({
   active,
   counts,
-  makeHref,
+  hrefs,
 }: {
   active: ProductStatusTab;
   counts: Record<ProductStatusTab, number>;
-  /** Builds the href for a tab, preserving the current filters. */
-  makeHref: (status: ProductStatusTab) => string;
+  /**
+   * The pre-built href for each tab. These arrive as plain data, never as a
+   * function: this is a Client Component, and the App Router cannot serialize
+   * a function across the server/client boundary. The Server Component page
+   * builds them, preserving every other current filter.
+   */
+  hrefs: Record<ProductStatusTab, string>;
 }) {
   const tabs: Array<{ id: ProductStatusTab; label: string }> = [
     { id: 'ACTIVE', label: 'Active' },
@@ -42,7 +46,7 @@ export function ProductStatusTabs({
           return (
             <Link
               key={tab.id}
-              href={makeHref(tab.id)}
+              href={hrefs[tab.id]}
               aria-current={isActive ? 'page' : undefined}
               data-status-tab={tab.id}
               className={cn(
@@ -111,23 +115,5 @@ export function ProductGrid({
         />
       ))}
     </ul>
-  );
-}
-
-/** Preserves every current filter while changing one parameter. */
-export function useProductHrefBuilder() {
-  const pathname = usePathname();
-  const searchParams = useSearchParams();
-  return React.useCallback(
-    (changes: Record<string, string | null>) => {
-      const next = new URLSearchParams(searchParams?.toString() ?? '');
-      for (const [key, value] of Object.entries(changes)) {
-        if (value === null || value === '') next.delete(key);
-        else next.set(key, value);
-      }
-      const query = next.toString();
-      return query ? `${pathname}?${query}` : pathname;
-    },
-    [pathname, searchParams],
   );
 }

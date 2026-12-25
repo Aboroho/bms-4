@@ -51,6 +51,31 @@ describe('§1 product list is a card grid with three status tabs', () => {
     expect(page).toContain('const makeHref = (nextPage: number) => hrefWith({ page: String(nextPage) });');
   });
 
+  it('passes only serializable props across the server/client boundary', () => {
+    // The tab strip and the grid are Client Components. The App Router cannot
+    // serialize a function from a Server Component into one — doing so throws
+    // at request time with a digest error and blanks the whole list, which no
+    // type check, lint rule or jsdom test can catch. Hrefs must therefore
+    // arrive as plain data.
+    expect(page).toContain('hrefs={tabHrefs}');
+    expect(page).not.toContain('makeHref={tabHref}');
+    expect(list).toContain('hrefs: Record<ProductStatusTab, string>;');
+    expect(list).not.toContain('makeHref:');
+    // The server page builds them, and each one keeps the other filters.
+    expect(page).toContain("ACTIVE: hrefWith({ status: 'ACTIVE', page: null })");
+    // Pagination is a Server Component, so its function prop is fine.
+    expect(read('components/shared/pagination.tsx')).not.toContain("'use client'");
+    expect(page).toContain('<Pagination page={page} pageSize={PAGE_SIZE} total={total} makeHref={makeHref} />');
+  });
+
+  it('server-renders the list rather than bailing out to a client-only skeleton', () => {
+    // Importing useSearchParams in a client module makes Next.js bail that
+    // module out of server-side rendering, leaving the Product List as an
+    // empty skeleton until hydration.
+    expect(list).not.toContain('useSearchParams');
+    expect(list).not.toContain("from 'next/navigation'");
+  });
+
   it('shows image, title, base SKU, effective price and both actions on a card', () => {
     expect(card).toContain('product.primaryImage');
     expect(card).toContain('{product.title}');
