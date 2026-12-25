@@ -100,6 +100,9 @@ export const API_ACTIONS: Record<string, ApiActionHandler> = {
   'products/import/commit': Catalogue.commitProductImportAction,
   'products/activate': Catalogue.activateProductAction,
   'products/deactivate': Catalogue.deactivateProductAction,
+  'products/delete': Catalogue.deleteProductAction,
+  'products/deletion-check': Catalogue.getProductDeletionCheckAction,
+  'products/cart-options': Catalogue.getProductCartOptionsAction,
   'products/set-cost': Catalogue.setProductCostAction,
 
   'catalogue/search-stock-items': async (input, user) =>

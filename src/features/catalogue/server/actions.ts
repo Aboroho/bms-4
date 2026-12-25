@@ -3,8 +3,10 @@
 import { revalidatePath } from 'next/cache';
 
 import { activateProduct, archiveProduct, deactivateProduct, restoreProduct } from '@/features/catalogue/application/commands/product-lifecycle';
+import { deleteProductPermanently, getProductDeletionCheck } from '@/features/catalogue/application/commands/delete-product';
 import { createProduct } from '@/features/catalogue/application/commands/create-product';
 import { getProductDuplicationSource } from '@/features/catalogue/application/queries/product-duplication-source';
+import { getProductCartOptions } from '@/features/catalogue/application/queries/product-grid';
 import { buildProductExport } from '@/features/catalogue/application/transfer/export-products';
 import { previewProductImport, commitProductImport } from '@/features/catalogue/application/transfer/import-workflow';
 import { serializeWorkbook } from '@/features/catalogue/domain/transfer/workbook-serializer';
@@ -29,6 +31,8 @@ import {
 import { deleteCategorySizeGuide, upsertCategorySizeGuide } from '@/features/catalogue/application/commands/size-guides';
 import { getCategorySizeGuide, listCategoryAttributeFields } from '@/features/catalogue/application/queries/product-extras';
 import { globalAction } from '@/lib/action-guard';
+import { prisma } from '@/lib/db';
+import { ValidationError } from '@/lib/errors';
 import {
   archiveProductSchema,
   bulkVariantUpdateSchema,
@@ -51,6 +55,8 @@ import {
   deleteCategorySizeGuideSchema,
   productDuplicationSourceSchema,
   setProductActiveSchema,
+  deleteProductSchema,
+  productDeletionCheckSchema,
 } from '@/features/catalogue/schemas/catalogue.schema';
 import { productExportFilterSchema, importWorkbookPayloadSchema, importCommitPayloadSchema } from '@/features/catalogue/schemas/transfer.schema';
 import { z } from 'zod';
@@ -186,6 +192,59 @@ export const activateProductAction = globalAction({ permissions: ['products.rest
     revalidateProduct(input.productId);
     return { id: input.productId };
   },
+);
+
+/**
+ * Permanently delete a product (`products.delete`, elevated global permission).
+ *
+ * The permission is enforced three times over: here by the action guard, again
+ * inside `deleteProductPermanently`, and once more by the database foreign keys
+ * for the history tables. Every protected association is re-counted inside the
+ * deleting transaction after the product row is locked, so a product that
+ * gained an order, a movement, a review or a site publication a moment ago is
+ * refused rather than deleted. Archive remains the reversible alternative and
+ * is unaffected by this action.
+ */
+export const deleteProductAction = globalAction({ permissions: ['products.delete'], schema: deleteProductSchema, module: 'products', action: 'DELETE', entityType: 'Product' },
+  async ({ input, user }) => {
+    // The typed confirmation is verified server-side against the real SKU.
+    const product = await prisma.product.findUnique({ where: { id: input.productId }, select: { baseSku: true } });
+    if (!product) return { id: input.productId };
+    if (product.baseSku.trim().toLowerCase() !== input.confirmation.trim().toLowerCase()) {
+      throw new ValidationError(`Type the product SKU (${product.baseSku}) exactly to confirm this permanent deletion.`);
+    }
+    const deleted = await deleteProductPermanently(user, input.productId, input.reason);
+    revalidatePath('/products');
+    revalidatePath('/inventory');
+    revalidatePath('/stock');
+    return { id: input.productId, title: deleted.title, baseSku: deleted.baseSku };
+  },
+);
+
+/**
+ * The active, sellable variants of one product, for the Add to Cart dialog on
+ * the Product List and on Product Detail.
+ *
+ * Read-only and inventory-neutral: it returns stock item ids with display
+ * snapshots and writes nothing, reserves nothing and mutates no balance. The
+ * staff cart itself stays in the browser (`CartProvider` / `useCart`); the
+ * order form re-validates every figure on the server when the cart is imported
+ * into an order. Inactive products, archived products and inactive variants are
+ * refused here, on the server, whatever the browser renders.
+ */
+export const getProductCartOptionsAction = globalAction({ permissions: ['products.view'], schema: productDeletionCheckSchema, module: 'products', action: 'CART_OPTIONS', entityType: 'Product' },
+  async ({ input }) => getProductCartOptions(input.productId),
+);
+
+/**
+ * Read-only deletion eligibility for the Product List and Product Detail: is
+ * this product deletable, and if not, what exactly is protecting it. Requires
+ * `products.view` only — it reveals nothing the viewer cannot already see —
+ * and reports `permitted: false` for anyone without `products.delete`, which
+ * is what hides the Delete action.
+ */
+export const getProductDeletionCheckAction = globalAction({ permissions: ['products.view'], schema: productDeletionCheckSchema, module: 'products', action: 'DELETION_CHECK', entityType: 'Product' },
+  async ({ input, user }) => getProductDeletionCheck(user, input.productId),
 );
 
 /**

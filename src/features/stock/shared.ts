@@ -148,3 +148,43 @@ export const STOCK_PAGE_BREAKDOWN_FIGURES: ReadonlyArray<{
   { key: 'inAir', label: 'In air', value: (row) => row.inAir },
   { key: 'incomingTransit', label: 'Incoming transit', value: (row) => row.incomingTransit },
 ];
+
+/* -------------------------------------------------------------------------- */
+/* Product-scoped stock (Product Detail -> Inventory tab)                     */
+/* -------------------------------------------------------------------------- */
+
+/** One stock item of a product, with its figures already folded into both scopes. */
+export type ProductStockItemRow = StockVariantRow & {
+  /** The stock item's own active flag. Inactive items keep their full history. */
+  isActive: boolean;
+  /** Null for a REGULAR product's default stock item. */
+  variantId: string | null;
+};
+
+/** Store names behind each scope, for the `order (visible)` explanation. */
+export type StockScopeLabels = {
+  order: string[];
+  stockView: string[];
+};
+
+/**
+ * One product's stock, read by the Stock feature for the Product Detail
+ * Inventory tab. Declared here, in the client-safe module, so UI components can
+ * type their props without importing a `server-only` query module.
+ */
+export type ProductStockVisibility = {
+  productId: string;
+  title: string;
+  baseSku: string;
+  status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  productIsArchived: boolean;
+  /** Attribute dimensions actually used by this product's variants, in catalogue order. */
+  axes: StockAxis[];
+  /** Every stock item of the product, active and inactive, with its scoped figures. */
+  items: ProductStockItemRow[];
+  /** Product-wide totals, folded the same way as a Stock page product row. */
+  figures: StockBucketFigures;
+  scopeLabels: StockScopeLabels;
+  /** True when the user may see at least one store's stock at all. */
+  hasStockScope: boolean;
+};

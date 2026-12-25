@@ -10,6 +10,9 @@ import type {
   StockStoreBreakdownRow,
   StockVariantRow,
   ScopedQuantity,
+  ProductStockItemRow,
+  ProductStockVisibility,
+  StockScopeLabels,
 } from '../../shared';
 import { prisma } from '@/lib/db';
 import { resolveStoreScopes, type StoreScopes } from '@/lib/auth/store-scopes';
@@ -46,6 +49,9 @@ import type { SessionUser } from '@/lib/auth/session';
 export const STOCK_PAGE_SIZE = 24;
 
 export type {
+  ProductStockItemRow,
+  ProductStockVisibility,
+  StockScopeLabels,
   ScopedQuantity,
   StockAxis,
   StockAxisValue,
@@ -284,11 +290,6 @@ function mapProduct(product: StockProductRowSource, figures: Map<string, StockBu
  * Store scopes are resolved server-side from the session — a client-supplied
  * store id is never part of this query.
  */
-export type StockScopeLabels = {
-  order: string[];
-  stockView: string[];
-};
-
 export async function getStockVisibilityPage(
   user: SessionUser,
   params: {
@@ -430,6 +431,177 @@ export async function getStockVisibilityPage(
       order: scopes.orderStoreIds.map((id) => nameOf.get(id) ?? id),
       stockView: scopes.stockViewStoreIds.map((id) => nameOf.get(id) ?? id),
     },
+  };
+}
+
+/**
+ * One product's stock, for the Product Detail Inventory tab.
+ *
+ * This is the SAME read model as `getStockVisibilityPage` — identical store
+ * scope resolution, identical bucket folding through `buildFigureIndex`,
+ * identical `order (visible)` figures — narrowed to a single product, so the
+ * two surfaces can never report different numbers for the same stock item
+ * under the same permission scope. It is deliberately not the product-detail
+ * balance query, which reports different figures and a different scope.
+ *
+ * One deliberate difference from the Stock page: **nothing here is filtered by
+ * active status.** The Stock page hides inactive products and inactive stock
+ * items because it is a selling surface, but this is a product's own inventory
+ * history, and deactivating or archiving a product must never hide the stock
+ * that already exists. Every stock item of the product is returned with its
+ * `isActive` flag and the product's status so the UI can mark it, and the
+ * figures are computed exactly as they are for an active item.
+ *
+ * Store authorization is unchanged: balances are read only across
+ * `scopes.visibleStoreIds`, resolved server-side from the session. A store the
+ * user may not see is never read, so it can never be shown.
+ */
+const PRODUCT_STOCK_SELECT = {
+  id: true,
+  title: true,
+  baseSku: true,
+  status: true,
+  archivedAt: true,
+  primaryImage: true,
+  sellingPrice: true,
+  discountPrice: true,
+  attributes: {
+    orderBy: [{ attribute: { position: 'asc' } }],
+    select: {
+      attributeId: true,
+      attribute: {
+        select: {
+          name: true,
+          values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: { position: 'asc' } },
+        },
+      },
+      values: { select: { attributeValueId: true } },
+    },
+  },
+  // No `isActive` filter: historical stock stays visible whatever its status.
+  stockItems: {
+    orderBy: [{ sku: 'asc' }],
+    select: {
+      id: true,
+      sku: true,
+      imageUrl: true,
+      isActive: true,
+      variantId: true,
+      sellingPrice: true,
+      discountPrice: true,
+      variant: {
+        select: {
+          id: true,
+          label: true,
+          imageUrl: true,
+          sellingPrice: true,
+          discountPrice: true,
+          attributes: {
+            orderBy: [
+              { attributeValue: { attribute: { position: 'asc' } } },
+              { attributeValue: { position: 'asc' } },
+            ],
+            select: { attributeValueId: true },
+          },
+        },
+      },
+    },
+  },
+} satisfies Prisma.ProductSelect;
+
+type ProductStockSource = Prisma.ProductGetPayload<{ select: typeof PRODUCT_STOCK_SELECT }>;
+
+/** The attribute axes this product actually configures, in catalogue order. */
+function axesOf(product: ProductStockSource): StockAxis[] {
+  return product.attributes
+    .map((attribute) => {
+      const configured = new Set(attribute.values.map((value) => value.attributeValueId));
+      return {
+        attributeId: attribute.attributeId,
+        name: attribute.attribute.name,
+        values: attribute.attribute.values
+          .filter((value) => configured.has(value.id))
+          .map((value) => ({ id: value.id, value: value.value })),
+      };
+    })
+    .filter((axis) => axis.values.length > 0);
+}
+
+/**
+ * One product's stock items with their figures in both scopes. Returns null
+ * when the product does not exist. Callers must already have checked
+ * `products.view` — this function resolves store scope from the session but
+ * does not itself gate product visibility.
+ */
+export async function getProductStockVisibility(
+  user: SessionUser,
+  productId: string,
+): Promise<ProductStockVisibility | null> {
+  const scopes = await resolveStoreScopes(user);
+  const product = await prisma.product.findUnique({ where: { id: productId }, select: PRODUCT_STOCK_SELECT });
+  if (!product) return null;
+
+  const stockItemIds = product.stockItems.map((item) => item.id);
+  let figures = new Map<string, StockBucketFigures>();
+  if (stockItemIds.length > 0 && scopes.visibleStoreIds.length > 0) {
+    const storeBalances = await prisma.inventoryBalance.findMany({
+      where: { stockItemId: { in: stockItemIds }, storeId: { in: scopes.visibleStoreIds }, bucket: { in: [...SCOPED_BUCKETS] } },
+      select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+    });
+    // The same folding function the Stock page uses — this is what guarantees
+    // the two surfaces agree on every figure.
+    figures = buildFigureIndex(storeBalances, scopes);
+  }
+
+  const axes = axesOf(product);
+  const configuredValueIds = new Set(axes.flatMap((axis) => axis.values.map((value) => value.id)));
+
+  const items: ProductStockItemRow[] = product.stockItems.map((item) => {
+    const attributeValueIds = item.variant
+      ? item.variant.attributes.map((attribute) => attribute.attributeValueId).filter((id) => configuredValueIds.has(id))
+      : [];
+    const price = item.variant ? priceOf(item.variant, product.sellingPrice) : priceOf(item, product.sellingPrice);
+    return {
+      stockItemId: item.id,
+      sku: item.sku,
+      label: item.variant?.label ?? null,
+      imageUrl: item.variant?.imageUrl ?? item.imageUrl ?? product.primaryImage,
+      attributeValueIds,
+      price,
+      figures: figures.get(item.id) ?? emptyFigures(),
+      isActive: item.isActive,
+      variantId: item.variantId,
+    };
+  });
+
+  const totals = emptyFigures();
+  for (const item of items) {
+    for (const key of Object.keys(totals) as Array<keyof StockBucketFigures>) {
+      totals[key].order += item.figures[key].order;
+      totals[key].visible += item.figures[key].visible;
+    }
+  }
+
+  const union = scopes.visibleStoreIds;
+  const storeRows = union.length
+    ? await prisma.store.findMany({ where: { id: { in: union } }, orderBy: { name: 'asc' }, select: { id: true, name: true } })
+    : [];
+  const nameOf = new Map(storeRows.map((store) => [store.id, store.name]));
+
+  return {
+    productId: product.id,
+    title: product.title,
+    baseSku: product.baseSku,
+    status: product.status,
+    productIsArchived: product.archivedAt !== null,
+    axes,
+    items,
+    figures: totals,
+    scopeLabels: {
+      order: scopes.orderStoreIds.map((id) => nameOf.get(id) ?? id),
+      stockView: scopes.stockViewStoreIds.map((id) => nameOf.get(id) ?? id),
+    },
+    hasStockScope: scopes.visibleStoreIds.length > 0,
   };
 }
 

@@ -2,22 +2,20 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Layers, ShoppingCart } from 'lucide-react';
-import { toast } from 'sonner';
-import { useCart } from '@/features/cart/ui/cart-provider';
+import { Layers } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { ExpandToggle, ProductRowCard, VariantRowCard, type RowBucketCell } from '@/components/shared/product-variant-rows';
+import { ExpandToggle, ProductRowCard } from '@/components/shared/product-variant-rows';
 import {
   VariantAttributeFilters,
   matchesAttributeSelections,
   type AttributeSelections,
 } from '@/components/shared/variant-attribute-filters';
 import { formatMoney } from '@/lib/money';
-import type { StockAxis, StockProductRow, StockVariantRow } from '@/features/stock/shared';
+import type { StockProductRow, StockVariantRow } from '@/features/stock/shared';
 import { stockBucketCells } from './stock-figure';
 import { StoreBreakdownDialog, type BreakdownTarget } from './store-breakdown-dialog';
 import { QuickViewDialog } from './quick-view-dialog';
-import { VariantStorePanel } from './variant-store-panel';
+import { StockItemRow } from './stock-item-row';
 
 type Selections = AttributeSelections;
 
@@ -26,87 +24,12 @@ function matchesSelections(variant: StockVariantRow, selections: Selections): bo
   return matchesAttributeSelections(variant, selections);
 }
 
-/** Human-readable attribute values for one variant, in catalogue order. */
-export function attributeLabelsFor(axes: StockAxis[], attributeValueIds: string[]): string[] {
-  return axes.flatMap((axis) =>
-    axis.values.filter((value) => attributeValueIds.includes(value.id)).map((value) => value.value),
-  );
-}
-
-function VariantRow({
-  variant,
-  product,
-  onBreakdown,
-}: {
-  variant: StockVariantRow;
-  product: StockProductRow;
-  onBreakdown: (target: BreakdownTarget) => void;
-}) {
-  const cart = useCart();
-  const [storesOpen, setStoresOpen] = React.useState(false);
-  const cells: RowBucketCell[] = stockBucketCells(variant.figures);
-  const expandedId = `stock-variant-stores-${variant.stockItemId}`;
-  const attributeLabels = attributeLabelsFor(product.axes, variant.attributeValueIds);
-  return (
-    <VariantRowCard
-      imageUrl={variant.imageUrl}
-      imageAlt={`${variant.sku} image`}
-      detailHref={`/products/${product.productId}?variant=${variant.stockItemId}`}
-      attributeLabels={attributeLabels}
-      sku={variant.sku}
-      meta={<span>{formatMoney(variant.price)}</span>}
-      cells={cells}
-      cellsColumns={4}
-      actions={
-        <>
-          {/* Collecting a product is frontend-only: no stock is reserved and
-              the cart is not tied to the currently selected store. */}
-          {cart.enabled ? (
-            <Button
-              size="sm"
-              variant="outline"
-              className="h-7 shrink-0 px-2 text-xs"
-              aria-label={`Add ${variant.sku} to cart`}
-              onClick={() => {
-                cart.addItem({
-                  stockItemId: variant.stockItemId,
-                  quantity: 1,
-                  snapshot: {
-                    sku: variant.sku,
-                    productTitle: product.title,
-                    variantLabel: attributeLabels.length > 0 ? attributeLabels.join(' · ') : variant.label,
-                    imageUrl: variant.imageUrl,
-                    unitPrice: formatMoney(variant.price),
-                  },
-                });
-                toast.success(`${variant.sku} added to the cart.`);
-              }}
-            >
-              <ShoppingCart className="size-3" /> Add
-            </Button>
-          ) : null}
-          <Button
-            size="sm"
-            variant="outline"
-            className="h-7 shrink-0 px-2 text-xs"
-            onClick={() => onBreakdown({ stockItemId: variant.stockItemId, title: `${variant.sku}` })}
-          >
-            <Layers className="size-3" /> Stores
-          </Button>
-        </>
-      }
-      expand={{
-        open: storesOpen,
-        onToggle: () => setStoresOpen((open) => !open),
-        expandedId,
-        label: `Store quantities for ${variant.sku}`,
-        openLabel: `Hide store quantities for ${variant.sku}`,
-      }}
-    >
-      <VariantStorePanel stockItemId={variant.stockItemId} />
-    </VariantRowCard>
-  );
-}
+/*
+ * The single stock-item row lives in `./stock-item-row` and is shared with the
+ * Product Detail Inventory tab, so both surfaces render one implementation of
+ * a stock item and can never drift apart. `attributeLabelsFor` moved with it.
+ */
+export { attributeLabelsFor } from './stock-item-row';
 
 /**
  * The Stock page's product list: compact base rows that expand into variants,
@@ -236,7 +159,7 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
               ) : null}
               <ul className="space-y-2">
                 {visibleVariants.map((variant) => (
-                  <VariantRow
+                  <StockItemRow
                     key={variant.stockItemId}
                     variant={variant}
                     product={product}

@@ -294,6 +294,24 @@ export const setProductActiveSchema = z.object({
   reason: z.string().trim().max(500).optional(),
 });
 
+/**
+ * Permanently delete a product. Distinct from archiving, which is reversible.
+ *
+ * `confirmation` must equal the product's own base SKU, typed by the person in
+ * the dialog — a deliberate speed bump on an irreversible action, enforced on
+ * the server rather than only in the browser.
+ */
+export const deleteProductSchema = z.object({
+  productId: idSchema,
+  confirmation: z.string().trim().min(1, 'Type the product SKU to confirm').max(80),
+  reason: z.string().trim().max(500).optional(),
+});
+
+/** Read-only: may this product be permanently deleted right now, and why not. */
+export const productDeletionCheckSchema = z.object({
+  productId: idSchema,
+});
+
 /* -------------------------------------------------------------------------- */
 /* Focused editors                                                            */
 /*                                                                            */
