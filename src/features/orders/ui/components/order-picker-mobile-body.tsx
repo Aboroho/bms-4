@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
-import type { PickerProduct } from '@/features/orders/application/queries/picker';
+import type { PickerProductSummary } from '@/features/orders/application/queries/picker';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
 import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order-product-picker';
@@ -30,10 +30,12 @@ import {
  * keeps its own natural height: the grid aligns its cards to the start, so
  * opening one never stretches the card beside it.
  */
-export function renderMobileProductCard(api: OrderProductPickerApi, product: PickerProduct) {
+export function renderMobileProductCard(api: OrderProductPickerApi, product: PickerProductSummary) {
   const {
     inStore,
     detail,
+    detailLoading,
+    detailError,
     choices,
     setChoices,
     available,
@@ -45,23 +47,33 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
     expanded,
     toggleProduct,
   } = api;
-  const current = detail[product.id] ?? product;
-  const picked = choices[current.id] ?? {};
-  const isOpen = expanded.includes(current.id);
-  const singleVariant = current.axes.length === 0 ? current.variants[0] ?? null : null;
+  /*
+   * `product` is the collapsed summary; `current` is the full detail fetched
+   * the first time the card is expanded (undefined until it arrives). The
+   * collapsed header renders from the summary — its image plus the single
+   * unit's price when there is exactly one — and from the detail afterwards,
+   * exactly as before.
+   */
+  const current = detail[product.id];
+  const picked = choices[product.id] ?? {};
+  const isOpen = expanded.includes(product.id);
+  const singleVariant = current && current.axes.length === 0 ? current.variants[0] ?? null : null;
   // Complete selection -> that variant's effective image; a partial selection
   // previews the chosen attribute value's own image; otherwise the product's own.
-  const selectedVariant = singleVariant ?? resolveVariant(current, picked);
-  const previewImage = pickerPreviewImage(current, picked, selectedVariant);
-  const priceText = current.priceRange
-    ? current.priceRange.min === current.priceRange.max
-      ? formatMoney(current.priceRange.min)
-      : `${formatMoney(current.priceRange.min)} – ${formatMoney(current.priceRange.max)}`
+  const selectedVariant = current ? (singleVariant ?? resolveVariant(current, picked)) : null;
+  const previewImage = current ? pickerPreviewImage(current, picked, selectedVariant) : product.imageUrl;
+  const priceRange = current ? current.priceRange : product.priceRange;
+  const priceText = priceRange
+    ? priceRange.min === priceRange.max
+      ? formatMoney(priceRange.min)
+      : `${formatMoney(priceRange.min)} – ${formatMoney(priceRange.max)}`
     : 'Not set';
+  // Collapsed single-unit price, shown until the detail arrives.
+  const summarySingle = current ? null : product.singleVariantPrice;
 
   return (
     <li
-      key={current.id}
+      key={product.id}
       data-testid="order-picker-mobile-card"
       data-expanded={isOpen ? 'true' : 'false'}
       /*
@@ -76,7 +88,7 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
       <div className="aspect-[4/3] w-full overflow-hidden rounded-t-xl bg-muted">
         <PickerProductImage
           src={previewImage}
-          alt={`${current.baseSku} product image`}
+          alt={`${product.baseSku} product image`}
           className="h-full w-full"
           iconClassName="size-8"
         />
@@ -87,31 +99,33 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
           type="button"
           data-testid="order-picker-mobile-card-toggle"
           aria-expanded={isOpen}
-          aria-controls={isOpen ? `order-picker-mobile-product-${current.id}` : undefined}
-          aria-label={`${current.baseSku} options`}
-          onClick={() => toggleProduct(current)}
+          aria-controls={isOpen ? `order-picker-mobile-product-${product.id}` : undefined}
+          aria-label={`${product.baseSku} options`}
+          onClick={() => toggleProduct(product)}
           className="flex min-w-0 items-start justify-between gap-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span className="min-w-0">
             {/* The base SKU is the card's identity; the product title is not
                 shown here. It is untouched in the order-line data. */}
             <span data-testid="order-picker-product-sku" className="block break-all font-mono text-sm font-semibold leading-snug">
-              {current.baseSku}
+              {product.baseSku}
             </span>
             {/* The effective selling price is green, using the app's success
                 colour. An original/list price stays neutral and struck through,
                 so the reduced figure is the one that stands out. */}
             <span data-testid="order-picker-effective-price" className="mt-0.5 block break-words text-sm font-bold tabular-nums text-success">
-              {selectedVariant ? formatMoney(selectedVariant.unitPrice) : priceText}
+              {selectedVariant ? formatMoney(selectedVariant.unitPrice) : summarySingle ? formatMoney(summarySingle.unitPrice) : priceText}
               {selectedVariant?.discountPrice ? (
                 <span className="ml-1 text-xs font-normal text-muted-foreground line-through">{formatMoney(selectedVariant.sellingPrice)}</span>
+              ) : summarySingle?.discountPrice ? (
+                <span className="ml-1 text-xs font-normal text-muted-foreground line-through">{formatMoney(summarySingle.sellingPrice)}</span>
               ) : null}
             </span>
           </span>
           <ChevronDown className={cn('mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform', isOpen && 'rotate-180 text-primary')} aria-hidden />
         </button>
 
-        {isOpen ? (
+        {isOpen && current ? (
           <div id={`order-picker-mobile-product-${current.id}`} data-testid="order-picker-mobile-card-body" className="min-w-0 space-y-2">
             {current.attributes.length > 0 ? (
               <div className="min-w-0 space-y-1.5" aria-label={`${current.baseSku} attributes`}>
@@ -143,7 +157,7 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
                               reachable={reachable}
                               ariaLabel={`Choose ${attribute.name}: ${value.value}`}
                               onSelect={() => {
-                                ensureDetail(current);
+                                ensureDetail(product);
                                 setChoices((state) => ({
                                   ...state,
                                   [current.id]: { ...picked, [attribute.attributeId]: value.id },
@@ -192,13 +206,30 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
                 disabled={!selectedVariant}
                 onClick={() => {
                   if (!selectedVariant) return;
-                  ensureDetail(current);
+                  ensureDetail(product);
                   addVariant(current, selectedVariant);
                 }}
               >
                 <Plus className="size-4" /> Add
               </Button>
             </div>
+          </div>
+        ) : isOpen ? (
+          <div id={`order-picker-mobile-product-${product.id}`} data-testid="order-picker-mobile-card-body" className="min-w-0 space-y-2">
+            {detailLoading[product.id] ? (
+              <div className="space-y-2" aria-busy="true">
+                <Skeleton className="h-3 w-2/3" />
+                <Skeleton className="h-8 w-full" />
+                <span className="sr-only">Loading product options…</span>
+              </div>
+            ) : (
+              <div className="space-y-2" role="alert">
+                <p className="text-xs text-muted-foreground">{detailError[product.id] || 'Could not load this product’s options.'}</p>
+                <Button type="button" size="sm" variant="outline" className="min-h-9 w-full" onClick={() => ensureDetail(product)}>
+                  Try again
+                </Button>
+              </div>
+            )}
           </div>
         ) : null}
       </div>

@@ -345,8 +345,10 @@ describe('variant products', () => {
 
       const detail = await purchasePickerProduct(created.id);
       expect(pickerBySku(detail!.variants)).toEqual(expected);
+      // The picker LIST is collapsed rows only (summary, no variant images);
+      // variant photo inheritance is asserted through the detail above.
       const listing = await listPurchasePickerProducts({ page: 1 });
-      expect(pickerBySku(listing.rows[0]!.variants)).toEqual(expected);
+      expect(listing.rows[0]).toMatchObject({ id: created.id, variantCount: detail!.variants.length });
       const flatItems = await searchStockItems('', null, 50);
       expect(pickerBySku(flatItems.filter((item) => item.productId === created.id))).toEqual(expected);
     });
@@ -394,7 +396,7 @@ describe('variant products', () => {
       const purchaseProduct = await purchasePickerProduct(created.id);
       expect(purchaseProduct!.variants.every((variant) => variant.imageUrl === legacyImage)).toBe(true);
       const purchaseListing = await listPurchasePickerProducts({ page: 1 });
-      expect(purchaseListing.rows.find((row) => row.id === created.id)!.variants.every((variant) => variant.imageUrl === legacyImage)).toBe(true);
+      expect(purchaseListing.rows.find((row) => row.id === created.id)!.variantCount).toBe(purchaseProduct!.variants.length);
 
       const flatItems = await searchStockItems('', null, 50);
       expect(flatItems.filter((item) => item.productId === created.id).every((item) => item.imageUrl === legacyImage)).toBe(true);

@@ -310,6 +310,16 @@ it('measures every audited read path', async () => {
   await measure('picker', 'picker list page 1', () => listOrderPickerProducts({ storeId, search: '', page: 1 } as never));
   await measure('picker', 'picker search', () => listOrderPickerProducts({ storeId, search: 'Bench', page: 1 } as never));
   await measure('picker', 'picker expand product', () => orderPickerProduct(sampleProduct.id));
+  // Purchase picker (§10 #11): collapsed list, expansion detail, batch confirm.
+  const { listPurchasePickerProducts, purchasePickerProduct, purchasePickerProducts } = await import(
+    '../../src/features/purchases/application/queries/picker'
+  );
+  await measure('picker', 'purchase picker list page 1', () => listPurchasePickerProducts({ page: 1 }), countRows);
+  await measure('picker', 'purchase picker search', () => listPurchasePickerProducts({ q: 'Bench', page: 1 }), countRows);
+  await measure('picker', 'purchase picker expand product', () => purchasePickerProduct(sampleProduct.id, { includeCost: true }));
+  await measure('picker', 'purchase picker batch confirm (3)', () =>
+    purchasePickerProducts([sampleProduct.id, sampleProduct.id, sampleProduct.id], { includeCost: true }),
+  );
   await measure('picker', 'picker availability', () => pickerAvailability([sampleStockItem.id], storeId));
   await measure('picker', 'cart hydration (20 items)', async () => {
     const items = await prisma.stockItem.findMany({ where: { isActive: true }, take: 20, select: { id: true } });

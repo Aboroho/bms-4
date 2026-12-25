@@ -3,8 +3,8 @@
 import * as React from 'react';
 import { toast } from 'sonner';
 import { useIsMobile } from '@/components/shared/responsive-dialog';
-import { orderPickerStockScopesAction, searchOrderProductsAction } from '@/features/orders/server/picker.actions';
-import type { PickerProduct, PickerStockScope, PickerVariant } from '@/features/orders/application/queries/picker';
+import { orderPickerStockScopesAction, orderProductDetailAction, searchOrderProductsAction } from '@/features/orders/server/picker.actions';
+import type { PickerProduct, PickerProductSummary, PickerStockScope, PickerVariant } from '@/features/orders/application/queries/picker';
 import { can } from '@/lib/auth/authorize';
 
 export type PickedOrderLine = {
@@ -75,12 +75,15 @@ export function useOrderProductPicker({
   const [availability, setAvailability] = React.useState('');
   const [page, setPage] = React.useState(1);
   const [loading, setLoading] = React.useState(false);
-  const [rows, setRows] = React.useState<PickerProduct[]>([]);
+  // Collapsed rows are summaries; full variant detail loads on expansion into `detail`.
+  const [rows, setRows] = React.useState<PickerProductSummary[]>([]);
   const [pageCount, setPageCount] = React.useState(1);
   const [error, setError] = React.useState<string | null>(null);
 
   const [expanded, setExpanded] = React.useState<string[]>([]);
   const [detail, setDetail] = React.useState<Record<string, PickerProduct>>({});
+  const [detailLoading, setDetailLoading] = React.useState<Record<string, boolean>>({});
+  const [detailError, setDetailError] = React.useState<Record<string, string>>({});
   const [choices, setChoices] = React.useState<Record<string, Record<string, string>>>({});
   const [available, setAvailable] = React.useState<Record<string, number>>({});
   /** AVAILABLE across the deduplicated order-creation + stock-visibility union. */
@@ -178,26 +181,51 @@ export function useOrderProductPicker({
     setExpanded([]);
   }, [open]);
 
-  const ensureDetail = (product: PickerProduct) => {
-    if (detail[product.id]) return detail[product.id];
-    // List rows already carry axes and variants; keep them so expansion is instant.
-    // No extra detail fetch: search results use the same picker shape.
-    setDetail((current) => ({
-      ...current,
-      [product.id]: current[product.id] ?? product,
-    }));
-    const ids = product.variants.map((variant) => variant.stockItemId).filter((id): id is string => Boolean(id));
-    if (ids.length > 0) {
-      void orderPickerStockScopesAction({ stockItemIds: ids, storeId }).then((result) => {
-        if (result.ok) applyScopes(result.data);
+  /*
+   * Full variant detail for one product, loaded the first time its row is
+   * expanded. List rows are summaries (base SKU, image, price range, unit
+   * count), so expansion is the moment axes, variants and stock items are
+   * fetched — once per product for the picker session. The result is cached
+   * in `detail`, so collapsing and reopening a row (or switching the picker
+   * away and back) does not fetch again; a failed load clears the requested
+   * marker so the row can retry.
+   */
+  const detailRequestedRef = React.useRef<Set<string>>(new Set());
+  const ensureDetail = (product: PickerProductSummary) => {
+    if (detail[product.id] || detailRequestedRef.current.has(product.id)) return;
+    detailRequestedRef.current.add(product.id);
+    setDetailLoading((current) => ({ ...current, [product.id]: true }));
+    setDetailError((current) => ({ ...current, [product.id]: '' }));
+    void orderProductDetailAction(product.id)
+      .then((result) => {
+        setDetailLoading((current) => ({ ...current, [product.id]: false }));
+        if (!result.ok || !result.data) {
+          detailRequestedRef.current.delete(product.id);
+          setDetailError((current) => ({
+            ...current,
+            [product.id]: result.ok ? 'This product is no longer available to order.' : result.error,
+          }));
+          return;
+        }
+        const loaded = result.data;
+        setDetail((current) => ({ ...current, [product.id]: loaded }));
+        const ids = loaded.variants.map((variant) => variant.stockItemId).filter((id): id is string => Boolean(id));
+        if (ids.length > 0) {
+          void orderPickerStockScopesAction({ stockItemIds: ids, storeId }).then((scopes) => {
+            if (scopes.ok) applyScopes(scopes.data);
+          });
+        }
+      })
+      .catch(() => {
+        setDetailLoading((current) => ({ ...current, [product.id]: false }));
+        detailRequestedRef.current.delete(product.id);
+        setDetailError((current) => ({ ...current, [product.id]: 'Could not load this product’s options.' }));
       });
-    }
-    return product;
   };
 
-  const toggleProduct = (product: PickerProduct) => {
+  const toggleProduct = (product: PickerProductSummary) => {
     setExpanded((current) => (current.includes(product.id) ? current.filter((id) => id !== product.id) : [...current, product.id]));
-    void ensureDetail(product);
+    ensureDetail(product);
   };
 
   /** Resolves the variant matching every chosen chip, or null for a partial pick. */
@@ -330,6 +358,8 @@ export function useOrderProductPicker({
     setExpanded,
     detail,
     setDetail,
+    detailLoading,
+    detailError,
     choices,
     setChoices,
     available,

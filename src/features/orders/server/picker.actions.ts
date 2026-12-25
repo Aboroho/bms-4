@@ -11,6 +11,7 @@ import {
   CART_HYDRATION_LIMIT,
   type HydratedCartPickerItem,
   type PickerProduct,
+  type PickerProductSummary,
   type PickerStockScope,
 } from '@/features/orders/application/queries/picker';
 import { requireAggregatePermission, requirePermission } from '@/lib/auth/authorize';
@@ -18,7 +19,7 @@ import { requireAggregatePermission, requirePermission } from '@/lib/auth/author
 /** Paginated base-product search for the order picker (spec 7.4 C). */
 export async function searchOrderProductsAction(
   input: unknown,
-): Promise<ActionResult<{ rows: PickerProduct[]; total: number; page: number; pageCount: number }>> {
+): Promise<ActionResult<{ rows: PickerProductSummary[]; total: number; page: number; pageCount: number }>> {
   try {
     await requirePermission('products.lookup', 'orders.create');
     const payload = (input ?? {}) as { q?: unknown; skuOnly?: unknown; categoryId?: unknown; brandId?: unknown; availability?: unknown; storeId?: unknown; page?: unknown };

@@ -6,6 +6,7 @@ import userEvent from '@testing-library/user-event';
 const mocks = vi.hoisted(() => ({
   mobile: true,
   searchProducts: vi.fn(),
+  detailProduct: vi.fn(),
   availability: vi.fn(),
   toastError: vi.fn(),
   toastWarning: vi.fn(),
@@ -14,6 +15,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/components/shared/responsive-dialog', () => ({ useIsMobile: () => mocks.mobile }));
 vi.mock('@/features/orders/server/picker.actions', () => ({
   searchOrderProductsAction: (...args: unknown[]) => mocks.searchProducts(...args),
+  orderProductDetailAction: (...args: unknown[]) => mocks.detailProduct(...args),
   orderPickerStockScopesAction: (...args: unknown[]) => mocks.availability(...args),
 }));
 vi.mock('sonner', () => ({ toast: { error: mocks.toastError, warning: mocks.toastWarning } }));
@@ -111,6 +113,29 @@ const secondProduct = {
   ],
 };
 
+/*
+ * The collapsed-list shape the server now returns (see PickerProductSummary):
+ * base SKU, image, price range and unit count — no axes or variants. Mirrors
+ * the server computation for these fixtures: with exactly one variant the
+ * row image/price are that variant's; otherwise the product image and range.
+ */
+function summaryOf(full: typeof product) {
+  const single = full.variants.length === 1 ? full.variants[0]! : null;
+  return {
+    id: full.id,
+    title: full.title,
+    baseSku: full.baseSku,
+    imageUrl: single ? (single.imageUrl ?? full.imageUrl) : full.imageUrl,
+    categoryName: full.categoryName,
+    brandName: full.brandName,
+    priceRange: full.priceRange,
+    variantCount: full.variants.length,
+    singleVariantPrice: single
+      ? { unitPrice: single.unitPrice, sellingPrice: single.sellingPrice, discountPrice: single.discountPrice }
+      : null,
+  };
+}
+
 const selectedLine = {
   variantId: 'variant-black-small',
   stockItemId: 'stock-1',
@@ -140,10 +165,16 @@ function pickerProps(onLinesChange = vi.fn(), lines: unknown[] = []) {
 beforeEach(() => {
   mocks.mobile = true;
   mocks.searchProducts.mockReset();
+  mocks.detailProduct.mockReset();
   mocks.availability.mockReset();
   mocks.toastError.mockReset();
   mocks.toastWarning.mockReset();
-  mocks.searchProducts.mockResolvedValue({ ok: true, data: { rows: [product], total: 1, page: 1, pageCount: 1 } });
+  mocks.searchProducts.mockResolvedValue({ ok: true, data: { rows: [summaryOf(product)], total: 1, page: 1, pageCount: 1 } });
+  // Expansion loads the full product detail on demand.
+  mocks.detailProduct.mockImplementation(async (id: string) => ({
+    ok: true,
+    data: [product, secondProduct].find((candidate) => candidate.id === id) ?? null,
+  }));
   mocks.availability.mockResolvedValue({ ok: true, data: {} });
 });
 
@@ -236,7 +267,7 @@ describe('order product picker responsive layout', () => {
 
     const card = screen.getByTestId('order-picker-mobile-card');
     await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
-    await user.click(screen.getByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(await screen.findByRole('button', { name: 'Choose Color: Black' }));
     await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
     await user.click(within(card).getByRole('button', { name: /Add/ }));
 
@@ -296,7 +327,7 @@ describe('order product picker identity', () => {
 describe('order product picker mobile card expansion', () => {
   it('expands and collapses each card on its own without stretching its neighbour', async () => {
     const user = userEvent.setup();
-    mocks.searchProducts.mockResolvedValue({ ok: true, data: { rows: [product, secondProduct], total: 2, page: 1, pageCount: 1 } });
+    mocks.searchProducts.mockResolvedValue({ ok: true, data: { rows: [summaryOf(product), summaryOf(secondProduct)], total: 2, page: 1, pageCount: 1 } });
     render(<OrderProductPicker {...pickerProps()} />);
 
     const grid = await screen.findByTestId('order-picker-mobile-grid');
@@ -313,8 +344,8 @@ describe('order product picker mobile card expansion', () => {
 
     await user.click(within(cards[0]!).getByTestId('order-picker-mobile-card-toggle'));
     expect(cards[0]).toHaveAttribute('data-expanded', 'true');
-    expect(within(cards[0]!).getByTestId('order-picker-mobile-card-body')).toBeInTheDocument();
-    expect(within(cards[0]!).getByRole('button', { name: /Add/ })).toBeInTheDocument();
+    expect(await within(cards[0]!).findByTestId('order-picker-mobile-card-body')).toBeInTheDocument();
+    expect(await within(cards[0]!).findByRole('button', { name: /Add/ })).toBeInTheDocument();
     // The neighbouring card is untouched and still collapsed.
     expect(cards[1]).toHaveAttribute('data-expanded', 'false');
     expect(within(cards[1]!).queryByTestId('order-picker-mobile-card-body')).not.toBeInTheDocument();
@@ -338,7 +369,7 @@ describe('order product picker attribute options and images', () => {
     const card = await screen.findByTestId('order-picker-mobile-card');
     await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
 
-    const options = within(card).getAllByRole('button', { name: /^Choose / });
+    const options = await within(card).findAllByRole('button', { name: /^Choose / });
     expect(options.length).toBeGreaterThan(0);
     for (const option of options) {
       // ~32px tall with tight vertical padding and compact text.
@@ -354,7 +385,7 @@ describe('order product picker attribute options and images', () => {
     render(<OrderProductPicker {...pickerProps()} />);
     await user.click(await screen.findByRole('button', { name: /TOTE-BASE options/ }));
 
-    const options = screen.getAllByRole('button', { name: /^Choose / });
+    const options = await screen.findAllByRole('button', { name: /^Choose / });
     expect(options.length).toBeGreaterThan(0);
     for (const option of options) {
       expect(option.className).toContain('min-h-8');
@@ -370,7 +401,7 @@ describe('order product picker attribute options and images', () => {
     await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
 
     // Black has its own attached image, Tan has none.
-    const black = within(card).getByRole('button', { name: 'Choose Color: Black' });
+    const black = await within(card).findByRole('button', { name: 'Choose Color: Black' });
     expect(within(black).getByTestId('attribute-value-swatch')).toHaveAttribute('src', '/swatch-black.jpg');
     const tan = within(card).getByRole('button', { name: 'Choose Color: Tan' });
     expect(within(tan).queryByTestId('attribute-value-swatch')).not.toBeInTheDocument();
@@ -392,7 +423,7 @@ describe('order product picker attribute options and images', () => {
     render(<OrderProductPicker {...pickerProps()} />);
     await user.click(await screen.findByRole('button', { name: /TOTE-BASE options/ }));
 
-    const black = screen.getByRole('button', { name: 'Choose Color: Black' });
+    const black = await screen.findByRole('button', { name: 'Choose Color: Black' });
     expect(within(black).getByTestId('attribute-value-swatch')).toHaveAttribute('src', '/swatch-black.jpg');
     const tan = screen.getByRole('button', { name: 'Choose Color: Tan' });
     expect(within(tan).queryByTestId('attribute-value-swatch')).not.toBeInTheDocument();
@@ -410,7 +441,7 @@ describe('order product picker attribute options and images', () => {
     expect(preview()).toHaveAttribute('src', '/tote.jpg');
 
     await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
-    await user.click(within(card).getByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(await within(card).findByRole('button', { name: 'Choose Color: Black' }));
     // Black has its own image attached to this product, so it is previewed
     // immediately even though Size is still unchosen.
     expect(preview()).toHaveAttribute('src', '/swatch-black.jpg');
@@ -422,7 +453,7 @@ describe('order product picker attribute options and images', () => {
 
     // Back to Black, then complete the selection: now the variant's own
     // effective image, resolved by the existing inheritance, is shown.
-    await user.click(within(card).getByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(await within(card).findByRole('button', { name: 'Choose Color: Black' }));
     await user.click(within(card).getByRole('button', { name: 'Choose Size: Small' }));
     expect(preview()).toHaveAttribute('src', '/tote-black-small.jpg');
   });
@@ -436,7 +467,7 @@ describe('order product picker attribute options and images', () => {
     expect(header.querySelector('img')).toHaveAttribute('src', '/tote.jpg');
 
     await user.click(header);
-    await user.click(screen.getByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(await screen.findByRole('button', { name: 'Choose Color: Black' }));
     // The chosen value's own image, shown before the selection is complete.
     expect(header.querySelector('img')).toHaveAttribute('src', '/swatch-black.jpg');
 
@@ -454,7 +485,7 @@ describe('order product picker attribute options and images', () => {
     expect(price).toHaveClass('text-success');
 
     await user.click(header);
-    await user.click(screen.getByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(await screen.findByRole('button', { name: 'Choose Color: Black' }));
     await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
     // The resolved variant's effective price is green too…
     expect(screen.getByText('৳1,200.00')).toHaveClass('text-success');
@@ -466,7 +497,7 @@ describe('order product picker attribute options and images', () => {
     // Three products: the third must not stretch across both columns.
     mocks.searchProducts.mockResolvedValue({
       ok: true,
-      data: { rows: [product, secondProduct, { ...secondProduct, id: 'product-3', baseSku: 'DUFFEL-TWO' }], total: 3, page: 1, pageCount: 1 },
+      data: { rows: [summaryOf(product), summaryOf(secondProduct), summaryOf({ ...secondProduct, id: 'product-3', baseSku: 'DUFFEL-TWO' })], total: 3, page: 1, pageCount: 1 },
     });
     render(<OrderProductPicker {...pickerProps()} />);
 

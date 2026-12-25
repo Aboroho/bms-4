@@ -41,6 +41,9 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
     error,
     expanded,
     detail,
+    detailLoading,
+    detailError,
+    ensureDetail,
     choices,
     setChoices,
     available,
@@ -193,37 +196,44 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
             <ul className="space-y-1.5">
               {rows.map((product) => {
                 const isOpen = expanded.includes(product.id);
-                const product$ = detail[product.id] ?? product;
+                /*
+                 * `product` is the collapsed summary (base SKU, image, price
+                 * range, unit count); `loaded` is the full variant detail
+                 * fetched the first time the row is expanded. The header below
+                 * renders from the summary until the detail arrives, then from
+                 * the detail exactly as before.
+                 */
+                const loaded = detail[product.id];
                 const picked = choices[product.id] ?? {};
-                const resolved = resolveVariant(product$, picked);
+                const resolved = loaded ? resolveVariant(loaded, picked) : null;
                 // undefined, not 0: "not loaded yet" must not read as "none left".
                 const resolvedAvailable = resolved?.stockItemId ? available[resolved.stockItemId] : undefined;
-                const singleVariant = product$.axes.length === 0 ? product$.variants[0] ?? null : null;
+                const singleVariant = loaded && loaded.axes.length === 0 ? loaded.variants[0] ?? null : null;
                 /*
                  * Nothing chosen -> the product's base image. A chosen attribute
                  * value with its own image -> that image immediately, even with
                  * other axes unchosen. A complete selection naming a real variant
                  * -> that variant's effective image. All resolved through the
                  * shared catalogue selection rules, so this list, the mobile
-                 * picker and the product pages cannot disagree.
+                 * picker and the product pages cannot disagree. Before the
+                 * detail loads, the summary's image (the single unit's photo, or
+                 * the product photo) stands in.
                  */
-                const headerImage = pickerPreviewImage(product$, picked, singleVariant ?? resolved);
-                const headerPrice = singleVariant
-                  ? formatMoney(singleVariant.unitPrice)
-                  : product$.priceRange && product$.priceRange.min !== product$.priceRange.max
-                    ? `${formatMoney(product$.priceRange.min)} – ${formatMoney(product$.priceRange.max)}`
-                    : product$.priceRange
-                      ? formatMoney(product$.priceRange.min)
-                      : '';
+                const headerImage = loaded ? pickerPreviewImage(loaded, picked, singleVariant ?? resolved) : product.imageUrl;
+                const priceRangeText = (range: { min: string; max: string } | null) =>
+                  range && range.min !== range.max ? `${formatMoney(range.min)} – ${formatMoney(range.max)}` : range ? formatMoney(range.min) : '';
+                const headerPrice = loaded
+                  ? (singleVariant ? formatMoney(singleVariant.unitPrice) : priceRangeText(loaded.priceRange))
+                  : (product.singleVariantPrice ? formatMoney(product.singleVariantPrice.unitPrice) : priceRangeText(product.priceRange));
                 return (
                   <li key={product.id} className="overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm shadow-foreground/[0.02]">
                     <button
                       type="button"
-                      onClick={() => toggleProduct(product$)}
+                      onClick={() => toggleProduct(product)}
                       className="group flex min-h-16 w-full items-center gap-3 p-3 text-left transition-colors hover:bg-primary/[0.035] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       aria-expanded={isOpen}
                       aria-controls={isOpen ? `order-picker-product-${product.id}` : undefined}
-                      aria-label={`${product$.baseSku} options`}
+                      aria-label={`${product.baseSku} options`}
                     >
                       <PickerProductImage
                         src={headerImage}
@@ -234,7 +244,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                         {/* The base SKU is the card's identity; the product title
                             is never repeated in the picker. */}
                         <span data-testid="order-picker-product-sku" className="block break-all font-mono text-sm font-semibold">
-                          {product$.baseSku}
+                          {product.baseSku}
                         </span>
                         {/* The effective selling price is green. */}
                         <span data-testid="order-picker-effective-price" className="block break-words text-xs font-medium text-success">{headerPrice}</span>
@@ -242,7 +252,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                       <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-[transform,color] group-hover:text-primary', isOpen && 'rotate-180 text-primary')} />
                     </button>
 
-                    {isOpen ? (
+                    {isOpen && loaded ? (
                       <div id={`order-picker-product-${product.id}`} className="space-y-3 border-t border-border/70 bg-muted/20 p-4 sm:p-5">
                         {singleVariant ? (
                           <div className="space-y-1.5">
@@ -262,7 +272,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                   requested={(lines.find((line) => line.variantId === singleVariant.id)?.quantity ?? 0) + 1}
                                 />
                               </div>
-                              <Button type="button" size="sm" onClick={() => addVariant(product$, singleVariant)}>
+                              <Button type="button" size="sm" onClick={() => addVariant(loaded, singleVariant)}>
                                 <Plus className="size-4" /> Add
                               </Button>
                             </div>
@@ -276,7 +286,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                           </div>
                         ) : (
                           <div className="space-y-2">
-                            {product$.axes.map((axis) => (
+                            {loaded.axes.map((axis) => (
                               <div key={axis.attributeId} className="flex flex-wrap items-center gap-1.5">
                                 <span className="w-16 shrink-0 text-xs font-medium text-muted-foreground">{axis.name}</span>
                                 <div className="flex flex-wrap gap-1">
@@ -285,7 +295,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                     // Only a value some real variant can still combine with
                                     // what is already chosen: an impossible combination is
                                     // shown as unavailable rather than as a dead end.
-                                    const reachable = reachableValuesFor(product$, picked, axis.attributeId).has(value.id);
+                                    const reachable = reachableValuesFor(loaded, picked, axis.attributeId).has(value.id);
                                     return (
                                       <AttributeValueOption
                                         key={value.id}
@@ -296,7 +306,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                         onSelect={() =>
                                           setChoices((current) => ({
                                             ...current,
-                                            [product$.id]: {
+                                            [loaded.id]: {
                                               ...picked,
                                               [axis.attributeId]: value.id,
                                             },
@@ -318,7 +328,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                     staff had to trust the label alone.
                                   */}
                                   <PickerProductImage
-                                    src={pickerPreviewImage(product$, picked, resolved)}
+                                    src={pickerPreviewImage(loaded, picked, resolved)}
                                     alt=""
                                     className="size-10 rounded border"
                                   />
@@ -349,7 +359,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                 type="button"
                                 size="sm"
                                 disabled={!resolved}
-                                onClick={() => resolved && addVariant(product$, resolved)}
+                                onClick={() => resolved && addVariant(loaded, resolved)}
                               >
                                 <Plus className="size-4" /> Add
                               </Button>
@@ -364,6 +374,23 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                 />
                               ) : null}
                             </div>
+                          </div>
+                        )}
+                      </div>
+                    ) : isOpen ? (
+                      <div id={`order-picker-product-${product.id}`} className="space-y-3 border-t border-border/70 bg-muted/20 p-4 sm:p-5">
+                        {detailLoading[product.id] ? (
+                          <div className="space-y-2" aria-busy="true">
+                            <Skeleton className="h-4 w-1/3" />
+                            <Skeleton className="h-9 w-full" />
+                            <span className="sr-only">Loading product options…</span>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center justify-between gap-2" role="alert">
+                            <p className="text-sm text-muted-foreground">{detailError[product.id] || 'Could not load this product’s options.'}</p>
+                            <Button type="button" size="sm" variant="outline" onClick={() => ensureDetail(product)}>
+                              Try again
+                            </Button>
                           </div>
                         )}
                       </div>

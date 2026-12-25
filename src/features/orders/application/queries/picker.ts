@@ -124,6 +124,107 @@ const PICKER_SELECT = {
 
 type PickerRow = Prisma.ProductGetPayload<{ select: typeof PICKER_SELECT }>;
 
+/**
+ * One collapsed picker row: only what the unexpanded list renders.
+ *
+ * The list used to return the full `PickerProduct` for every row — every
+ * variant's attribute links, every attribute value with its image, and every
+ * stock item — even though a collapsed row shows the base SKU, one image and a
+ * price. With 20 products a page that shipped the whole variant matrix of the
+ * catalogue window to the client before anyone expanded a row. The full shape
+ * is still produced by `orderPickerProduct` when a row is expanded (and by
+ * cart hydration); the list now carries the small summary below.
+ *
+ * `priceRange` and `variantCount` are computed from exactly the units
+ * `mapProduct` builds (active variants plus loose stock items), so the
+ * collapsed price is unchanged. `singleVariantPrice` and `imageUrl` preserve
+ * the collapsed single-unit presentation: when the product has exactly one
+ * sellable unit, the row shows that unit's price (and struck-through list
+ * price when discounted) and its image. The attribute-image step of image
+ * inheritance is the one part deferred to expansion, as §5F requires.
+ */
+export type PickerProductSummary = {
+  id: string;
+  title: string;
+  baseSku: string;
+  imageUrl: string | null;
+  categoryName: string;
+  brandName: string | null;
+  /** Cheapest–dearest unit price across sellable units, for the list row. */
+  priceRange: { min: string; max: string } | null;
+  /** Sellable unit count (active variants + loose stock items). */
+  variantCount: number;
+  /** The one unit's prices when the product has exactly one sellable unit. */
+  singleVariantPrice: { unitPrice: string; sellingPrice: string; discountPrice: string | null } | null;
+};
+
+const PICKER_SUMMARY_SELECT = {
+  id: true,
+  title: true,
+  baseSku: true,
+  primaryImage: true,
+  sellingPrice: true,
+  discountPrice: true,
+  category: { select: { name: true } },
+  brand: { select: { name: true } },
+  // Variant prices (for the row price range) and images (for the single-unit
+  // row image) only: no attribute links, labels or SKUs. The variant id is
+  // kept so stock items can be matched to their variant exactly as the full
+  // mapping does.
+  variants: {
+    where: { isActive: true },
+    select: { id: true, sellingPrice: true, discountPrice: true, imageUrl: true },
+  },
+  stockItems: {
+    where: { isActive: true },
+    select: { id: true, variantId: true, sellingPrice: true, discountPrice: true, imageUrl: true },
+  },
+} satisfies Prisma.ProductSelect;
+
+type PickerSummaryRow = Prisma.ProductGetPayload<{ select: typeof PICKER_SUMMARY_SELECT }>;
+
+function mapProductSummary(product: PickerSummaryRow): PickerProductSummary {
+  const itemByVariant = new Map(product.stockItems.filter((item) => item.variantId).map((item) => [item.variantId!, item]));
+  const units = [
+    ...product.variants.map((variant) => {
+      const item = itemByVariant.get(variant.id);
+      return {
+        unitPrice: (variant.discountPrice ?? variant.sellingPrice ?? product.sellingPrice).toString(),
+        sellingPrice: (variant.sellingPrice ?? product.sellingPrice).toString(),
+        discountPrice: variant.discountPrice?.toString() ?? null,
+        imageUrl: item?.imageUrl ?? variant.imageUrl ?? product.primaryImage,
+      };
+    }),
+    ...product.stockItems
+      .filter((item) => !item.variantId)
+      .map((item) => ({
+        unitPrice: (item.discountPrice ?? item.sellingPrice).toString(),
+        sellingPrice: item.sellingPrice.toString(),
+        discountPrice: item.discountPrice?.toString() ?? null,
+        imageUrl: item.imageUrl ?? product.primaryImage,
+      })),
+  ];
+  const prices = units.map((unit) => Number(unit.unitPrice)).filter((value) => Number.isFinite(value));
+  const priceRange =
+    prices.length > 0
+      ? { min: Math.min(...prices).toFixed(2), max: Math.max(...prices).toFixed(2) }
+      : { min: product.sellingPrice.toString(), max: product.sellingPrice.toString() };
+  const only = units.length === 1 ? units[0]! : null;
+  return {
+    id: product.id,
+    title: product.title,
+    baseSku: product.baseSku,
+    imageUrl: only ? only.imageUrl : product.primaryImage,
+    categoryName: product.category.name,
+    brandName: product.brand?.name ?? null,
+    priceRange,
+    variantCount: units.length,
+    singleVariantPrice: only
+      ? { unitPrice: only.unitPrice, sellingPrice: only.sellingPrice, discountPrice: only.discountPrice }
+      : null,
+  };
+}
+
 function unitPriceOf(
   variant: { sellingPrice: Prisma.Decimal | null; discountPrice: Prisma.Decimal | null },
   productPrice: Prisma.Decimal,
@@ -264,7 +365,7 @@ export async function listOrderPickerProducts(params: {
   storeId: string | null;
   page: number;
   pageSize?: number;
-}): Promise<{ rows: PickerProduct[]; total: number; page: number; pageCount: number }> {
+}): Promise<{ rows: PickerProductSummary[]; total: number; page: number; pageCount: number }> {
   const pageSize = Math.min(Math.max(params.pageSize ?? ORDER_PICKER_PAGE_SIZE, 1), 50);
   const where: Prisma.ProductWhereInput = {
     status: 'ACTIVE',
@@ -286,30 +387,38 @@ export async function listOrderPickerProducts(params: {
     ...(params.brandId ? { brandId: params.brandId } : {}),
   };
 
+  // Collapsed rows only: the full variant/attribute detail is loaded by
+  // `orderPickerProduct` when a row is expanded (see PickerProductSummary).
   const [products, total] = await Promise.all([
     prisma.product.findMany({
       where,
       skip: (Math.max(params.page, 1) - 1) * pageSize,
       take: pageSize,
       orderBy: { title: 'asc' },
-      select: PICKER_SELECT,
+      select: PICKER_SUMMARY_SELECT,
     }),
     prisma.product.count({ where }),
   ]);
 
   // Availability is per store, so it cannot be a SQL predicate on the product;
   // it is applied to the returned page instead (the page is 20 rows at most).
-  let rows = products.map(mapProduct);
+  // The stock items considered are exactly the sellable units the full mapping
+  // builds: loose items, plus items of ACTIVE variants.
+  let rows = products.map(mapProductSummary);
   if (params.availability) {
-    const stockItemIds = rows.flatMap((product) => product.variants.map((variant) => variant.stockItemId)).filter((id): id is string => Boolean(id));
+    const sellableItemIdsOf = (product: PickerSummaryRow) => {
+      const activeVariantIds = new Set(product.variants.map((variant) => variant.id));
+      return product.stockItems
+        .filter((item) => item.variantId === null || activeVariantIds.has(item.variantId))
+        .map((item) => item.id);
+    };
+    const stockItemIds = products.flatMap(sellableItemIdsOf);
     // Availability is always per store now; a picker without a store cannot say.
     const availability = params.storeId && stockItemIds.length > 0 ? await getAvailability(params.storeId, stockItemIds) : null;
+    const itemIdsByProduct = new Map(products.map((product) => [product.id, sellableItemIdsOf(product)]));
     rows = rows.filter((product) => {
       const hasStock = params.storeId
-        ? product.variants.some((variant) => {
-            if (!variant.stockItemId) return false;
-            return (availability?.get(variant.stockItemId)?.available ?? 0) > 0;
-          })
+        ? (itemIdsByProduct.get(product.id) ?? []).some((stockItemId) => (availability?.get(stockItemId)?.available ?? 0) > 0)
         : true;
       return params.availability === 'IN_STOCK' ? hasStock : !hasStock;
     });

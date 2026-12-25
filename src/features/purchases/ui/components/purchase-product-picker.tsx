@@ -10,8 +10,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { FullScreenDialog } from '@/components/shared/fullscreen-dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { EmptyState } from '@/components/ui/empty-state';
-import { searchPurchaseProductsAction } from '@/features/purchases/server/picker.actions';
-import type { PurchasePickerProduct } from '@/features/purchases/application/queries/picker';
+import { purchaseProductsVariantsAction, searchPurchaseProductsAction } from '@/features/purchases/server/picker.actions';
+import type { PurchasePickerProduct, PurchasePickerProductSummary } from '@/features/purchases/application/queries/picker';
 import { cn } from '@/lib/utils';
 import { can } from '@/lib/auth/authorize';
 
@@ -44,11 +44,13 @@ export function PurchaseProductPicker({
   const [brandId, setBrandId] = React.useState('');
   const [page, setPage] = React.useState(1);
   const [loading, setLoading] = React.useState(false);
-  const [rows, setRows] = React.useState<PurchasePickerProduct[]>([]);
+  // Collapsed rows are summaries; variant detail is hydrated in one batch on confirm.
+  const [rows, setRows] = React.useState<PurchasePickerProductSummary[]>([]);
   const [pageCount, setPageCount] = React.useState(1);
   const [total, setTotal] = React.useState(0);
   const [error, setError] = React.useState<string | null>(null);
-  const [selected, setSelected] = React.useState<PurchasePickerProduct[]>([]);
+  const [selected, setSelected] = React.useState<PurchasePickerProductSummary[]>([]);
+  const [confirming, setConfirming] = React.useState(false);
 
   // Typing should not fire a request per keystroke.
   React.useEffect(() => {
@@ -94,7 +96,7 @@ export function PurchaseProductPicker({
     setPage(1);
   }, [open]);
 
-  const toggle = (product: PurchasePickerProduct) => {
+  const toggle = (product: PurchasePickerProductSummary) => {
     if (existingProductIds.includes(product.id)) {
       toast.info(`${product.title} is already on this purchase.`);
       return;
@@ -106,10 +108,27 @@ export function PurchaseProductPicker({
     );
   };
 
-  const confirm = () => {
-    if (selected.length === 0) return;
-    onConfirm(selected);
-    onOpenChange(false);
+  /*
+   * Confirming hydrates the selected summaries into full variant detail in
+   * ONE batched read (bounded server-side), instead of expanding every picked
+   * product with its own request. Costs ride along only when this user may
+   * see them — the server action decides and does not read `currentCost`
+   * otherwise.
+   */
+  const confirm = async () => {
+    if (selected.length === 0 || confirming) return;
+    setConfirming(true);
+    try {
+      const result = await purchaseProductsVariantsAction(selected.map((product) => product.id));
+      if (!result.ok) {
+        toast.error(result.error);
+        return;
+      }
+      onConfirm(result.data);
+      onOpenChange(false);
+    } finally {
+      setConfirming(false);
+    }
   };
 
   return (
@@ -218,9 +237,9 @@ export function PurchaseProductPicker({
                       </span>
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5">
-                      {product.variants.length > 1 ? (
+                      {product.variantCount > 1 ? (
                         <Badge variant="secondary" className="text-xs">
-                          {product.variants.length} variants
+                          {product.variantCount} variants
                         </Badge>
                       ) : null}
                       {alreadyOn ? (
@@ -273,8 +292,8 @@ export function PurchaseProductPicker({
           <Button type="button" variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="button" onClick={confirm} disabled={selected.length === 0}>
-            {loading ? <Loader2 className="size-4 animate-spin" /> : null} Done
+          <Button type="button" onClick={() => void confirm()} disabled={selected.length === 0 || confirming}>
+            {confirming ? <Loader2 className="size-4 animate-spin" /> : null} Done
           </Button>
         </div>
       </div>
