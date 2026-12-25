@@ -131,7 +131,7 @@ export function AddToCartDialog({
     <ResponsiveDialog
       open={open}
       onOpenChange={onOpenChange}
-      mobileDefaultHeight={0.82}
+      mobileDefaultHeight={0.78}
       maxWidth="max-w-2xl"
       title={`Add to cart — ${productTitle}`}
       description="Choose the variants and quantities to collect. Adding to the cart never reserves or changes stock."

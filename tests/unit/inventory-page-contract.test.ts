@@ -47,10 +47,17 @@ describe('inventory page contract', () => {
     // Outgoing transit, which is not a Stock-page figure at all.
     expect(shared).toContain("export const STOCK_PAGE_BUCKETS = [\n  { key: 'available', label: 'Available' },\n  { key: 'booked', label: 'Booked' },\n  { key: 'inAir', label: 'In air' },\n  { key: 'incomingTransit', label: 'Incoming transit' },\n] as const satisfies ReadonlyArray<{ key: StockFigureKey; label: string }>;");
     expect(shared).toContain("export const STOCK_PAGE_BREAKDOWN_FIGURES: ReadonlyArray<{\n  key: string;\n  label: string;\n  value: (row: StockStoreBreakdownRow) => number;\n}> = [\n  { key: 'available', label: 'Available', value: (row) => row.available },\n  { key: 'booked', label: 'Booked', value: (row) => row.booked },\n  { key: 'inAir', label: 'In air', value: (row) => row.inAir },\n  { key: 'incomingTransit', label: 'Incoming transit', value: (row) => row.incomingTransit },\n];");
-    // The Stock product list renders those four cells and nothing else.
+    // The Stock page renders those four cells and nothing else. The single
+    // stock-item row was extracted into StockItemRow, which the Stock page and
+    // the Product Detail Inventory tab both render, so the four cells are
+    // asserted there; the product-level row stays in the product list.
     const list = read('src/features/stock/ui/components/stock-product-list.tsx');
-    expect(list).toContain('stockBucketCells(variant.figures)');
+    const itemRow = read('src/features/stock/ui/components/stock-item-row.tsx');
+    expect(itemRow).toContain('stockBucketCells(variant.figures)');
+    expect(list).toContain('stockBucketCells(product.figures)');
+    expect(list).toContain("from './stock-item-row'");
     expect(list).not.toMatch(/Outgoing transit|Lost in air|Damaged|On hand/);
+    expect(itemRow).not.toMatch(/Outgoing transit|Lost in air|Damaged|On hand/);
   });
 
   it('shows every inventory bucket — Incoming and Outgoing transit apart — on the Inventory list', () => {
@@ -166,10 +173,14 @@ describe('inventory page contract', () => {
     expect(shared).not.toContain("{ key: 'NULL'");
     const figure = read('src/features/stock/ui/components/stock-figure.tsx');
     expect(figure).toContain('Order scope (visible scope)');
-    // The Stock product list renders the four-bucket grid; the Inventory list
-    // renders the ten inventory figures as five columns.
+    // The Stock page renders the four-bucket grid — once for the product row in
+    // the product list and once for the extracted stock-item row, which is
+    // shared with Product Detail. The Inventory list renders the ten inventory
+    // figures as five columns.
     const list = read('src/features/stock/ui/components/stock-product-list.tsx');
-    expect(list.match(/cellsColumns=\{4\}/g)).toHaveLength(2);
+    expect(list.match(/cellsColumns=\{4\}/g)).toHaveLength(1);
+    const itemRow = read('src/features/stock/ui/components/stock-item-row.tsx');
+    expect(itemRow.match(/cellsColumns=\{4\}/g)).toHaveLength(1);
     const inventoryList = read('src/features/inventory/ui/components/inventory-product-list.tsx');
     expect(inventoryList.match(/cellsColumns=\{5\}/g)).toHaveLength(2);
     // The breakdown dialog lists the four Stock-page figures per store and keeps
