@@ -2,6 +2,7 @@ import 'server-only';
 
 import { randomUUID } from 'node:crypto';
 
+import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
 import { DomainError, ValidationError } from '@/lib/errors';
 import { EMPTY_AVAILABILITY, type Availability } from '@/features/inventory/domain/availability';
@@ -119,41 +120,36 @@ async function lockBalances(
   const unique = new Map<string, { stockItemId: string; bucket: BucketName; storeId: string | null }>();
   for (const key of keys) unique.set(balanceKey(key), key);
   const ordered = [...unique.entries()].sort(([a], [b]) => a.localeCompare(b));
+  if (ordered.length === 0) return new Map();
 
-  for (const [, ref] of ordered) {
-    await tx.$executeRaw`
-      INSERT INTO "InventoryBalance" ("id", "stockItemId", "storeId", "bucket", "quantity", "version", "updatedAt")
-      VALUES (${randomUUID().replace(/-/g, '')}, ${ref.stockItemId}, ${ref.storeId}, ${String(ref.bucket)}, 0, 0, CURRENT_TIMESTAMP(3))
-      ON CONFLICT ("stockItemId", "bucket", "storeId") DO NOTHING
-    `;
-  }
-
+  // One bulk insert for every missing key (race-free via the unique index,
+  // exactly as the former per-key inserts), then ONE locking read for the
+  // whole set. Lock acquisition follows the tuple order
+  // (stockItemId, bucket, storeId) — every balance locker in the codebase
+  // uses this order, so concurrent movement batches cannot deadlock.
+  await tx.$executeRaw`
+    INSERT INTO "InventoryBalance" ("id", "stockItemId", "storeId", "bucket", "quantity", "version", "updatedAt")
+    VALUES ${Prisma.join(ordered.map(([, ref]) => Prisma.sql`(${randomUUID().replace(/-/g, '')}, ${ref.stockItemId}, ${ref.storeId}, ${String(ref.bucket)}, 0, 0, CURRENT_TIMESTAMP(3))`))}
+    ON CONFLICT ("stockItemId", "bucket", "storeId") DO NOTHING
+  `;
+  // The business-wide buckets carry no store, so they need a dedicated
+  // IS NULL predicate (`= NULL` never matches a row in SQL).
+  const rows = await tx.$queryRaw<Array<{ id: string; stockItemId: string; bucket: BucketName; storeId: string | null; quantity: number }>>`
+    SELECT "id", "stockItemId", "bucket", "storeId", "quantity" FROM "InventoryBalance"
+    WHERE ${Prisma.join(ordered.map(([, ref]) => ref.storeId
+      ? Prisma.sql`("stockItemId" = ${ref.stockItemId} AND "bucket" = ${String(ref.bucket)} AND "storeId" = ${ref.storeId})`
+      : Prisma.sql`("stockItemId" = ${ref.stockItemId} AND "bucket" = ${String(ref.bucket)} AND "storeId" IS NULL)`), ' OR ')}
+    ORDER BY "stockItemId" ASC, "bucket" ASC, "storeId" ASC NULLS LAST
+    FOR UPDATE
+  `;
   const result = new Map<string, { id: string; quantity: number }>();
-  for (const [key, ref] of ordered) {
-    // The business-wide buckets carry no store, so they need a dedicated
-    // IS NULL predicate (`= NULL` never matches a row in SQL).
-    const rows = ref.storeId
-      ? await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
-          SELECT "id", "quantity" FROM "InventoryBalance"
-          WHERE "stockItemId" = ${ref.stockItemId} AND "bucket" = ${String(ref.bucket)} AND "storeId" = ${ref.storeId}
-          FOR UPDATE
-        `
-      : await tx.$queryRaw<Array<{ id: string; quantity: number }>>`
-          SELECT "id", "quantity" FROM "InventoryBalance"
-          WHERE "stockItemId" = ${ref.stockItemId} AND "bucket" = ${String(ref.bucket)} AND "storeId" IS NULL
-          FOR UPDATE
-        `;
-    if (!rows[0]) throw new DomainError('An inventory balance row could not be locked. Please retry.', 'BALANCE_LOCK');
-    result.set(key, rows[0]);
+  for (const row of rows) {
+    result.set(balanceKey({ stockItemId: row.stockItemId, bucket: row.bucket, storeId: row.storeId }), { id: row.id, quantity: row.quantity });
+  }
+  if (result.size !== ordered.length) {
+    throw new DomainError('An inventory balance row could not be locked. Please retry.', 'BALANCE_LOCK');
   }
   return result;
-}
-
-async function writeBalance(tx: Tx, id: string, quantity: number): Promise<void> {
-  await tx.inventoryBalance.update({
-    where: { id },
-    data: { quantity, version: { increment: 1 } },
-  });
 }
 
 /**
@@ -198,19 +194,26 @@ async function updateRackPending(tx: Tx, normalized: NormalizedMovement[]): Prom
     destinationStoreId: destination.storeId ?? null,
     quantity: movement.quantity,
   })));
+  if (deltas.length === 0) return;
+
+  // One bulk insert for every missing pending row, then one locking read in
+  // deterministic (storeId, stockItemId) order — the same order the Ready
+  // Parcel batch locker uses within a store.
+  await tx.$executeRaw`
+    INSERT INTO "RackPending" ("id", "storeId", "stockItemId", "pendingIn", "pendingOut", "version", "createdAt", "updatedAt")
+    VALUES ${Prisma.join(deltas.map((delta) => Prisma.sql`(${randomUUID().replace(/-/g, '')}, ${delta.storeId}, ${delta.stockItemId}, 0, 0, 0, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))`))}
+    ON CONFLICT ("storeId", "stockItemId") DO NOTHING
+  `;
+  const rows = await tx.$queryRaw<Array<{ id: string; storeId: string; stockItemId: string; pendingIn: number; pendingOut: number; version: number }>>`
+    SELECT "id", "storeId", "stockItemId", "pendingIn", "pendingOut", "version" FROM "RackPending"
+    WHERE ("storeId", "stockItemId") IN (${Prisma.join(deltas.map((delta) => Prisma.sql`(${delta.storeId}, ${delta.stockItemId})`))})
+    ORDER BY "storeId" ASC, "stockItemId" ASC
+    FOR UPDATE
+  `;
+  const byPair = new Map(rows.map((row) => [`${row.storeId}:${row.stockItemId}`, row]));
 
   for (const delta of deltas) {
-    await tx.$executeRaw`
-      INSERT INTO "RackPending" ("id", "storeId", "stockItemId", "pendingIn", "pendingOut", "version", "createdAt", "updatedAt")
-      VALUES (${randomUUID().replace(/-/g, '')}, ${delta.storeId}, ${delta.stockItemId}, 0, 0, 0, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))
-      ON CONFLICT ("storeId", "stockItemId") DO NOTHING
-    `;
-    const rows = await tx.$queryRaw<Array<{ id: string; pendingIn: number; pendingOut: number; version: number }>>`
-      SELECT "id", "pendingIn", "pendingOut", "version" FROM "RackPending"
-      WHERE "storeId" = ${delta.storeId} AND "stockItemId" = ${delta.stockItemId}
-      FOR UPDATE
-    `;
-    const pending = rows[0];
+    const pending = byPair.get(`${delta.storeId}:${delta.stockItemId}`);
     if (!pending) throw new DomainError('The pending rack task could not be locked. Please retry.', 'RACK_PENDING_LOCK');
     if (pending.pendingIn + delta.pendingIn > 2_147_483_647 || pending.pendingOut + delta.pendingOut > 2_147_483_647) {
       throw new DomainError('Pending rack quantity is too large to store.', 'RACK_PENDING_LIMIT');
@@ -369,10 +372,25 @@ export async function applyMovements(
   // movement without creating a second pending rack-out task.
   if (!context.suppressRackPendingUpdate) await updateRackPending(tx, normalized);
 
+  /*
+   * One set-based update for every balance whose quantity actually changed
+   * (version +1 each — the same increment the former per-row writes applied).
+   * All rows are already locked by this transaction, so the update cannot
+   * block or partially apply.
+   */
+  const changedBalances: Array<{ id: string; quantity: number }> = [];
   for (const [key, quantity] of running) {
     const row = balances.get(key);
     if (!row || row.quantity === quantity) continue;
-    await writeBalance(tx, row.id, quantity);
+    changedBalances.push({ id: row.id, quantity });
+  }
+  if (changedBalances.length > 0) {
+    await tx.$executeRaw`
+      UPDATE "InventoryBalance" b
+      SET "quantity" = v.quantity, "version" = b.version + 1, "updatedAt" = CURRENT_TIMESTAMP(3)
+      FROM (VALUES ${Prisma.join(changedBalances.map((balance) => Prisma.sql`(${balance.id}::text, ${balance.quantity}::int)`))}) AS v(id, quantity)
+      WHERE b."id" = v.id
+    `;
   }
   /* A Null balance row is never created: the bucket has no quantity (§1). */
 
@@ -383,12 +401,17 @@ export async function applyMovements(
    * no key (ordinary, one-shot user actions do not need one).
    */
   const operationId = normalized[0]?.movement.operationId ?? randomUUID();
-  const applied: AppliedMovement[] = [];
-  for (const [index, { movement, source, destination }] of normalized.entries()) {
-    const { sourceAfter, destinationAfter } = movementSnapshots[index]!;
-    const refs = lineRefs(movement);
-    const created = await tx.inventoryMovement.create({
-      data: {
+  /*
+   * The ledger is append-only and every row lands in this same transaction;
+   * ids are generated up front so the whole batch is ONE createMany while
+   * each caller still receives its movement ids in input order.
+   */
+  const movementIds = normalized.map(() => randomUUID().replace(/-/g, ''));
+  await tx.inventoryMovement.createMany({
+    data: normalized.map(({ movement, source, destination }, index) => {
+      const { sourceAfter, destinationAfter } = movementSnapshots[index]!;
+      return {
+        id: movementIds[index]!,
         stockItemId: movement.stockItemId,
         sourceBucket: movement.sourceBucket,
         destinationBucket: movement.destinationBucket,
@@ -399,7 +422,7 @@ export async function applyMovements(
         referenceType: movement.referenceType,
         referenceId: movement.referenceId.slice(0, 60),
         referenceNumber: movement.referenceNumber ?? null,
-        ...refs,
+        ...lineRefs(movement),
         operationId,
         idempotencyKey: movement.idempotencyKey ?? null,
         reason: movement.reason ?? null,
@@ -409,12 +432,15 @@ export async function applyMovements(
         isSystem: context.isSystem ?? !context.actorId,
         sourceAfter: source.bucket === 'NULL' ? null : sourceAfter,
         destinationAfter: destination.bucket === 'NULL' ? null : destinationAfter,
-        metadata: (movement.metadata ?? undefined) as never,
-      },
-      select: { id: true },
-    });
-    applied.push({
-      movementId: created.id,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        metadata: (movement.metadata ?? undefined) as any,
+      };
+    }),
+  });
+  const applied: AppliedMovement[] = normalized.map(({ movement, source, destination }, index) => {
+    const { sourceAfter, destinationAfter } = movementSnapshots[index]!;
+    return {
+      movementId: movementIds[index]!,
       operationId,
       stockItemId: movement.stockItemId,
       sourceBucket: movement.sourceBucket,
@@ -424,8 +450,8 @@ export async function applyMovements(
       quantity: movement.quantity,
       sourceAfter,
       destinationAfter,
-    });
-  }
+    };
+  });
   return applied;
 }
 

@@ -82,7 +82,7 @@ export async function placeEcommerceOrder(
     const lockStoreIds = associatedIds.length ? associatedIds : [binding.storeId];
     const lockItemIds = purchased.map((item) => item.stockItemId);
     if (lockItemIds.length && lockStoreIds.length) {
-      await tx.$queryRaw`SELECT "id" FROM "InventoryBalance" WHERE "stockItemId" IN (${Prisma.join(lockItemIds)}) AND "storeId" IN (${Prisma.join(lockStoreIds)}) AND "bucket" = 'AVAILABLE' FOR UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "InventoryBalance" WHERE "stockItemId" IN (${Prisma.join(lockItemIds)}) AND "storeId" IN (${Prisma.join(lockStoreIds)}) AND "bucket" = 'AVAILABLE' ORDER BY "stockItemId" ASC, "bucket" ASC, "storeId" ASC NULLS LAST FOR UPDATE`;
     }
     const aggregateAvailability = await getAggregatedAvailability(tx, context, lockItemIds);
     if (!config.allowLowStockOrders && !isAggregateStockSufficient(purchased, aggregateAvailability)) {
