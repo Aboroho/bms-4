@@ -6,6 +6,15 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { COMPACT_ICON_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
 import type { PickerAxisValue, PickerProduct, PickerVariant } from '@/features/orders/application/queries/picker';
+import {
+  reachableValueIds,
+  resolveSelectedVariant,
+  selectionPreviewImage,
+  type VariantSelection,
+  type VariantSelectionInput,
+} from '@/features/catalogue/domain/variant-selection';
+
+export type { VariantSelection };
 
 /**
  * Presentation pieces shared by the order product picker's desktop and mobile
@@ -16,16 +25,65 @@ import type { PickerAxisValue, PickerProduct, PickerVariant } from '@/features/o
  */
 
 /**
- * The picture the product area shows: the fully selected variant's effective
- * image, as resolved on the server by the catalogue's inheritance rules
- * (variant -> attribute -> product). While the selection is incomplete the
- * product's own image stands in.
+ * The selection model in the shared shape the catalogue's variant-selection
+ * helpers work in, so this picker, the Product Detail purchase panel and the
+ * Product List Add to Cart dialog all answer the same questions the same way.
+ */
+export function selectionInputFor(product: PickerProduct): VariantSelectionInput {
+  return {
+    axes: product.axes,
+    variants: product.variants.map((variant) => ({
+      id: variant.id,
+      sku: variant.sku,
+      imageUrl: variant.imageUrl,
+      isActive: variant.isActive,
+      attributeValueIds: variant.attributeValueIds,
+    })),
+    productImageUrl: product.imageUrl,
+  };
+}
+
+/**
+ * The picture the product area shows.
+ *
+ * Nothing chosen → the product's base image. A chosen attribute value that has
+ * an image of its own → that image straight away, even while the other axes are
+ * still unchosen, so picking "Red" shows Red immediately. A complete selection
+ * that names a real variant → that variant's EFFECTIVE image, already resolved
+ * on the server through the catalogue's inheritance rules (variant -> attribute
+ * -> product). A chosen value with no image of its own never borrows a picture
+ * from an unrelated variant: the next chosen value with an image is used, and
+ * otherwise the product image stands.
  */
 export function effectiveProductImage(
   product: Pick<PickerProduct, 'imageUrl'>,
   selectedVariant: Pick<PickerVariant, 'imageUrl'> | null,
 ): string | null {
   return selectedVariant?.imageUrl ?? product.imageUrl;
+}
+
+/** The same rule as `effectiveProductImage`, but aware of a PARTIAL selection. */
+export function pickerPreviewImage(
+  product: PickerProduct,
+  picked: VariantSelection,
+  selectedVariant: PickerVariant | null,
+): string | null {
+  return selectionPreviewImage(selectionInputFor(product), picked, selectedVariant);
+}
+
+/** The one real variant this combination names, or null when it names none. */
+export function pickerSelectedVariant(product: PickerProduct, picked: VariantSelection): PickerVariant | null {
+  const resolved = resolveSelectedVariant(selectionInputFor(product), picked);
+  return resolved ? product.variants.find((variant) => variant.id === resolved.id) ?? null : null;
+}
+
+/**
+ * The values of one axis that can still lead somewhere, given the rest of the
+ * selection. An impossible combination is offered as unavailable rather than
+ * being selectable and then failing to resolve.
+ */
+export function reachableValuesFor(product: PickerProduct, picked: VariantSelection, attributeId: string): Set<string> {
+  return reachableValueIds(selectionInputFor(product), picked, attributeId);
 }
 
 /** The product (or selected variant) image with the shared placeholder. */

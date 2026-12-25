@@ -175,10 +175,12 @@ describe('order product picker responsive layout', () => {
     expect(screen.getByTestId('order-picker-mobile-actions')).toHaveClass('sticky', 'bottom-0');
 
     const grid = screen.getByTestId('order-picker-mobile-grid');
-    expect(grid).toHaveClass('flex', 'flex-wrap');
+    // A fixed two-column grid: every card takes exactly one column.
+    expect(grid).toHaveClass('grid', 'grid-cols-2', 'items-start');
     const card = within(grid).getByTestId('order-picker-mobile-card');
-    expect(card.getAttribute('style')).toContain('flex: 1 1 8.25rem');
-    expect(card.getAttribute('style')).toContain('min-width: min(100%, 8.25rem)');
+    // No per-card flex sizing is left, so a lone card cannot stretch wide.
+    expect(card.getAttribute('style')).toBeNull();
+    expect(card.className).not.toContain('flex: 1 1');
     expect(within(card).getByRole('img', { name: 'TOTE-BASE product image' })).toBeInTheDocument();
     // Compact identity, image and price only — the attributes wait for the card
     // to be expanded.
@@ -300,7 +302,7 @@ describe('order product picker mobile card expansion', () => {
     const grid = await screen.findByTestId('order-picker-mobile-grid');
     // Cards are aligned to the start and keep their natural height, so opening
     // one cannot stretch the card beside it.
-    expect(grid).toHaveClass('flex', 'flex-wrap', 'items-start');
+    expect(grid).toHaveClass('grid', 'grid-cols-2', 'items-start');
     const cards = within(grid).getAllByTestId('order-picker-mobile-card');
     expect(cards).toHaveLength(2);
     for (const card of cards) {
@@ -399,23 +401,33 @@ describe('order product picker attribute options and images', () => {
     }
   });
 
-  it('switches the product image to the selected variant’s effective image (mobile)', async () => {
+  it('previews the chosen attribute image, then the selected variant’s effective image (mobile)', async () => {
     const user = userEvent.setup();
     render(<OrderProductPicker {...pickerProps()} />);
     const card = await screen.findByTestId('order-picker-mobile-card');
-    // Incomplete selection: the product's own image.
-    expect(within(card).getByRole('img', { name: 'TOTE-BASE product image' })).toHaveAttribute('src', '/tote.jpg');
+    const preview = () => within(card).getByRole('img', { name: 'TOTE-BASE product image' });
+    // Nothing chosen yet: the product's own base image.
+    expect(preview()).toHaveAttribute('src', '/tote.jpg');
 
     await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
     await user.click(within(card).getByRole('button', { name: 'Choose Color: Black' }));
-    // Still incomplete — Size has not been chosen.
-    expect(within(card).getByRole('img', { name: 'TOTE-BASE product image' })).toHaveAttribute('src', '/tote.jpg');
+    // Black has its own image attached to this product, so it is previewed
+    // immediately even though Size is still unchosen.
+    expect(preview()).toHaveAttribute('src', '/swatch-black.jpg');
 
+    // Tan has no image of its own. It must not borrow one from an unrelated
+    // variant — the product image stands instead.
+    await user.click(within(card).getByRole('button', { name: 'Choose Color: Tan' }));
+    expect(preview()).toHaveAttribute('src', '/tote.jpg');
+
+    // Back to Black, then complete the selection: now the variant's own
+    // effective image, resolved by the existing inheritance, is shown.
+    await user.click(within(card).getByRole('button', { name: 'Choose Color: Black' }));
     await user.click(within(card).getByRole('button', { name: 'Choose Size: Small' }));
-    expect(within(card).getByRole('img', { name: 'TOTE-BASE product image' })).toHaveAttribute('src', '/tote-black-small.jpg');
+    expect(preview()).toHaveAttribute('src', '/tote-black-small.jpg');
   });
 
-  it('switches the product image to the selected variant’s effective image (desktop)', async () => {
+  it('previews the chosen attribute image, then the selected variant’s effective image (desktop)', async () => {
     mocks.mobile = false;
     const user = userEvent.setup();
     render(<OrderProductPicker {...pickerProps()} />);
@@ -425,10 +437,50 @@ describe('order product picker attribute options and images', () => {
 
     await user.click(header);
     await user.click(screen.getByRole('button', { name: 'Choose Color: Black' }));
-    expect(header.querySelector('img')).toHaveAttribute('src', '/tote.jpg');
+    // The chosen value's own image, shown before the selection is complete.
+    expect(header.querySelector('img')).toHaveAttribute('src', '/swatch-black.jpg');
 
     await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
     expect(header.querySelector('img')).toHaveAttribute('src', '/tote-black-small.jpg');
+  });
+
+  it('shows the effective selling price in green and keeps the list price neutral and struck through', async () => {
+    mocks.mobile = false;
+    const user = userEvent.setup();
+    render(<OrderProductPicker {...pickerProps()} />);
+
+    const header = await screen.findByRole('button', { name: /TOTE-BASE options/ });
+    const price = within(header).getByTestId('order-picker-effective-price');
+    expect(price).toHaveClass('text-success');
+
+    await user.click(header);
+    await user.click(screen.getByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
+    // The resolved variant's effective price is green too…
+    expect(screen.getByText('৳1,200.00')).toHaveClass('text-success');
+    // …and it has no discount here, so nothing is struck through.
+    expect(header.querySelector('.line-through')).toBeNull();
+  });
+
+  it('keeps the last product one column wide when the count is odd', async () => {
+    // Three products: the third must not stretch across both columns.
+    mocks.searchProducts.mockResolvedValue({
+      ok: true,
+      data: { rows: [product, secondProduct, { ...secondProduct, id: 'product-3', baseSku: 'DUFFEL-TWO' }], total: 3, page: 1, pageCount: 1 },
+    });
+    render(<OrderProductPicker {...pickerProps()} />);
+
+    const grid = await screen.findByTestId('order-picker-mobile-grid');
+    expect(grid).toHaveClass('grid', 'grid-cols-2');
+    const cards = within(grid).getAllByTestId('order-picker-mobile-card');
+    expect(cards).toHaveLength(3);
+    // Every card is a plain grid item: none carries a flex-grow rule that would
+    // let a lone final card fill the row.
+    for (const card of cards) {
+      expect(card.getAttribute('style')).toBeNull();
+      expect(card.className).not.toContain('flex-grow');
+    }
+    expect(cards[2]!.textContent).toContain('DUFFEL-TWO');
   });
 });
 

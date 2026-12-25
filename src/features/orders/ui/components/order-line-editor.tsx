@@ -10,11 +10,15 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
-import { updateOrderAction } from '@/features/orders/server/actions';
+import { updateOrderLinesAction } from '@/features/orders/server/actions';
+import { actionErrorMessage } from '@/lib/forms/action-error';
 import { payableAfterAdvance, priceOrder } from '@/features/orders/domain/pricing';
 import { formatMoney } from '@/lib/money';
 import { generateIdempotencyKey } from '@/lib/utils';
 import { COMPACT_ICON_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
+
+/** Fields this editor renders a control for; anything else is a hidden-field failure. */
+const VISIBLE_FIELDS = ['lines', 'deliveryCharge', 'orderDiscountValue', 'reason'];
 
 export type EditableLine = {
   id: string;
@@ -35,9 +39,12 @@ export type EditableLine = {
  *
  * Adding one line used to mean leaving the order, loading the full edit form and
  * re-entering everything — a long trip for a customer who just wants one more
- * pair added. This drawer works on the lines only, then saves through the same
- * update path, so stock reservations and pricing are reconciled exactly as the
- * big form would.
+ * pair added. This drawer works on the lines only and saves through its own
+ * focused line-edit action, so stock reservations and pricing are reconciled
+ * exactly as the big form would, while the customer, delivery details and notes
+ * are never touched. Sending the whole order payload also meant the full update
+ * schema demanded a delivery address and district, which a counter sale
+ * legitimately does not have.
  */
 export function OrderLineEditor({
   orderId,
@@ -69,14 +76,17 @@ export function OrderLineEditor({
   categories: Array<{ id: string; name: string }>;
   brands: Array<{ id: string; name: string }>;
   storeId: string;
-  /*
-   * The update path rewrites the whole order, so the untouched parts have to be
-   * sent back exactly as they are. Sending blanks here would silently erase the
-   * customer's name, phone and address — the opposite of a focused line edit.
+  /**
+   * Still accepted so every existing call site keeps working, but no longer
+   * sent anywhere: the line editor now calls the focused line-edit action,
+   * which leaves the customer, delivery details and both notes exactly as they
+   * are persisted instead of re-submitting them.
    */
-  customer: { name: string; phone: string; altPhone: string | null; address: string; district: string; upazila: string | null; note: string | null };
-  notes: { internal: string | null; courier: string | null };
+  customer?: { name: string; phone: string; altPhone: string | null; address: string; district: string; upazila: string | null; note: string | null };
+  notes?: { internal: string | null; courier: string | null };
 }) {
+  void customer;
+  void notes;
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [pickerOpen, setPickerOpen] = React.useState(false);
@@ -127,18 +137,17 @@ export function OrderLineEditor({
     }
     setPending(true);
     setError(null);
-    const result = await updateOrderAction({
+    /*
+     * Only what this form actually shows: the lines, the delivery charge, the
+     * order discount and the reason. Customer details, the delivery address and
+     * both notes are deliberately absent — the command keeps whatever is already
+     * persisted, so a line-only edit can neither fail on a field that is not on
+     * screen nor blank one. An in-store order legitimately has no address or
+     * district, and used to be rejected here for exactly that reason.
+     */
+    const result = await updateOrderLinesAction({
       orderId,
       expectedVersion: version,
-      customerName: customer.name,
-      customerPhone: customer.phone,
-      customerAltPhone: customer.altPhone,
-      deliveryAddress: customer.address,
-      deliveryDistrict: customer.district,
-      deliveryUpazila: customer.upazila,
-      deliveryNote: customer.note,
-      internalNote: notes.internal,
-      courierNote: notes.courier ?? undefined,
       lines: lines.map((line) => ({
         stockItemId: line.stockItemId,
         quantity: line.quantity,
@@ -154,7 +163,12 @@ export function OrderLineEditor({
     });
     setPending(false);
     if (!result.ok) {
-      setError(result.error);
+      /*
+       * "Please fix the highlighted fields" is a lie when the rejected field is
+       * not part of this form. Name what the server actually objected to
+       * instead, so the message can be acted on.
+       */
+      setError(actionErrorMessage(result, VISIBLE_FIELDS));
       return;
     }
     toast.success('Items updated.');

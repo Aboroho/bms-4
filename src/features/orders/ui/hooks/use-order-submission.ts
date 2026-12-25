@@ -17,9 +17,36 @@ import type { CustomerDraft } from './use-order-customer';
 import type { OrderDraftLine } from '@/features/orders/ui/components//order-line-table';
 import type { FormValues, OrderFormInitial, ExchangeContext } from '@/features/orders/ui/forms/order-form-schema';
 import { userFacingError } from '@/lib/user-facing-error';
+import { actionErrorMessage } from '@/lib/forms/action-error';
 import { can } from '@/lib/auth/authorize';
 
 type Totals = ReturnType<typeof priceOrder>;
+
+/**
+ * The fields this form renders an input for. A server rejection naming anything
+ * else is reported in the banner instead of being attached to a control that
+ * does not exist.
+ */
+const FIELD_IDS_ON_FORM = [
+  'storeId',
+  'channel',
+  'orderDate',
+  'holdUntil',
+  'initialStatus',
+  'customerName',
+  'customerPhone',
+  'customerAltPhone',
+  'deliveryAddress',
+  'deliveryDistrict',
+  'deliveryUpazila',
+  'deliveryCharge',
+  'orderDiscountValue',
+  'internalNote',
+  'courierNote',
+  'amountPaid',
+  'lines',
+  'reason',
+];
 
 type SubmissionDeps = {
   form: UseFormReturn<FormValues>;
@@ -376,16 +403,30 @@ export function useOrderSubmission({
       router.refresh();
       return;
     }
-    // A rejected save is never silent: the banner names it and the toast repeats
-    // it, so a scrolled-down form still reports the failure.
-    setServerError(result.error);
-    toast.error(result.error);
+    /*
+     * A rejected save is never silent: the banner names it and the toast repeats
+     * it, so a scrolled-down form still reports the failure.
+     *
+     * When the server rejected a field this form does not render — an in-store
+     * order has no delivery address or district, and those inputs are hidden —
+     * "Please fix the highlighted fields" points at nothing. `actionErrorMessage`
+     * names the rejected field instead, and only the fields that ARE on screen
+     * get an inline message and receive focus.
+     */
+    const inlineErrors: Record<string, string> = {};
     if (result.fieldErrors) {
-      const mapped: Record<string, string> = {};
-      for (const [field, messages] of Object.entries(result.fieldErrors)) mapped[field] = messages[0] ?? '';
-      setErrors(mapped);
-      // Send the eye to the first field the server objected to.
-      const first = Object.keys(mapped)[0];
+      for (const [field, messages] of Object.entries(result.fieldErrors)) {
+        if (!FIELD_IDS_ON_FORM.includes(field)) continue;
+        inlineErrors[field] = messages[0] ?? '';
+      }
+    }
+    const message = actionErrorMessage(result, FIELD_IDS_ON_FORM);
+    setServerError(message);
+    toast.error(message);
+    if (Object.keys(inlineErrors).length > 0) {
+      setErrors(inlineErrors);
+      // Send the eye to the first field the server objected to that is visible.
+      const first = Object.keys(inlineErrors)[0];
       if (first) {
         scheduleFocus(first, 60);
       }

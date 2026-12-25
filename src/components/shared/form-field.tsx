@@ -1,7 +1,9 @@
 'use client';
 
 import * as React from 'react';
+import { Info } from 'lucide-react';
 import { Label } from '@/components/ui/label';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 
 /**
@@ -10,6 +12,20 @@ import { cn } from '@/lib/utils';
  *
  * `data-field` is the hook the form focus helper uses to find the control when
  * the visible input has no id of its own (Radix selects, comboboxes, pickers).
+ *
+ * Two kinds of supporting text, deliberately rendered differently:
+ *
+ * - `description` is STATIC explanation — what this field means, why it is
+ *   locked, what the number is used for. Repeating that in grey type under
+ *   every control turned a long form into a wall of small print, so it now
+ *   lives behind a small information icon beside the label, revealed on hover,
+ *   keyboard focus and tap. One shared implementation, so every form behaves
+ *   identically.
+ * - `hint` is DYNAMIC feedback — "Looking for this number…", "3 upazilas in
+ *   Dhaka", "Pick a district first." It changes as the user works, so it stays
+ *   under the control where they can see it change.
+ *
+ * Validation errors always stay directly under their own field.
  */
 export function FormField({
   id,
@@ -33,20 +49,24 @@ export function FormField({
   optionalLabel?: React.ReactNode;
 }) {
   const errorText = Array.isArray(error) ? error[0] : error;
+  const helpId = `${id}-help`;
   return (
     <div className={cn('space-y-1.5', className)} data-field={id} data-invalid={errorText ? 'true' : undefined}>
-      <Label htmlFor={id} className="flex items-center gap-1">
-        {label}
-        {required ? (
-          <span className="text-destructive" aria-hidden>
-            *
-          </span>
-        ) : optionalLabel ? (
-          <span className="font-normal text-muted-foreground">
-            {typeof optionalLabel === 'string' && !optionalLabel.startsWith('(') ? `(${optionalLabel})` : optionalLabel}
-          </span>
-        ) : null}
-      </Label>
+      <div className="flex items-center gap-1">
+        <Label htmlFor={id} className="flex items-center gap-1">
+          {label}
+          {required ? (
+            <span className="text-destructive" aria-hidden>
+              *
+            </span>
+          ) : optionalLabel ? (
+            <span className="font-normal text-muted-foreground">
+              {typeof optionalLabel === 'string' && !optionalLabel.startsWith('(') ? `(${optionalLabel})` : optionalLabel}
+            </span>
+          ) : null}
+        </Label>
+        {description ? <FieldHelp id={helpId} label={label} description={description} /> : null}
+      </div>
       <div
         className={cn(
           'rounded-lg transition-[box-shadow,background-color]',
@@ -59,7 +79,6 @@ export function FormField({
       >
         {children}
       </div>
-      {description ? <p className="text-xs text-muted-foreground">{description}</p> : null}
       {errorText ? (
         <p className="flex items-start gap-1.5 text-xs font-medium text-destructive" role="alert" id={`${id}-error`}>
           <svg aria-hidden viewBox="0 0 16 16" className="mt-[1px] size-3.5 shrink-0 fill-current">
@@ -71,6 +90,49 @@ export function FormField({
         <p className="text-xs text-muted-foreground">{hint}</p>
       ) : null}
     </div>
+  );
+}
+
+/**
+ * The small information icon beside a label.
+ *
+ * Radix opens a tooltip on hover and on keyboard focus, but a phone has neither
+ * until you tap, so the trigger is a real button whose click toggles it. The
+ * text is also rendered for assistive technology through `aria-describedby`, so
+ * the explanation is reachable whether or not the tooltip is open.
+ */
+export function FieldHelp({
+  id,
+  label,
+  description,
+}: {
+  id: string;
+  label: React.ReactNode;
+  description: React.ReactNode;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const plainLabel = typeof label === 'string' ? label : 'this field';
+  return (
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger
+        type="button"
+        aria-label={`About ${plainLabel}`}
+        aria-describedby={id}
+        data-testid={`field-help-${id}`}
+        onClick={(event) => {
+          // A tap on a phone has no hover to reveal the tooltip, so it toggles.
+          event.preventDefault();
+          setOpen((current) => !current);
+        }}
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        <Info className="size-3.5" aria-hidden />
+        <span className="sr-only">{description}</span>
+      </TooltipTrigger>
+      <TooltipContent id={id} side="top" className="max-w-[16rem] text-left font-normal">
+        {description}
+      </TooltipContent>
+    </Tooltip>
   );
 }
 

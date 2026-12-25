@@ -17,7 +17,8 @@ import {
   AttributeValueOption,
   PickerProductImage,
   PickerSelectedLine,
-  effectiveProductImage,
+  pickerPreviewImage,
+  reachableValuesFor,
 } from './order-picker-shared';
 
 /**
@@ -48,8 +49,10 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
   const picked = choices[current.id] ?? {};
   const isOpen = expanded.includes(current.id);
   const singleVariant = current.axes.length === 0 ? current.variants[0] ?? null : null;
-  // Complete selection -> that variant's effective image; otherwise the product's own.
+  // Complete selection -> that variant's effective image; a partial selection
+  // previews the chosen attribute value's own image; otherwise the product's own.
   const selectedVariant = singleVariant ?? resolveVariant(current, picked);
+  const previewImage = pickerPreviewImage(current, picked, selectedVariant);
   const priceText = current.priceRange
     ? current.priceRange.min === current.priceRange.max
       ? formatMoney(current.priceRange.min)
@@ -62,16 +65,17 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
       data-testid="order-picker-mobile-card"
       data-expanded={isOpen ? 'true' : 'false'}
       /*
-       * `self-start` keeps this card at its natural height inside the wrapping
-       * row, so expanding it cannot stretch or increase the height of the card
-       * in the neighbouring column.
+       * `self-start` keeps this card at its natural height inside its grid
+       * cell, so expanding it cannot stretch the card in the neighbouring
+       * column. The grid gives every card exactly one of the two columns, so
+       * the last card of an odd count stays one column wide instead of
+       * stretching across the whole row.
        */
-      style={{ flex: '1 1 8.25rem', minWidth: 'min(100%, 8.25rem)' }}
       className="flex min-w-0 flex-col self-start rounded-xl border border-border/80 bg-card shadow-sm shadow-foreground/[0.02]"
     >
       <div className="aspect-[4/3] w-full overflow-hidden rounded-t-xl bg-muted">
         <PickerProductImage
-          src={effectiveProductImage(current, selectedVariant)}
+          src={previewImage}
           alt={`${current.baseSku} product image`}
           className="h-full w-full"
           iconClassName="size-8"
@@ -94,7 +98,10 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
             <span data-testid="order-picker-product-sku" className="block break-all font-mono text-sm font-semibold leading-snug">
               {current.baseSku}
             </span>
-            <span className="mt-0.5 block break-words text-sm font-bold tabular-nums">
+            {/* The effective selling price is green, using the app's success
+                colour. An original/list price stays neutral and struck through,
+                so the reduced figure is the one that stands out. */}
+            <span data-testid="order-picker-effective-price" className="mt-0.5 block break-words text-sm font-bold tabular-nums text-success">
               {selectedVariant ? formatMoney(selectedVariant.unitPrice) : priceText}
               {selectedVariant?.discountPrice ? (
                 <span className="ml-1 text-xs font-normal text-muted-foreground line-through">{formatMoney(selectedVariant.sellingPrice)}</span>
@@ -124,7 +131,10 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
                             return <AttributeValueChip key={value.id} value={value} />;
                           }
                           const isPicked = picked[attribute.attributeId] === value.id;
-                          const reachable = current.variants.some((variant) => variant.attributeValueIds.includes(value.id));
+                          // Only values some real variant can still combine with
+                          // what is already chosen; an impossible combination is
+                          // offered as unavailable rather than as a dead end.
+                          const reachable = reachableValuesFor(current, picked, attribute.attributeId).has(value.id);
                           return (
                             <AttributeValueOption
                               key={value.id}
@@ -281,9 +291,9 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
 
         <div className="px-3 py-3">
           {loading ? (
-            <ul aria-label="Loading products" className="flex flex-wrap items-start gap-3">
+            <ul aria-label="Loading products" className="grid grid-cols-2 items-start gap-3">
               {Array.from({ length: 6 }).map((_, index) => (
-                <li key={index} style={{ flex: '1 1 8.25rem', minWidth: 'min(100%, 8.25rem)' }} className="overflow-hidden rounded-xl border">
+                <li key={index} className="overflow-hidden rounded-xl border">
                   <Skeleton className="aspect-[4/3] w-full" />
                   <div className="space-y-2 p-3">
                     <Skeleton className="h-4 w-2/3" />
@@ -299,10 +309,13 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
             <EmptyState icon={PackageSearch} title="No products match" description="Try a different SKU search." />
           ) : (
             /*
-             * `items-start` is what keeps an expanded card from stretching the
-             * card next to it: each card is only as tall as its own content.
+             * A fixed two-column grid: every card occupies exactly one column,
+             * so with an odd number of products the final card stays one column
+             * wide rather than expanding across the whole row. `items-start`
+             * keeps an expanded card from stretching the card beside it — each
+             * card is only as tall as its own content.
              */
-            <ul data-testid="order-picker-mobile-grid" aria-label="Products" className="flex flex-wrap items-start gap-3">
+            <ul data-testid="order-picker-mobile-grid" aria-label="Products" className="grid grid-cols-2 items-start gap-3">
               {rows.map((product) => renderMobileProductCard(api, product))}
             </ul>
           )}

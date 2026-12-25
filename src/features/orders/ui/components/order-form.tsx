@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowLeft, PackagePlus, Printer, ScanBarcode, ShoppingBa
 import { Button } from '@/components/ui/button';
 import { FORM_ACTION_BAR_SPACE, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { Input } from '@/components/ui/input';
+import { DateInput } from '@/components/ui/date-input';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -184,7 +185,7 @@ export function OrderForm(props: OrderFormProps) {
               className={inStore ? 'col-span-2' : undefined}
               description={isEdit ? 'The placed date is fixed after the order is created.' : 'Business date when this order was placed.'}
             >
-              <Input id="orderDate" type="date" readOnly={isEdit} {...form.register('orderDate')} />
+              <DateInput id="orderDate" readOnly={isEdit} {...form.register('orderDate')} />
             </FormField>
             {!inStore ? (
               <FormField
@@ -194,9 +195,8 @@ export function OrderForm(props: OrderFormProps) {
                 description="Requested product receiving or delivery date. A date starts the order On hold unless you explicitly choose Pre-order. Leave blank for no requested date."
                 error={errors.holdUntil}
               >
-                <Input
+                <DateInput
                   id="holdUntil"
-                  type="date"
                   min={nextBusinessDateInput()}
                   aria-invalid={Boolean(errors.holdUntil)}
                   {...form.register('holdUntil', { onChange: () => setErrors((previous) => ({ ...previous, holdUntil: '' })) })}
@@ -214,7 +214,7 @@ export function OrderForm(props: OrderFormProps) {
                 id="initialStatus"
                 label="Start as"
                 className="col-span-2"
-                description={combinedShort
+                hint={combinedShort
                   ? 'Pre-order: a line cannot be covered from any store you may draw stock from. No stock is reserved.'
                   : transferResolvable
                     ? 'On hold: the selected store is short but another of your stores can cover it, so a Store transfer requested label is attached. On hold reserves nothing.'
@@ -455,7 +455,7 @@ export function OrderForm(props: OrderFormProps) {
               <FormField
                 id="deliveryCharge"
                 label="Delivery charge (৳)"
-                hint="Billed to the customer and added to their amount due. Courier delivery charges are tracked separately."
+                description="Billed to the customer and added to their amount due. Courier delivery charges are tracked separately."
               >
                 <div className="flex flex-col gap-2 sm:flex-row">
                   <Input
@@ -533,7 +533,7 @@ export function OrderForm(props: OrderFormProps) {
               </div>
             ) : (
               <>
-                <FormField id="amountPaid" label="Advance / already paid (৳)" hint="Cannot exceed the amount payable.">
+                <FormField id="amountPaid" label="Advance / already paid (৳)" description="Cannot exceed the amount payable.">
                   <Input id="amountPaid" inputMode="decimal" className="text-right tabular-nums" {...form.register('amountPaid')} />
                 </FormField>
                 {advance.greaterThan(0) ? (
@@ -561,7 +561,7 @@ export function OrderForm(props: OrderFormProps) {
               </>
             )}
             {isEdit && requiresEditReason ? (
-              <FormField id="editReason" label="Reason for restricted edit" required hint="Recorded with the order edit for audit. Enter at least 5 characters.">
+              <FormField id="editReason" label="Reason for restricted edit" required description="Recorded with the order edit for audit. Enter at least 5 characters.">
                 <Textarea
                   id="editReason"
                   rows={2}
@@ -572,11 +572,11 @@ export function OrderForm(props: OrderFormProps) {
                 />
               </FormField>
             ) : null}
-            <FormField id="internalNote" label="Internal note" hint="Visible to staff only.">
+            <FormField id="internalNote" label="Internal note" description="Visible to staff only.">
               <Textarea id="internalNote" rows={2} {...form.register('internalNote')} />
             </FormField>
             {!inStore ? (
-              <FormField id="courierNote" label="Courier note" hint="Printed for the courier — keep it short and useful.">
+              <FormField id="courierNote" label="Courier note" description="Printed for the courier — keep it short and useful.">
                 <Textarea id="courierNote" rows={2} maxLength={250} {...form.register('courierNote')} />
               </FormField>
             ) : null}

@@ -12,6 +12,8 @@ import {
   PickerProductImage,
   PickerSelectedLine,
   effectiveProductImage,
+  pickerPreviewImage,
+  reachableValuesFor,
 } from './order-picker-shared';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
@@ -198,11 +200,14 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                 const resolvedAvailable = resolved?.stockItemId ? available[resolved.stockItemId] : undefined;
                 const singleVariant = product$.axes.length === 0 ? product$.variants[0] ?? null : null;
                 /*
-                 * A complete selection shows that variant's effective image;
-                 * an incomplete one falls back to the product's own picture.
-                 * Both come from the server-resolved catalogue image chain.
+                 * Nothing chosen -> the product's base image. A chosen attribute
+                 * value with its own image -> that image immediately, even with
+                 * other axes unchosen. A complete selection naming a real variant
+                 * -> that variant's effective image. All resolved through the
+                 * shared catalogue selection rules, so this list, the mobile
+                 * picker and the product pages cannot disagree.
                  */
-                const headerImage = effectiveProductImage(product$, singleVariant ?? resolved);
+                const headerImage = pickerPreviewImage(product$, picked, singleVariant ?? resolved);
                 const headerPrice = singleVariant
                   ? formatMoney(singleVariant.unitPrice)
                   : product$.priceRange && product$.priceRange.min !== product$.priceRange.max
@@ -231,7 +236,8 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                         <span data-testid="order-picker-product-sku" className="block break-all font-mono text-sm font-semibold">
                           {product$.baseSku}
                         </span>
-                        <span className="block break-words text-xs text-muted-foreground">{headerPrice}</span>
+                        {/* The effective selling price is green. */}
+                        <span data-testid="order-picker-effective-price" className="block break-words text-xs font-medium text-success">{headerPrice}</span>
                       </span>
                       <ChevronDown className={cn('size-4 shrink-0 text-muted-foreground transition-[transform,color] group-hover:text-primary', isOpen && 'rotate-180 text-primary')} />
                     </button>
@@ -243,7 +249,7 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                             <div className="flex flex-wrap items-center justify-between gap-2">
                               <div className="text-xs text-muted-foreground">
                                 <span className="font-mono">{singleVariant.sku}</span>
-                                <span className="ml-2 font-medium text-foreground">{formatMoney(singleVariant.unitPrice)}</span>
+                                <span className="ml-2 font-medium text-success">{formatMoney(singleVariant.unitPrice)}</span>
                                 {/*
                                   Always rendered: the badge itself distinguishes
                                   "still checking" from "not enough stock", which the
@@ -276,8 +282,10 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                 <div className="flex flex-wrap gap-1">
                                   {axis.values.map((value) => {
                                     const isPicked = picked[axis.attributeId] === value.id;
-                                    // A value is only enabled if some active variant carries it.
-                                    const reachable = product$.variants.some((variant) => variant.attributeValueIds.includes(value.id));
+                                    // Only a value some real variant can still combine with
+                                    // what is already chosen: an impossible combination is
+                                    // shown as unavailable rather than as a dead end.
+                                    const reachable = reachableValuesFor(product$, picked, axis.attributeId).has(value.id);
                                     return (
                                       <AttributeValueOption
                                         key={value.id}
@@ -310,13 +318,13 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                     staff had to trust the label alone.
                                   */}
                                   <PickerProductImage
-                                    src={effectiveProductImage(product$, resolved)}
+                                    src={pickerPreviewImage(product$, picked, resolved)}
                                     alt=""
                                     className="size-10 rounded border"
                                   />
                                   <span>
                                     <span className="font-mono text-muted-foreground">{resolved.sku}</span>
-                                    <span className="ml-2 font-medium">{formatMoney(resolved.unitPrice)}</span>
+                                    <span className="ml-2 font-medium text-success">{formatMoney(resolved.unitPrice)}</span>
                                     {resolved.discountPrice ? (
                                       <span className="ml-1 text-muted-foreground line-through">{formatMoney(resolved.sellingPrice)}</span>
                                     ) : null}

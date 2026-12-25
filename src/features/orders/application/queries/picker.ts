@@ -204,11 +204,29 @@ function mapProduct(product: PickerRow): PickerProduct {
     return attribute.values.find((entry) => entry.attributeValueId === attributeValueId)?.imageUrl ?? null;
   };
 
-  const axes = product.attributes.map((attribute) => ({
-    attributeId: attribute.attributeId,
-    name: attribute.attribute.name,
-    values: attribute.attribute.values.map((value) => ({ ...value, imageUrl: valueImageOf(attribute, value.id) })),
-  }));
+  /*
+   * Only the values a real, active, sellable variant actually uses are offered.
+   *
+   * The axes used to be built from every active value of the attribute's GLOBAL
+   * definition, so a product whose real variants are only Black and Red still
+   * offered Blue and Orange simply because those exist in the shared attribute
+   * list — and picking one led nowhere. Filtering happens here, in the read
+   * model, rather than by hiding options in CSS, so the client is never sent a
+   * value it must not show. A retired variant, and one with no active stock
+   * item, cannot be sold and so contributes nothing.
+   */
+  const sellableValueIds = new Set(
+    variants.filter((variant) => variant.isActive && variant.stockItemId).flatMap((variant) => variant.attributeValueIds),
+  );
+  const axes = product.attributes
+    .map((attribute) => ({
+      attributeId: attribute.attributeId,
+      name: attribute.attribute.name,
+      values: attribute.attribute.values
+        .filter((value) => sellableValueIds.has(value.id))
+        .map((value) => ({ ...value, imageUrl: valueImageOf(attribute, value.id) })),
+    }))
+    .filter((axis) => axis.values.length > 0);
   // The picker cards need every value configured for THIS product, including
   // descriptive attributes that are not used to resolve a variant.
   const attributes = product.attributes.map((attribute) => ({

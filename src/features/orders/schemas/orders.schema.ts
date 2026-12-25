@@ -121,6 +121,30 @@ export const updateOrderSchema = orderAddressSchema.extend({
   idempotencyKey,
 });
 
+/**
+ * Focused line-item edit: what is in the box and what it costs — nothing else.
+ *
+ * The full `updateOrderSchema` also carries the customer, the delivery address
+ * and both notes, and requires a delivery address and district of at least a
+ * few characters. A counter sale legitimately has neither, so editing the lines
+ * of an in-store order through the full schema failed on fields that were not
+ * even on screen. This schema carries only what the line editor actually edits,
+ * and the command fills everything else from the persisted order, so a line-only
+ * edit can neither fail on hidden fields nor overwrite them.
+ */
+export const updateOrderLinesSchema = z.object({
+  orderId: z.string().min(1),
+  expectedVersion: z.coerce.number().int().min(0),
+  lines: z.array(orderLineSchema.extend({ id: z.string().optional() })).min(1, 'Add at least one item').max(50, 'Too many lines for one order'),
+  deliveryCharge: optionalMoney,
+  /** Set only when a permitted user deliberately replaced the store's amount. */
+  deliveryChargeOverride: z.boolean().optional(),
+  orderDiscountType: z.enum(['FIXED', 'PERCENT']).nullable().optional(),
+  orderDiscountValue: optionalMoney,
+  reason: z.string().trim().max(500).nullish().transform((value) => (value ? value : null)),
+  idempotencyKey,
+});
+
 export const changeOrderStatusSchema = z.object({
   orderId: z.string().min(1),
   status: z.enum([
@@ -136,6 +160,8 @@ export const changeOrderStatusSchema = z.object({
   override: z.boolean().default(false),
   confirmRackOutWarning: z.boolean().optional().default(false),
 });
+
+export type UpdateOrderLinesInput = z.infer<typeof updateOrderLinesSchema>;
 
 export const createOrderLabelSchema = z.object({
   orderId: z.string().min(1),

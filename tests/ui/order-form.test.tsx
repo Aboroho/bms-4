@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { businessDateKey } from '@/lib/dates';
@@ -110,6 +110,23 @@ beforeEach(() => {
  * The form renders a desktop and a mobile presentation of the same fields, so
  * every query is scoped to the first match rather than asserting on a singleton.
  */
+
+/**
+ * The control inside one field, found through the `data-field` hook `FormField`
+ * puts on every field wrapper.
+ *
+ * Static field help moved into a small information button beside the label, and
+ * that button's accessible name is "About <label>" — which a loose
+ * `getByLabelText(/label/i)` regex now matches as well. Scoping the query to the
+ * field container finds the control itself and cannot be confused with its help
+ * button.
+ */
+function fieldControl(field: string) {
+  const wrapper = document.querySelector(`[data-field="${field}"]`);
+  if (!wrapper) throw new Error(`No field rendered for ${field}`);
+  return wrapper.querySelector('input, textarea, [role="combobox"]') as HTMLElement;
+}
+
 async function fillCustomer(user: ReturnType<typeof userEvent.setup>) {
   const [phone] = screen.getAllByLabelText(/customer phone/i);
   await user.type(phone, '01712345678');
@@ -137,7 +154,7 @@ describe('create order', () => {
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
     expect(screen.getByText(/Billed to the customer and added to their amount due/)).toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText(/order date/i), { target: { value: '2026-02-03' } });
+    fireEvent.change(fieldControl('orderDate'), { target: { value: '2026-02-03' } });
 
     await fillCustomer(user);
     await user.click(screen.getAllByText('stub-add-item')[0]);
@@ -163,7 +180,7 @@ describe('create order', () => {
     createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-hold', code: 'ORD-HOLD' } });
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
-    const holdUntil = screen.getAllByLabelText(/hold until/i)[0] as HTMLInputElement;
+    const holdUntil = fieldControl('holdUntil') as HTMLInputElement;
     expect(holdUntil).toHaveValue('');
     fireEvent.change(holdUntil, { target: { value: '2099-06-20' } });
     expect(screen.getAllByRole('combobox', { name: /start as/i })[0]).toHaveTextContent(/on hold/i);
@@ -180,7 +197,7 @@ describe('create order', () => {
     createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-pre', code: 'ORD-PRE' } });
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
-    const holdUntil = screen.getAllByLabelText(/hold until/i)[0] as HTMLInputElement;
+    const holdUntil = fieldControl('holdUntil') as HTMLInputElement;
     fireEvent.change(holdUntil, { target: { value: '2099-06-21' } });
     await user.click(screen.getAllByRole('combobox', { name: /start as/i })[0]!);
     await user.click(await screen.findByRole('option', { name: 'Pre-order' }));
@@ -196,7 +213,7 @@ describe('create order', () => {
   it('rejects today as a Hold until date before calling the server action', async () => {
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
-    const holdUntil = screen.getAllByLabelText(/hold until/i)[0] as HTMLInputElement;
+    const holdUntil = fieldControl('holdUntil') as HTMLInputElement;
     fireEvent.change(holdUntil, { target: { value: businessDateKey(new Date()) } });
     await fillCustomer(user);
     await user.click(screen.getAllByText('stub-add-item')[0]);
@@ -414,7 +431,7 @@ describe('restricted order edit', () => {
     render(<OrderForm stores={stores} activeStoreId="store-1" initial={initial} requiresEditReason />);
 
     expect(screen.getAllByRole('button', { name: /save changes/i })[0]).toBeDisabled();
-    await user.type(screen.getByLabelText(/reason for restricted edit/i), 'Correcting a cancelled order');
+    await user.type(fieldControl('editReason'), 'Correcting a cancelled order');
     await press(user, /^save changes$/i);
 
     await waitFor(() => expect(updateOrderAction).toHaveBeenCalledTimes(1));
@@ -570,20 +587,20 @@ describe('customer and delivery fields', () => {
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
     // The Delivery note input is gone from the frontend…
     expect(document.querySelector('#deliveryNote')).toBeNull();
-    expect(screen.queryByLabelText(/delivery note/i)).not.toBeInTheDocument();
+    expect(document.querySelector('[data-field="deliveryNote"]')).toBeNull();
     expect(screen.queryByPlaceholderText(/call before delivery/i)).not.toBeInTheDocument();
 
     // …while Courier note and Internal note remain, and Courier note is editable.
-    const courier = screen.getByLabelText(/courier note/i);
+    const courier = fieldControl('courierNote');
     expect(courier).toBeInTheDocument();
     expect(courier.tagName).toBe('TEXTAREA');
     expect(courier).not.toHaveAttribute('readonly');
-    expect(screen.getByLabelText(/internal note/i)).toBeInTheDocument();
+    expect(fieldControl('internalNote')).toBeInTheDocument();
   });
 
   it('keeps the internal note unchanged', () => {
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
-    const internal = screen.getByLabelText(/internal note/i);
+    const internal = fieldControl('internalNote');
     expect(internal.tagName).toBe('TEXTAREA');
     expect(internal).toHaveAttribute('rows', '2');
   });
@@ -643,7 +660,7 @@ describe('delivery note preservation on edit', () => {
     expect(screen.getByLabelText(/customer name/i)).toHaveValue('Existing Buyer');
 
     // Change something unrelated and save.
-    fireEvent.change(screen.getByLabelText(/courier note/i), { target: { value: 'Handle with care' } });
+    fireEvent.change(fieldControl('courierNote'), { target: { value: 'Handle with care' } });
     await press(user, /save changes|update order|^save$/i);
 
     await waitFor(() => expect(updateOrderAction).toHaveBeenCalled());

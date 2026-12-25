@@ -22,6 +22,7 @@ import { getCatalogueOptions } from '@/features/catalogue/server';
 import { RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import { can, canAny, canInStore, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
+import { canEditOrderWithPermissions, orderEditRestrictions } from '@/features/orders/domain/order-editability';
 import { collapseDuplicateStatusEvents } from '@/features/orders/domain/activity-dedup';
 import { normalizeOrderActivityEvents, type RawActivityEvent } from '@/features/orders/domain/activity-events';
 import type { PermissionKey } from '@/lib/permissions';
@@ -137,22 +138,40 @@ export async function loadOrderDetailPage(id: string) {
     type: fromPrismaOrderLabelType(label.type),
     source: label.source,
   }));
-  // Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
-  // money is settled, or a courier parcel is live, details edits also need the
-  // dedicated after-dispatch permission and an audited reason.
-  const EDITABLE_STATUSES = ['PENDING', 'PRE_ORDER', 'ON_HOLD', 'CONFIRMED', 'READY_TO_DISPATCH'];
-  const hasCourierStatus = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
-  const hasDispatchedHistory = hasCourierStatus || Boolean(order.dispatchedAt);
-  const requiresEditReason =
-    hasDispatchedHistory || order.settlementStatus === 'SETTLED' || !EDITABLE_STATUSES.includes(order.status);
-  const requiresAfterDispatchPermission = requiresEditReason;
-  const canEditOrder = !isCancelledExchange && (user.isSuperAdmin || (
-    userCan('orders.edit') &&
-    (!requiresAfterDispatchPermission || userCan('orders.edit_after_dispatch'))
-  ));
-  // Courier-booked lines are administrator-only; manually dispatched orders can
-  // also be corrected by staff who hold the explicit after-dispatch permission.
-  const canEditLineItems = !isCancelledExchange && (hasCourierStatus ? user.isSuperAdmin : canEditOrder);
+  /*
+   * Spec 7.7: orders.edit covers ordinary preparation. Once stock has left,
+   * money is settled, or a courier parcel is live, an edit also needs the
+   * dedicated after-dispatch permission and an audited reason.
+   *
+   * The decision itself lives in `order-editability` so the control shown here,
+   * the server action and the command that writes the row all answer the same
+   * question the same way — and every store-scoped permission is resolved
+   * against the order's OWN store, never the store selected in the header.
+   */
+  const restrictions = orderEditRestrictions({
+    status: order.status,
+    courierStatus: order.courierStatus,
+    hasConsignment: Boolean(order.consignment),
+    settlementStatus: order.settlementStatus,
+    dispatchedAt: order.dispatchedAt,
+    isExchange: order.isExchange,
+  });
+  const hasDispatchedHistory = restrictions.courierBooked || Boolean(order.dispatchedAt);
+  const requiresEditReason = restrictions.requiresReason;
+  const canEditThisOrder = canEditOrderWithPermissions({
+    restrictions,
+    canEdit: userCan('orders.edit'),
+    canEditAfterDispatch: userCan('orders.edit_after_dispatch'),
+  });
+  const canEditOrder = !isCancelledExchange && canEditThisOrder;
+  /*
+   * Line editing follows exactly the same rule as any other order edit. It used
+   * to be super-admin-only the moment a courier booking existed, even though
+   * `orders.edit_after_dispatch` is the permission that exists for precisely
+   * that case, so a fully permitted user was shown no Edit items button and had
+   * no way to correct a booked order's lines.
+   */
+  const canEditLineItems = !isCancelledExchange && canEditThisOrder;
   const canResolveAttention = !isCancelledExchange && (user.isSuperAdmin || canResolveDeliveryAttention((key) => can(user, key)));
   // Line-item outcomes each carry their own permission, checked in the order's
   // own store. `canRecordDelivery` also covers the one authorised correction

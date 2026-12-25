@@ -17,11 +17,12 @@ import {
   removeOrderLabelSchema,
   removeStoreTransferRequestedLabelSchema,
   transitionOrderLineAllocationSchema,
+  updateOrderLinesSchema,
   updateOrderNoteSchema,
   updateOrderSchema,
 } from '@/features/orders/schemas/orders.schema';
 import { addManualOrderLabel, removeManualOrderLabel, removeStoreTransferRequestedLabel } from '@/features/orders/application/commands/order-labels';
-import { assertOrderEditable, updateOrder } from '@/features/orders/application/commands/update-order';
+import { assertOrderEditable, updateOrder, updateOrderLines } from '@/features/orders/application/commands/update-order';
 import { updateOrderNote } from '@/features/orders/application/commands/update-order-note';
 import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
 import { createOrder } from '@/features/orders/application/commands/create-order';
@@ -76,14 +77,61 @@ export const createOrderAction = storeAction({ permissions: ['orders.create'], s
   },
 );
 
-export const updateOrderAction = storeAction({ permissions: ['orders.edit'], schema: updateOrderSchema, module: 'orders', action: 'UPDATE', entityType: 'Order' },
+/**
+ * Full order edit.
+ *
+ * Authorization is resolved against the store that OWNS the order, never the
+ * store selected in the header: `storeAction` without a target store checked
+ * `orders.edit` in the active store, so a user holding it there could be let
+ * through for an order belonging somewhere else, and a user holding it only
+ * where the order lives was wrongly refused. The store is read from the order
+ * id on the server; a client-supplied store id is never trusted.
+ */
+export const updateOrderAction = resourceStoreAction(
+  {
+    permissions: ['orders.edit'],
+    schema: updateOrderSchema,
+    module: 'orders',
+    action: 'UPDATE',
+    entityType: 'Order',
+    resourceStoreFromInput: (input: { orderId?: unknown }) => orderStoreFromId(input?.orderId),
+  },
   async ({ input, user }) => {
     // Spec 7.7: editing is its own permission, granted separately from taking
     // orders. Staff may correct an order up to "ready to dispatch"; anything
     // later (dispatched, delivered, returns, cancelled) additionally needs
-    // orders.edit_after_dispatch because stock or money has already moved.
+    // orders.edit_after_dispatch — also checked in the order's own store, inside
+    // the command, so the elevated permission is never super-admin-only.
     await assertOrderEditable(user, input.orderId);
     await updateOrder(user, input);
+    revalidatePath('/orders');
+    revalidatePath(`/orders/${input.orderId}`);
+    revalidatePath('/inventory');
+    return { id: input.orderId };
+  },
+);
+
+/**
+ * Focused line-item edit.
+ *
+ * The line editor used to submit the whole order payload, which requires a
+ * delivery address and district — fields a counter sale legitimately leaves
+ * empty, so editing the lines of an in-store order failed on something that was
+ * not even on screen. This takes only what the line editor shows, authorises it
+ * against the order's own store, and leaves every other column untouched.
+ */
+export const updateOrderLinesAction = resourceStoreAction(
+  {
+    permissions: ['orders.edit'],
+    schema: updateOrderLinesSchema,
+    module: 'orders',
+    action: 'UPDATE_LINES',
+    entityType: 'Order',
+    resourceStoreFromInput: (input: { orderId?: unknown }) => orderStoreFromId(input?.orderId),
+  },
+  async ({ input, user }) => {
+    await assertOrderEditable(user, input.orderId);
+    await updateOrderLines(user, input);
     revalidatePath('/orders');
     revalidatePath(`/orders/${input.orderId}`);
     revalidatePath('/inventory');
@@ -98,8 +146,15 @@ export const updateOrderAction = storeAction({ permissions: ['orders.edit'], sch
  * the existing after-dispatch restriction; the optimistic version and the
  * activity audit are enforced inside the command.
  */
-export const updateOrderNoteAction = storeAction(
-  { permissions: ['orders.edit'], schema: updateOrderNoteSchema, module: 'orders', action: 'NOTE_UPDATE', entityType: 'Order' },
+export const updateOrderNoteAction = resourceStoreAction(
+  {
+    permissions: ['orders.edit'],
+    schema: updateOrderNoteSchema,
+    module: 'orders',
+    action: 'NOTE_UPDATE',
+    entityType: 'Order',
+    resourceStoreFromInput: (input: { orderId?: unknown }) => orderStoreFromId(input?.orderId),
+  },
   async ({ input, user }) => {
     await assertOrderEditable(user, input.orderId);
     const result = await updateOrderNote(user, input);

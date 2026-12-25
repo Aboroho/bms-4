@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import type { OrderLineStatus, OrderStatus } from '@prisma/client';
+import type { OrderLineStatus } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
@@ -15,31 +15,69 @@ import { priceOrder } from '@/features/orders/domain/pricing';
 import { PRE_DISPATCH_ORDER_STATUSES, lineStatusHoldsReservation, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 import { recalculateOrderFinancials, syncOrderCollectable } from '@/features/financials/server';
 
-import type { UpdateOrderInput } from '@/features/orders/schemas/orders.schema';
+import type { UpdateOrderInput, UpdateOrderLinesInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
+import { orderEditRestrictions } from '@/features/orders/domain/order-editability';
 import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 import { changeOrderStatus } from './change-order-status';
 import { holdUntilNote, resolveHoldUntil, syncCustomerAddress } from './create-order';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore, hasStoreAccess } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
-export async function assertOrderEditable(user: SessionUser, orderId: string): Promise<void> {
+/**
+ * Everything needed to decide whether `user` may edit this order, resolved
+ * against the store that OWNS the order.
+ *
+ * `can()` answers against the store selected in the header, which is not
+ * necessarily the store the order belongs to: opening an order from another
+ * permitted store then denied a user who does hold `orders.edit` where the
+ * order actually lives, and — the dangerous direction — could have allowed one
+ * whose grant is only in the header's store. Every check here therefore goes
+ * through `canInStore(user, order.storeId, …)`.
+ */
+async function loadOrderEditContext(orderId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    select: { storeId: true, status: true, isExchange: true, courierStatus: true, settlementStatus: true, consignment: { select: { id: true } } },
+    select: {
+      storeId: true,
+      status: true,
+      isExchange: true,
+      courierStatus: true,
+      settlementStatus: true,
+      dispatchedAt: true,
+      consignment: { select: { id: true } },
+    },
   });
   if (!order) throw new NotFoundError('Order');
+  const restrictions = orderEditRestrictions({
+    status: order.status,
+    courierStatus: order.courierStatus,
+    hasConsignment: Boolean(order.consignment),
+    settlementStatus: order.settlementStatus,
+    dispatchedAt: order.dispatchedAt,
+    isExchange: order.isExchange,
+  });
+  return { order, restrictions };
+}
+
+/** The permissions this caller holds in the order's OWN store. */
+function editPermissionsInOrderStore(user: SessionUser, storeId: string) {
+  return {
+    canEdit: canInStore(user, storeId, 'orders.edit'),
+    canEditAfterDispatch: canInStore(user, storeId, 'orders.edit_after_dispatch'),
+  };
+}
+
+export async function assertOrderEditable(user: SessionUser, orderId: string): Promise<void> {
+  const { order, restrictions } = await loadOrderEditContext(orderId);
   if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   assertOrderNotCancelledExchange(order);
-  if (!user.isSuperAdmin && !can(user, 'orders.edit')) {
-    throw new ForbiddenError('You need the "orders.edit" permission to change this order.');
+  const permissions = editPermissionsInOrderStore(user, order.storeId);
+  if (!permissions.canEdit) {
+    throw new ForbiddenError('You need the "orders.edit" permission in the store that owns this order.');
   }
-  const afterDispatchRestricted =
-    !STAFF_EDITABLE_ORDER.includes(order.status) ||
-    order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment) ||
-    order.settlementStatus === 'SETTLED';
-  if (!afterDispatchRestricted || user.isSuperAdmin || can(user, 'orders.edit_after_dispatch')) return;
+  if (!restrictions.afterDispatchRestricted || permissions.canEditAfterDispatch) return;
   throw new DomainError(
     `A ${ORDER_STATUS_LABELS[order.status].toLowerCase()} order or courier-booked order can only be edited with the "orders.edit_after_dispatch" permission.`,
     'EDIT_REQUIRES_ADMIN',
@@ -51,12 +89,19 @@ export async function assertOrderEditable(user: SessionUser, orderId: string): P
  * and money always stay editable (with the right permission); line quantities
  * only move while every line is pre-dispatch, and the reservation is adjusted
  * line behaviour.
+ *
+ * `options.linesOnly` is the line-item edit path: the customer, delivery and
+ * note columns are left exactly as they are persisted, and the customer's saved
+ * address is not re-synchronised. Everything else — reservation deltas, line
+ * history locks, pricing, the optimistic version check, idempotency and the
+ * activity record — is the same code as a full edit, so the two can never drift.
  */
-export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput): Promise<void> {
-  if (!user.isSuperAdmin && !can(user, 'orders.edit')) {
-    throw new ForbiddenError('You need the "orders.edit" permission to change this order.');
-  }
-  const canEditAfterDispatch = user.isSuperAdmin || can(user, 'orders.edit_after_dispatch');
+export async function updateOrder(
+  user: SessionUser,
+  rawInput: UpdateOrderInput,
+  options: { linesOnly?: boolean } = {},
+): Promise<void> {
+  const linesOnly = options.linesOnly === true;
   const input = normalizeDeliveryLocation(rawInput);
   await withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, `order.update.${input.orderId}`);
@@ -72,6 +117,7 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
         isExchange: true,
         courierStatus: true,
         settlementStatus: true,
+        dispatchedAt: true,
         customerId: true,
         holdUntil: true,
         deliveryCharge: true,
@@ -92,17 +138,37 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
     if (!order) throw new NotFoundError('Order');
     if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
     assertOrderNotCancelledExchange(order);
+
+    /*
+     * Authoritative authorization, in the store that owns the order. `can()`
+     * would answer against whichever store the header happens to point at,
+     * which is how an order opened from another permitted store could be
+     * refused — or, worse, allowed — for the wrong reason.
+     */
+    const permissions = editPermissionsInOrderStore(user, order.storeId);
+    if (!permissions.canEdit) {
+      throw new ForbiddenError('You need the "orders.edit" permission in the store that owns this order.');
+    }
+    const restrictions = orderEditRestrictions({
+      status: order.status,
+      courierStatus: order.courierStatus,
+      hasConsignment: Boolean(order.consignment),
+      settlementStatus: order.settlementStatus,
+      dispatchedAt: order.dispatchedAt,
+      isExchange: order.isExchange,
+    });
+    const canEditAfterDispatch = permissions.canEditAfterDispatch;
     if (order.version !== input.expectedVersion) throw new VersionConflictError('order');
 
-    const dispatchedOrLater = !STAFF_EDITABLE_ORDER.includes(order.status);
-    const courierBooked = order.courierStatus !== 'NOT_BOOKED' || Boolean(order.consignment);
+    const dispatchedOrLater = restrictions.statusRestricted || Boolean(order.dispatchedAt);
+    const courierBooked = restrictions.courierBooked;
     if ((dispatchedOrLater || courierBooked) && !canEditAfterDispatch) {
       throw new DomainError('This order has already been booked or dispatched. Editing requires the "orders.edit_after_dispatch" permission.', 'EDIT_AFTER_DISPATCH');
     }
-    if (order.settlementStatus === 'SETTLED' && !canEditAfterDispatch) {
+    if (restrictions.settled && !canEditAfterDispatch) {
       throw new DomainError('Settled orders cannot be edited.', 'SETTLED_LOCKED');
     }
-    if ((dispatchedOrLater || courierBooked || order.settlementStatus === 'SETTLED') && (input.reason?.trim().length ?? 0) < 5) {
+    if (restrictions.requiresReason && (input.reason?.trim().length ?? 0) < 5) {
       throw new ValidationError('An edit after dispatch, courier booking, or settlement requires a reason of at least 5 characters.', { reason: ['Required'] });
     }
 
@@ -127,8 +193,8 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
      * alone keeps the stored (historical) charge. Moving to another district,
      * or submitting a different amount, re-derives it from the store's rules.
      */
-    const locationChanged = order.deliveryDistrict !== input.deliveryDistrict;
-    const submittedMatchesStored = input.deliveryCharge != null && dec(input.deliveryCharge).equals(order.deliveryCharge);
+    const locationChanged = !linesOnly && order.deliveryDistrict !== input.deliveryDistrict;
+    const submittedMatchesStored = linesOnly || (input.deliveryCharge != null && dec(input.deliveryCharge).equals(order.deliveryCharge));
     const delivery =
       !locationChanged && submittedMatchesStored && order.channel !== 'IN_STORE'
         ? { charge: order.deliveryCharge.toFixed(2), overridden: false, calculated: order.deliveryCharge.toFixed(2) }
@@ -348,21 +414,31 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
       });
     }
 
-    if (order.customerId) await syncCustomerAddress(tx, order.customerId, input);
+    // A line-only edit never rewrites the customer's saved address: it is not
+    // what is being edited, and canonicalising it here would be a silent change.
+    if (order.customerId && !linesOnly) await syncCustomerAddress(tx, order.customerId, input);
 
     const claimed = await tx.order.updateMany({
       where: { id: order.id, version: input.expectedVersion },
       data: {
-        customerName: input.customerName,
-        customerPhone: normalizePhone(input.customerPhone) ?? input.customerPhone,
-        customerAltPhone: input.customerAltPhone,
-        deliveryAddress: input.deliveryAddress,
-        deliveryDistrict: input.deliveryDistrict,
-        deliveryUpazila: input.deliveryUpazila,
-        deliveryNote: input.deliveryNote,
-        internalNote,
+        /*
+         * Everything not being edited keeps its persisted value. A line-only
+         * edit does not carry these fields at all, so they are never written.
+         */
+        ...(linesOnly
+          ? {}
+          : {
+              customerName: input.customerName,
+              customerPhone: normalizePhone(input.customerPhone) ?? input.customerPhone,
+              customerAltPhone: input.customerAltPhone,
+              deliveryAddress: input.deliveryAddress,
+              deliveryDistrict: input.deliveryDistrict,
+              deliveryUpazila: input.deliveryUpazila,
+              deliveryNote: input.deliveryNote,
+              internalNote,
+              courierNote: input.courierNote ?? null,
+            }),
         holdUntil,
-        courierNote: input.courierNote ?? null,
         grossAmount: totals.grossAmount,
         lineDiscountTotal: totals.lineDiscountTotal,
         orderDiscountType: input.orderDiscountType ?? null,
@@ -417,9 +493,65 @@ export async function updateOrder(user: SessionUser, rawInput: UpdateOrderInput)
   });
 }
 
-export const PRE_DISPATCH_LINE: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED'];
+/**
+ * Line-item edit: add, remove or change quantities and line discounts, and
+ * nothing else.
+ *
+ * The persisted customer, delivery and note values are read here and handed
+ * straight back, and `updateOrder` is told not to write them at all, so a
+ * line-only edit can neither fail on a hidden field (an in-store order has no
+ * delivery address or district) nor blank one. Every other rule — reservation
+ * deltas, line history locks, pricing, the optimistic version check,
+ * idempotency and the activity record — is the same code path as a full edit.
+ */
+export async function updateOrderLines(user: SessionUser, input: UpdateOrderLinesInput): Promise<void> {
+  await assertOrderEditable(user, input.orderId);
+  const order = await prisma.order.findUnique({
+    where: { id: input.orderId },
+    select: {
+      customerName: true,
+      customerPhone: true,
+      customerAltPhone: true,
+      deliveryAddress: true,
+      deliveryDistrict: true,
+      deliveryUpazila: true,
+      deliveryNote: true,
+      internalNote: true,
+      courierNote: true,
+      holdUntil: true,
+    },
+  });
+  if (!order) throw new NotFoundError('Order');
+  await updateOrder(
+    user,
+    {
+      orderId: input.orderId,
+      expectedVersion: input.expectedVersion,
+      // Carried so the shared pricing and hold logic has a complete input, but
+      // never written back: `linesOnly` skips every one of these columns.
+      customerName: order.customerName ?? '',
+      customerPhone: order.customerPhone ?? '',
+      customerAltPhone: order.customerAltPhone ?? '',
+      deliveryAddress: order.deliveryAddress ?? '',
+      deliveryDistrict: order.deliveryDistrict ?? '',
+      deliveryUpazila: order.deliveryUpazila,
+      deliveryNote: order.deliveryNote,
+      internalNote: order.internalNote,
+      courierNote: order.courierNote,
+      holdUntil: null,
+      lines: input.lines,
+      deliveryCharge: input.deliveryCharge,
+      deliveryChargeOverride: input.deliveryChargeOverride,
+      orderDiscountType: input.orderDiscountType,
+      orderDiscountValue: input.orderDiscountValue,
+      reason: input.reason,
+      idempotencyKey: input.idempotencyKey,
+    },
+    { linesOnly: true },
+  );
+}
 
-const STAFF_EDITABLE_ORDER: OrderStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH'];
+export const PRE_DISPATCH_LINE: OrderLineStatus[] = ['PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED'];
 
 function holdUntilKey(value: Date | null): string | null {
   return value ? businessDateKey(value) : null;

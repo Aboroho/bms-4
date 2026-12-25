@@ -440,3 +440,31 @@
   min-height: 0;
   min-width: 0;
 }
+
+/*
+ * Date inputs.
+ *
+ * The native `::-webkit-calendar-picker-indicator` is moved onto the visible
+ * calendar icon drawn by `DateInput` and made transparent, so clicking the icon
+ * opens the browser's own picker. It stays in the DOM and keeps its keyboard
+ * and assistive-technology behaviour; only its appearance is replaced. Firefox
+ * and Safari draw no indicator at all, which is why the visible icon is ours.
+ */
+.date-input {
+  position: relative;
+}
+.date-input::-webkit-calendar-picker-indicator {
+  position: absolute;
+  left: 0.5rem;
+  top: 50%;
+  transform: translateY(-50%);
+  margin: 0;
+  padding: 0;
+  width: 1.25rem;
+  height: 1.25rem;
+  opacity: 0;
+  cursor: pointer;
+}
+.date-input::-webkit-date-and-time-value {
+  text-align: left;
+}
