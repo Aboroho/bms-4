@@ -415,7 +415,12 @@ describe('responsive layout', () => {
     expect(page).toContain('rowTargets(row).filter((target) => user.isSuperAdmin || can(user, permissionForTransition(target.status)))');
     expect(bulk).toContain('commonTargets.filter((status) => allowedTargets.includes(status))');
     expect(bulk).toContain('.filter((status) => allowedTargets.includes(status))');
-    expect(page).toContain('const canSendAllVisibleConfirmed =');
+    // Status-wide sweeps are scoped by permission + the server-side
+    // status-wide counts, never by the visible page or active filters.
+    expect(page).toContain('const canSendAllToCourier =');
+    expect(page).toContain('wideCounts.confirmedBookable > 0');
+    expect(page).toContain('<SendAllToCourier count={wideCounts.confirmedBookable} />');
+    expect(page).not.toContain('canSendAllVisibleConfirmed');
   });
 
   it('preserves order outcome data, exchange navigation, and the compact payment presentation', () => {
