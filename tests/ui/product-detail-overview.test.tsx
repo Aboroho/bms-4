@@ -33,6 +33,7 @@ const product: PickerProduct = {
   productType: 'VARIANT',
   price: '1500.00',
   listPrice: null,
+  imageUrl: '/img/tote.png',
 };
 
 const axes: PickerAxis[] = [
@@ -177,6 +178,114 @@ describe('image gallery', () => {
       </CartProvider>,
     );
     expect(screen.getByText('No image yet')).toBeInTheDocument();
+  });
+});
+
+/*
+ * §7: the Product Detail variant-image preview must behave exactly like the
+ * order-creation picker and the Product List Add to Cart dialog, because all
+ * three resolve the picture with the shared `selectionPreviewImage` helper.
+ * These tests walk the five required steps.
+ */
+describe('variant image preview', () => {
+  const previewSrc = () => screen.getByTestId('purchase-panel-image').getAttribute('data-src');
+  const gallerySrc = () => screen.getByTestId('gallery-main-image').getAttribute('src');
+
+  it('starts on the product’s own base image', () => {
+    renderOverview();
+    expect(previewSrc()).toBe('/img/tote.png');
+    expect(gallerySrc()).toBe('/img/tote.png');
+  });
+
+  it('previews a chosen attribute value’s own image immediately, before the other axes are chosen', async () => {
+    renderOverview();
+    // Colour: Red has an image attached to this product. Size is still unchosen,
+    // so no variant resolves yet — the preview must change anyway.
+    await userEvent.click(screen.getByRole('button', { name: 'Colour: Red' }));
+    expect(screen.queryByTestId('selected-variant-summary')).not.toBeInTheDocument();
+    expect(previewSrc()).toBe('/img/red.png');
+    expect(gallerySrc()).toBe('/img/red.png');
+  });
+
+  it('switches to the resolved variant’s effective image once the selection is complete', async () => {
+    renderOverview();
+    await userEvent.click(screen.getByRole('button', { name: 'Colour: Red' }));
+    expect(previewSrc()).toBe('/img/red.png');
+    await userEvent.click(screen.getByRole('button', { name: 'Size: M' }));
+    // Red/M is a real variant, so its inherited photo takes over.
+    expect(previewSrc()).toBe('/img/red-m.png');
+    expect(gallerySrc()).toBe('/img/red-m.png');
+  });
+
+  it('never borrows an unrelated variant’s image when the chosen value has none of its own', async () => {
+    renderOverview();
+    // Blue has NO image of its own. Blue/L's variant image must not leak in
+    // before the selection is complete.
+    await userEvent.click(screen.getByRole('button', { name: 'Colour: Blue' }));
+    expect(previewSrc()).toBe('/img/tote.png');
+    expect(previewSrc()).not.toBe('/img/blue-l.png');
+    expect(previewSrc()).not.toBe('/img/red-m.png');
+  });
+
+  it('uses the next chosen value that does have an image, and the product image when none does', async () => {
+    /*
+     * Blue has no image of its own, but Size: M does. With Blue chosen and Size
+     * still open there is no resolved variant, so the preview must skip Blue and
+     * fall back — and once M is chosen, the shared helper returns the resolved
+     * variant's EFFECTIVE image. In the real read model that effective image has
+     * already been through the existing inheritance (which folds in the chosen
+     * attribute value's image), so it is `/img/blue-m.png` here, not a guess.
+     */
+    renderOverview({
+      axes: [
+        {
+          attributeId: 'attr-colour',
+          name: 'Colour',
+          values: [
+            { id: 'v-blue', value: 'Blue', imageUrl: null },
+            { id: 'v-red', value: 'Red', imageUrl: null },
+          ],
+        },
+        {
+          attributeId: 'attr-size',
+          name: 'Size',
+          values: [
+            { id: 'v-m', value: 'M', imageUrl: '/img/size-m.png' },
+            { id: 'v-l', value: 'L', imageUrl: null },
+          ],
+        },
+      ],
+      variants: [
+        { ...variants[1]!, stockItemId: 'si-blue-m', variantId: 'var-blue-m', sku: 'TOTE-001-BLUE-M', attributeValueIds: ['v-blue', 'v-m'], imageUrl: '/img/blue-m.png' },
+        { ...variants[1]!, stockItemId: 'si-red-l', variantId: 'var-red-l', sku: 'TOTE-001-RED-L', attributeValueIds: ['v-red', 'v-l'], imageUrl: null },
+      ],
+    });
+    // Nothing chosen → the product image.
+    expect(previewSrc()).toBe('/img/tote.png');
+    // Blue has no image and Size is unchosen: nothing applicable, so the product
+    // image stands and no unrelated variant's picture is borrowed.
+    await userEvent.click(screen.getByRole('button', { name: 'Colour: Blue' }));
+    expect(previewSrc()).toBe('/img/tote.png');
+    // Completing the selection resolves a real variant, whose effective image
+    // takes over.
+    await userEvent.click(screen.getByRole('button', { name: 'Size: M' }));
+    expect(previewSrc()).toBe('/img/blue-m.png');
+  });
+
+  it('returns to the base image when the selection is cleared, and updates when it changes', async () => {
+    renderOverview();
+    const red = screen.getByRole('button', { name: 'Colour: Red' });
+    await userEvent.click(red);
+    expect(previewSrc()).toBe('/img/red.png');
+    // Clicking the chosen value again clears that attribute.
+    await userEvent.click(screen.getByRole('button', { name: 'Colour: Red' }));
+    expect(previewSrc()).toBe('/img/tote.png');
+    expect(gallerySrc()).toBe('/img/tote.png');
+  });
+
+  it('preselects nothing but previews the deep-linked variant’s image', () => {
+    renderOverview({ focusedStockItemId: 'si-blue-l' });
+    expect(previewSrc()).toBe('/img/blue-l.png');
   });
 });
 

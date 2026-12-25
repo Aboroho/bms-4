@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { formatMoney } from '@/lib/money';
 import { useCart } from '@/features/cart/ui/cart-provider';
+import { selectionPreviewImage, type VariantSelectionInput } from '../../domain/variant-selection';
 
 /** One attribute dimension the product actually configures, with its values. */
 export type PickerAxis = {
@@ -47,6 +48,12 @@ export type PickerProduct = {
   /** The product's own effective price, used when there are no variants. */
   price: string;
   listPrice: string | null;
+  /**
+   * The product's own base image — what the preview shows before anything is
+   * chosen, and what it falls back to when a chosen value has no image of its
+   * own. Optional so an older caller keeps compiling.
+   */
+  imageUrl?: string | null;
 };
 
 /**
@@ -81,6 +88,7 @@ export function ProductPurchasePanel({
   variants,
   focusedStockItemId,
   onVariantChange,
+  onSelectionImageChange,
 }: {
   product: PickerProduct;
   axes: PickerAxis[];
@@ -90,6 +98,14 @@ export function ProductPurchasePanel({
   focusedStockItemId?: string | null;
   /** Lets the gallery follow the selected variant's image. */
   onVariantChange?: (variant: PickerVariant | null) => void;
+  /**
+   * The picture the current selection should show, recomputed on every change:
+   * the base image, then a chosen attribute value's own image as soon as it is
+   * picked, then the resolved variant's effective image. This is what makes the
+   * Product Detail preview behave exactly like the order-creation picker and
+   * the Add to Cart dialog, because all three resolve it with the same helper.
+   */
+  onSelectionImageChange?: (imageUrl: string | null) => void;
 }) {
   const cart = useCart();
   const isVariable = product.productType === 'VARIANT' && axes.length > 0 && variants.length > 0;
@@ -177,6 +193,53 @@ export function ProductPurchasePanel({
 
   const productSellable = product.status === 'ACTIVE';
   const activeVariant = selectedVariant;
+
+  /*
+   * The picture for the current selection, resolved by the SAME shared helper
+   * the order-creation picker and the Product List Add to Cart dialog use.
+   *
+   * Previously this panel reported only the fully resolved variant, so picking
+   * "Red" — before choosing a size — changed nothing here while the other two
+   * interfaces previewed Red immediately. `selectionPreviewImage` implements
+   * all five required steps: the base image to start with, a chosen value's own
+   * image straight away even with other axes unchosen, the resolved variant's
+   * effective image once the selection is complete, no borrowing of an
+   * unrelated variant's image when a chosen value has none, and an immediate
+   * update when a value is changed or cleared.
+   *
+   * The variant itself is still resolved by this component's own logic, which
+   * the cart, the price and the availability figure depend on and which the
+   * existing tests cover; only the image rules were in conflict.
+   */
+  const selectionInput = React.useMemo<VariantSelectionInput>(
+    () => ({
+      axes: axes.map((axis) => ({
+        attributeId: axis.attributeId,
+        name: axis.name,
+        values: axis.values.map((value) => ({ id: value.id, imageUrl: value.imageUrl })),
+      })),
+      variants: variants.map((variant) => ({
+        id: variant.stockItemId,
+        sku: variant.sku,
+        imageUrl: variant.imageUrl,
+        attributeValueIds: variant.attributeValueIds,
+      })),
+      productImageUrl: product.imageUrl ?? null,
+    }),
+    [axes, variants, product.imageUrl],
+  );
+
+  const previewImage = selectionPreviewImage(
+    selectionInput,
+    selection,
+    activeVariant
+      ? { id: activeVariant.stockItemId, imageUrl: activeVariant.imageUrl, attributeValueIds: activeVariant.attributeValueIds }
+      : null,
+  );
+
+  React.useEffect(() => {
+    onSelectionImageChange?.(previewImage);
+  }, [previewImage, onSelectionImageChange]);
   const canAddToCart =
     cart.enabled && productSellable && Boolean(activeVariant) && Boolean(activeVariant?.sellable) && quantity >= 1;
 
@@ -209,6 +272,24 @@ export function ProductPurchasePanel({
 
   return (
     <div className="space-y-4" data-testid="product-purchase-panel">
+      {/*
+        The picture that goes with the current selection. Compact and inline, so
+        on a phone the shopper sees the image change as they pick a value without
+        scrolling back up to the gallery — the gallery follows the same value.
+      */}
+      {previewImage ? (
+        <div className="flex items-center gap-3">
+          <PreviewThumb src={previewImage} title={product.title} />
+          <p className="text-xs text-muted-foreground">
+            {activeVariant
+              ? `Showing ${activeVariant.sku}`
+              : Object.keys(selection).length > 0
+                ? 'Showing the selected option'
+                : 'Product image'}
+          </p>
+        </div>
+      ) : null}
+
       {/* Price first, the way a product page reads. */}
       <div className="space-y-1">
         <p className="flex flex-wrap items-baseline gap-2">
@@ -391,5 +472,24 @@ export function ProductPurchasePanel({
         ) : null}
       </div>
     </div>
+  );
+}
+
+/**
+ * The selection preview thumbnail. Decorative (`alt=""`), because the adjacent
+ * text already says what is being shown; it is queried by its source in tests
+ * rather than by role.
+ */
+function PreviewThumb({ src, title }: { src: string; title: string }) {
+  return (
+    <span
+      data-testid="purchase-panel-image"
+      data-src={src}
+      data-title={title}
+      className="block size-16 shrink-0 overflow-hidden rounded-lg border bg-muted/30"
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={src} alt="" className="size-full object-cover" />
+    </span>
   );
 }

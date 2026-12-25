@@ -46,13 +46,26 @@ export function ProductOverviewLayout({
 }) {
   const [selectedVariant, setSelectedVariant] = React.useState<PickerVariant | null>(null);
   const handleVariantChange = React.useCallback((variant: PickerVariant | null) => setSelectedVariant(variant), []);
+  /*
+   * The image the current selection should show. The panel resolves it with the
+   * shared selection-image rules and reports it here, so the gallery and the
+   * inline thumbnail can never disagree — and so a partially selected attribute
+   * value with an image of its own is shown immediately, the same way the
+   * order-creation picker and the Add to Cart dialog already do it.
+   */
+  const [selectionImageUrl, setSelectionImageUrl] = React.useState<string | null>(product.imageUrl ?? null);
+  const handleSelectionImageChange = React.useCallback((imageUrl: string | null) => setSelectionImageUrl(imageUrl), []);
 
   return (
     <div className="min-w-0 space-y-6">
       <div className="grid min-w-0 gap-5 lg:grid-cols-2 lg:gap-8">
         {/* Gallery: first on mobile, left column on desktop. */}
         <div className="min-w-0 lg:sticky lg:top-4 lg:self-start">
-          <ProductGallery images={galleryImages} title={product.title} activeImageUrl={selectedVariant?.imageUrl ?? null} />
+          <ProductGallery
+            images={galleryImages}
+            title={product.title}
+            activeImageUrl={selectionImageUrl ?? selectedVariant?.imageUrl ?? null}
+          />
         </div>
 
         {/* Information, attribute selection and cart controls. */}
@@ -69,6 +82,7 @@ export function ProductOverviewLayout({
             variants={variants}
             focusedStockItemId={focusedStockItemId}
             onVariantChange={handleVariantChange}
+            onSelectionImageChange={handleSelectionImageChange}
           />
 
           {editActions ? <div className="flex flex-wrap gap-2 border-t pt-3">{editActions}</div> : null}
