@@ -434,203 +434,225 @@ export async function bulkBookCourier(
   return bookConsignmentsBulk(user, input.orderIds, input.provider, input.consignmentIds);
 }
 
-/** Filters shared by the candidate preview and the "send all" action. */
-type ConfirmedCourierCandidatesInput = {
-  storeId: string | null;
-  filters?: { q?: string; from?: string; to?: string; district?: string };
-  limit?: number;
+
+
+/*
+ * Status-wide actions ("Mark all as confirmed", "Send all to courier",
+ * "Mark all as dispatched").
+ *
+ * These are deliberately UNLIKE the selected-order bulk actions above: they
+ * act on every matching order in the caller's authorized store scope — not
+ * the current page, not the selection, and not any list filter (search,
+ * district, dates…). The status filter only decides whether an action is
+ * relevant on screen; it never narrows the candidate query.
+ *
+ * Processing is sequential and resumable by cursor: batches are fetched by
+ * ascending id (so orders leaving the candidate status mid-run are never
+ * revisited or skipped), each order goes through the existing transition /
+ * booking service, failures are collected instead of aborting the run, and
+ * orders that left the source status concurrently are reported as skipped.
+ * There is no artificial candidate cap — memory stays bounded by batch size
+ * regardless of how many orders match.
+ */
+export type StatusWideResult = {
+  updated: Array<{ orderId: string; code: string }>;
+  failed: Array<{ orderId: string; code: string; reason: string }>;
+  skipped: Array<{ orderId: string; code: string; reason: string }>;
 };
 
-function confirmedCourierConditions(user: SessionUser, input: ConfirmedCourierCandidatesInput): Prisma.OrderWhereInput[] {
-  const conditions: Prisma.OrderWhereInput[] = [{ status: 'CONFIRMED' }, { consignment: { is: null } }];
-  if (input.storeId) conditions.push({ storeId: input.storeId });
-  if (!user.isSuperAdmin) conditions.push({ storeId: { in: assignedStoreIds(user).length ? assignedStoreIds(user) : ['__none__'] } });
-  if (input.filters?.q) {
-    const q = input.filters.q;
-    conditions.push({
-      OR: [
-        { code: { contains: q, mode: 'insensitive' } },
-        { customerName: { contains: q, mode: 'insensitive' } },
-        { customerPhone: { contains: q, mode: 'insensitive' } },
-      ],
-    });
-  }
-  if (input.filters?.district) conditions.push({ deliveryDistrict: input.filters.district });
-  return conditions;
+const STATUS_WIDE_CHUNK = 100;
+
+/** The stores a status-wide action may touch: the caller's assignments, resolved here — never from the browser. Super admins see every store. */
+function statusWideStoreCondition(user: SessionUser): Prisma.OrderWhereInput | null {
+  if (user.isSuperAdmin) return null;
+  const ids = assignedStoreIds(user);
+  return { storeId: { in: ids.length ? ids : ['__none__'] } };
 }
 
-/** Returns the exact bounded list shown before the "send all" courier action. */
-export async function confirmedCourierCandidates(
+function statusWideWhere(user: SessionUser, statuses: OrderStatus[], extra?: Prisma.OrderWhereInput): Prisma.OrderWhereInput {
+  const conditions: Prisma.OrderWhereInput[] = [{ status: { in: statuses } }];
+  const scope = statusWideStoreCondition(user);
+  if (scope) conditions.push(scope);
+  if (extra) conditions.push(extra);
+  return { AND: conditions };
+}
+
+/**
+ * Independent status-wide candidate counts for the toolbar buttons — computed
+ * from store scope alone, never from the current list filters or page totals.
+ * `confirmedBookable` counts Confirmed orders with no consignment yet (the
+ * courier candidates); the dispatch sources are counted separately so the
+ * button can show their combined total.
+ */
+export async function statusWideCounts(user: SessionUser): Promise<{
+  pending: number;
+  confirmedBookable: number;
+  readyToDispatch: number;
+  packaged: number;
+}> {
+  const scope = statusWideStoreCondition(user);
+  const scoped = (extra: Prisma.OrderWhereInput): Prisma.OrderWhereInput =>
+    scope ? { AND: [scope, extra] } : extra;
+  const [grouped, confirmedBookable] = await Promise.all([
+    prisma.order.groupBy({
+      by: ['status'],
+      where: scoped({ status: { in: ['PENDING', 'READY_TO_DISPATCH', 'PACKAGED'] } }),
+      _count: { _all: true },
+    }),
+    prisma.order.count({ where: scoped({ status: 'CONFIRMED', consignment: { is: null } }) }),
+  ]);
+  const byStatus = new Map(grouped.map((row) => [row.status, row._count._all]));
+  return {
+    pending: byStatus.get('PENDING') ?? 0,
+    confirmedBookable,
+    readyToDispatch: byStatus.get('READY_TO_DISPATCH') ?? 0,
+    packaged: byStatus.get('PACKAGED') ?? 0,
+  };
+}
+
+/** One cursor batch of status-wide candidates, oldest id first. */
+async function statusWideBatch(
   user: SessionUser,
-  input: ConfirmedCourierCandidatesInput,
+  statuses: OrderStatus[],
+  afterId: string | null,
+  extra?: Prisma.OrderWhereInput,
 ): Promise<Array<{ id: string; code: string }>> {
-  const limit = Math.min(Math.max(input.limit ?? 100, 1), 200);
   return prisma.order.findMany({
-    where: { AND: confirmedCourierConditions(user, input) },
+    where: statusWideWhere(user, statuses, {
+      AND: [extra ?? {}, ...(afterId ? [{ id: { gt: afterId } }] : [])],
+    }),
     select: { id: true, code: true },
-    orderBy: { createdAt: 'asc' },
-    take: limit,
+    orderBy: { id: 'asc' },
+    take: STATUS_WIDE_CHUNK,
   });
 }
 
 /**
- * Books every confirmed order that has no consignment yet.
+ * Sequential per-order status transitions for a status-wide action. Every
+ * order re-enters the existing transition service, which re-checks status,
+ * store permission and eligibility at execution time; a failure is recorded
+ * and processing continues with the next order.
+ */
+async function runStatusWideTransitions(
+  user: SessionUser,
+  sourceStatuses: OrderStatus[],
+  target: OrderStatus,
+): Promise<StatusWideResult> {
+  const result: StatusWideResult = { updated: [], failed: [], skipped: [] };
+  let cursor: string | null = null;
+  for (;;) {
+    const batch = await statusWideBatch(user, sourceStatuses, cursor);
+    if (batch.length === 0) break;
+    for (const candidate of batch) {
+      try {
+        await changeOrderStatus(user, { orderId: candidate.id, status: target });
+        result.updated.push({ orderId: candidate.id, code: candidate.code });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : 'The transition failed.';
+        const current = await prisma.order.findUnique({
+          where: { id: candidate.id },
+          select: { status: true, code: true },
+        });
+        if (current && !sourceStatuses.includes(current.status)) {
+          result.skipped.push({ orderId: candidate.id, code: current.code, reason: `No longer ${sourceStatuses.join('/')} (${current.status}); ${reason}` });
+        } else {
+          result.failed.push({ orderId: candidate.id, code: candidate.code, reason });
+        }
+      }
+    }
+    cursor = batch[batch.length - 1]!.id;
+    if (batch.length < STATUS_WIDE_CHUNK) break;
+  }
+  return result;
+}
+
+/** "Mark all as confirmed": every Pending order in scope through the normal stock-checked transition. */
+export async function bulkMarkAllConfirmed(user: SessionUser): Promise<StatusWideResult> {
+  return runStatusWideTransitions(user, ['PENDING'], 'CONFIRMED');
+}
+
+/**
+ * "Mark all as dispatched": every Ready-to-dispatch AND Packaged order in
+ * scope through the standard dispatch transition. The dispatch service keeps
+ * the physical difference: Ready-to-dispatch orders follow normal rack-out
+ * behaviour, Packaged orders (already racked out by Ready Parcel) never rack
+ * out twice.
+ */
+export async function bulkMarkAllDispatched(user: SessionUser): Promise<StatusWideResult> {
+  return runStatusWideTransitions(user, ['READY_TO_DISPATCH', 'PACKAGED'], 'DISPATCHED');
+}
+
+/**
+ * "Send all to courier": every Confirmed order without a consignment in
+ * scope, booked through the provider BULK endpoint in chunks. Orders that
+ * fail preparation or booking are reported per order; the run continues.
  *
- * This is the "send all to courier" shortcut: confirming an order and booking its
- * parcel are usually the same thought, and doing it one row at a time is how
- * orders end up sitting in Confirmed past the day's pickup. The scope is bounded
- * on purpose — the caller's store access, plus any filter the list is showing —
- * so it can never sweep another branch's orders.
- *
- * The client list is never proof of anything: the eligible Confirmed scope is
- * rebuilt here from the caller's stores and filters, and a request naming an
- * order outside that scope is refused outright rather than quietly narrowed.
+ * When explicit `orderIds` are given (the v1 API subset form), only those
+ * orders are processed — each is first proven to be inside the same
+ * status-wide candidate scope, and naming an order outside it refuses the
+ * request outright, exactly as the scope guard has always behaved.
  */
 export async function bulkBookAllConfirmed(
   user: SessionUser,
-  input: ConfirmedCourierCandidatesInput & {
+  input: {
     provider?: string;
     orderIds?: string[];
     consignmentIds?: Record<string, string | null | undefined>;
-  },
-): Promise<BulkResult> {
-  if (input.orderIds) {
-    const candidates = await confirmedCourierCandidates(user, input);
-    const eligibleIds = new Set(candidates.map((candidate) => candidate.id));
+  } = {},
+): Promise<StatusWideResult> {
+  const { bookConsignmentsBulk } = await import('@/features/courier/server');
+  const result: StatusWideResult = { updated: [], failed: [], skipped: [] };
+
+  const bookChunk = async (chunk: Array<{ id: string; code: string }>) => {
+    if (chunk.length === 0) return;
+    const outcome = await bookConsignmentsBulk(
+      user,
+      chunk.map((row) => row.id),
+      input.provider,
+      input.consignmentIds,
+      { requireBulk: true, continueOnIneligible: true },
+    );
+    result.updated.push(...outcome.updated);
+    result.failed.push(...outcome.failed);
+  };
+
+  if (input.orderIds && input.orderIds.length > 0) {
     const requestedIds = [...new Set(input.orderIds)];
+    const candidates = await prisma.order.findMany({
+      where: statusWideWhere(user, ['CONFIRMED'], {
+        AND: [{ consignment: { is: null } }, { id: { in: requestedIds } }],
+      }),
+      select: { id: true, code: true },
+      orderBy: { id: 'asc' },
+    });
+    const eligibleIds = new Set(candidates.map((candidate) => candidate.id));
     const outsideScope = requestedIds.filter((orderId) => !eligibleIds.has(orderId));
     if (outsideScope.length > 0) {
       throw new DomainError(
-        `No parcels were booked: ${outsideScope.length} of ${requestedIds.length} requested orders are not in the eligible Confirmed list for the current filters. Refresh the list and try again.`,
+        `No parcels were booked: ${outsideScope.length} of ${requestedIds.length} requested orders are not Confirmed orders without a parcel in your store scope. Refresh the list and try again.`,
         'BULK_COURIER_SCOPE',
       );
     }
-    return requestedIds.length > 0
-      ? await bulkBookCourier(user, {
-          orderIds: requestedIds,
-          provider: input.provider,
-          consignmentIds: input.consignmentIds,
-        })
-      : { updated: [], failed: [] };
+    for (let index = 0; index < candidates.length; index += STATUS_WIDE_CHUNK) {
+      await bookChunk(candidates.slice(index, index + STATUS_WIDE_CHUNK));
+    }
+    return result;
   }
-  const candidates = await confirmedCourierCandidates(user, input);
-  if (candidates.length === 0) return { updated: [], failed: [] };
-  return bulkBookCourier(user, {
-    orderIds: candidates.map((row) => row.id),
-    provider: input.provider,
-    consignmentIds: input.consignmentIds,
-  });
+
+  let cursor: string | null = null;
+  for (;;) {
+    const batch = await statusWideBatch(user, ['CONFIRMED'], cursor, { consignment: { is: null } });
+    if (batch.length === 0) break;
+    await bookChunk(batch);
+    cursor = batch[batch.length - 1]!.id;
+    if (batch.length < STATUS_WIDE_CHUNK) break;
+  }
+  return result;
 }
+
 
 /** Statuses present in a selection, for the dialog's dropdown. */
 export async function selectionStatuses(orderIds: string[]): Promise<OrderStatus[]> {
   const rows = await prisma.order.findMany({ where: { id: { in: orderIds } }, select: { status: true } });
   return [...new Set(rows.map((row) => row.status))];
-}
-
-/*
- * Filter-wide sweeps ("Mark all as confirmed" / "Mark all as dispatched").
- *
- * Like the courier sweep above, the eligible set is rebuilt here from the
- * caller's store scope and the list filters the action accepts — the client
- * list is never proof. The set is bounded (first 200 by creation), fully
- * previewed with the same eligibility rules as a selection bulk change, and
- * applied through `bulkChangeStatus`, so a single ineligible order refuses
- * the whole sweep before anything is written and every order still moves
- * through the same transition service as the detail page.
- */
-export type StatusSweepInput = {
-  storeId?: string | null;
-  filters?: { q?: string; district?: string };
-  limit?: number;
-};
-
-export type StatusSweepPreview = {
-  /** Orders in the bounded sweep scope. */
-  total: number;
-  eligibleCount: number;
-  /** First few blockers with reasons; the full sweep is refused while any exist. */
-  blocked: Array<{ code: string; reason: string }>;
-  blockedCount: number;
-};
-
-function statusSweepConditions(
-  user: SessionUser,
-  status: 'PENDING' | 'PACKAGED',
-  input: StatusSweepInput,
-): Prisma.OrderWhereInput[] {
-  const conditions: Prisma.OrderWhereInput[] = [{ status }];
-  if (input.storeId) conditions.push({ storeId: input.storeId });
-  if (!user.isSuperAdmin) conditions.push({ storeId: { in: assignedStoreIds(user).length ? assignedStoreIds(user) : ['__none__'] } });
-  if (input.filters?.q) {
-    const q = input.filters.q;
-    conditions.push({
-      OR: [
-        { code: { contains: q, mode: 'insensitive' } },
-        { customerName: { contains: q, mode: 'insensitive' } },
-        { customerPhone: { contains: q, mode: 'insensitive' } },
-      ],
-    });
-  }
-  if (input.filters?.district) conditions.push({ deliveryDistrict: input.filters.district });
-  return conditions;
-}
-
-/** The bounded candidate list a sweep would act on, oldest first. */
-export async function statusSweepCandidates(
-  user: SessionUser,
-  status: 'PENDING' | 'PACKAGED',
-  input: StatusSweepInput,
-): Promise<Array<{ id: string; code: string }>> {
-  const limit = Math.min(Math.max(input.limit ?? 200, 1), 200);
-  return prisma.order.findMany({
-    where: { AND: statusSweepConditions(user, status, input) },
-    select: { id: true, code: true },
-    orderBy: { createdAt: 'asc' },
-    take: limit,
-  });
-}
-
-/**
- * Validates the whole bounded sweep before anything is written, using the
- * same preview as the selection bulk dialog. The sweep is all-or-nothing:
- * while `blockedCount > 0` the apply action refuses the set outright.
- */
-export async function previewStatusSweep(
-  user: SessionUser,
-  status: 'PENDING' | 'PACKAGED',
-  target: OrderStatus,
-  input: StatusSweepInput,
-): Promise<StatusSweepPreview> {
-  const candidates = await statusSweepCandidates(user, status, input);
-  if (candidates.length === 0) return { total: 0, eligibleCount: 0, blocked: [], blockedCount: 0 };
-  const preview = await previewBulkStatus(user, {
-    orderIds: candidates.map((candidate) => candidate.id),
-    target,
-  });
-  return {
-    total: candidates.length,
-    eligibleCount: preview.eligible.length,
-    blocked: preview.blocked.slice(0, 5).map((entry) => ({ code: entry.code, reason: entry.reason })),
-    blockedCount: preview.blocked.length,
-  };
-}
-
-/** "Mark all as confirmed" for the Pending filter: every in-scope Pending order, validated as one set. */
-export async function bulkMarkAllConfirmed(user: SessionUser, input: StatusSweepInput): Promise<BulkResult> {
-  const candidates = await statusSweepCandidates(user, 'PENDING', input);
-  if (candidates.length === 0) return { updated: [], failed: [] };
-  return bulkChangeStatus(user, { orderIds: candidates.map((candidate) => candidate.id), target: 'CONFIRMED' });
-}
-
-/**
- * "Mark all as dispatched" for the Packaged filter. Packaged orders were
- * physically racked out by Ready Parcel confirmation; dispatching them here
- * goes through the standard dispatch service, which suppresses any duplicate
- * rack-out for those orders.
- */
-export async function bulkMarkAllDispatched(user: SessionUser, input: StatusSweepInput): Promise<BulkResult> {
-  const candidates = await statusSweepCandidates(user, 'PACKAGED', input);
-  if (candidates.length === 0) return { updated: [], failed: [] };
-  return bulkChangeStatus(user, { orderIds: candidates.map((candidate) => candidate.id), target: 'DISPATCHED' });
 }

@@ -55,6 +55,15 @@ export async function bookConsignmentsBulk(
   orderIds: string[],
   providerId?: string,
   consignmentIds?: Record<string, string | null | undefined>,
+  /*
+   * Status-wide mode (`requireBulk` + `continueOnIneligible`) differs from the
+   * selected-order contract in exactly two ways: the provider bulk endpoint is
+   * mandatory (no silent per-order fallback, and a provider without bulk
+   * booking fails the affected orders with a clear reason), and orders that
+   * fail preparation are reported in `failed` instead of rejecting the whole
+   * set. Selected-order callers keep the established all-or-nothing default.
+   */
+  options: { requireBulk?: boolean; continueOnIneligible?: boolean } = {},
 ): Promise<{ updated: Array<{ orderId: string; code: string }>; failed: Array<{ orderId: string; code: string; reason: string }> }> {
   requireCourierPermission(user);
   if (orderIds.length === 0) return { updated: [], failed: [] };
@@ -82,7 +91,7 @@ export async function bookConsignmentsBulk(
    * are reported afterwards — the courier's own API is not transactional, and
    * pretending otherwise would be worse than saying so.
    */
-  if (failed.length > 0) {
+  if (failed.length > 0 && !options.continueOnIneligible) {
     const sample = failed.slice(0, 5).map((entry) => entry.reason).join(' ');
     const remainder = failed.length > 5 ? ` (+${failed.length - 5} more)` : '';
     throw new DomainError(
@@ -90,6 +99,8 @@ export async function bookConsignmentsBulk(
       'BULK_COURIER_INELIGIBLE',
     );
   }
+  // In status-wide mode the preparation failures stay in `failed` and the
+  // eligible remainder proceeds through the bulk endpoint below.
 
   const groups = new Map<string, PreparedBooking[]>();
   for (const item of prepared) {
@@ -104,7 +115,20 @@ export async function bookConsignmentsBulk(
       continue;
     }
 
-    if (hasCourierCapability(provider, 'bulkBooking') && group.length > 1) {
+    const bulkCapable = hasCourierCapability(provider, 'bulkBooking') && Boolean(provider.bookBulk);
+    if (options.requireBulk && !bulkCapable) {
+      // Status-wide sending explicitly requires the provider bulk endpoint:
+      // never degrade into silent per-order bookings behind the user's back.
+      for (const item of group) {
+        failed.push({
+          orderId: item.order.id,
+          code: item.order.code,
+          reason: `${provider.info.name} does not support bulk booking, so these orders cannot be sent together. Configure a bulk-capable courier or book them individually.`,
+        });
+      }
+      continue;
+    }
+    if (bulkCapable && (group.length > 1 || options.requireBulk)) {
       let results: import('@/integrations/courier/types').CourierBulkBookingResult[];
       try {
         results = await bulkBookWithCourier(provider, first.resolved.credentials, group.map((item) => item.request));
@@ -116,10 +140,20 @@ export async function bookConsignmentsBulk(
         continue;
       }
 
-      for (let index = 0; index < group.length; index += 1) {
-        const item = group[index]!;
-        const result = results[index];
-        if (!result || result.invoice !== item.request.orderCode || (result.booking && result.booking.invoice !== item.request.orderCode)) {
+      /*
+       * Match provider results back to orders by invoice identity, never by
+       * assumed position: a provider that reorders its response must not have
+       * a parcel attached to the wrong order. Unmatched requests fail loudly;
+       * results naming unknown invoices are ignored.
+       */
+      const byInvoice = new Map<string, import('@/integrations/courier/types').CourierBulkBookingResult>();
+      for (const result of results) {
+        const key = result.booking?.invoice ?? result.invoice;
+        if (key && !byInvoice.has(key)) byInvoice.set(key, result);
+      }
+      for (const item of group) {
+        const result = byInvoice.get(item.request.orderCode);
+        if (!result || (result.invoice !== undefined && result.invoice !== item.request.orderCode && result.booking?.invoice !== item.request.orderCode) || (result.booking && result.booking.invoice !== item.request.orderCode)) {
           failed.push({ orderId: item.order.id, code: item.order.code, reason: result?.message ?? `${provider.info.name} did not return a matching result for this invoice; nothing was attached.` });
           continue;
         }

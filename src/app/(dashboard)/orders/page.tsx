@@ -10,7 +10,7 @@ import { Pagination } from '@/components/shared/pagination';
 
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { cn } from '@/lib/utils';
-import { listOrdersForCards, orderStatusCountsFor, prepareOrderListScope, type OrderListCardRow } from '@/features/orders/server';
+import { listOrdersForCards, orderStatusCountsFor, prepareOrderListScope, statusWideCounts, type OrderListCardRow } from '@/features/orders/server';
 import { INTERNAL_STATUS_LABELS, permissionForTransition } from '@/features/orders/shared';
 import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/shared';
 import { type OrderCardGridItem } from '@/features/orders/ui/components//order-card-grid';
@@ -221,25 +221,32 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
     details: <OrderExpandedRow order={row} />,
   }));
 
-  // The one-click sweep only represents the filters its server action accepts.
-  // Selected-row bulk operations remain available for every filtered result set.
-  // Filter-wide status sweeps mirror the courier sweep's gating idea: they
-  // only appear for the exact single-status filter they act on, so the
-  // visible count is always the sweep's own count. Permissions mirror the
-  // target transition (confirm / mark dispatched).
+  // Status-wide sweeps ("Mark all as confirmed", "Send all to courier",
+  // "Mark all as dispatched") act on every matching order in the caller's
+  // store scope — never the page, the selection, or any non-status filter.
+  // Visibility therefore combines three independent facts: the status filter
+  // makes the action relevant (no status filter → all three actions are
+  // relevant; a multi-status filter shows each action whose source status is
+  // among the selected ones), the caller holds the permission the underlying
+  // workflow requires, and the server's own status-wide count is non-zero.
+  // The counts are deliberately NOT the list totals above, which reflect the
+  // current non-status filters.
+  const statusFilterRelevant = (sources: OrderStatus[]) =>
+    statuses.length === 0 || statuses.some((status) => sources.includes(status));
+  const mayConfirmAll = user.isSuperAdmin || can(user, 'orders.confirm');
+  const mayDispatchAll = user.isSuperAdmin || can(user, 'orders.mark_dispatched');
+  const wideCounts =
+    mayConfirmAll || mayDispatchAll || canBookCourier
+      ? await statusWideCounts(user)
+      : { pending: 0, confirmedBookable: 0, readyToDispatch: 0, packaged: 0 };
   const canMarkAllConfirmed =
-    statuses.length === 1 &&
-    statuses[0] === 'PENDING' &&
-    (user.isSuperAdmin || can(user, 'orders.confirm'));
+    statusFilterRelevant(['PENDING']) && mayConfirmAll && wideCounts.pending > 0;
   const canMarkAllDispatched =
-    statuses.length === 1 &&
-    statuses[0] === 'PACKAGED' &&
-    (user.isSuperAdmin || can(user, 'orders.mark_dispatched'));
-
-  const canSendAllVisibleConfirmed =
-    canBookCourier && statuses.length === 1 && statuses[0] === 'CONFIRMED' &&
-    !lineStatus && !courier && !settlement && !preorderAvailability && !flag && !channel && !customerName && !phone &&
-    !paymentStatus && !product && !isExchange && !from && !to && !holdByDate && !holdEnd;
+    statusFilterRelevant(['READY_TO_DISPATCH', 'PACKAGED']) &&
+    mayDispatchAll &&
+    wideCounts.readyToDispatch + wideCounts.packaged > 0;
+  const canSendAllToCourier =
+    canBookCourier && statusFilterRelevant(['CONFIRMED']) && wideCounts.confirmedBookable > 0;
 
   // "Print all" sweeps every eligible READY_TO_DISPATCH order of one store —
   // never the current page or the card selection, never across stores. Its
@@ -380,23 +387,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
         allowedTargets={allowedTargets}
         activeStatusLabel={activeStatusLabel}
         sendAll={
-          canSendAllVisibleConfirmed ? (
-            <SendAllToCourier
-              count={totalsByStatus.CONFIRMED}
-              filterQ={q || undefined}
-              district={district || undefined}
-              demoCourierActive={demoCourierActive}
-            />
-          ) : undefined
+          canSendAllToCourier ? <SendAllToCourier count={wideCounts.confirmedBookable} /> : undefined
         }
         confirmAll={
-          canMarkAllConfirmed ? (
-            <MarkAllConfirmed count={totalsByStatus.PENDING} filterQ={q || undefined} district={district || undefined} />
-          ) : undefined
+          canMarkAllConfirmed ? <MarkAllConfirmed count={wideCounts.pending} /> : undefined
         }
         dispatchAll={
           canMarkAllDispatched ? (
-            <MarkAllDispatched count={totalsByStatus.PACKAGED} filterQ={q || undefined} district={district || undefined} />
+            <MarkAllDispatched count={wideCounts.readyToDispatch + wideCounts.packaged} />
           ) : undefined
         }
         bulkPrint={bulkPrintNode}

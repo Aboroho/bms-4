@@ -31,7 +31,7 @@ import { deleteCancelledOrder } from '@/features/orders/application/commands/can
 import { recordCollectedAmount } from '@/features/orders/application/commands/order-payments';
 import { resolveDeliveryAttention } from '@/features/orders/application/commands/order-delivery-outcomes';
 import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
-import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, bulkMarkAllConfirmed, bulkMarkAllDispatched, confirmedCourierCandidates, overridePreview, previewBulkStatus, previewStatusSweep } from '@/features/orders/application/commands/order-bulk';
+import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, bulkMarkAllConfirmed, bulkMarkAllDispatched, overridePreview, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
 import { recordReturnAwareLineChanges } from '@/features/returns/server';
 import { isWorkflowOnlyLineStatus, permissionForLineTransition, permissionForTransition } from '@/features/orders/domain/status';
 import { prisma } from '@/lib/db';
@@ -48,7 +48,7 @@ import { z } from 'zod';
 import { userFacingError } from '@/lib/user-facing-error';
 import { resourceStoreAction, storeAction } from '@/lib/action-guard';
 import { can, requirePermission } from '@/lib/auth/authorize';
-import { getStoreContext, requireStoreAccess } from '@/lib/auth/session';
+import { requireStoreAccess } from '@/lib/auth/session';
 
 /**
  * The granular line-outcome permission a requested target status needs. Used by
@@ -491,39 +491,15 @@ export const bulkCourierBookingAction = storeAction({
   },
 );
 
-/** Exact candidate list used to collect demo consignment IDs before a send-all booking. */
-export const bulkCourierBookingCandidatesAction = storeAction({
-    permissions: ['courier.booking.create'],
-    schema: z.object({
-      filterQ: z.string().trim().max(120).optional(),
-      district: z.string().trim().max(100).optional(),
-      limit: z.coerce.number().int().min(1).max(200).optional(),
-    }),
-    module: 'orders',
-    action: 'BULK_COURIER_PREVIEW',
-    entityType: 'Order',
-  },
-  async ({ input, user }) => {
-    const context = await getStoreContext();
-    return confirmedCourierCandidates(user, {
-      storeId: context.isAllStores ? null : context.activeStoreId,
-      filters: { q: input.filterQ, district: input.district },
-      limit: input.limit,
-    });
-  },
-);
-
 /**
- * Book every confirmed order that still has no parcel — the one-click sweep used
- * from the Confirmed filter. Bounded by the caller's stores and the list filters.
+ * "Send all to courier" — the status-wide sweep: every Confirmed order
+ * without a consignment in the caller's store scope, booked through the
+ * provider bulk endpoint. List filters never narrow the candidate set.
  */
 export const bulkBookAllConfirmedAction = storeAction({
     permissions: ['courier.booking.create'],
     schema: z.object({
       provider: z.string().trim().max(40).optional(),
-      filterQ: z.string().trim().max(120).optional(),
-      district: z.string().trim().max(100).optional(),
-      limit: z.coerce.number().int().min(1).max(200).optional(),
       orderIds: z.array(z.string().min(1)).max(200).optional(),
       consignmentIds: bulkConsignmentIds,
     }),
@@ -532,12 +508,8 @@ export const bulkBookAllConfirmedAction = storeAction({
     entityType: 'Order',
   },
   async ({ input, user }) => {
-    const context = await getStoreContext();
     const result = await bulkBookAllConfirmed(user, {
-      storeId: context.isAllStores ? null : context.activeStoreId,
       provider: input.provider,
-      filters: { q: input.filterQ, district: input.district },
-      limit: input.limit,
       orderIds: input.orderIds,
       consignmentIds: input.consignmentIds,
     });
@@ -547,53 +519,25 @@ export const bulkBookAllConfirmedAction = storeAction({
   },
 );
 
-/** Shared input for the filter-wide status sweeps (Pending/Packaged). */
-const statusSweepInput = z.object({
-  filterQ: z.string().trim().max(120).optional(),
-  district: z.string().trim().max(100).optional(),
-  limit: z.coerce.number().int().min(1).max(200).optional(),
-});
-
-function sweepScope(input: z.infer<typeof statusSweepInput>) {
-  return { filters: { q: input.filterQ, district: input.district }, limit: input.limit };
-}
-
-/**
- * Validates a whole filter sweep before the dialog commits: the affected
- * count plus the first blockers. Permission mirrors the transition itself.
+/*
+ * Status-wide sweeps. No candidate selection travels from the browser: the
+ * server resolves the authorized store scope itself, processes every
+ * candidate sequentially through the existing transition service, and
+ * returns per-order successes, failures and skips. Permissions mirror the
+ * target transition and are re-checked per order inside the service.
  */
-export const previewStatusSweepAction = storeAction({
-    permissions: ['orders.view'],
-    schema: statusSweepInput.extend({ from: z.enum(['PENDING', 'PACKAGED']), target: z.enum(['CONFIRMED', 'DISPATCHED']) }),
-    module: 'orders',
-    action: 'BULK_SWEEP_PREVIEW',
-    entityType: 'Order',
-  },
-  async ({ input, user }) => {
-    await requirePermission(permissionForTransition(input.target));
-    const context = await getStoreContext();
-    return previewStatusSweep(user, input.from, input.target, {
-      storeId: context.isAllStores ? null : context.activeStoreId,
-      ...sweepScope(input),
-    });
-  },
-);
+const emptyInput = z.object({});
 
-/** "Mark all as confirmed" — the Pending-filter sweep, rebuilt and validated server-side. */
 export const bulkMarkAllConfirmedAction = storeAction({
     permissions: ['orders.view'],
-    schema: statusSweepInput,
+    schema: emptyInput,
     module: 'orders',
     action: 'BULK_CONFIRM_ALL',
     entityType: 'Order',
   },
-  async ({ input, user }) => {
+  async ({ user }) => {
     await requirePermission(permissionForTransition('CONFIRMED'));
-    const context = await getStoreContext();
-    const result = await bulkMarkAllConfirmed(user, {
-      storeId: context.isAllStores ? null : context.activeStoreId,
-      ...sweepScope(input),
-    });
+    const result = await bulkMarkAllConfirmed(user);
     revalidatePath('/orders');
     revalidatePath('/overview');
     revalidatePath('/inventory');
@@ -601,21 +545,16 @@ export const bulkMarkAllConfirmedAction = storeAction({
   },
 );
 
-/** "Mark all as dispatched" — the Packaged-filter sweep through the standard dispatch service. */
 export const bulkMarkAllDispatchedAction = storeAction({
     permissions: ['orders.view'],
-    schema: statusSweepInput,
+    schema: emptyInput,
     module: 'orders',
     action: 'BULK_DISPATCH_ALL',
     entityType: 'Order',
   },
-  async ({ input, user }) => {
+  async ({ user }) => {
     await requirePermission(permissionForTransition('DISPATCHED'));
-    const context = await getStoreContext();
-    const result = await bulkMarkAllDispatched(user, {
-      storeId: context.isAllStores ? null : context.activeStoreId,
-      ...sweepScope(input),
-    });
+    const result = await bulkMarkAllDispatched(user);
     revalidatePath('/orders');
     revalidatePath('/overview');
     revalidatePath('/inventory');

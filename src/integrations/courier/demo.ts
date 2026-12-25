@@ -3,6 +3,7 @@ import { can } from '@/lib/auth/authorize';
 import type {
   CourierBookingRequest,
   CourierBookingResult,
+  CourierBulkBookingResult,
   CourierCancelResult,
   CourierCredentials,
   CourierPaymentSnapshot,
@@ -137,6 +138,30 @@ export function demoWebhookSignature(rawBody: string, secret = DEMO_SECRET): str
  */
 export const DEMO_WEBHOOK_SECRET = DEMO_SECRET;
 
+/** The simulated booking for one parcel; shared by the single and bulk endpoints. */
+async function bookDemoParcel(request: CourierBookingRequest): Promise<CourierBookingResult> {
+  const serial = String(hashOf(request.orderCode + Date.now().toString())).padStart(8, '0').slice(0, 8);
+  const trackingCode = `DEMO-${serial}`;
+  const consignmentId = request.consignmentId?.trim() || `DEMO-C-${serial}`;
+  return {
+    consignmentId,
+    invoice: request.orderCode,
+    trackingCode,
+    trackingUrl: `/courier/demo/track/${trackingCode}`,
+    status: 'booked',
+    rawStatus: 'in_review',
+    requestPayload: { ...request, provider: DEMO_PROVIDER_ID },
+    responsePayload: {
+      trackingCode,
+      consignmentId,
+      invoice: request.orderCode,
+      status: 'in_review',
+      deliveryWindowMinutes: demoBookingWindow(trackingCode),
+      message: 'Accepted by the demo courier',
+    },
+  };
+}
+
 export const demoProvider: CourierProvider = {
   info: {
     id: DEMO_PROVIDER_ID,
@@ -146,7 +171,7 @@ export const demoProvider: CourierProvider = {
     credentialFields: [
       { key: 'apiKey', label: 'Demo API key', hint: 'Anything, e.g. demo-key — it only marks the account as configured.', secret: true },
     ],
-    capabilities: ['booking', 'cancellation', 'tracking', 'webhooks', 'connectionTest', 'payments'],
+    capabilities: ['booking', 'bulkBooking', 'cancellation', 'tracking', 'webhooks', 'connectionTest', 'payments'],
   },
 
   isConfigured(credentials) {
@@ -170,26 +195,22 @@ export const demoProvider: CourierProvider = {
   },
 
   async book(_credentials: CourierCredentials, request: CourierBookingRequest): Promise<CourierBookingResult> {
-    const serial = String(hashOf(request.orderCode + Date.now().toString())).padStart(8, '0').slice(0, 8);
-    const trackingCode = `DEMO-${serial}`;
-    const consignmentId = request.consignmentId?.trim() || `DEMO-C-${serial}`;
-    return {
-      consignmentId,
-      invoice: request.orderCode,
-      trackingCode,
-      trackingUrl: `/courier/demo/track/${trackingCode}`,
-      status: 'booked',
-      rawStatus: 'in_review',
-      requestPayload: { ...request, provider: DEMO_PROVIDER_ID },
-      responsePayload: {
-        trackingCode,
-        consignmentId,
-        invoice: request.orderCode,
-        status: 'in_review',
-        deliveryWindowMinutes: demoBookingWindow(trackingCode),
-        message: 'Accepted by the demo courier',
-      },
-    };
+    return bookDemoParcel(request);
+  },
+
+  /*
+   * The simulator implements the provider bulk endpoint with the same
+   * per-parcel contract as a real adapter (one result per request, matched
+   * back by invoice), so the status-wide "Send all" path exercises the true
+   * bulk flow in development instead of a silent per-order fallback.
+   */
+  async bookBulk(_credentials: CourierCredentials, requests: CourierBookingRequest[]): Promise<CourierBulkBookingResult[]> {
+    const results: CourierBulkBookingResult[] = [];
+    for (const request of requests) {
+      const booking = await bookDemoParcel(request);
+      results.push({ invoice: request.orderCode, success: true, booking, responsePayload: booking.responsePayload });
+    }
+    return results;
   },
 
   async cancel(_credentials, consignment): Promise<CourierCancelResult> {
