@@ -5,7 +5,7 @@ import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/db';
 import { canResolveDeliveryAttention } from '@/features/orders/shared';
 import { courierConfigurationSummary } from '@/integrations/courier';
-import { getReturnContext, exchangeCoverage, returnsAndExchanges } from '@/features/returns/server';
+import { buildReturnContext, getReturnContext, exchangeCoverage, returnsAndExchanges, type ReturnContextOrder } from '@/features/returns/server';
 import { getOrderDetail, stockShortagesForLines } from '@/features/orders/server';
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { DomainError } from '@/lib/errors';
@@ -75,6 +75,136 @@ function humanize(status: string) {
  * projection, exchange/return context, courier summary, labels and profit.
  * Kept out of the page so the route component stays a thin renderer.
  */
+
+/*
+ * The return/exchange context WITHOUT a second order read.
+ *
+ * `getReturnContext()` re-reads this same order — lines, collections, refunds,
+ * return entries, exchange links and exchange orders — with its own projection.
+ * On this page that duplicated 18 database statements on top of the aggregate
+ * the page had just loaded (measured: the aggregate 28 and the return context
+ * 18 of the page's 54 queries), and it did so even when the aggregate came from
+ * the order cache. The aggregate projection is a superset of the return-context
+ * projection, so the context is now assembled from it by `buildReturnContext()`
+ * — the very function `getReturnContext()` itself uses after its read, with its
+ * permission checks intact.
+ *
+ * Derivation is only used when it is provably identical to the dedicated read.
+ * It returns null — and the caller falls back to `getReturnContext()` — when:
+ *
+ *   - a bounded aggregate collection sits AT its cap (the aggregate takes the
+ *     newest 250 refunds/return entries/exchange links, 100 exchange orders,
+ *     while the dedicated read is unbounded), so the aggregate might be missing
+ *     rows the dedicated read would have summed or listed;
+ *   - the order has incoming exchange links the viewer may see: their
+ *     `originalLine` belongs to the ORIGINAL order, which this aggregate does
+ *     not carry. (Without `exchanges.view` those links are stripped by
+ *     `buildReturnContext` anyway, so an empty derivation is exact.)
+ *   - an exchange link's original line or exchange order is not present in the
+ *     aggregate (defensive; referential integrity says it always is);
+ *   - a field the derivation needs is absent, which is how aggregate snapshots
+ *     written before those fields joined the projection present. Older cache
+ *     entries therefore degrade to the dedicated read instead of producing a
+ *     context with undefined values.
+ *
+ * The only ordering differences versus the dedicated read are tie-breakers the
+ * dedicated read leaves unspecified (it orders refunds/return entries by
+ * `createdAt` alone; the aggregate adds `id`) and the exchange-orders list,
+ * which the dedicated read leaves unordered and the aggregate returns newest
+ * first. No rule depends on those orders.
+ */
+function returnContextFromAggregate(
+  order: Awaited<ReturnType<typeof getOrderDetail>>,
+  user: Parameters<typeof buildReturnContext>[1],
+): ReturnType<typeof buildReturnContext> | null {
+  const BOUNDED_CAPS = [
+    [order.returnEntries, 250],
+    [order.refunds, 250],
+    [order.exchangeLinks, 250],
+    [order.exchangeLinksAsNew, 250],
+    [order.exchangeOrders, 100],
+  ] as const;
+  if (BOUNDED_CAPS.some(([rows, cap]) => rows.length >= cap)) return null;
+
+  const carries = (row: object, ...fields: string[]) => fields.every((field) => field in row);
+  if (!order.lines.every((line) => carries(line, 'position', 'metadata'))) return null;
+  if (!order.returnEntries.every((entry) => carries(entry, 'orderLineId', 'transitStoreId', 'actorName'))) return null;
+  if (!order.refunds.every((refund) => carries(refund, 'isOverride'))) return null;
+  if (!order.exchangeLinks.every((link) => carries(link, 'transitStoreId', 'actorName'))) return null;
+  if (!order.exchangeOrders.every((exchangeOrder) => carries(exchangeOrder, 'storeId', 'orderDate'))) return null;
+  if (order.originalOrder && !carries(order.originalOrder, 'status')) return null;
+
+  const canViewExchanges = canInStore(user, order.storeId, 'exchanges.view');
+  if (canViewExchanges && order.exchangeLinksAsNew.length > 0) return null;
+
+  const lineById = new Map(order.lines.map((line) => [line.id, line]));
+  const exchangeOrderById = new Map(order.exchangeOrders.map((exchangeOrder) => [exchangeOrder.id, exchangeOrder]));
+
+  const exchangeLinks: ReturnContextOrder['exchangeLinks'] = [];
+  if (canViewExchanges) {
+    for (const link of order.exchangeLinks) {
+      const originalLine = lineById.get(link.originalLineId);
+      if (!originalLine) return null;
+      const exchangeOrder = link.exchangeOrderId ? exchangeOrderById.get(link.exchangeOrderId) : null;
+      if (link.exchangeOrderId && !exchangeOrder) return null;
+      exchangeLinks.push({
+        id: link.id,
+        quantity: link.quantity,
+        status: link.status,
+        originalLineId: link.originalLineId,
+        exchangeOrderId: link.exchangeOrderId,
+        transitStoreId: link.transitStoreId,
+        acceptedAt: link.acceptedAt,
+        acceptedByName: link.acceptedByName,
+        actorName: link.actorName,
+        originalLine: {
+          id: originalLine.id,
+          productTitle: originalLine.productTitle,
+          variantLabel: originalLine.variantLabel,
+          sku: originalLine.sku,
+          position: originalLine.position,
+          status: originalLine.status,
+          imageUrl: originalLine.imageUrl,
+          quantity: originalLine.quantity,
+          unitPrice: originalLine.unitPrice,
+          lineTotal: originalLine.lineTotal,
+        },
+        exchangeOrder: exchangeOrder
+          ? {
+              id: exchangeOrder.id,
+              code: exchangeOrder.code,
+              status: exchangeOrder.status,
+              storeId: exchangeOrder.storeId,
+              collectable: exchangeOrder.collectable,
+              orderDate: exchangeOrder.orderDate,
+              lines: exchangeOrder.lines,
+            }
+          : null,
+      });
+    }
+  }
+
+  const contextOrder: ReturnContextOrder = {
+    id: order.id,
+    code: order.code,
+    storeId: order.storeId,
+    status: order.status,
+    collectable: order.collectable,
+    collections: order.collections,
+    lines: order.lines,
+    returnEntries: order.returnEntries,
+    refunds: order.refunds,
+    exchangeLinks,
+    exchangeOrders: order.exchangeOrders,
+    originalOrder: order.originalOrder,
+    // Exact: with `exchanges.view` this is only reached when the order has no
+    // incoming exchange links, and without it `buildReturnContext` strips the
+    // links regardless.
+    exchangeLinksAsNew: [],
+  };
+  return buildReturnContext(contextOrder, user);
+}
+
 export async function loadOrderDetailPage(id: string) {
   const user = await requirePermission('orders.view');
   // Store access is checked from PostgreSQL before the cache-backed projection,
@@ -213,7 +343,12 @@ export async function loadOrderDetailPage(id: string) {
           .then((availability) => stockShortagesForLines(shortageLines, availability, order.store.id).length === 0)
       : Promise.resolve(false),
     canEditLineItems ? getCatalogueOptions() : Promise.resolve({ categories: [], brands: [] }),
-    getReturnContext(order.id, user),
+    // The return/exchange context derived from the aggregate loaded above —
+    // no second read of the same order. `returnContextFromAggregate` returns
+    // null when derivation could differ from the dedicated read (a bounded
+    // collection at its cap, incoming exchange links, a pre-projection cache
+    // snapshot), and only then is `getReturnContext()` issued.
+    Promise.resolve(returnContextFromAggregate(order, user)).then((derived) => derived ?? getReturnContext(order.id, user)),
   ]);
   const returnStores = [{ id: order.store.id, name: order.store.name }];
 

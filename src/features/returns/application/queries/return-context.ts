@@ -10,10 +10,13 @@ import { canInStore, hasStoreAccess } from '@/lib/auth/authorize';
 import { assignedStoreIds } from '@/lib/auth/session';
 import { type SessionUser } from '@/lib/auth/session';
 
-export async function getReturnContext(orderId: string, user: SessionUser) {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    select: {
+/**
+ * The order projection the return/exchange context is computed from. Extracted
+ * as a named constant so the order-detail page can assemble the SAME context
+ * from its already-loaded order aggregate (see `buildReturnContext`) instead
+ * of issuing this read a second time for every order page load.
+ */
+const RETURN_CONTEXT_SELECT = {
       id: true,
       code: true,
       storeId: true,
@@ -142,11 +145,33 @@ export async function getReturnContext(orderId: string, user: SessionUser) {
           },
         },
       },
-    },
+} satisfies Prisma.OrderSelect;
+
+export type ReturnContextOrder = Prisma.OrderGetPayload<{ select: typeof RETURN_CONTEXT_SELECT }>;
+
+export async function getReturnContext(orderId: string, user: SessionUser) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: RETURN_CONTEXT_SELECT,
   });
   if (!order) throw new NotFoundError('Order');
   if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
+  return buildReturnContext(order, user);
+}
 
+/**
+ * Assemble the return/exchange context from an order already loaded with
+ * `RETURN_CONTEXT_SELECT` (or with a superset projection that carries every
+ * field the select reads).
+ *
+ * This is exactly the computation `getReturnContext` performs after its read —
+ * the `exchanges.view` stripping, the paid/refunded/refundable money, the
+ * per-line returnable quantities and the capability flags — factored out so a
+ * caller that already holds the order (the order-detail page, whose aggregate
+ * is a superset) does not pay for a second, overlapping order read. The
+ * permission checks live here, not in the caller, so they cannot be skipped.
+ */
+export function buildReturnContext(order: ReturnContextOrder, user: SessionUser) {
   /*
    * Exchange history, relationships and pending exchange receipts are a read
    * capability of their own. Without `exchanges.view` in the order's own store

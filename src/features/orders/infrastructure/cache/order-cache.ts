@@ -104,6 +104,11 @@ const ORDER_DETAIL_SELECT = {
       transitStoreId: true,
       sourceOrderLineId: true,
       splitFromPosition: true,
+      // position + metadata are also read by the return-context projection, so
+      // the order-detail page can derive that context from this aggregate
+      // instead of re-reading the whole order (see order-detail-page.ts).
+      position: true,
+      metadata: true,
       createdAt: true,
       attributesSnapshot: true,
     },
@@ -135,17 +140,20 @@ const ORDER_DETAIL_SELECT = {
   refunds: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 250,
-    select: { id: true, code: true, amount: true, method: true, reasonKind: true, refundDate: true, actorName: true, note: true },
+    select: { id: true, code: true, amount: true, method: true, reasonKind: true, isOverride: true, refundDate: true, actorName: true, note: true },
   },
   returnEntries: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 250,
-    select: { id: true, code: true, quantity: true, reasonKind: true, status: true, note: true, createdAt: true },
+    // orderLineId/transitStoreId/actorName: the return-context projection reads
+    // these, so they ride along on the aggregate (additive) instead of forcing a
+    // second order read on every order-detail page load.
+    select: { id: true, code: true, orderLineId: true, quantity: true, reasonKind: true, status: true, transitStoreId: true, actorName: true, note: true, createdAt: true },
   },
   exchangeLinks: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 250,
-    select: { id: true, quantity: true, status: true, exchangeOrderId: true, originalLineId: true, acceptedAt: true, acceptedByName: true },
+    select: { id: true, quantity: true, status: true, exchangeOrderId: true, originalLineId: true, transitStoreId: true, actorName: true, acceptedAt: true, acceptedByName: true },
   },
   exchangeLinksAsNew: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -170,7 +178,7 @@ const ORDER_DETAIL_SELECT = {
       courierPayment: { select: { id: true, paymentId: true, paidAt: true, amount: true, status: true } },
     },
   },
-  originalOrder: { select: { id: true, code: true } },
+  originalOrder: { select: { id: true, code: true, status: true } },
   exchangeOrders: {
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     take: 100,
@@ -178,6 +186,11 @@ const ORDER_DETAIL_SELECT = {
       id: true,
       code: true,
       status: true,
+      // storeId/orderDate are what the return-context projection reads from an
+      // exchange order; including them lets that context be derived from this
+      // aggregate. Additive only.
+      storeId: true,
+      orderDate: true,
       collectable: { select: { amount: true } },
       lines: {
         orderBy: [{ position: 'asc' }, { id: 'asc' }],
