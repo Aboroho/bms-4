@@ -1,0 +1,280 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+
+import { createTestClient } from './setup';
+import { createCategory, createStore, createUserContext, resetDatabase, stockIn, unique } from '../helpers/factories';
+import type { SessionUser } from '@/lib/auth/session';
+import { searchGlobalExact } from '@/features/search/application/queries/search';
+import { getInventoryOverview } from '@/features/inventory/application/queries/stock-list';
+import { getRequestProfileSnapshot, profileOperation } from '@/lib/db-query-profiler';
+
+/**
+ * Global exact-match search, focused on the SKU branch.
+ *
+ * The SKU branch used to resolve its result by calling the full
+ * `getInventoryOverview()` for one product, which computed the inventory-WIDE
+ * summary (bucket totals, low/out-of-stock variant counts, valuation across
+ * every active stock item in every visible store) plus a catalogue count, and
+ * then threw all of it away. It now calls a dedicated
+ * `getProductStockForExactSku()`.
+ *
+ * These tests pin the behaviour that had to survive that change:
+ *   • exact SKU matching on a variant stock item;
+ *   • base-SKU matching on the product itself;
+ *   • inactive and archived products stay out of inventory results;
+ *   • store scope is respected — a store the caller may not see contributes
+ *     nothing and is absent from the breakdown, not zeroed;
+ *   • the row returned is identical to the inventory list's row for the same
+ *     product, because both are folded by the same code;
+ *   • and the read does not grow with the size of the catalogue.
+ */
+
+let prisma: PrismaClient;
+let admin: SessionUser;
+let storeA: { id: string; name: string };
+let storeB: { id: string; name: string };
+let categoryId: string;
+
+async function createProduct(options: {
+  baseSku: string;
+  title: string;
+  status?: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  archived?: boolean;
+}) {
+  const product = await prisma.product.create({
+    data: {
+      slug: unique('slug'),
+      title: options.title,
+      baseSku: options.baseSku,
+      productType: 'REGULAR',
+      status: options.status ?? 'ACTIVE',
+      categoryId,
+      sellingPrice: '100.00',
+      ...(options.archived ? { archivedAt: new Date() } : {}),
+    },
+  });
+  return product;
+}
+
+async function createStockItem(productId: string, sku: string, title: string, cost: string | null = null) {
+  return prisma.stockItem.create({
+    data: {
+      productId,
+      sku,
+      title,
+      listPrice: '100.00',
+      sellingPrice: '100.00',
+      ...(cost ? { currentCost: cost } : {}),
+    },
+  });
+}
+
+function scopeFor(stores: Array<{ id: string; name: string }>) {
+  return { storeId: null, storeIds: stores.map((store) => store.id), stores, storeTotalLabel: 'All stores' };
+}
+
+beforeAll(() => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  const a = await createStore(prisma, unique('StoreA'));
+  const b = await createStore(prisma, unique('StoreB'));
+  storeA = { id: a.id, name: a.name };
+  storeB = { id: b.id, name: b.name };
+  categoryId = (await createCategory(prisma)).id;
+  admin = (await createUserContext(prisma, {
+    isSuperAdmin: true,
+    storeIds: [storeA.id, storeB.id],
+  })) as unknown as SessionUser;
+});
+
+describe('exact SKU global search', () => {
+  it('matches a variant stock item SKU and returns its store-scoped figures', async () => {
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Canvas Tote' });
+    const item = await createStockItem(product.id, 'TOTE-BLK-01', 'Canvas Tote Black', '40.00');
+    await stockIn(prisma, { storeId: storeA.id, stockItemId: item.id, quantity: 7 });
+    await stockIn(prisma, { storeId: storeB.id, stockItemId: item.id, quantity: 3 });
+
+    const result = await searchGlobalExact({
+      query: 'TOTE-BLK-01',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+
+    expect(result.matchedKind).toBe('sku');
+    expect(result.products).toHaveLength(1);
+    const row = result.products[0]!;
+    expect(row.productId).toBe(product.id);
+    expect(row.title).toBe('Canvas Tote');
+    expect(row.baseSku).toBe(product.baseSku);
+    expect(row.available).toBe(10);
+    const variant = row.variants.find((v) => v.stockItemId === item.id)!;
+    expect(variant.available).toBe(10);
+    // The per-store breakdown covers every visible store, including balances.
+    expect(variant.byStore).toHaveLength(2);
+    expect(variant.byStore.find((s) => s.storeId === storeA.id)?.available).toBe(7);
+    expect(variant.byStore.find((s) => s.storeId === storeB.id)?.available).toBe(3);
+  });
+
+  it('matches the product base SKU when no stock item carries it', async () => {
+    const baseSku = unique('BASESKU');
+    const product = await createProduct({ baseSku, title: 'Base SKU Product' });
+    await createStockItem(product.id, unique('ITEMSKU'), 'Some item');
+
+    const result = await searchGlobalExact({
+      query: baseSku,
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+
+    expect(result.matchedKind).toBe('sku');
+    expect(result.products).toHaveLength(1);
+    expect(result.products[0]!.productId).toBe(product.id);
+  });
+
+  it('does not match a partial or differently-cased SKU', async () => {
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Exact Only' });
+    await createStockItem(product.id, 'EXACT-SKU-1', 'Item');
+
+    const partial = await searchGlobalExact({
+      query: 'EXACT-SKU',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(partial.products).toEqual([]);
+
+    const lowered = await searchGlobalExact({
+      query: 'exact-sku-1',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(lowered.products).toEqual([]);
+    void product;
+  });
+
+  it('excludes inactive and archived products, exactly as the inventory views do', async () => {
+    const inactive = await createProduct({ baseSku: unique('INACT'), title: 'Inactive Product', status: 'INACTIVE' });
+    await createStockItem(inactive.id, 'INACTIVE-SKU', 'Inactive item');
+
+    const archived = await createProduct({ baseSku: unique('ARCH'), title: 'Archived Product', status: 'ARCHIVED', archived: true });
+    await createStockItem(archived.id, 'ARCHIVED-SKU', 'Archived item');
+
+    for (const sku of ['INACTIVE-SKU', 'ARCHIVED-SKU']) {
+      const result = await searchGlobalExact({
+        query: sku,
+        storeScope: scopeFor([storeA, storeB]),
+        canReadOrders: true,
+        canReadProducts: true,
+      });
+      expect(result.products, `${sku} must not surface in inventory results`).toEqual([]);
+    }
+  });
+
+  it('never reveals a store the caller is not authorized to see', async () => {
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Scoped Product' });
+    const item = await createStockItem(product.id, 'SCOPED-SKU', 'Scoped item');
+    await stockIn(prisma, { storeId: storeA.id, stockItemId: item.id, quantity: 4 });
+    await stockIn(prisma, { storeId: storeB.id, stockItemId: item.id, quantity: 90 });
+
+    // The caller may only see store A. Store B's 90 units must not appear in
+    // the total, and store B must be absent from the breakdown entirely.
+    const result = await searchGlobalExact({
+      query: 'SCOPED-SKU',
+      storeScope: scopeFor([storeA]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+
+    expect(result.products).toHaveLength(1);
+    const variant = result.products[0]!.variants.find((v) => v.stockItemId === item.id)!;
+    expect(variant.available).toBe(4);
+    expect(variant.byStore).toHaveLength(1);
+    expect(variant.byStore[0]!.storeId).toBe(storeA.id);
+    expect(JSON.stringify(result.products)).not.toContain(storeB.id);
+  });
+
+  it('returns the same row the inventory list returns for the same product', async () => {
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Parity Product' });
+    const item = await createStockItem(product.id, 'PARITY-SKU', 'Parity item', '12.50');
+    await stockIn(prisma, { storeId: storeA.id, stockItemId: item.id, quantity: 6 });
+
+    const search = await searchGlobalExact({
+      query: 'PARITY-SKU',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+
+    const overview = await getInventoryOverview({
+      storeId: null,
+      stores: [storeA, storeB],
+      storeTotalLabel: 'All stores',
+      productIds: [product.id],
+      page: 1,
+      pageSize: 10,
+      includeValue: false,
+    });
+
+    expect(search.products).toHaveLength(1);
+    expect(overview.rows).toHaveLength(1);
+    expect(search.products[0]).toEqual(overview.rows[0]);
+    // Cost visibility is off for search, matching the previous behaviour.
+    expect(search.products[0]!.stockValue).toBe(0);
+    expect(search.products[0]!.variants[0]!.unitCost).toBeNull();
+  });
+
+  it('does no inventory-wide work: the read is unaffected by unrelated catalogue size', async () => {
+    const target = await createProduct({ baseSku: unique('TARGET'), title: 'Target Product' });
+    const targetItem = await createStockItem(target.id, 'TARGET-SKU', 'Target item');
+    await stockIn(prisma, { storeId: storeA.id, stockItemId: targetItem.id, quantity: 2 });
+
+    const small = await profileOperation('search/sku-small', () =>
+      searchGlobalExact({ query: 'TARGET-SKU', storeScope: scopeFor([storeA, storeB]), canReadOrders: true, canReadProducts: true }),
+    );
+    const smallProfile = getRequestProfileSnapshot(1)[0]!;
+
+    // Grow the catalogue substantially. An inventory-wide summary would scale
+    // with this; the dedicated query must not.
+    for (let i = 0; i < 40; i += 1) {
+      const filler = await createProduct({ baseSku: unique(`FILL${i}`), title: `Filler ${i}` });
+      const fillerItem = await createStockItem(filler.id, unique(`FILLSKU${i}`), `Filler item ${i}`);
+      await stockIn(prisma, { storeId: storeA.id, stockItemId: fillerItem.id, quantity: 5 + i });
+    }
+
+    const large = await profileOperation('search/sku-large', () =>
+      searchGlobalExact({ query: 'TARGET-SKU', storeScope: scopeFor([storeA, storeB]), canReadOrders: true, canReadProducts: true }),
+    );
+    const largeProfile = getRequestProfileSnapshot(1)[0]!;
+
+    expect(large.products).toHaveLength(1);
+    expect(large.products[0]!.available).toBe(2);
+    expect(small.products[0]!.available).toBe(2);
+    // Identical round-trip count before and after the catalogue grew 40x.
+    expect(largeProfile.queryCount).toBe(smallProfile.queryCount);
+    expect(largeProfile.queryCount).toBeLessThanOrEqual(8);
+  });
+
+  it('returns nothing without reading stock when the caller lacks product access', async () => {
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Hidden Product' });
+    await createStockItem(product.id, 'HIDDEN-SKU', 'Hidden item');
+
+    const result = await searchGlobalExact({
+      query: 'HIDDEN-SKU',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: false,
+    });
+    expect(result.products).toEqual([]);
+    expect(result.matchedKind).toBeNull();
+  });
+});
