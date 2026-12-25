@@ -62,7 +62,14 @@ export function buildOrderListCardData(
     orderDate: formatDate(row.orderDate),
     createdAtLabel: formatDateTime(row.createdAt),
     creatorName: row.createdByName || 'Not recorded',
-    dispatchedAtLabel: row.dispatchedAt ? formatDate(row.dispatchedAt) : null,
+    // A dispatched order shows its dispatch date. A packaged order has no
+    // dispatch date yet, so its packaging date stands in as the primary date —
+    // the confirmation timestamp is when Ready Parcel racked it out.
+    dispatchedAtLabel: row.dispatchedAt
+      ? formatDate(row.dispatchedAt)
+      : row.status === 'PACKAGED' && row.confirmedAt
+        ? formatDate(row.confirmedAt)
+        : null,
     holdUntil: row.holdUntil ? formatDate(row.holdUntil) : undefined,
     labels: row.labels.map((label) => ({
       id: label.id,

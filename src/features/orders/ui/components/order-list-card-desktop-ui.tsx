@@ -125,7 +125,7 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle, sele
           {data.dispatchedAtLabel ? (
             <p className="flex min-w-0 items-center gap-1.5 text-xs leading-snug text-muted-foreground">
               <Truck className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-words tabular-nums">Dispatched {data.dispatchedAtLabel}</span>
+              <span className="min-w-0 break-words tabular-nums">{data.status === 'PACKAGED' ? 'Packaged' : 'Dispatched'} {data.dispatchedAtLabel}</span>
             </p>
           ) : null}
 

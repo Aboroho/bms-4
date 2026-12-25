@@ -30,6 +30,8 @@ export function OrderListSelectionSurface({
   allowedTargets,
   activeStatusLabel,
   sendAll,
+  confirmAll,
+  dispatchAll,
   bulkPrint,
   printAll,
   items,
@@ -46,6 +48,10 @@ export function OrderListSelectionSurface({
   activeStatusLabel: string;
   /** Confirmed-filter sweep rendered alongside the other bulk actions. */
   sendAll?: React.ReactNode;
+  /** Pending-filter "Mark all as confirmed" sweep. */
+  confirmAll?: React.ReactNode;
+  /** Packaged-filter "Mark all as dispatched" sweep. */
+  dispatchAll?: React.ReactNode;
   /** Bulk Print trigger (its own dialog keeps its own selection behaviour). */
   bulkPrint?: React.ReactNode;
   /** Print-all sweep for the Ready-to-dispatch filter; independent of selection. */
@@ -70,17 +76,18 @@ export function OrderListSelectionSurface({
   }, []);
 
   const showBulkBar = (canBookCourier || canChangeStatus) && orderIds.length > 0;
-  const showToolbar = showBulkBar || Boolean(sendAll) || Boolean(bulkPrint) || Boolean(printAll);
+  const showToolbar = showBulkBar || Boolean(sendAll) || Boolean(confirmAll) || Boolean(dispatchAll) || Boolean(bulkPrint) || Boolean(printAll);
 
   return (
     <>
       {/*
         The whole bulk toolbar — selection, status, courier sweeps, Bulk Print
-        and Print All — is desktop-only. Phones keep the individual row actions
-        inside each card and none of the bulk selection or printing controls.
+        and Print All — renders at every width. Phones get the same actions in
+        the same stacking layout; hiding them left mobile staff with selection
+        checkboxes on cards but nothing to act on them with.
       */}
       {showToolbar ? (
-        <div className="hidden rounded-xl border bg-card px-3 py-3 shadow-sm shadow-foreground/[0.025] md:block">
+        <div className="rounded-xl border bg-card px-3 py-3 shadow-sm shadow-foreground/[0.025]">
           <OrderBulkBar
             orderIds={orderIds}
             currentStatuses={currentStatuses}
@@ -92,6 +99,8 @@ export function OrderListSelectionSurface({
             allowedTargets={allowedTargets}
             activeStatusLabel={activeStatusLabel}
             sendAll={sendAll}
+            confirmAll={confirmAll}
+            dispatchAll={dispatchAll}
             bulkPrint={bulkPrint}
             printAll={printAll}
             selected={selected}

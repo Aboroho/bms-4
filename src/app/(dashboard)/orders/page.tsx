@@ -21,6 +21,7 @@ import { isCalendarDate } from '@/features/orders/shared';
 import { buildOrderListCardData } from '@/features/orders/ui/view-models/order-list-card-data';
 import { rowTargets } from '@/features/orders/ui/components//order-list-card';
 import { SendAllToCourier } from '@/features/orders/ui/components//send-all-to-courier';
+import { MarkAllConfirmed, MarkAllDispatched } from '@/features/orders/ui/components/order-list-sweeps';
 import { StatusChips } from '@/features/orders/ui/components//status-chips';
 import { courierConfigurationSummary } from '@/integrations/courier';
 import { countReadyToDispatchPrintable, getPrintDocumentSettings } from '@/features/pos/server';
@@ -222,6 +223,19 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
 
   // The one-click sweep only represents the filters its server action accepts.
   // Selected-row bulk operations remain available for every filtered result set.
+  // Filter-wide status sweeps mirror the courier sweep's gating idea: they
+  // only appear for the exact single-status filter they act on, so the
+  // visible count is always the sweep's own count. Permissions mirror the
+  // target transition (confirm / mark dispatched).
+  const canMarkAllConfirmed =
+    statuses.length === 1 &&
+    statuses[0] === 'PENDING' &&
+    (user.isSuperAdmin || can(user, 'orders.confirm'));
+  const canMarkAllDispatched =
+    statuses.length === 1 &&
+    statuses[0] === 'PACKAGED' &&
+    (user.isSuperAdmin || can(user, 'orders.mark_dispatched'));
+
   const canSendAllVisibleConfirmed =
     canBookCourier && statuses.length === 1 && statuses[0] === 'CONFIRMED' &&
     !lineStatus && !courier && !settlement && !preorderAvailability && !flag && !channel && !customerName && !phone &&
@@ -373,6 +387,16 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
               district={district || undefined}
               demoCourierActive={demoCourierActive}
             />
+          ) : undefined
+        }
+        confirmAll={
+          canMarkAllConfirmed ? (
+            <MarkAllConfirmed count={totalsByStatus.PENDING} filterQ={q || undefined} district={district || undefined} />
+          ) : undefined
+        }
+        dispatchAll={
+          canMarkAllDispatched ? (
+            <MarkAllDispatched count={totalsByStatus.PACKAGED} filterQ={q || undefined} district={district || undefined} />
           ) : undefined
         }
         bulkPrint={bulkPrintNode}

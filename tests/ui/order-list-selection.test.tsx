@@ -115,7 +115,7 @@ describe('order list bulk selection (card + bulk bar integration)', () => {
     expect(screen.getByRole('checkbox', { name: 'Select ORD-002' })).not.toBeChecked();
   });
 
-  it('keeps desktop selection across the responsive card swap and never offers checkboxes on phones', async () => {
+  it('keeps selection across the responsive card swap — checkboxes and bulk bar work on phones too', async () => {
     const breakpoint = createBreakpointController();
     breakpoint.setDesktop(true);
     const user = userEvent.setup();
@@ -126,17 +126,26 @@ describe('order list bulk selection (card + bulk bar integration)', () => {
     await user.click(screen.getByRole('checkbox', { name: 'Select ORD-001' }));
     await waitFor(() => expect(screen.getByText('1 selected')).toBeInTheDocument());
 
-    // …then cross to the phone variant: phones show no per-order checkboxes at
-    // all (the bulk toolbar is desktop-only), but the shared selection itself is
-    // preserved, never silently dropped.
+    // …then cross to the phone variant: phones render the same controlled
+    // checkbox and the same bulk toolbar (incl. select-all), and the shared
+    // selection itself is preserved, never silently dropped.
     act(() => breakpoint.setDesktop(false));
-    expect(screen.queryByRole('checkbox', { name: 'Select ORD-001' })).toBeNull();
-    expect(screen.queryByRole('checkbox', { name: 'Select every selectable order on this page' })).not.toBeInTheDocument;
-
-    // Back on desktop the controlled checkbox reflects the same selection.
-    act(() => breakpoint.setDesktop(true));
-    expect(screen.getByText('1 selected')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: 'Select ORD-001' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select every selectable order on this page' })).toBeInTheDocument();
+
+    // Selecting the second order from the phone variant updates the same state.
+    await user.click(screen.getByRole('checkbox', { name: 'Select ORD-002' }));
+    await waitFor(() => expect(screen.getByText('2 selected')).toBeInTheDocument());
+
+    // Back on desktop both controlled checkboxes reflect the same selection.
+    act(() => breakpoint.setDesktop(true));
+    expect(screen.getByText('2 selected')).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: 'Select ORD-001' })).toBeChecked();
+    expect(screen.getByRole('checkbox', { name: 'Select ORD-002' })).toBeChecked();
+
+    // Deselect one again so the assertions below start from a single selection.
+    await user.click(screen.getByRole('checkbox', { name: 'Select ORD-002' }));
+    await waitFor(() => expect(screen.getByText('1 selected')).toBeInTheDocument());
 
     // The checkbox is controlled and updates the same state.
     await user.click(screen.getByRole('checkbox', { name: 'Select ORD-002' }));

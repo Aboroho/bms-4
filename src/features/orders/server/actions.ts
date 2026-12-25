@@ -31,7 +31,7 @@ import { deleteCancelledOrder } from '@/features/orders/application/commands/can
 import { recordCollectedAmount } from '@/features/orders/application/commands/order-payments';
 import { resolveDeliveryAttention } from '@/features/orders/application/commands/order-delivery-outcomes';
 import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
-import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, confirmedCourierCandidates, overridePreview, previewBulkStatus } from '@/features/orders/application/commands/order-bulk';
+import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, bulkMarkAllConfirmed, bulkMarkAllDispatched, confirmedCourierCandidates, overridePreview, previewBulkStatus, previewStatusSweep } from '@/features/orders/application/commands/order-bulk';
 import { recordReturnAwareLineChanges } from '@/features/returns/server';
 import { isWorkflowOnlyLineStatus, permissionForLineTransition, permissionForTransition } from '@/features/orders/domain/status';
 import { prisma } from '@/lib/db';
@@ -543,6 +543,82 @@ export const bulkBookAllConfirmedAction = storeAction({
     });
     revalidatePath('/orders');
     revalidatePath('/overview');
+    return result;
+  },
+);
+
+/** Shared input for the filter-wide status sweeps (Pending/Packaged). */
+const statusSweepInput = z.object({
+  filterQ: z.string().trim().max(120).optional(),
+  district: z.string().trim().max(100).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
+
+function sweepScope(input: z.infer<typeof statusSweepInput>) {
+  return { filters: { q: input.filterQ, district: input.district }, limit: input.limit };
+}
+
+/**
+ * Validates a whole filter sweep before the dialog commits: the affected
+ * count plus the first blockers. Permission mirrors the transition itself.
+ */
+export const previewStatusSweepAction = storeAction({
+    permissions: ['orders.view'],
+    schema: statusSweepInput.extend({ from: z.enum(['PENDING', 'PACKAGED']), target: z.enum(['CONFIRMED', 'DISPATCHED']) }),
+    module: 'orders',
+    action: 'BULK_SWEEP_PREVIEW',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    await requirePermission(permissionForTransition(input.target));
+    const context = await getStoreContext();
+    return previewStatusSweep(user, input.from, input.target, {
+      storeId: context.isAllStores ? null : context.activeStoreId,
+      ...sweepScope(input),
+    });
+  },
+);
+
+/** "Mark all as confirmed" — the Pending-filter sweep, rebuilt and validated server-side. */
+export const bulkMarkAllConfirmedAction = storeAction({
+    permissions: ['orders.view'],
+    schema: statusSweepInput,
+    module: 'orders',
+    action: 'BULK_CONFIRM_ALL',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    await requirePermission(permissionForTransition('CONFIRMED'));
+    const context = await getStoreContext();
+    const result = await bulkMarkAllConfirmed(user, {
+      storeId: context.isAllStores ? null : context.activeStoreId,
+      ...sweepScope(input),
+    });
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    revalidatePath('/inventory');
+    return result;
+  },
+);
+
+/** "Mark all as dispatched" — the Packaged-filter sweep through the standard dispatch service. */
+export const bulkMarkAllDispatchedAction = storeAction({
+    permissions: ['orders.view'],
+    schema: statusSweepInput,
+    module: 'orders',
+    action: 'BULK_DISPATCH_ALL',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    await requirePermission(permissionForTransition('DISPATCHED'));
+    const context = await getStoreContext();
+    const result = await bulkMarkAllDispatched(user, {
+      storeId: context.isAllStores ? null : context.activeStoreId,
+      ...sweepScope(input),
+    });
+    revalidatePath('/orders');
+    revalidatePath('/overview');
+    revalidatePath('/inventory');
     return result;
   },
 );

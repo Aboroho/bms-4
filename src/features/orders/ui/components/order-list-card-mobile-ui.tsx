@@ -37,7 +37,7 @@ type OrderListCardMobileUIProps = {
  * ones that are not needed to recognise the order sit below the disclosure so
  * the summary stays scannable. Secondary data is disclosed, never dropped.
  */
-export function OrderListCardMobileUI({ data, details, expanded, onToggle }: OrderListCardMobileUIProps) {
+export function OrderListCardMobileUI({ data, details, expanded, onToggle, selected, onSelectedChange }: OrderListCardMobileUIProps) {
   const detailsId = `order-details-${data.id}`;
   const toggleId = `order-details-toggle-${data.id}`;
   const courierReference = data.consignmentId ?? data.trackingCode;
@@ -73,6 +73,9 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
             <span aria-hidden="true">·</span>
             <span className="min-w-0 break-words">{data.storeName}</span>
             {data.holdUntil ? <span className="text-warning-foreground">· Hold until {data.holdUntil}</span> : null}
+            {data.dispatchedAtLabel ? (
+              <span className="tabular-nums">· {data.status === 'PACKAGED' ? 'Packaged' : 'Dispatched'} {data.dispatchedAtLabel}</span>
+            ) : null}
           </p>
 
         </section>
@@ -163,10 +166,24 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
 
         <section data-order-card-section="actions" aria-label={`Actions for ${data.code}`} className="min-w-0 px-3 py-2">
           {/*
-            No per-order checkbox on phones: the bulk toolbar is desktop-only,
-            so a phone checkbox selected rows with nothing to act on. Individual
-            row actions remain here on every device.
+            The bulk toolbar renders at every width now, so phones get the same
+            controlled per-order checkbox as desktop — selection state is shared,
+            and clearing it happens from the toolbar above.
           */}
+          {data.canSelect ? (
+            <div className="mb-1.5 flex justify-end">
+              <label className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border bg-background transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-ring" title={`Select ${data.code}`}>
+                <input
+                  type="checkbox"
+                  value={data.id}
+                  aria-label={`Select ${data.code}`}
+                  checked={selected}
+                  onChange={(event) => onSelectedChange(event.target.checked)}
+                  className="size-4 rounded border-input accent-primary"
+                />
+              </label>
+            </div>
+          ) : null}
           <OrderRowActions
             orderId={data.id}
             code={data.code}
@@ -214,7 +231,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle }: Ord
             ) : null}
             {data.dispatchedAtLabel ? (
               <>
-                <dt className="text-muted-foreground">Dispatched</dt>
+                <dt className="text-muted-foreground">{data.status === 'PACKAGED' ? 'Packaged' : 'Dispatched'}</dt>
                 <dd className="min-w-0 break-words tabular-nums text-foreground">{data.dispatchedAtLabel}</dd>
               </>
             ) : null}

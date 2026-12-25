@@ -527,3 +527,110 @@ export async function selectionStatuses(orderIds: string[]): Promise<OrderStatus
   const rows = await prisma.order.findMany({ where: { id: { in: orderIds } }, select: { status: true } });
   return [...new Set(rows.map((row) => row.status))];
 }
+
+/*
+ * Filter-wide sweeps ("Mark all as confirmed" / "Mark all as dispatched").
+ *
+ * Like the courier sweep above, the eligible set is rebuilt here from the
+ * caller's store scope and the list filters the action accepts — the client
+ * list is never proof. The set is bounded (first 200 by creation), fully
+ * previewed with the same eligibility rules as a selection bulk change, and
+ * applied through `bulkChangeStatus`, so a single ineligible order refuses
+ * the whole sweep before anything is written and every order still moves
+ * through the same transition service as the detail page.
+ */
+export type StatusSweepInput = {
+  storeId?: string | null;
+  filters?: { q?: string; district?: string };
+  limit?: number;
+};
+
+export type StatusSweepPreview = {
+  /** Orders in the bounded sweep scope. */
+  total: number;
+  eligibleCount: number;
+  /** First few blockers with reasons; the full sweep is refused while any exist. */
+  blocked: Array<{ code: string; reason: string }>;
+  blockedCount: number;
+};
+
+function statusSweepConditions(
+  user: SessionUser,
+  status: 'PENDING' | 'PACKAGED',
+  input: StatusSweepInput,
+): Prisma.OrderWhereInput[] {
+  const conditions: Prisma.OrderWhereInput[] = [{ status }];
+  if (input.storeId) conditions.push({ storeId: input.storeId });
+  if (!user.isSuperAdmin) conditions.push({ storeId: { in: assignedStoreIds(user).length ? assignedStoreIds(user) : ['__none__'] } });
+  if (input.filters?.q) {
+    const q = input.filters.q;
+    conditions.push({
+      OR: [
+        { code: { contains: q, mode: 'insensitive' } },
+        { customerName: { contains: q, mode: 'insensitive' } },
+        { customerPhone: { contains: q, mode: 'insensitive' } },
+      ],
+    });
+  }
+  if (input.filters?.district) conditions.push({ deliveryDistrict: input.filters.district });
+  return conditions;
+}
+
+/** The bounded candidate list a sweep would act on, oldest first. */
+export async function statusSweepCandidates(
+  user: SessionUser,
+  status: 'PENDING' | 'PACKAGED',
+  input: StatusSweepInput,
+): Promise<Array<{ id: string; code: string }>> {
+  const limit = Math.min(Math.max(input.limit ?? 200, 1), 200);
+  return prisma.order.findMany({
+    where: { AND: statusSweepConditions(user, status, input) },
+    select: { id: true, code: true },
+    orderBy: { createdAt: 'asc' },
+    take: limit,
+  });
+}
+
+/**
+ * Validates the whole bounded sweep before anything is written, using the
+ * same preview as the selection bulk dialog. The sweep is all-or-nothing:
+ * while `blockedCount > 0` the apply action refuses the set outright.
+ */
+export async function previewStatusSweep(
+  user: SessionUser,
+  status: 'PENDING' | 'PACKAGED',
+  target: OrderStatus,
+  input: StatusSweepInput,
+): Promise<StatusSweepPreview> {
+  const candidates = await statusSweepCandidates(user, status, input);
+  if (candidates.length === 0) return { total: 0, eligibleCount: 0, blocked: [], blockedCount: 0 };
+  const preview = await previewBulkStatus(user, {
+    orderIds: candidates.map((candidate) => candidate.id),
+    target,
+  });
+  return {
+    total: candidates.length,
+    eligibleCount: preview.eligible.length,
+    blocked: preview.blocked.slice(0, 5).map((entry) => ({ code: entry.code, reason: entry.reason })),
+    blockedCount: preview.blocked.length,
+  };
+}
+
+/** "Mark all as confirmed" for the Pending filter: every in-scope Pending order, validated as one set. */
+export async function bulkMarkAllConfirmed(user: SessionUser, input: StatusSweepInput): Promise<BulkResult> {
+  const candidates = await statusSweepCandidates(user, 'PENDING', input);
+  if (candidates.length === 0) return { updated: [], failed: [] };
+  return bulkChangeStatus(user, { orderIds: candidates.map((candidate) => candidate.id), target: 'CONFIRMED' });
+}
+
+/**
+ * "Mark all as dispatched" for the Packaged filter. Packaged orders were
+ * physically racked out by Ready Parcel confirmation; dispatching them here
+ * goes through the standard dispatch service, which suppresses any duplicate
+ * rack-out for those orders.
+ */
+export async function bulkMarkAllDispatched(user: SessionUser, input: StatusSweepInput): Promise<BulkResult> {
+  const candidates = await statusSweepCandidates(user, 'PACKAGED', input);
+  if (candidates.length === 0) return { updated: [], failed: [] };
+  return bulkChangeStatus(user, { orderIds: candidates.map((candidate) => candidate.id), target: 'DISPATCHED' });
+}

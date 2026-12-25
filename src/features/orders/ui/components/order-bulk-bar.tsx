@@ -41,6 +41,8 @@ export function OrderBulkBar({
   allowedTargets,
   activeStatusLabel,
   sendAll,
+  confirmAll,
+  dispatchAll,
   bulkPrint,
   printAll,
   selected,
@@ -62,6 +64,10 @@ export function OrderBulkBar({
   activeStatusLabel: string;
   /** Confirmed-filter sweep rendered alongside the other bulk actions. */
   sendAll?: React.ReactNode;
+  /** Pending-filter "Mark all as confirmed" sweep. */
+  confirmAll?: React.ReactNode;
+  /** Packaged-filter "Mark all as dispatched" sweep. */
+  dispatchAll?: React.ReactNode;
   /** Bulk Print (courier invoice labels) — its own selection dialog, unchanged. */
   bulkPrint?: React.ReactNode;
   /** Print-all sweep for the Ready-to-dispatch filter; independent of selection. */
@@ -251,7 +257,7 @@ export function OrderBulkBar({
   };
 
   const hasSelectionUi = (canBookCourier || canChangeStatus) && orderIds.length > 0;
-  const hasAnyAction = hasSelectionUi || Boolean(sendAll) || Boolean(bulkPrint) || Boolean(printAll);
+  const hasAnyAction = hasSelectionUi || Boolean(sendAll) || Boolean(confirmAll) || Boolean(dispatchAll) || Boolean(bulkPrint) || Boolean(printAll);
   if (!hasAnyAction) return null;
 
   /*
@@ -282,8 +288,8 @@ export function OrderBulkBar({
       {/*
         One toolbar for every bulk operation: selection actions, the courier
         sweeps, Bulk Print and Print All together, so nobody hunts between the
-        page header and the selection bar. Hidden entirely on phones (the
-        selection surface wraps it) — individual row actions live on the cards.
+        page header and the selection bar. Rendered at every width — the
+        selection surface no longer hides it on phones.
       */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between" data-order-bulk-toolbar>
         {hasSelectionUi ? (
@@ -339,6 +345,8 @@ export function OrderBulkBar({
             </Button>
           ) : null}
           {sendAll}
+          {confirmAll}
+          {dispatchAll}
           {bulkPrint}
           {printAll}
           {selected.length > 0 ? (
