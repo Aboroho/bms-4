@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent, { type UserEvent } from '@testing-library/user-event';
 import * as React from 'react';
@@ -63,7 +65,11 @@ function variant(sku: string, attributeValueIds: string[], order = 6): StockVari
   };
 }
 
-/** Colour × Size, but no variant is ever made in Size 42 — a sparse axis. */
+/**
+ * Colour × Size, but no variant is ever made in Size 42. That configured value
+ * is unused by the product and must not appear in quick view, while it stays
+ * available as a filter option on the list itself.
+ */
 const twoAxisProduct: StockProductRow = {
   productId: 'p-two',
   title: 'Canvas Shoe',
@@ -79,6 +85,41 @@ const twoAxisProduct: StockProductRow = {
     variant('SHOE-BLK-41', ['c-black', 's-41'], 7),
     variant('SHOE-NVY-40', ['c-navy', 's-40'], 8),
     variant('SHOE-NVY-41', ['c-navy', 's-41'], 9),
+  ],
+};
+
+/**
+ * A genuinely sparse range: both colours and both sizes ARE used, but the
+ * Navy/41 combination is never produced. Every value survives the used-only
+ * narrowing and the missing combination stays an empty cell.
+ */
+const sparseProduct: StockProductRow = {
+  ...twoAxisProduct,
+  productId: 'p-sparse',
+  title: 'Sparse Shoe',
+  axes: [
+    colour,
+    { attributeId: 'size', name: 'Size', values: [{ id: 's-40', value: '40' }, { id: 's-41', value: '41' }] },
+  ],
+  variants: [
+    variant('SPRS-BLK-40', ['c-black', 's-40'], 6),
+    variant('SPRS-BLK-41', ['c-black', 's-41'], 7),
+    variant('SPRS-NVY-40', ['c-navy', 's-40'], 8),
+  ],
+};
+
+/** Every configured value is produced, so the cardinalities differ 2 vs 3. */
+const wideProduct: StockProductRow = {
+  ...twoAxisProduct,
+  productId: 'p-wide',
+  title: 'Wide Shoe',
+  variants: [
+    variant('WIDE-BLK-40', ['c-black', 's-40'], 1),
+    variant('WIDE-BLK-41', ['c-black', 's-41'], 2),
+    variant('WIDE-BLK-42', ['c-black', 's-42'], 3),
+    variant('WIDE-NVY-40', ['c-navy', 's-40'], 4),
+    variant('WIDE-NVY-41', ['c-navy', 's-41'], 5),
+    variant('WIDE-NVY-42', ['c-navy', 's-42'], 6),
   ],
 };
 
@@ -111,7 +152,7 @@ const threeAxisProduct: StockProductRow = {
 };
 
 async function expandFirst(user: UserEvent) {
-  await user.click(screen.getByRole('button', { name: /^variants/i }));
+  await user.click(screen.getByRole('button', { name: /show variant list/i }));
 }
 
 function visibleSkus(): string[] {
@@ -231,25 +272,115 @@ describe('stock product list', () => {
     }
   });
 
-  it('puts the lower-cardinality attribute in the columns of the quick view', async () => {
+  it('drops attribute values the product never uses, but keeps real sparse combinations', async () => {
     const user = userEvent.setup();
     render(<StockProductList rows={[twoAxisProduct]} />);
+    // The unused Size 42 is still offered as a normal filter option on the
+    // list — only quick view narrows itself to what the product is made in.
+    await expandFirst(user);
+    expect(screen.getByRole('button', { name: '42' })).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole('button', { name: /quick view/i })[0]!);
+    let dialog = await screen.findByRole('dialog');
+    let axisLabels = within(dialog)
+      .getAllByRole('columnheader')
+      .concat(within(dialog).getAllByRole('rowheader'))
+      .map((cell) => cell.textContent ?? '');
+    expect(axisLabels).toContain('Black');
+    expect(axisLabels).toContain('Navy');
+    expect(axisLabels).toContain('40');
+    expect(axisLabels).toContain('41');
+    // Size 42 is configured but no variant carries it, so it is gone entirely
+    // rather than rendered as a permanently empty row.
+    expect(axisLabels).not.toContain('42');
+    // The two-by-two range is complete: four real figures, no empty cells.
+    let cells = within(dialog).getAllByRole('cell').map((cell) => cell.textContent ?? '');
+    expect(cells.filter((text) => /\d+\s*\(\d+\)/.test(text)).length).toBe(4);
+    expect(cells.filter((text) => text.trim() === '—')).toHaveLength(0);
+    cleanup();
+
+    // A genuinely sparse range keeps every used value and reports the missing
+    // combination as an empty cell instead of inventing a variant for it.
+    render(<StockProductList rows={[sparseProduct]} />);
+    await user.click(screen.getAllByRole('button', { name: /quick view/i })[0]!);
+    dialog = await screen.findByRole('dialog');
+    axisLabels = within(dialog)
+      .getAllByRole('columnheader')
+      .concat(within(dialog).getAllByRole('rowheader'))
+      .map((cell) => cell.textContent ?? '');
+    expect(axisLabels).toContain('Black');
+    expect(axisLabels).toContain('Navy');
+    expect(axisLabels).toContain('40');
+    expect(axisLabels).toContain('41');
+    cells = within(dialog).getAllByRole('cell').map((cell) => cell.textContent ?? '');
+    expect(cells.filter((text) => /\d+\s*\(\d+\)/.test(text)).length).toBe(3);
+    expect(cells.filter((text) => text.trim() === '—')).toHaveLength(1);
+  });
+
+  it('drops an axis the product never uses at all', async () => {
+    const user = userEvent.setup();
+    // Size is configured on the product but no variant carries any size, so the
+    // matrix collapses to the single Colour dimension instead of drawing an
+    // empty Size axis.
+    const noSizeUsed: StockProductRow = {
+      ...twoAxisProduct,
+      productId: 'p-nosize',
+      axes: [
+        colour,
+        { attributeId: 'size', name: 'Size', values: [{ id: 's-40', value: '40' }, { id: 's-41', value: '41' }] },
+      ],
+      variants: [variant('SHOE-BLK', ['c-black'], 3), variant('SHOE-NVY', ['c-navy'], 4)],
+    };
+    render(<StockProductList rows={[noSizeUsed]} />);
+    await user.click(screen.getAllByRole('button', { name: /quick view/i })[0]!);
+    const dialog = await screen.findByRole('dialog');
+    const headers = within(dialog).getAllByRole('columnheader').map((cell) => cell.textContent ?? '');
+    expect(headers.join(' ')).toContain('Colour');
+    expect(dialog.textContent).not.toContain('Size');
+  });
+
+  it('puts the lower-cardinality attribute in the columns of the quick view', async () => {
+    const user = userEvent.setup();
+    render(<StockProductList rows={[wideProduct]} />);
     await user.click(screen.getAllByRole('button', { name: /quick view/i })[0]!);
 
     const dialog = await screen.findByRole('dialog');
-    // Colour has 2 values, Size has 3 — Colour becomes the horizontal axis.
+    // Colour has 2 used values, Size has 3 — Colour becomes the horizontal axis.
     const headers = within(dialog).getAllByRole('columnheader').map((cell) => cell.textContent ?? '');
     // Size (3 values) runs down the rows, Colour (2 values) across the top.
-    expect(headers.join(' ')).toContain('Size / Colour');
     expect(headers).toContain('Black');
     expect(headers).toContain('Navy');
-    expect(headers).not.toContain('42');
-
-    // Every real combination carries the two-scope notation; the sparse Size 42
-    // row is present but its cells are empty rather than invented.
+    expect(within(dialog).getAllByRole('rowheader').map((cell) => cell.textContent ?? '')).toEqual(['40', '41', '42']);
+    // Six real combinations, every one of them a figure.
     const cells = within(dialog).getAllByRole('cell').map((cell) => cell.textContent ?? '');
-    expect(cells.filter((text) => /\d+\s*\(\d+\)/.test(text)).length).toBe(4);
-    expect(cells.filter((text) => text.trim() === '—').length).toBe(2);
+    expect(cells.filter((text) => /\d+\s*\(\d+\)/.test(text)).length).toBe(6);
+    expect(cells.filter((text) => text.trim() === '—')).toHaveLength(0);
+  });
+
+  it('keeps the quick view heading compact enough for a narrow screen', async () => {
+    const user = userEvent.setup();
+    render(<StockProductList rows={[wideProduct]} />);
+    await user.click(screen.getAllByRole('button', { name: /quick view/i })[0]!);
+
+    const dialog = await screen.findByRole('dialog');
+    // The two axis names are a small caption ABOVE the table…
+    const caption = within(dialog).getByTestId('quick-view-axis-caption');
+    expect(caption.textContent).toBe('Size↓Colour→');
+    expect(caption.className).toContain('text-[11px]');
+    expect(caption.className).toContain('leading-tight');
+    // … and the sticky top-left cell is narrow rather than a wide heading column,
+    // while still carrying the axis relationship for screen readers.
+    const corner = within(dialog).getByTestId('quick-view-corner-cell');
+    expect(corner.className).toContain('w-7');
+    expect(corner.className).toContain('max-w-[2.25rem]');
+    expect(corner.className).toContain('px-1');
+    expect(corner.className).toContain('sticky');
+    expect(corner.querySelector('.sr-only')?.textContent).toBe('Size / Colour');
+    // Sticky headers, readable row labels and horizontal scrolling all survive.
+    expect(within(dialog).getAllByRole('rowheader')[0]!.className).toContain('sticky');
+    const scroller = dialog.querySelector('.overflow-x-auto')!;
+    expect(scroller.className).toContain('overflow-y-auto');
+    expect(dialog.querySelector('table')!.className).toContain('min-w-');
   });
 
   it('renders a single table for one dimension and no crash for none', async () => {
@@ -304,30 +435,80 @@ describe('stock product list', () => {
     expect(screen.queryByRole('link', { name: /info/i })).not.toBeInTheDocument();
   });
 
-  it('pins the desktop expander to the far right and keeps the mobile action bar compact and ordered', () => {
+  it('puts the product actions in a dedicated footer row at the bottom of the product card', () => {
     render(<StockProductList rows={[twoAxisProduct]} />);
     const baseCard = screen.getAllByRole('listitem')[0]!;
 
-    // Desktop: one non-wrapping action cluster pinned to the far right of the
-    // row, with the expand control last inside it.
-    const desktop = baseCard.querySelector('.md\\:flex') as HTMLElement;
-    expect(desktop).toBeTruthy();
-    expect(desktop.className).toContain('hidden');
-    expect(desktop.className).toContain('shrink-0');
-    expect(desktop.className).not.toContain('flex-wrap');
-    const desktopNames = Array.from(desktop.querySelectorAll('button')).map(
+    // One footer row, the same on desktop and mobile, sitting after the
+    // identity and the stock figures rather than beside them.
+    const footer = baseCard.querySelector('[data-slot="product-card-footer"]')!;
+    expect(footer).not.toBeNull();
+    const names = Array.from(footer.querySelectorAll('button')).map(
       (button) => (button.getAttribute('aria-label') ?? button.textContent ?? '').trim(),
     );
-    expect(desktopNames).toEqual(['Quick view', 'Stores', 'Variants']);
+    expect(names).toEqual(['Quick view', 'Stores', 'Show variant list']);
 
-    // Mobile: the compact bar keeps Quick view, Stores and the expander in
-    // that order — the same structure, not a new layout.
-    const mobile = baseCard.querySelector('.md\\:hidden') as HTMLElement;
-    expect(mobile).toBeTruthy();
-    const mobileNames = Array.from(mobile.querySelectorAll('button')).map(
-      (button) => (button.getAttribute('aria-label') ?? button.textContent ?? '').trim(),
-    );
-    expect(mobileNames).toEqual(['Quick view', 'Stores', 'Show variant list']);
+    // The identity (SKU link) and the figure grid contain no action at all,
+    // and the footer is not nested inside either of them.
+    const identity = screen.getByRole('link', { name: 'SHOE-001' });
+    expect(identity.querySelectorAll('button')).toHaveLength(0);
+    expect(identity.contains(footer)).toBe(false);
+    const figures = baseCard.querySelector('dl')!;
+    expect(figures.contains(footer)).toBe(false);
+    // The footer really is at the bottom of the card body.
+    expect(footer.className).toContain('border-t');
+    expect(footer.className).toContain('flex-wrap');
+    // The expander is pushed to the far right of that footer.
+    expect(footer.querySelector('[data-expand-toggle]')!.className).toContain('ml-auto');
+  });
+
+  it('keeps the mobile product actions compact without touching the global button', () => {
+    render(<StockProductList rows={[twoAxisProduct]} />);
+    const footer = screen.getAllByRole('listitem')[0]!.querySelector('[data-slot="product-card-footer"]')!;
+    const buttons = Array.from(footer.querySelectorAll('button'));
+    expect(buttons).toHaveLength(3);
+    for (const button of buttons) {
+      // ~32px: the shared 44px mobile minimum is overridden here, per call site.
+      expect(button.className).toContain('min-h-8');
+      expect(button.className).toContain('text-xs');
+    }
+    for (const button of buttons.slice(0, 2)) {
+      expect(button.className).toContain('h-8');
+      expect(button.className).toContain('px-2');
+      expect(button.querySelector('svg')!.getAttribute('class')).toContain('size-3.5');
+    }
+    // The shared button itself is untouched, so other modules keep their sizing.
+    const source = readFileSync(path.resolve(__dirname, '../../src/components/ui/button.tsx'), 'utf8');
+    expect(source).toContain('min-h-11');
+    expect(source).toContain('"icon-sm": "size-8 min-w-11 md:min-w-0"');
+  });
+
+  it('puts each variant action in its own footer row and opens store quantities in the dialog', async () => {
+    const user = userEvent.setup();
+    render(<StockProductList rows={[twoAxisProduct]} />);
+    await expandFirst(user);
+
+    const variantCards = screen.getAllByRole('listitem').slice(1);
+    expect(variantCards.length).toBeGreaterThan(0);
+    for (const card of variantCards) {
+      const footer = card.querySelector('[data-slot="variant-card-footer"]')!;
+      expect(footer).not.toBeNull();
+      // Actions live in the footer, never beside the SKU or attribute values.
+      const identity = card.querySelector('a')!;
+      expect(identity.querySelectorAll('button')).toHaveLength(0);
+      expect(identity.contains(footer)).toBe(false);
+      expect(footer.className).toContain('border-t');
+      // No inline store expansion control anywhere on a variant card.
+      expect(card.querySelector('[data-expand-toggle]')).toBeNull();
+    }
+
+    // A variant's Stores action opens the shared dialog rather than expanding
+    // the card in place.
+    const target = screen.getByRole('button', { name: 'Stores for SHOE-BLK-40' });
+    await user.click(target);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/only stores you are assigned to/i)).toBeInTheDocument();
+    expect(screen.queryByText('Order creation')).not.toBeInTheDocument();
   });
 
   it('keeps the same card background expanded or collapsed, with a dotted border marking the open card', async () => {

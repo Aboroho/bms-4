@@ -2,8 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { LayoutGrid, Table2 } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
+import { Layers, LayoutGrid, Table2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { QuickViewMatrix, type QuickViewBucket } from '@/components/shared/quick-view-matrix';
@@ -13,8 +12,13 @@ import {
   matchesAttributeSelections,
   type AttributeSelections,
 } from '@/components/shared/variant-attribute-filters';
-import { StockIndicator, availableClass } from '@/features/inventory/ui/components/inventory-indicators';
-import type { ProductStockRow, StoreStock, VariantStock } from '@/features/inventory/application/queries/stock-list';
+import {
+  COMPACT_ACTION_CLASS,
+  StockIndicator,
+  availableClass,
+} from '@/features/inventory/ui/components/inventory-indicators';
+import { StoreBreakdownDialog, type BreakdownTarget } from '@/features/stock/ui/components/store-breakdown-dialog';
+import type { ProductStockRow, VariantStock } from '@/features/inventory/application/queries/stock-list';
 import { formatMoney } from '@/lib/money';
 import { cn } from '@/lib/utils';
 
@@ -28,9 +32,12 @@ import { cn } from '@/lib/utils';
  * low/out-of-stock status per variant and, behind the cost permission, unit
  * cost and stock value. Figures are plain scoped quantities (the permitted
  * stores, or the one selected store), not the Stock page's `order (visible)`
- * pairs. Rows share the Stock page's card primitives — expand/collapse sits at
- * the far right of product and variant rows on desktop and mobile — but the
- * data and presentation are inventory's own.
+ * pairs. Rows share the Stock page's card primitives — product-level and
+ * variant-level actions each sit in their own footer row at the bottom of the
+ * card — but the data and presentation are inventory's own. A variant's Stores
+ * action opens the shared store breakdown dialog straight from the
+ * `variant.byStore` figures this read model already returned, so nothing is
+ * fetched again.
  */
 
 type FigureDef = { key: string; label: string; value: (source: VariantStock | ProductStockRow) => number };
@@ -47,19 +54,6 @@ const INVENTORY_FIGURES: ReadonlyArray<FigureDef> = [
   { key: 'lost', label: 'Lost', value: (row) => row.lost },
   { key: 'inAir', label: 'In air', value: (row) => row.inAir },
   { key: 'lostInAir', label: 'Lost in air', value: (row) => row.lostInAir },
-];
-
-const STORE_FIGURES: ReadonlyArray<{ key: string; label: string; value: (store: StoreStock) => number }> = [
-  { key: 'onHand', label: 'On hand', value: (store) => store.onHand },
-  { key: 'available', label: 'Available', value: (store) => store.available },
-  { key: 'booked', label: 'Booked', value: (store) => store.booked },
-  { key: 'incomingTransit', label: 'Incoming transit', value: (store) => store.incomingTransit },
-  { key: 'outgoingTransit', label: 'Outgoing transit', value: (store) => store.outgoingTransit },
-  { key: 'damaged', label: 'Damaged', value: (store) => store.damaged },
-  { key: 'complete', label: 'Complete', value: (store) => store.complete },
-  { key: 'lost', label: 'Lost', value: (store) => store.lost },
-  { key: 'inAir', label: 'In air', value: (store) => store.inAir },
-  { key: 'lostInAir', label: 'Lost in air', value: (store) => store.lostInAir },
 ];
 
 function inventoryCells(source: VariantStock | ProductStockRow): RowBucketCell[] {
@@ -120,7 +114,8 @@ function InventoryQuickView({
             hiddenValueIds={hiddenValueIds}
           />
           <p className="text-xs text-muted-foreground">
-            Available across the stores in scope. The full bucket set lives on the rows and in the per-store expansion.
+            Available across the stores in scope. The full bucket set lives on the rows and behind each variant&rsquo;s Stores
+            action.
           </p>
         </div>
       ) : null}
@@ -128,35 +123,37 @@ function InventoryQuickView({
   );
 }
 
-/** Inline per-store quantities for one variant, straight from the read model. */
-function VariantStoreDetail({ variant }: { variant: VariantStock }) {
-  if (variant.byStore.length === 0) {
-    return <p className="py-2 text-xs text-muted-foreground">No permitted stores.</p>;
-  }
-  return (
-    <ul className="space-y-2">
-      {variant.byStore.map((store) => (
-        <li key={store.storeId} className="rounded-md border bg-card p-2.5">
-          <p className="break-words text-xs font-medium">{store.storeName}</p>
-          <dl className="mt-1.5 grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-4 lg:grid-cols-5">
-            {STORE_FIGURES.map((figure) => (
-              <div key={figure.key} className="min-w-0">
-                <dt className="truncate text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{figure.label}</dt>
-                <dd className={cn('text-sm font-medium tabular-nums', figure.key === 'available' ? availableClass(store.available) : undefined)}>
-                  {figure.value(store)}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </li>
-      ))}
-    </ul>
-  );
+/**
+ * The store rows this variant already carries, in the shape the shared store
+ * breakdown dialog renders. The Inventory read model returns `byStore` with
+ * every variant, so the dialog is filled from data already on screen — no
+ * extra request is made when Stores is pressed.
+ */
+function breakdownTargetFor(variant: VariantStock): BreakdownTarget {
+  return {
+    title: variant.sku,
+    prefetchedStores: variant.byStore.map((store) => ({
+      storeId: store.storeId,
+      storeName: store.storeName,
+      available: store.available,
+      booked: store.booked,
+      inAir: store.inAir,
+      incomingTransit: store.incomingTransit,
+    })),
+  };
 }
 
-function InventoryVariantRow({ variant, product, showValue }: { variant: VariantStock; product: ProductStockRow; showValue: boolean }) {
-  const [storesOpen, setStoresOpen] = React.useState(false);
-  const expandedId = `inventory-variant-stores-${variant.stockItemId}`;
+function InventoryVariantRow({
+  variant,
+  product,
+  showValue,
+  onBreakdown,
+}: {
+  variant: VariantStock;
+  product: ProductStockRow;
+  showValue: boolean;
+  onBreakdown: (target: BreakdownTarget) => void;
+}) {
   return (
     <VariantRowCard
       imageUrl={variant.imageUrl}
@@ -174,16 +171,18 @@ function InventoryVariantRow({ variant, product, showValue }: { variant: Variant
       }
       cells={inventoryCells(variant)}
       cellsColumns={5}
-      expand={{
-        open: storesOpen,
-        onToggle: () => setStoresOpen((open) => !open),
-        expandedId,
-        label: `Store quantities for ${variant.sku}`,
-        openLabel: `Hide store quantities for ${variant.sku}`,
-      }}
-    >
-      <VariantStoreDetail variant={variant} />
-    </VariantRowCard>
+      actions={
+        <Button
+          size="sm"
+          variant="outline"
+          className={COMPACT_ACTION_CLASS}
+          aria-label={`Stores for ${variant.sku}`}
+          onClick={() => onBreakdown(breakdownTargetFor(variant))}
+        >
+          <Layers className="size-3.5" /> Stores
+        </Button>
+      }
+    />
   );
 }
 
@@ -191,6 +190,7 @@ export function InventoryProductList({ rows, showValue = false }: { rows: Produc
   const [expanded, setExpanded] = React.useState<string[]>([]);
   const [selections, setSelections] = React.useState<Record<string, AttributeSelections>>({});
   const [quickView, setQuickView] = React.useState<ProductStockRow | null>(null);
+  const [breakdown, setBreakdown] = React.useState<BreakdownTarget | null>(null);
 
   if (rows.length === 0) {
     return <p className="rounded-xl border bg-card px-4 py-8 text-center text-sm text-muted-foreground">No products match.</p>;
@@ -222,9 +222,9 @@ export function InventoryProductList({ rows, showValue = false }: { rows: Produc
           const hasFilter = Object.values(productSelections).some((ids) => ids.length > 0);
           const expandedId = `inventory-variants-${product.productId}`;
 
-          const quickViewButton = (className: string) => (
-            <Button size="sm" variant="outline" className={className} onClick={() => setQuickView(product)}>
-              <Table2 className="size-3" /> Quick view
+          const quickViewButton = (
+            <Button size="sm" variant="outline" className={COMPACT_ACTION_CLASS} onClick={() => setQuickView(product)}>
+              <Table2 className="size-3.5" /> Quick view
             </Button>
           );
 
@@ -250,28 +250,16 @@ export function InventoryProductList({ rows, showValue = false }: { rows: Produc
               }
               cells={inventoryCells(product)}
               cellsColumns={5}
-              desktopActions={
+              actions={
                 <>
-                  {quickViewButton('h-7 px-2 text-xs')}
-                  <ExpandToggle
-                    open={isOpen}
-                    expandedId={expandedId}
-                    label="Variants"
-                    openLabel="Hide variants"
-                    onToggle={() => toggleExpanded(product.productId)}
-                  />
-                </>
-              }
-              mobileActions={
-                <>
-                  {quickViewButton('h-8 px-2.5 text-xs')}
+                  {quickViewButton}
                   <ExpandToggle
                     open={isOpen}
                     expandedId={expandedId}
                     label="Show variant list"
                     openLabel="Hide variant list"
                     onToggle={() => toggleExpanded(product.productId)}
-                    className="ml-auto h-8"
+                    className="ml-auto"
                   />
                 </>
               }
@@ -290,7 +278,13 @@ export function InventoryProductList({ rows, showValue = false }: { rows: Produc
               ) : null}
               <ul className="space-y-2">
                 {visibleVariants.map((variant) => (
-                  <InventoryVariantRow key={variant.stockItemId} variant={variant} product={product} showValue={showValue} />
+                  <InventoryVariantRow
+                    key={variant.stockItemId}
+                    variant={variant}
+                    product={product}
+                    showValue={showValue}
+                    onBreakdown={setBreakdown}
+                  />
                 ))}
               </ul>
               {visibleVariants.length === 0 ? (
@@ -308,6 +302,7 @@ export function InventoryProductList({ rows, showValue = false }: { rows: Produc
         hiddenValueIds={quickView ? hiddenValueIdsFor(quickView) : undefined}
         onOpenChange={setQuickView}
       />
+      <StoreBreakdownDialog target={breakdown} onOpenChange={setBreakdown} />
     </>
   );
 }

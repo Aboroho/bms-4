@@ -7,9 +7,9 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { formatMoney } from '@/lib/money';
 import type { StockStatus, StoreStock, VariantStock } from '@/features/inventory/application/queries/stock-list';
-import { availableClass, scopedAvailableClass } from '../stock-classes';
+import { availableClass, scopedAvailableClass, COMPACT_ACTION_CLASS, COMPACT_ICON_ACTION_CLASS } from '../stock-classes';
 
-export { availableClass, scopedAvailableClass };
+export { availableClass, scopedAvailableClass, COMPACT_ACTION_CLASS, COMPACT_ICON_ACTION_CLASS };
 
 /** Shared inventory indicators: status labels, stock figures, per-store buckets. */
 export const STATUS_LABEL: Record<StockStatus, string> = {

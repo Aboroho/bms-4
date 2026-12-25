@@ -158,12 +158,42 @@ describe('the shared stock item row', () => {
     expect(available.className).toMatch(/text-emerald|text-amber|text-destructive|font-semibold|font-bold/);
   });
 
-  it('offers the store-breakdown interaction and the inline store panel', async () => {
+  it('offers the store-breakdown interaction in the footer row, with no inline store panel', async () => {
     const onBreakdown = vi.fn();
     renderRow({ onBreakdown });
     await userEvent.click(screen.getByRole('button', { name: /Stores/ }));
     expect(onBreakdown).toHaveBeenCalledWith({ stockItemId: 'si-red', title: 'TOTE-001-RED' });
-    expect(screen.getByRole('button', { name: 'Store quantities for TOTE-001-RED' })).toBeInTheDocument();
+    // Store quantities are reached through the Stores dialog only: the row no
+    // longer carries an expand control and never opens an inline store panel.
+    expect(screen.queryByRole('button', { name: /Store quantities for/ })).not.toBeInTheDocument();
+    expect(document.querySelector('[data-expand-toggle]')).toBeNull();
+    expect(stockStoreBreakdownAction).not.toHaveBeenCalled();
+  });
+
+  it('keeps the variant actions in their own footer row, never beside the SKU or attributes', () => {
+    const { container } = renderRow();
+    const footer = container.querySelector('[data-slot="variant-card-footer"]')!;
+    expect(footer).not.toBeNull();
+    const names = Array.from(footer.querySelectorAll('button')).map((button) => (button.getAttribute('aria-label') ?? '').trim());
+    expect(names).toEqual(['Add TOTE-001-RED to cart', 'Stores for TOTE-001-RED']);
+    // The identity block carries the SKU and attribute values and holds no
+    // action button at all.
+    const identity = screen.getByRole('link', { name: /Red/ });
+    expect(identity.textContent).toContain('TOTE-001-RED');
+    expect(identity.querySelectorAll('button')).toHaveLength(0);
+    expect(identity.contains(footer)).toBe(false);
+  });
+
+  it('keeps the mobile variant actions compact', () => {
+    const { container } = renderRow();
+    const footer = container.querySelector('[data-slot="variant-card-footer"]')!;
+    for (const button of Array.from(footer.querySelectorAll('button'))) {
+      // ~32px controls: the shared 44px mobile minimum is overridden locally at
+      // this call site only, never in the global button.
+      expect(button.className).toContain('h-8');
+      expect(button.className).toContain('min-h-8');
+      expect(button.className).toContain('text-xs');
+    }
   });
 
   it('keeps the responsive four-column cell grid', () => {

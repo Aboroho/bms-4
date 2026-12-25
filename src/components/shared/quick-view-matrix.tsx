@@ -24,12 +24,21 @@ export type QuickViewBucket<T extends QuickViewVariantLike> = {
 /**
  * The aggregate variant matrix shared by the Stock and Inventory quick views.
  *
- * The axis with fewer distinct values becomes the horizontal columns so a wide
- * table stays readable; a combination that has no variant is rendered as an
- * empty cell rather than an invented product or a zero quantity. Every cell is
- * bordered and padded, and the header row, first column and top-left corner
- * stay pinned inside a bounded scroll container, so a wide matrix is always
- * read with its labels attached and its columns aligned.
+ * Only the attribute values this product is actually made in appear: a
+ * configured value no variant of the product carries, and an axis left with no
+ * used values, are both dropped, so the matrix never offers a row or column
+ * that could only ever be empty. Combinations that genuinely do not exist
+ * between two used values (a sparse range) still render as an empty cell
+ * rather than an invented product or a zero quantity. The axis with fewer
+ * distinct values becomes the horizontal columns so a wide table stays
+ * readable, and the axis names are carried by a small caption above the table
+ * so the sticky top-left cell can stay narrow on a phone. The header row,
+ * first column and top-left corner stay pinned inside a bounded scroll
+ * container, so a wide matrix is always read with its labels attached and its
+ * columns aligned.
+ *
+ * This narrowing is presentation only: it never changes the attribute filter
+ * options offered on the list itself.
  */
 export function QuickViewMatrix<T extends QuickViewVariantLike>({
   axes,
@@ -44,10 +53,21 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
   hiddenValueIds?: ReadonlySet<string>;
 }) {
   const isHidden = (valueId: string) => Boolean(hiddenValueIds?.has(valueId));
-  const visibleAxes = axes.map((axis) => ({
-    ...axis,
-    values: axis.values.filter((value) => !isHidden(value.id)),
-  }));
+  /*
+   * Every attribute value id carried by at least one variant of THIS product.
+   * The configured option list is wider than the range actually produced, so
+   * the matrix is built from this set instead.
+   */
+  const usedValueIds = new Set<string>();
+  for (const variant of variants) for (const id of variant.attributeValueIds) usedValueIds.add(id);
+  const visibleAxes = axes
+    .map((axis) => ({
+      ...axis,
+      values: axis.values.filter((value) => usedValueIds.has(value.id) && !isHidden(value.id)),
+    }))
+    // An axis nothing is made in is not an axis of this product: drop it rather
+    // than render an all-empty dimension.
+    .filter((axis) => axis.values.length > 0);
 
   const findVariant = (valueIds: string[]): T | null => {
     return (
@@ -80,9 +100,9 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
     );
   };
 
-  const cornerCell = 'sticky left-0 top-0 z-30 border-b border-r border-border bg-card px-3 py-2 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground';
-  const headerCell = 'sticky top-0 z-20 border-b border-r border-border bg-card px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground';
-  const rowHeaderCell = 'sticky left-0 z-10 border-b border-r border-border bg-card px-3 py-2 text-left font-medium';
+  const cornerCell = 'sticky left-0 top-0 z-30 border-b border-r border-border bg-card px-2 py-1.5 text-left text-xs font-medium uppercase tracking-wide text-muted-foreground sm:px-3 sm:py-2';
+  const headerCell = 'sticky top-0 z-20 border-b border-r border-border bg-card px-2 py-1.5 text-xs font-medium uppercase tracking-wide text-muted-foreground sm:px-3 sm:py-2';
+  const rowHeaderCell = 'sticky left-0 z-10 border-b border-r border-border bg-card px-2 py-1.5 text-left font-medium sm:px-3 sm:py-2';
 
   if (visibleAxes.length === 0) {
     const variant = variants[0];
@@ -109,7 +129,7 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
     const axis = visibleAxes[0]!;
     return (
       <div className="max-h-[min(65dvh,34rem)] overflow-x-auto overflow-y-auto rounded-md border border-border">
-        <table className="w-full min-w-[26rem] border-separate border-spacing-0 border-t border-l border-border text-sm">
+        <table className="w-full min-w-[16rem] border-separate border-spacing-0 border-t border-l border-border text-sm">
           <thead>
             <tr>
               <th scope="col" className={cornerCell}>
@@ -131,7 +151,7 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
                     {value.value}
                   </th>
                   {buckets.map((bucket) => (
-                    <td key={bucket.key} className="border-b border-r border-border px-3 py-2 text-right">
+                    <td key={bucket.key} className="border-b border-r border-border px-2 py-1.5 text-right sm:px-3 sm:py-2">
                       {variant ? bucket.render(variant) : empty}
                     </td>
                   ))}
@@ -176,38 +196,58 @@ export function QuickViewMatrix<T extends QuickViewVariantLike>({
     visibleAxes[0]!.values.length >= visibleAxes[1]!.values.length ? [visibleAxes[0]!, visibleAxes[1]!] : [visibleAxes[1]!, visibleAxes[0]!];
 
   return (
-    <div className="max-h-[min(65dvh,34rem)] overflow-x-auto overflow-y-auto rounded-md border border-border">
-      <table className="w-full min-w-[30rem] border-separate border-spacing-0 border-t border-l border-border text-sm">
-        <thead>
-          <tr>
-            <th scope="col" className={cornerCell}>
-              {vertical.name} / {horizontal.name}
-            </th>
-            {horizontal.values.map((value) => (
-              <th key={value.id} scope="col" className={cn(headerCell, 'text-center')}>
-                {value.value}
+    <div className="space-y-1">
+      {/*
+        The two axis names used to live inside the sticky top-left cell, where
+        "Size / Colour" claimed a wide column on a phone and squeezed the
+        figures out of view. They are a caption above the matrix now, which
+        leaves the corner cell narrow while the accessible header text is kept
+        for screen readers.
+      */}
+      <p data-testid="quick-view-axis-caption" className="flex flex-wrap items-center gap-x-1 text-[11px] leading-tight text-muted-foreground">
+        <span className="font-medium text-foreground">{vertical.name}</span>
+        <span aria-hidden>↓</span>
+        <span className="font-medium text-foreground">{horizontal.name}</span>
+        <span aria-hidden>→</span>
+      </p>
+      <div className="max-h-[min(65dvh,34rem)] overflow-x-auto overflow-y-auto rounded-md border border-border">
+        <table className="w-full min-w-[24rem] border-separate border-spacing-0 border-t border-l border-border text-sm">
+          <thead>
+            <tr>
+              <th scope="col" data-testid="quick-view-corner-cell" className={cn(cornerCell, 'w-7 max-w-[2.25rem] px-1 sm:w-auto sm:max-w-none sm:px-3')}>
+                <span className="sr-only">
+                  {vertical.name} / {horizontal.name}
+                </span>
+                <span aria-hidden className="text-muted-foreground/60">
+                  ·
+                </span>
               </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {vertical.values.map((rowValue) => (
-            <tr key={rowValue.id}>
-              <th scope="row" className={rowHeaderCell}>
-                {rowValue.value}
-              </th>
-              {horizontal.values.map((columnValue) => {
-                const variant = findVariant([rowValue.id, columnValue.id]);
-                return (
-                  <td key={columnValue.id} className="border-b border-r border-border px-3 py-2 text-center align-middle">
-                    {cellValue(variant)}
-                  </td>
-                );
-              })}
+              {horizontal.values.map((value) => (
+                <th key={value.id} scope="col" className={cn(headerCell, 'text-center')}>
+                  {value.value}
+                </th>
+              ))}
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {vertical.values.map((rowValue) => (
+              <tr key={rowValue.id}>
+                <th scope="row" className={rowHeaderCell}>
+                  {rowValue.value}
+                </th>
+                {horizontal.values.map((columnValue) => {
+                  const variant = findVariant([rowValue.id, columnValue.id]);
+                  return (
+                    <td key={columnValue.id} className="border-b border-r border-border px-2 py-1.5 text-center align-middle sm:px-3 sm:py-2">
+                      {cellValue(variant)}
+                    </td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }

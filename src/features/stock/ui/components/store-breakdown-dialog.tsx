@@ -15,7 +15,29 @@ export type BreakdownTarget = {
   stockItemId?: string;
   productId?: string;
   title: string;
+  /**
+   * Store rows the caller has already loaded, used by the Inventory page where
+   * the read model returns per-store figures with every variant. When this is
+   * supplied the dialog renders it as-is and makes no server request.
+   */
+  prefetchedStores?: PrefetchedStoreRow[];
 };
+
+/** One already-loaded store row: the four Stock-page buckets, no scope label. */
+export type PrefetchedStoreRow = {
+  storeId: string;
+  storeName: string;
+  available: number;
+  booked: number;
+  inAir: number;
+  incomingTransit: number;
+};
+
+/** What the dialog renders for one store, whichever way the rows arrived. */
+type BreakdownRow = StockStoreBreakdown['rows'][number] | PrefetchedStoreRow;
+
+/** The four figures the shared breakdown definitions read. */
+type BreakdownFigures = { available: number; booked: number; inAir: number; incomingTransit: number };
 
 const SCOPE_LABEL: Record<'ORDER' | 'STOCK_VIEW' | 'BOTH', string> = {
   ORDER: 'Order creation',
@@ -29,8 +51,16 @@ const SCOPE_VARIANT: Record<'ORDER' | 'STOCK_VIEW' | 'BOTH', 'outline' | 'info' 
   BOTH: 'success',
 };
 
-/** The four Stock-page buckets per store, in the same order as the product rows. */
-const STORE_FIGURES = STOCK_PAGE_BREAKDOWN_FIGURES;
+/**
+ * The four Stock-page buckets per store, in the same order as the product rows.
+ * The shared definitions read exactly these four fields, so the same list serves
+ * both the server breakdown rows and the Inventory page's prefetched ones.
+ */
+const STORE_FIGURES = STOCK_PAGE_BREAKDOWN_FIGURES as ReadonlyArray<{
+  key: string;
+  label: string;
+  value: (row: BreakdownFigures) => number;
+}>;
 
 /**
  * Read-only store-wise breakdown. A dialog on desktop and a bottom sheet on a
@@ -39,6 +69,11 @@ const STORE_FIGURES = STOCK_PAGE_BREAKDOWN_FIGURES;
  * Stock visibility or Both), and show exactly the four Stock-page buckets —
  * Available, Booked, In air and Incoming transit — each reported against the
  * store that owns it.
+ *
+ * A caller that already holds the per-store rows (the Inventory page, whose
+ * read model returns `variant.byStore` with every variant) passes them as
+ * `prefetchedStores`; the dialog then shows them immediately without calling
+ * the breakdown action.
  */
 export function StoreBreakdownDialog({
   target,
@@ -50,9 +85,10 @@ export function StoreBreakdownDialog({
   const [data, setData] = React.useState<StockStoreBreakdown | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [loading, setLoading] = React.useState(false);
+  const prefetched = target?.prefetchedStores;
 
   React.useEffect(() => {
-    if (!target) return;
+    if (!target || target.prefetchedStores) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -68,6 +104,8 @@ export function StoreBreakdownDialog({
     };
   }, [target]);
 
+  const rows: BreakdownRow[] = prefetched ?? data?.rows ?? [];
+
   return (
     <ResponsiveDialog
       open={target !== null}
@@ -80,11 +118,11 @@ export function StoreBreakdownDialog({
       maxWidth="max-w-2xl"
       footer={null}
     >
-      {loading ? (
+      {loading && !prefetched ? (
         <p className="py-6 text-center text-sm text-muted-foreground">Loading store quantities…</p>
-      ) : error ? (
+      ) : error && !prefetched ? (
         <p className="py-6 text-center text-sm text-destructive">{error}</p>
-      ) : !data || data.rows.length === 0 ? (
+      ) : rows.length === 0 ? (
         <EmptyState
           icon={Boxes}
           title="No stores in your scope"
@@ -92,13 +130,15 @@ export function StoreBreakdownDialog({
         />
       ) : (
         <ul className="space-y-3">
-          {data.rows.map((row) => (
+          {rows.map((row) => (
             <li key={row.storeId} className="rounded-lg border p-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="min-w-0 break-words text-sm font-medium">{row.storeName}</span>
-                <Badge variant={SCOPE_VARIANT[row.scope]} className="text-[10px]">
-                  {SCOPE_LABEL[row.scope]}
-                </Badge>
+                {'scope' in row ? (
+                  <Badge variant={SCOPE_VARIANT[row.scope]} className="text-[10px]">
+                    {SCOPE_LABEL[row.scope]}
+                  </Badge>
+                ) : null}
               </div>
               <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5 sm:grid-cols-3 lg:grid-cols-5">
                 {STORE_FIGURES.map((figure) => (

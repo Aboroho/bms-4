@@ -1,17 +1,16 @@
 'use client';
 
-import * as React from 'react';
 import { Layers, ShoppingCart } from 'lucide-react';
 import { toast } from 'sonner';
 import { useCart } from '@/features/cart/ui/cart-provider';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { VariantRowCard, type RowBucketCell } from '@/components/shared/product-variant-rows';
+import { COMPACT_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
 import { cn } from '@/lib/utils';
 import { formatMoney } from '@/lib/money';
 import type { StockAxis, StockVariantRow } from '@/features/stock/shared';
 import { stockBucketCells } from './stock-figure';
-import { VariantStorePanel } from './variant-store-panel';
 import type { BreakdownTarget } from './store-breakdown-dialog';
 
 /** Human-readable attribute values for one stock item, in catalogue order. */
@@ -26,10 +25,11 @@ export function attributeLabelsFor(axes: StockAxis[], attributeValueIds: string[
  * page and the Product Detail Inventory tab.
  *
  * This is the only implementation of a stock-item row. It shows the variant
- * image, the attribute labels, the SKU and price, the four Stock figures in
- * `order (visible)` notation with the Available emphasis, the store-breakdown
- * interaction (inline per-store panel plus the shared breakdown dialog) and
- * the responsive behaviour of `VariantRowCard`. The caller supplies figures
+ * image, the attribute labels, the SKU and price and the four Stock figures in
+ * `order (visible)` notation with the Available emphasis, with the variant's
+ * own actions in the card's dedicated footer row along the bottom. Store
+ * quantities are never expanded inline beneath the row: the Stores action
+ * opens the shared store-breakdown dialog instead. The caller supplies figures
  * already folded into both scopes by the Stock read model, so the same stock
  * item reports the same numbers on both surfaces.
  *
@@ -65,9 +65,7 @@ export function StockItemRow({
   detailHref?: string;
 }) {
   const cart = useCart();
-  const [storesOpen, setStoresOpen] = React.useState(false);
   const cells: RowBucketCell[] = stockBucketCells(variant.figures);
-  const expandedId = `stock-item-stores-${variant.stockItemId}`;
   const attributeLabels = attributeLabelsFor(product.axes, variant.attributeValueIds);
 
   return (
@@ -102,7 +100,7 @@ export function StockItemRow({
               <Button
                 size="sm"
                 variant="outline"
-                className="h-7 shrink-0 px-2 text-xs"
+                className={COMPACT_ACTION_CLASS}
                 aria-label={`Add ${variant.sku} to cart`}
                 onClick={() => {
                   cart.addItem({
@@ -119,29 +117,21 @@ export function StockItemRow({
                   toast.success(`${variant.sku} added to the cart.`);
                 }}
               >
-                <ShoppingCart className="size-3" /> Add
+                <ShoppingCart className="size-3.5" /> Add
               </Button>
             ) : null}
             <Button
               size="sm"
               variant="outline"
-              className="h-7 shrink-0 px-2 text-xs"
+              className={COMPACT_ACTION_CLASS}
+              aria-label={`Stores for ${variant.sku}`}
               onClick={() => onBreakdown({ stockItemId: variant.stockItemId, title: `${variant.sku}` })}
             >
-              <Layers className="size-3" /> Stores
+              <Layers className="size-3.5" /> Stores
             </Button>
           </>
         }
-        expand={{
-          open: storesOpen,
-          onToggle: () => setStoresOpen((open) => !open),
-          expandedId,
-          label: `Store quantities for ${variant.sku}`,
-          openLabel: `Hide store quantities for ${variant.sku}`,
-        }}
-      >
-        <VariantStorePanel stockItemId={variant.stockItemId} />
-      </VariantRowCard>
+      />
     </div>
   );
 }

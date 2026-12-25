@@ -2,9 +2,10 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Layers } from 'lucide-react';
+import { Layers, Table2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ExpandToggle, ProductRowCard } from '@/components/shared/product-variant-rows';
+import { COMPACT_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
 import {
   VariantAttributeFilters,
   matchesAttributeSelections,
@@ -35,9 +36,11 @@ export { attributeLabelsFor } from './stock-item-row';
  * The Stock page's product list: compact base rows that expand into variants,
  * attribute filters and the two read-only dialogs (store breakdown and quick
  * view). Rows show exactly the four Stock buckets — Available, Booked, In air
- * and Incoming transit. Quick view is offered for every product, whatever its
- * attribute count. Nothing here can mutate stock — the only server call is the
- * breakdown read.
+ * and Incoming transit — with the product-level actions in their own footer row
+ * at the bottom of the card, never beside the SKU or the figures. Variant cards
+ * carry their own action footer and open store quantities in the same dialog.
+ * Quick view is offered for every product, whatever its attribute count.
+ * Nothing here can mutate stock — the only server call is the breakdown read.
  */
 export function StockProductList({ rows }: { rows: StockProductRow[] }) {
   const [expanded, setExpanded] = React.useState<string[]>([]);
@@ -76,19 +79,19 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
           const detailHref = `/products/${product.productId}`;
           const expandedId = `stock-variants-${product.productId}`;
 
-          const quickViewButton = (className: string) => (
-            <Button size="sm" variant="outline" className={className} onClick={() => setQuickView(product)}>
-              Quick view
+          const quickViewButton = (
+            <Button size="sm" variant="outline" className={COMPACT_ACTION_CLASS} onClick={() => setQuickView(product)}>
+              <Table2 className="size-3.5" /> Quick view
             </Button>
           );
-          const storesButton = (className: string) => (
+          const storesButton = (
             <Button
               size="sm"
               variant="outline"
-              className={className}
+              className={COMPACT_ACTION_CLASS}
               onClick={() => setBreakdown({ productId: product.productId, title: product.title })}
             >
-              <Layers className="size-3" /> Stores
+              <Layers className="size-3.5" /> Stores
             </Button>
           );
 
@@ -117,30 +120,17 @@ export function StockProductList({ rows }: { rows: StockProductRow[] }) {
               }
               cells={stockBucketCells(product.figures)}
               cellsColumns={4}
-              desktopActions={
+              actions={
                 <>
-                  {quickViewButton('h-7 px-2 text-xs')}
-                  {storesButton('h-7 px-2 text-xs')}
-                  <ExpandToggle
-                    open={isOpen}
-                    expandedId={expandedId}
-                    label="Variants"
-                    openLabel="Hide variants"
-                    onToggle={() => toggleExpanded(product.productId)}
-                  />
-                </>
-              }
-              mobileActions={
-                <>
-                  {quickViewButton('h-8 px-2.5 text-xs')}
-                  {storesButton('h-8 px-2.5 text-xs')}
+                  {quickViewButton}
+                  {storesButton}
                   <ExpandToggle
                     open={isOpen}
                     expandedId={expandedId}
                     label="Show variant list"
                     openLabel="Hide variant list"
                     onToggle={() => toggleExpanded(product.productId)}
-                    className="ml-auto h-8"
+                    className="ml-auto"
                   />
                 </>
               }

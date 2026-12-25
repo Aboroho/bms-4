@@ -133,17 +133,21 @@ describe('inventory page contract', () => {
     expect(list).not.toContain('Info className');
     // The SKU link is the way into Product Detail.
     expect(list).toContain('href={detailHref}');
-    // The expand control is the LAST action on the row — far right — on
-    // desktop and on mobile, for both product and variant rows.
-    const desktop = list.slice(list.indexOf('desktopActions={'));
-    expect(desktop.indexOf('storesButton(')).toBeGreaterThan(-1);
-    expect(desktop.indexOf('<ExpandToggle')).toBeGreaterThan(desktop.indexOf('storesButton('));
-    // Mobile rows push their expand toggle to the far right as well: the
-    // product-row toggle carries ml-auto itself and the shared VariantRowCard
-    // renders its expand control last, pushed right inside its actions bar.
-    expect(list).toContain('className="ml-auto h-8"');
+    // Product-level actions live in ONE dedicated footer row along the bottom of
+    // the card, the same on desktop and mobile, with the expand control last and
+    // pushed to the far right. They never sit beside the SKU or the figures.
+    const actions = list.slice(list.indexOf('actions={'));
+    expect(actions.indexOf('storesButton')).toBeGreaterThan(-1);
+    expect(actions.indexOf('<ExpandToggle')).toBeGreaterThan(actions.indexOf('storesButton'));
+    expect(list).toContain('className="ml-auto"');
+    expect(list).not.toContain('desktopActions=');
+    expect(list).not.toContain('mobileActions=');
     const rows = read('src/components/shared/product-variant-rows.tsx');
-    expect(rows).toContain('ml-auto flex shrink-0 flex-wrap items-center justify-end');
+    expect(rows).toContain('data-slot="product-card-footer"');
+    expect(rows).toContain('data-slot="variant-card-footer"');
+    // Variant-level actions get their own footer row too, and the variant card
+    // no longer expands into an inline store panel.
+    expect(rows).not.toContain('expand?:');
   });
 
   it('shows only the Available quantity in Quick view', () => {
