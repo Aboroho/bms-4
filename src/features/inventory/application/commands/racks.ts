@@ -480,6 +480,232 @@ export async function applyReadyParcelRackOutInTransaction(
   return { stockItemId: input.stockItemId, applied, rackMutations };
 }
 
+export type ReadyParcelRackPullRow = {
+  rackId: string;
+  rackNumber: number;
+  quantity: number;
+  expectedRackQuantity: number;
+  expectedStockVersion: number;
+};
+
+export type ReadyParcelRackPullGroup = {
+  /** Caller correlation key (one batch entry + stock item); results key back by it. */
+  groupKey: string;
+  stockItemId: string;
+  /** Product name and SKU for staff-facing messages — never the ID. */
+  itemLabel?: string;
+  rows: ReadyParcelRackPullRow[];
+};
+
+export type ReadyParcelRackMutation = {
+  rackId: string;
+  rackNumber: number;
+  stockItemId: string;
+  rackStockId: string;
+  quantity: number;
+  beforeQuantity: number;
+  afterQuantity: number;
+  beforeVersion: number;
+  afterVersion: number;
+};
+
+/**
+ * Batched Ready Parcel rack-out: many entry/variant pulls applied as one
+ * transaction-scoped operation instead of one locked round trip per pull.
+ *
+ * Semantics are the sequential single-pull ones (`applyReadyParcelRackOutInTransaction`),
+ * preserved exactly:
+ *
+ * - rows are validated in group order against a running (quantity, version)
+ *   chain per (rackId, stockItemId), so every pull sees precisely the state
+ *   the previous pullaway left — same conflict messages, same order;
+ * - pending rack work still blocks each pulled item;
+ * - the physical write is ONE aggregate update per (stockItemId, rackId):
+ *   quantity decrements by the summed pull and version increments by the
+ *   number of slices, so final quantities and versions are identical to the
+ *   sequential application, and each slice's recorded before/after values
+ *   remain literally true along the chain;
+ * - each touched rack is stamped once, its version incremented by the number
+ *   of slices that touched it (again the sequential total);
+ * - one READY_PARCEL_RACK_OUT activity per group, with the same payload.
+ *
+ * Locks are taken once per distinct row set in deterministic order (store,
+ * then pendings by stock item, rack stocks by (rackId, stockItemId), racks by
+ * id) — independent of group order — so concurrent transactions cannot
+ * deadlock by interleaving differently.
+ */
+export async function applyReadyParcelRackOutsInTransaction(
+  user: SessionUser,
+  tx: Tx,
+  input: {
+    storeId: string;
+    referenceLabel: string;
+    groups: ReadyParcelRackPullGroup[];
+  },
+): Promise<Map<string, ReadyParcelRackMutation[]>> {
+  requireRackPermission(user, 'inventory.racks.out');
+  const resultByGroup = new Map<string, ReadyParcelRackMutation[]>();
+  if (input.groups.length === 0) return resultByGroup;
+
+  for (const group of input.groups) {
+    if (group.rows.length === 0) throw new ValidationError('There is no rack stock in this Ready Parcel allocation to remove.');
+    const rackIds = group.rows.map((row) => row.rackId);
+    if (new Set(rackIds).size !== rackIds.length) throw new ValidationError('A rack can appear only once in a Ready Parcel allocation.');
+    for (const row of group.rows) {
+      assertQuantity(row.quantity, false);
+      assertQuantity(row.expectedRackQuantity);
+      assertRackNumber(row.rackNumber);
+      if (!Number.isSafeInteger(row.expectedStockVersion) || row.expectedStockVersion < 0) {
+        throw new ValidationError('The Ready Parcel rack allocation is invalid. Refresh and retry.');
+      }
+    }
+  }
+
+  await lockStore(tx, input.storeId, user);
+  const now = new Date();
+
+  // Pending rows: ensure + lock every distinct stock item in one round trip.
+  const stockItemIds = [...new Set(input.groups.map((group) => group.stockItemId))].sort();
+  await tx.$executeRaw`
+    INSERT INTO "RackPending" ("id", "storeId", "stockItemId", "pendingIn", "pendingOut", "version", "createdAt", "updatedAt")
+    VALUES ${Prisma.join(stockItemIds.map((stockItemId) => Prisma.sql`(${randomUUID().replace(/-/g, '')}, ${input.storeId}, ${stockItemId}, 0, 0, 0, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))`))}
+    ON CONFLICT ("storeId", "stockItemId") DO NOTHING
+  `;
+  const pendings = await tx.$queryRaw<Array<{ stockItemId: string; pendingIn: number; pendingOut: number }>>`
+    SELECT "stockItemId", "pendingIn", "pendingOut" FROM "RackPending"
+    WHERE "storeId" = ${input.storeId} AND "stockItemId" IN (${Prisma.join(stockItemIds)})
+    ORDER BY "stockItemId" ASC
+    FOR UPDATE
+  `;
+  const labelByStockItem = new Map<string, string>();
+  for (const group of input.groups) {
+    if (!labelByStockItem.has(group.stockItemId)) labelByStockItem.set(group.stockItemId, group.itemLabel ?? 'this product');
+  }
+  for (const pending of pendings) {
+    if (pending.pendingIn !== 0 || pending.pendingOut !== 0) {
+      throw new ConflictError(`Complete the pending rack work for ${labelByStockItem.get(pending.stockItemId)} before packaging this product. Nothing was removed.`);
+    }
+  }
+
+  // Rack stock rows: ensure + lock every distinct pair in deterministic order.
+  const pairKeyOf = (rackId: string, stockItemId: string) => `${rackId}:${stockItemId}`;
+  const pairSet = new Map<string, { rackId: string; stockItemId: string }>();
+  for (const group of input.groups) {
+    for (const row of group.rows) pairSet.set(pairKeyOf(row.rackId, group.stockItemId), { rackId: row.rackId, stockItemId: group.stockItemId });
+  }
+  const pairs = [...pairSet.values()].sort((a, b) => a.rackId.localeCompare(b.rackId) || a.stockItemId.localeCompare(b.stockItemId));
+  await tx.$executeRaw`
+    INSERT INTO "RackStock" ("id", "rackId", "stockItemId", "quantity", "version", "createdAt", "updatedAt")
+    VALUES ${Prisma.join(pairs.map((pair) => Prisma.sql`(${randomUUID().replace(/-/g, '')}, ${pair.rackId}, ${pair.stockItemId}, 0, 0, CURRENT_TIMESTAMP(3), CURRENT_TIMESTAMP(3))`))}
+    ON CONFLICT ("rackId", "stockItemId") DO NOTHING
+  `;
+  const stockRows = await tx.$queryRaw<Array<{ id: string; rackId: string; stockItemId: string; quantity: number; version: number }>>`
+    SELECT "id", "rackId", "stockItemId", "quantity", "version" FROM "RackStock"
+    WHERE ("rackId", "stockItemId") IN (${Prisma.join(pairs.map((pair) => Prisma.sql`(${pair.rackId}, ${pair.stockItemId})`))})
+    ORDER BY "rackId" ASC, "stockItemId" ASC
+    FOR UPDATE
+  `;
+  const stockByPair = new Map(stockRows.map((row) => [pairKeyOf(row.rackId, row.stockItemId), row]));
+
+  // Racks: one deterministic lock for every distinct rack, store-scoped.
+  const rackIds = [...new Set(input.groups.flatMap((group) => group.rows.map((row) => row.rackId)))].sort();
+  const lockedRacks = await tx.$queryRaw<LockedRack[]>`
+    SELECT "id", "storeId", "number", "version" FROM "InventoryRack"
+    WHERE "storeId" = ${input.storeId} AND "id" IN (${Prisma.join(rackIds)})
+    ORDER BY "id" ASC
+    FOR UPDATE
+  `;
+  if (lockedRacks.length !== rackIds.length) {
+    throw new ConflictError('A rack in this Ready Parcel allocation is no longer in the selected store. Nothing was removed.');
+  }
+  const racksById = new Map(lockedRacks.map((rack) => [rack.id, rack]));
+
+  // Sequential validation in group order against running pair state.
+  const running = new Map<string, { quantity: number; version: number }>();
+  for (const pair of pairs) {
+    const stock = stockByPair.get(pairKeyOf(pair.rackId, pair.stockItemId))!;
+    running.set(pairKeyOf(pair.rackId, pair.stockItemId), { quantity: stock.quantity, version: stock.version });
+  }
+  const aggregates = new Map<string, { totalQuantity: number; sliceCount: number }>();
+  const touchesByRack = new Map<string, number>();
+  for (const group of input.groups) {
+    const itemName = group.itemLabel ?? 'this product';
+    const mutations: ReadyParcelRackMutation[] = [];
+    for (const row of group.rows) {
+      const key = pairKeyOf(row.rackId, group.stockItemId);
+      const rack = racksById.get(row.rackId)!;
+      const stock = stockByPair.get(key)!;
+      const run = running.get(key)!;
+      if (rack.number !== row.rackNumber) {
+        throw new ConflictError(`Rack ${row.rackNumber} was renumbered. Review the allocation again. Nothing was removed.`);
+      }
+      if (row.expectedStockVersion !== run.version || row.expectedRackQuantity !== run.quantity) {
+        throw new ConflictError('Rack quantity changed. Review the allocation again. Nothing was removed.');
+      }
+      if (run.quantity < row.quantity) {
+        throw new ConflictError(`Not enough stock is available in Rack ${rack.number} for ${itemName}. Nothing was removed.`);
+      }
+      const beforeQuantity = run.quantity;
+      const beforeVersion = run.version;
+      run.quantity -= row.quantity;
+      run.version += 1;
+      mutations.push({
+        rackId: row.rackId,
+        rackNumber: rack.number,
+        stockItemId: group.stockItemId,
+        rackStockId: stock.id,
+        quantity: row.quantity,
+        beforeQuantity,
+        afterQuantity: run.quantity,
+        beforeVersion,
+        afterVersion: run.version,
+      });
+      const aggregate = aggregates.get(key) ?? { totalQuantity: 0, sliceCount: 0 };
+      aggregate.totalQuantity += row.quantity;
+      aggregate.sliceCount += 1;
+      aggregates.set(key, aggregate);
+      touchesByRack.set(row.rackId, (touchesByRack.get(row.rackId) ?? 0) + 1);
+    }
+    resultByGroup.set(group.groupKey, mutations);
+  }
+
+  // One aggregate update per (stockItemId, rackId), optimistic-guarded.
+  for (const pair of pairs) {
+    const key = pairKeyOf(pair.rackId, pair.stockItemId);
+    const stock = stockByPair.get(key)!;
+    const aggregate = aggregates.get(key)!;
+    const updated = await tx.rackStock.updateMany({
+      where: { id: stock.id, version: stock.version, quantity: stock.quantity },
+      data: { quantity: { decrement: aggregate.totalQuantity }, version: { increment: aggregate.sliceCount }, updatedAt: now },
+    });
+    if (updated.count !== 1) throw new VersionConflictError('rack stock');
+  }
+  for (const rackId of [...touchesByRack.keys()].sort()) {
+    await tx.inventoryRack.update({
+      where: { id: rackId },
+      data: {
+        updatedById: user.id,
+        updatedByName: user.name,
+        version: { increment: touchesByRack.get(rackId)! },
+      },
+    });
+  }
+  for (const group of input.groups) {
+    const mutations = resultByGroup.get(group.groupKey)!;
+    const applied = mutations.reduce((sum, mutation) => sum + mutation.quantity, 0);
+    await recordActivity(tx, user, {
+      module: 'inventory.racks',
+      action: 'READY_PARCEL_RACK_OUT',
+      entityType: 'RackStock',
+      entityId: group.stockItemId,
+      entityRef: `${input.referenceLabel} · rack out ${applied} units`,
+      storeId: input.storeId,
+      afterData: { applied, racks: mutations.map((mutation) => ({ rackId: mutation.rackId, quantity: mutation.quantity })) },
+    });
+  }
+  return resultByGroup;
+}
+
 /** Applies a previously-created Default out plan as one indivisible rack operation. */
 export async function applyRackOutPlan(
   user: SessionUser,

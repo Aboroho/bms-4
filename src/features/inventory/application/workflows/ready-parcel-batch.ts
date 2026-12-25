@@ -6,7 +6,7 @@ import { ConflictError, DomainError, ValidationError, VersionConflictError } fro
 import { logger } from '@/lib/logging';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
-import { applyReadyParcelRackOutInTransaction } from '@/features/inventory/application/commands/racks';
+import { applyReadyParcelRackOutsInTransaction, type ReadyParcelRackMutation, type ReadyParcelRackPullGroup } from '@/features/inventory/application/commands/racks';
 import { rackStockKey, suggestReadyParcelAllocation, validateReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
 import { firstReadyParcelMessage, formatItemLabel, stockItemLabelsFromLines } from '@/features/inventory/domain/ready-parcel-messages';
 import type { ReadyParcelCompletedOrderSnapshot, ReadyParcelFinalSnapshot, ReadyParcelOrderSnapshot } from '@/features/inventory/domain/ready-parcel.types';
@@ -202,49 +202,58 @@ export async function confirmReadyParcelBatch(
       quantity: stock.quantity,
       version: stock.version,
     }]));
-    const rackMutationsByEntry = new Map<string, Array<{
-      rackId: string;
-      rackNumber: number;
-      stockItemId: string;
-      rackStockId: string;
-      quantity: number;
-      beforeQuantity: number;
-      afterQuantity: number;
-      beforeVersion: number;
-      afterVersion: number;
-    }>>();
+    /*
+     * Build every pull first: expected quantities/versions chain through a
+     * running in-memory map exactly as the old sequential application
+     * observed them, then ONE batched call locks deterministically, validates
+     * the same chain against the locked rows, and writes a single aggregate
+     * update per (stockItemId, rackId). Per-entry mutation slices (and their
+     * activities) come back unchanged.
+     */
+    const pullGroups: ReadyParcelRackPullGroup[] = [];
     for (const entry of allPackaged) {
       const allocation = allocationFrom(entry.savedAllocation)!;
       const entryOrder = frozenOrders.get(entry.id)!;
       const entryLabels = stockItemLabelsFromLines(entryOrder.lines);
-      const mutationsForEntry: NonNullable<ReturnType<typeof rackMutationsByEntry.get>> = [];
       for (const variant of allocation.variants) {
         if (variant.allocations.length === 0) continue;
         const rows = variant.allocations.map((rack) => {
           const current = liveRackStocks.get(rackStockKey(rack.rackId, variant.stockItemId));
           if (!current) throw new ConflictError(`Rack ${rack.rackNumber} is no longer available. Nothing was removed.`);
-          return {
+          const expected = {
             rackId: rack.rackId,
             rackNumber: rack.rackNumber,
             quantity: rack.quantity,
             expectedRackQuantity: current.quantity,
             expectedStockVersion: current.version,
           };
+          current.quantity -= rack.quantity;
+          current.version += 1;
+          return expected;
         });
-        const result = await applyReadyParcelRackOutInTransaction(user, tx, {
-          storeId: store.id,
+        pullGroups.push({
+          groupKey: `${entry.id}|${variant.stockItemId}`,
           stockItemId: variant.stockItemId,
-          rows,
-          referenceLabel: `Ready Parcel ${batch.id}`,
           itemLabel: formatItemLabel(entryLabels.get(variant.stockItemId)) ?? undefined,
+          rows,
         });
-        for (const mutation of result.rackMutations) {
-          liveRackStocks.set(rackStockKey(mutation.rackId, variant.stockItemId), {
-            quantity: mutation.afterQuantity,
-            version: mutation.afterVersion,
-          });
-          mutationsForEntry.push(mutation);
-        }
+      }
+    }
+    const mutationsByGroup = pullGroups.length > 0
+      ? await applyReadyParcelRackOutsInTransaction(user, tx, {
+          storeId: store.id,
+          referenceLabel: `Ready Parcel ${batch.id}`,
+          groups: pullGroups,
+        })
+      : new Map<string, ReadyParcelRackMutation[]>();
+    const rackMutationsByEntry = new Map<string, ReadyParcelRackMutation[]>();
+    for (const entry of allPackaged) {
+      const allocation = allocationFrom(entry.savedAllocation)!;
+      const mutationsForEntry: ReadyParcelRackMutation[] = [];
+      for (const variant of allocation.variants) {
+        if (variant.allocations.length === 0) continue;
+        const groupMutations = mutationsByGroup.get(`${entry.id}|${variant.stockItemId}`);
+        if (groupMutations) mutationsForEntry.push(...groupMutations);
       }
       rackMutationsByEntry.set(entry.id, mutationsForEntry);
     }
