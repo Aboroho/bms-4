@@ -9,9 +9,10 @@ import { type SessionUser } from '@/lib/auth/session';
 
 
 export async function getPurchaseDetail(id: string, user?: SessionUser) {
-  const scope = await prisma.purchase.findUnique({ where: { id }, select: { id: true, storeId: true } });
-  if (!scope) throw new NotFoundError('Purchase');
-  if (user && !hasStoreAccess(user, scope.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+  // One read: the projection below already carries storeId, so the store
+  // authorization runs on the loaded row instead of a preliminary point read
+  // (§6 audit — the probe showed two Purchase queries per detail render).
+  // Error precedence is unchanged: not-found first, then forbidden.
   const purchase = await prisma.purchase.findUnique({
     where: { id },
     select: {
@@ -115,6 +116,7 @@ export async function getPurchaseDetail(id: string, user?: SessionUser) {
     },
   });
   if (!purchase) throw new NotFoundError('Purchase');
+  if (user && !hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
   return purchase;
 }
 

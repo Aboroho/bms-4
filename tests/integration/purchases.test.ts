@@ -1163,3 +1163,22 @@ describe('purchase detail images', () => {
     expect(imageUrl).toBe(legacyImage);
   });
 });
+
+describe('getPurchaseDetail authorization (§6 single-read fold)', () => {
+  it('keeps not-found-before-forbidden precedence after folding the scope read into the detail read', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+
+    // Unknown id: NOT_FOUND wins even for a user scoped elsewhere (the
+    // previous preliminary read checked existence before store access too).
+    await expect(getPurchaseDetail('no-such-purchase', receiver)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    // Existing purchase in a store the caller cannot access: FORBIDDEN.
+    const otherStore = await createStore(prisma, unique('Elsewhere'));
+    const outsider = await createUserContext(prisma, { permissions: ['purchases.view'], storeIds: [otherStore.id] });
+    await expect(getPurchaseDetail(purchase.id, outsider)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+    // The store's own user and the trusted no-user read both succeed.
+    expect((await getPurchaseDetail(purchase.id, receiver)).storeId).toBe(storeId);
+    expect((await getPurchaseDetail(purchase.id)).id).toBe(purchase.id);
+  });
+});

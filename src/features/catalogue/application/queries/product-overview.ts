@@ -3,7 +3,7 @@ import 'server-only';
 import { prisma } from '@/lib/db';
 import { attributeImageMap, resolveStockItemImage, PRODUCT_ATTRIBUTE_IMAGE_ORDER, PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '../../domain/image-inheritance';
 import { resolveEffectivePricing } from '../../domain/pricing';
-import { getProductStockVisibility } from '@/features/stock/server';
+import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import type { SessionUser } from '@/lib/auth/session';
 import type { GalleryImage } from '../../ui/components/product-gallery';
 import type { PickerAxis, PickerProduct, PickerVariant } from '../../ui/components/product-purchase-panel';
@@ -14,11 +14,13 @@ import type { PickerAxis, PickerProduct, PickerVariant } from '../../ui/componen
  *
  * Nothing is re-derived here. Prices come from the existing
  * `resolveEffectivePricing`, variant images from the existing image-inheritance
- * rules, and the availability figure from the Stock feature's own product read
- * (`getProductStockVisibility`), which folds balances through the same scope
- * resolution and bucket logic as the Stock page. That is why the "Available"
- * number on the Overview, the Inventory tab and the Stock page agree for the
- * same stock item and the same permission scope.
+ * rules, and the availability figure folds the AVAILABLE balances through the
+ * same store-scope resolution and bucket rule the Stock page uses
+ * (`available.visible` in the Stock feature's `buildFigureIndex`: the sum of
+ * the AVAILABLE bucket over the caller's visible stores). That is why the
+ * "Available" number on the Overview, the Inventory tab and the Stock page
+ * agree for the same stock item and the same permission scope — without
+ * re-reading the whole product a second time just for that one figure.
  *
  * Only variants that actually exist in the database and are active are
  * returned, so the attribute picker can only ever resolve to a real variant.
@@ -98,14 +100,35 @@ export async function getProductOverviewData(user: SessionUser, productId: strin
   const attributeImages = attributeImageMap(product.attributes);
 
   /*
-   * Availability, from the Stock feature. Same scope resolution, same bucket
-   * folding, same `order (visible)` figures as the Stock page — so the number
-   * shown next to a variant here is the number shown there.
+   * Availability per stock item, folded directly: the AVAILABLE bucket summed
+   * over the caller's visible stores — exactly the figure the Stock feature's
+   * `buildFigureIndex` exposes as `available.visible` (same scope resolution,
+   * same bucket, same membership rule), so the number shown next to a variant
+   * here is the number shown on the Stock page. The product was already read
+   * above, so only the balances are fetched — not the Stock feature's whole
+   * product read model.
    */
-  const stock = await getProductStockVisibility(user, product.id);
-  const availableByStockItem = new Map<string, number>(
-    (stock?.items ?? []).map((item) => [item.stockItemId, item.figures.available.visible]),
-  );
+  const scopes = await resolveStoreScopes(user);
+  const availabilityItemIds = [
+    ...new Set([
+      ...product.variants.flatMap((variant) => (variant.stockItem ? [variant.stockItem.id] : [])),
+      ...product.stockItems.map((item) => item.id),
+    ]),
+  ];
+  const availableByStockItem = new Map<string, number>();
+  if (availabilityItemIds.length > 0 && scopes.visibleStoreIds.length > 0) {
+    const balances = await prisma.inventoryBalance.findMany({
+      where: {
+        stockItemId: { in: availabilityItemIds },
+        storeId: { in: scopes.visibleStoreIds },
+        bucket: 'AVAILABLE',
+      },
+      select: { stockItemId: true, quantity: true },
+    });
+    for (const balance of balances) {
+      availableByStockItem.set(balance.stockItemId, (availableByStockItem.get(balance.stockItemId) ?? 0) + balance.quantity);
+    }
+  }
 
   const productPricing = resolveEffectivePricing(
     { sellingPrice: product.sellingPrice, discountPrice: product.discountPrice },
