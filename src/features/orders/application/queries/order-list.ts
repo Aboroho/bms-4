@@ -6,6 +6,7 @@ import { ValidationError } from '@/lib/errors';
 import { endOfBusinessDay, parseBusinessDate } from '@/lib/dates';
 import { isCalendarDate } from '@/features/orders/domain/hold-until';
 import { getAvailabilityForStores } from '@/features/inventory/server';
+import { normalizePhone } from '@/lib/validation/phone';
 
 export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SELECT }> & {
   preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null;
@@ -54,9 +55,13 @@ export type OrderListFilters = {
 export type OrderListScope = { conditions: Prisma.OrderWhereInput[] };
 
 /**
- * Resolves the non-status filters once so a page render does not run the
- * expensive helper queries (pre-order availability, exchange predicates) twice
- * — once for the rows and once for the status counts.
+ * Resolves the non-status, non-search filters once so a page render does not
+ * run the expensive helper queries (pre-order availability, exchange
+ * predicates) twice — once for the rows and once for the status counts.
+ * The free-text search (`q`) is deliberately NOT baked in: row listing needs
+ * it as ranked exact-match groups (see `rankedSearchPage`), while the status
+ * counts apply it as a plain predicate. Both derive it from the same
+ * `searchConditionFor`, so they can never disagree about what matches.
  */
 export async function prepareOrderListScope(params: OrderListFilters): Promise<OrderListScope> {
   return { conditions: await orderListConditions(params, false) };
@@ -65,10 +70,6 @@ export async function prepareOrderListScope(params: OrderListFilters): Promise<O
 /** The fields enrichment and exact-match ranking read, whichever projection fetched the row. */
 type OrderListEnrichmentRow = {
   status: OrderStatus;
-  code: string;
-  customerPhone: string | null;
-  customerAltPhone: string | null;
-  consignment: { trackingCode: string | null } | null;
   store: { id: string };
   lines: Array<{ stockItemId: string; quantity: number; status: OrderLineStatus }>;
 };
@@ -81,18 +82,39 @@ async function listOrdersWithSelect<S extends Prisma.OrderSelect>(
   if (params.statuses && params.statuses.length > 0) conditions.push({ status: { in: params.statuses } });
   else if (params.status && params.status !== 'ALL') conditions.push({ status: params.status });
   const where: Prisma.OrderWhereInput = conditions.length > 0 ? { AND: conditions } : {};
-  const [rows, total] = await Promise.all([
-    prisma.order.findMany({
-      where,
-      skip: (params.page - 1) * params.pageSize,
-      take: params.pageSize,
-      // Stable tie-breaker: createdAt alone repeats across pages when orders are
-      // created in the same millisecond.
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select,
-    }),
-    prisma.order.count({ where }),
-  ]);
+  const query = params.q?.trim() ?? '';
+  const skip = (params.page - 1) * params.pageSize;
+
+  let rows: Array<Prisma.OrderGetPayload<{ select: S }>>;
+  let total: number;
+  if (query) {
+    // Ranked search: exact identifiers first, partial name last — resolved
+    // against the full filtered set BEFORE pagination (see rankedSearchPage),
+    // then only the page's orders are fetched with the caller's projection.
+    const ranked = await rankedSearchPage(where, query, params.page, params.pageSize);
+    total = ranked.total;
+    const fetched = ranked.pageIds.length > 0
+      ? await prisma.order.findMany({ where: { AND: [where, { id: { in: ranked.pageIds } }] }, select })
+      : [];
+    const byId = new Map(fetched.map((row) => [(row as unknown as { id: string }).id, row]));
+    rows = ranked.pageIds.flatMap((id) => {
+      const row = byId.get(id);
+      return row ? [row] : [];
+    });
+  } else {
+    [rows, total] = await Promise.all([
+      prisma.order.findMany({
+        where,
+        skip,
+        take: params.pageSize,
+        // Stable tie-breaker: createdAt alone repeats across pages when orders are
+        // created in the same millisecond.
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        select,
+      }),
+      prisma.order.count({ where }),
+    ]);
+  }
   // Both projections carry the enrichment fields; read them through the
   // minimal structural view so one core serves the full and card selects.
   const enrichable = rows as unknown as OrderListEnrichmentRow[];
@@ -115,12 +137,130 @@ async function listOrdersWithSelect<S extends Prisma.OrderSelect>(
       });
     return { ...row, preOrderAvailability: covered ? 'AVAILABLE' : 'UNAVAILABLE' };
   });
-  if (!params.q) return { rows: enrichedRows, total };
-  const ranked = enrichedRows
-    .map((row, index) => ({ row, index, rank: exactMatchRank(enrichable[index]!, params.q!) }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
-    .map((entry) => entry.row);
-  return { rows: ranked, total };
+  return { rows: enrichedRows, total };
+}
+
+/**
+ * Order-search semantics (§5 of the order search/bulk/pricing task).
+ *
+ * A search matches an order when the (trimmed) query is exactly its order
+ * code, its canonical order id, the complete normalized customer phone or
+ * alternative phone, or its courier consignment id — or, only when the query
+ * consists exclusively of Unicode letters and whitespace (Bangla and Latin
+ * names alike; any digit or symbol disqualifies it), a partial customer-name
+ * match. Tracking codes are deliberately not searchable. Phones are stored
+ * in canonical 01XXXXXXXXX form (normalized at write time), so a complete
+ * number typed as 01…, +880… or 880… all resolve to the same stored value;
+ * the raw query is also tried verbatim so any legacy unrecognized stored
+ * value still matches when typed identically. Display values are never
+ * rewritten by search.
+ */
+type OrderSearchTerms = { phoneValues: string[]; namePartial: string | null };
+
+function buildOrderSearch(query: string): OrderSearchTerms {
+  const normalized = normalizePhone(query);
+  const phoneValues = normalized && /^01[3-9]\d{8}$/.test(normalized)
+    ? [...new Set([normalized, query])]
+    : [];
+  const namePartial = /^[\p{L}\s]+$/u.test(query) ? query : null;
+  return { phoneValues, namePartial };
+}
+
+/** The plain match predicate (all ranks OR-ed) — used by the status counts. */
+function searchConditionFor(query: string): Prisma.OrderWhereInput {
+  const search = buildOrderSearch(query);
+  const terms: Prisma.OrderWhereInput[] = [
+    { code: { equals: query, mode: 'insensitive' } },
+    { id: query },
+    { consignment: { consignmentId: { equals: query, mode: 'insensitive' } } },
+  ];
+  for (const value of search.phoneValues) {
+    terms.push({ customerPhone: value }, { customerAltPhone: value });
+  }
+  if (search.namePartial) {
+    terms.push({ customerName: { contains: search.namePartial, mode: 'insensitive' } });
+  }
+  return { OR: terms };
+}
+
+/**
+ * Resolves one ranked search page against the full filtered set.
+ *
+ * Rank order: (0) exact order code / canonical id, (1) exact phone or
+ * alternative phone, (2) exact consignment id, (3) partial name. Every rank
+ * is matched in the database inside the caller's ordinary conditions (store,
+ * status, dates, flags… all still constrain search) and an order belongs to
+ * its highest rank only. Ranks 0–2 are identifier-equal and therefore
+ * bounded (a unique code/id, one customer's orders for a phone, one
+ * consignment), so their ids are fully resolved; the name rank can match
+ * many orders and is counted and paginated in the database. The page slice
+ * is then cut across the ranked sequence, so an exact match on page 9 of
+ * the parts is never hidden behind newer partial matches.
+ */
+async function rankedSearchPage(
+  where: Prisma.OrderWhereInput,
+  query: string,
+  page: number,
+  pageSize: number,
+): Promise<{ total: number; pageIds: string[] }> {
+  const search = buildOrderSearch(query);
+  const orderBy: Prisma.OrderOrderByWithRelationInput[] = [{ createdAt: 'desc' }, { id: 'desc' }];
+  const fetchIds = (extra: Prisma.OrderWhereInput) =>
+    prisma.order.findMany({ where: { AND: [where, extra] }, select: { id: true }, orderBy });
+
+  const seen = new Set<string>();
+  const exactGroups: string[][] = [];
+  const takeGroup = async (extra: Prisma.OrderWhereInput) => {
+    const group = (await fetchIds(extra)).map((row) => row.id).filter((id) => !seen.has(id));
+    for (const id of group) seen.add(id);
+    exactGroups.push(group);
+  };
+
+  await takeGroup({ OR: [{ code: { equals: query, mode: 'insensitive' } }, { id: query }] });
+  if (search.phoneValues.length > 0) {
+    await takeGroup({
+      OR: search.phoneValues.flatMap((value) => [{ customerPhone: value }, { customerAltPhone: value }]),
+    });
+  }
+  await takeGroup({ consignment: { consignmentId: { equals: query, mode: 'insensitive' } } });
+
+  const nameWhere: Prisma.OrderWhereInput | null = search.namePartial
+    ? {
+        AND: [
+          where,
+          { customerName: { contains: search.namePartial, mode: 'insensitive' } },
+          ...(seen.size > 0 ? [{ id: { notIn: [...seen] } }] : []),
+        ],
+      }
+    : null;
+  const nameTotal = nameWhere ? await prisma.order.count({ where: nameWhere }) : 0;
+  const total = seen.size + nameTotal;
+
+  const pageIds: string[] = [];
+  let offset = (page - 1) * pageSize;
+  let remaining = pageSize;
+  for (const group of exactGroups) {
+    if (remaining <= 0) break;
+    if (offset >= group.length) {
+      offset -= group.length;
+      continue;
+    }
+    const slice = group.slice(offset, offset + remaining);
+    pageIds.push(...slice);
+    remaining -= slice.length;
+    offset = 0;
+  }
+  if (remaining > 0 && nameWhere) {
+    const nameRows = await prisma.order.findMany({
+      where: nameWhere,
+      select: { id: true },
+      orderBy,
+      skip: offset,
+      take: remaining,
+    });
+    pageIds.push(...nameRows.map((row) => row.id));
+  }
+  return { total, pageIds };
 }
 
 /**
@@ -142,7 +282,10 @@ export async function listOrdersForCards(params: OrderListFilters & { page: numb
 }
 
 export async function orderStatusCountsFor(params: OrderListFilters, scope?: OrderListScope): Promise<Record<string, number>> {
-  const where: Prisma.OrderWhereInput = { AND: scope?.conditions ?? await orderListConditions(params, false) };
+  const conditions = [...(scope?.conditions ?? await orderListConditions(params, false))];
+  const query = params.q?.trim() ?? '';
+  if (query) conditions.push(searchConditionFor(query));
+  const where: Prisma.OrderWhereInput = { AND: conditions };
   const groups = await prisma.order.groupBy({ by: ['status'], where, _count: { _all: true } });
   return Object.fromEntries(groups.map((group) => [group.status, group._count._all]));
 }
@@ -376,21 +519,6 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
     conditions.push(...holdConditions);
   }
   if (params.preorderAvailability) conditions.push({ id: { in: await preOrderIdsByAvailability(params.preorderAvailability) } });
-  if (params.q) {
-    const digits = params.q.replace(/[^\d]/g, '');
-    conditions.push({
-      OR: [
-        { code: { contains: params.q, mode: 'insensitive' } },
-        { customerName: { contains: params.q, mode: 'insensitive' } },
-        { customerPhone: { contains: params.q, mode: 'insensitive' } },
-        { customerAltPhone: { contains: params.q, mode: 'insensitive' } },
-        { consignment: { trackingCode: { contains: params.q, mode: 'insensitive' } } },
-        ...(digits.length >= 3
-          ? [{ customerPhone: { contains: digits, mode: 'insensitive' as const } }, { customerAltPhone: { contains: digits, mode: 'insensitive' as const } }, { consignment: { trackingCode: { contains: digits, mode: 'insensitive' as const } } }]
-          : []),
-      ],
-    });
-  }
   switch (params.flag) {
     case 'courier_sync':
       conditions.push({ courierSyncStatus: 'REQUIRED' });
@@ -418,22 +546,6 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
       break;
   }
   return conditions;
-}
-
-function exactMatchRank(row: OrderListEnrichmentRow, rawQuery: string): number {
-  const query = rawQuery.trim();
-  if (!query) return 99;
-  const digits = query.replace(/[^\d]/g, '').replace(/^880/, '').replace(/^0?/, '0');
-  const phoneMatch = (candidate: string | null) => {
-    if (!candidate) return false;
-    const value = candidate.replace(/[^\d]/g, '').replace(/^880/, '').replace(/^0?/, '0');
-    return candidate === query || (digits.length >= 6 && value === digits);
-  };
-  if (row.code.toLowerCase() === query.toLowerCase()) return 0;
-  if (phoneMatch(row.customerPhone) || phoneMatch(row.customerAltPhone)) return 1;
-  if (row.consignment?.trackingCode && row.consignment.trackingCode.toLowerCase() === query.toLowerCase()) return 2;
-  if (row.code.toLowerCase().includes(query.toLowerCase())) return 3;
-  return 4;
 }
 
 function rowTotalUnits(row: OrderListRow): number {

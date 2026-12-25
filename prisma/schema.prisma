@@ -2251,6 +2251,7 @@ model Order {
   @@index([courierStatus])
   @@index([settlementStatus])
   @@index([customerPhone])
+  @@index([customerAltPhone])
   @@index([orderDate])
   @@index([status, holdUntil])
   @@index([createdAt])
