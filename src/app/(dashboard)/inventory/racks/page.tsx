@@ -73,7 +73,16 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
         </form>
       </div>
 
-      <RackListWorkspace key={storeId} storeId={storeId} view={view} rows={result.rows} canManage={canManage} canView={canView} />
+      <RackListWorkspace
+        key={storeId}
+        storeId={storeId}
+        view={view}
+        rows={result.rows}
+        canManage={canManage}
+        canView={canView}
+        listKey={`${view}|${q}|${page}`}
+        searchQuery={view === 'racks' ? q : undefined}
+      />
       <Pagination page={page} pageSize={PAGE_SIZE} total={result.total} makeHref={makeHref} />
     </div>
   );

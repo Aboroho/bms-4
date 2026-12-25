@@ -84,6 +84,11 @@ describe('rack creation', () => {
     await waitFor(() => expect(mocks.mutate).toHaveBeenCalledWith(expect.objectContaining({
       operation: 'CREATE', storeId: 'store-1', number: '101',
     })));
+
+    // The new card patches into the grid from the mutation result — the
+    // whole page is not reloaded.
+    expect(await screen.findByRole('heading', { name: /Rack 101/ })).toBeInTheDocument();
+    expect(mocks.router.refresh).not.toHaveBeenCalled();
   });
 
   it('rejects a leading-zero or non-numeric rack number before calling the server', async () => {
@@ -120,6 +125,7 @@ describe('rack action menu', () => {
   });
 
   it('opens a modal to renumber and sends the expected version', async () => {
+    mocks.mutate.mockResolvedValue({ ok: true, data: { id: 'rack-7', number: 42, version: 5 } });
     renderRacks([rack({ id: 'rack-7', number: 7, version: 4 })]);
     await userEvent.click(screen.getByRole('button', { name: 'Actions for Rack 7' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: /Edit/ }));
@@ -133,6 +139,10 @@ describe('rack action menu', () => {
     await waitFor(() => expect(mocks.mutate).toHaveBeenCalledWith(expect.objectContaining({
       operation: 'RENUMBER', rackId: 'rack-7', number: '42', expectedVersion: 4,
     })));
+
+    // The card re-heads itself from the server result, without a page reload.
+    expect(await screen.findByRole('heading', { name: /Rack 42/ })).toBeInTheDocument();
+    expect(mocks.router.refresh).not.toHaveBeenCalled();
   });
 
   it('hides the action menu without manage permission', () => {
@@ -253,5 +263,31 @@ describe('rack-held quantities are green, pending quantities stay distinct', () 
 
     const quantity = await screen.findByText('× 8');
     expect(quantity.className).toContain('text-success');
+  });
+
+  it('refetches rack items every time the details are opened, never serving a stale cache', async () => {
+    mocks.rackDetails.mockResolvedValue({
+      ok: true,
+      data: { rack: { id: 'rack-1', number: 101 }, items: [{ stockItemId: 'si-1', quantity: 8, sku: 'BAG-001', title: 'Canvas bag', variantLabel: null, productId: 'p1', imageUrl: null }] },
+    });
+    renderRacks([rack({ id: 'rack-1', number: 101, totalItems: 8, totalVariants: 1 })]);
+    const details = screen.getByText('View variants in this rack').closest('details')!;
+
+    details.open = true;
+    await fireEvent(details, new Event('toggle'));
+    expect(await screen.findByText('× 8')).toBeInTheDocument();
+    expect(mocks.rackDetails).toHaveBeenCalledTimes(1);
+
+    // Reopening after work happened elsewhere reloads current quantities.
+    mocks.rackDetails.mockResolvedValue({
+      ok: true,
+      data: { rack: { id: 'rack-1', number: 101 }, items: [{ stockItemId: 'si-1', quantity: 3, sku: 'BAG-001', title: 'Canvas bag', variantLabel: null, productId: 'p1', imageUrl: null }] },
+    });
+    details.open = false;
+    await fireEvent(details, new Event('toggle'));
+    details.open = true;
+    await fireEvent(details, new Event('toggle'));
+    expect(await screen.findByText('× 3')).toBeInTheDocument();
+    expect(mocks.rackDetails).toHaveBeenCalledTimes(2);
   });
 });

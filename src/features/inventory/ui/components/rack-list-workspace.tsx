@@ -2,7 +2,6 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { Boxes, ChevronDown, Loader2, MoreVertical, Pencil, Plus, Trash2, Warehouse } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
@@ -41,15 +40,34 @@ export function RackListWorkspace({
   rows,
   canManage,
   canView,
+  listKey,
+  searchQuery,
 }: {
   storeId: string;
   view: 'racks' | 'variants';
   rows: RackSummaryRow[] | RackVariantSummary[];
   canManage: boolean;
   canView: boolean;
+  /** Changes whenever the server list identity changes (store/view/search/page). */
+  listKey?: string;
+  /** Active rack-number search, so a created rack only appears if it matches. */
+  searchQuery?: string;
 }) {
-  const router = useRouter();
   const [pending, startTransition] = React.useTransition();
+  /*
+   * Rack rows are held locally so create/renumber/delete patch the grid from
+   * the mutation result instead of reloading the whole page. A new server
+   * list (search, page, view or store change — signalled by listKey) resets
+   * the local copy from props.
+   */
+  const [rackRows, setRackRows] = React.useState<RackSummaryRow[]>(() =>
+    view === 'racks' ? (rows as RackSummaryRow[]) : [],
+  );
+  const [lastListKey, setLastListKey] = React.useState(listKey);
+  if (listKey !== lastListKey) {
+    setLastListKey(listKey);
+    setRackRows(view === 'racks' ? (rows as RackSummaryRow[]) : []);
+  }
   const keys = React.useRef(new Map<string, string>());
   const [createOpen, setCreateOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<RackSummaryRow | null>(null);
@@ -62,16 +80,38 @@ export function RackListWorkspace({
       const result = await mutateRackManagementAction({ ...payload, idempotencyKey } as RackManagementInput);
       if (result.ok) {
         keys.current.set(scope, generateIdempotencyKey());
+        // Patch the grid from the server-confirmed result — no page reload.
+        // The mutation payloads are the only writers, and the server returns
+        // the rack's id/number/version for create and renumber.
+        const data = result.data as { id: string; number?: number; version?: number };
+        if (payload.operation === 'CREATE' && typeof data.number === 'number') {
+          const matchesSearch = !searchQuery || String(data.number).includes(searchQuery);
+          if (matchesSearch) {
+            const created: RackSummaryRow = { id: data.id, number: data.number, version: data.version ?? 0, totalItems: 0, totalVariants: 0 };
+            setRackRows((current) =>
+              [...current.filter((rack) => rack.id !== created.id), created].sort(
+                (a, b) => a.number - b.number || a.id.localeCompare(b.id),
+              ),
+            );
+          }
+        } else if (payload.operation === 'RENUMBER' && typeof data.number === 'number') {
+          setRackRows((current) =>
+            current
+              .map((rack) => (rack.id === data.id ? { ...rack, number: data.number!, version: data.version ?? rack.version } : rack))
+              .sort((a, b) => a.number - b.number || a.id.localeCompare(b.id)),
+          );
+        } else if (payload.operation === 'DELETE') {
+          setRackRows((current) => current.filter((rack) => rack.id !== data.id));
+        }
         toast.success('Rack saved.');
         onDone?.();
-        router.refresh();
       } else {
         toast.error(result.error);
       }
     });
   };
 
-  const racks = view === 'racks' ? (rows as RackSummaryRow[]) : [];
+  const racks = rackRows;
 
   return (
     <div className="space-y-4">
@@ -83,7 +123,7 @@ export function RackListWorkspace({
         </div>
       ) : null}
 
-      {rows.length === 0 ? (
+      {(view === 'racks' ? racks : (rows as RackVariantSummary[])).length === 0 ? (
         <Card>
           <EmptyState
             icon={view === 'racks' ? Warehouse : Boxes}
@@ -269,7 +309,9 @@ function RackCard({
   const occupied = rack.totalItems > 0;
 
   const toggleDetails = (event: React.SyntheticEvent<HTMLDetailsElement>) => {
-    if (!event.currentTarget.open || details || loading) return;
+    // Refetch on every open: rack work happens elsewhere too, and a
+    // load-once cache would keep showing quantities that no longer exist.
+    if (!event.currentTarget.open || loading) return;
     setLoading(true);
     void loadRackCardDetailsAction({ storeId, rackId: rack.id }).then((result) => {
       setDetails(result);
@@ -321,7 +363,10 @@ function RackCard({
             <div className="space-y-2 pb-1 pt-2">
               {details?.ok ? details.data.items.length ? details.data.items.map((item) => (
                 <div key={item.stockItemId} className="flex items-center gap-2 rounded-lg border p-2">
-                  {item.imageUrl ? <img src={item.imageUrl} alt="" className="size-11 shrink-0 rounded-md border object-cover" loading="lazy" /> : <span className="flex size-11 shrink-0 items-center justify-center rounded-md border bg-muted"><Boxes className="size-4 text-muted-foreground" /></span>}
+                  {item.imageUrl ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={item.imageUrl} alt="" className="size-11 shrink-0 rounded-md border object-cover" loading="lazy" />
+                  ) : <span className="flex size-11 shrink-0 items-center justify-center rounded-md border bg-muted"><Boxes className="size-4 text-muted-foreground" /></span>}
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium">{item.sku}</p>
                     <p className="truncate text-xs text-muted-foreground">{item.title}{item.variantLabel ? ` · ${item.variantLabel}` : ''}</p>
@@ -346,7 +391,9 @@ function VariantCard({ variant, storeId }: { variant: RackVariantSummary; storeI
   const [loading, setLoading] = React.useState(false);
 
   const toggleDetails = (event: React.SyntheticEvent<HTMLDetailsElement>) => {
-    if (!event.currentTarget.open || details || loading) return;
+    // Refetch on every open: rack work happens elsewhere too, and a
+    // load-once cache would keep showing quantities that no longer exist.
+    if (!event.currentTarget.open || loading) return;
     setLoading(true);
     void loadVariantRackDetailsAction({ storeId, stockItemId: variant.id }).then((result) => {
       setDetails(result);
@@ -359,7 +406,10 @@ function VariantCard({ variant, storeId }: { variant: RackVariantSummary; storeI
     <Card className="overflow-hidden">
       <CardContent className="space-y-3 p-4">
         <div className="flex items-start gap-3">
-          {variant.imageUrl ? <img src={variant.imageUrl} alt="" className="size-14 shrink-0 rounded-lg border object-cover" loading="lazy" /> : <span className="flex size-14 shrink-0 items-center justify-center rounded-lg border bg-muted"><Boxes className="size-5 text-muted-foreground" /></span>}
+          {variant.imageUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={variant.imageUrl} alt="" className="size-14 shrink-0 rounded-lg border object-cover" loading="lazy" />
+          ) : <span className="flex size-14 shrink-0 items-center justify-center rounded-lg border bg-muted"><Boxes className="size-5 text-muted-foreground" /></span>}
           <div className="min-w-0 flex-1">
             <p className="truncate font-mono text-sm font-semibold">{variant.sku}</p>
             <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">{variant.title}{variant.variantLabel ? ` · ${variant.variantLabel}` : ''}</p>
