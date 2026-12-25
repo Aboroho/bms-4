@@ -71,11 +71,19 @@ export function ProductPricingDialog({
   sellingPrice,
   discountPrice,
   variantCount,
+  trigger,
 }: {
   productId: string;
   sellingPrice: string;
   discountPrice: string | null;
   variantCount: number;
+  /**
+   * Render the opener as something other than the default outlined button.
+   * The product detail page opens this dialog from a row in the header's
+   * three-dot menu, so it supplies a `DropdownMenuItem`; everything else keeps
+   * the button it already had.
+   */
+  trigger?: (openDialog: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
   const [selling, setSelling] = React.useState(sellingPrice);
@@ -93,9 +101,13 @@ export function ProductPricingDialog({
 
   return (
     <>
-      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-        <Pencil className="size-3.5" /> Edit base price
-      </Button>
+      {trigger ? (
+        trigger(() => setOpen(true))
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+          <Pencil className="size-3.5" /> Edit base price
+        </Button>
+      )}
       <ResponsiveDialog
         open={open}
         onOpenChange={setOpen}
@@ -342,6 +354,7 @@ export function ClassificationDialog({
   isFeatured,
   categories,
   brands,
+  trigger,
 }: {
   productId: string;
   categoryId: string;
@@ -349,6 +362,8 @@ export function ClassificationDialog({
   isFeatured: boolean;
   categories: Array<{ id: string; name: string }>;
   brands: Array<{ id: string; name: string }>;
+  /** See `ProductPricingDialog`'s `trigger`: opens the dialog from a menu row. */
+  trigger?: (openDialog: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
   const [category, setCategory] = React.useState(categoryId);
@@ -358,9 +373,13 @@ export function ClassificationDialog({
 
   return (
     <>
-      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-        <Pencil className="size-3.5" /> Classification
-      </Button>
+      {trigger ? (
+        trigger(() => setOpen(true))
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+          <Pencil className="size-3.5" /> Classification
+        </Button>
+      )}
       <ResponsiveDialog
         open={open}
         onOpenChange={setOpen}
@@ -444,9 +463,12 @@ export function ClassificationDialog({
 export function StockPolicyDialog({
   productId,
   lowStockThreshold,
+  trigger,
 }: {
   productId: string;
   lowStockThreshold: string;
+  /** See `ProductPricingDialog`'s `trigger`: opens the dialog from a menu row. */
+  trigger?: (openDialog: () => void) => React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
   const [threshold, setThreshold] = React.useState(lowStockThreshold);
@@ -454,9 +476,13 @@ export function StockPolicyDialog({
 
   return (
     <>
-      <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
-        <Pencil className="size-3.5" /> Stock alert
-      </Button>
+      {trigger ? (
+        trigger(() => setOpen(true))
+      ) : (
+        <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
+          <Pencil className="size-3.5" /> Stock alert
+        </Button>
+      )}
       <ResponsiveDialog
         open={open}
         onOpenChange={setOpen}

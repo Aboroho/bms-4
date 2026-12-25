@@ -188,3 +188,61 @@ export type ProductStockVisibility = {
   /** True when the user may see at least one store's stock at all. */
   hasStockScope: boolean;
 };
+
+/* -------------------------------------------------------------------------- */
+/* Product-scoped INVENTORY (Product Detail -> Inventory tab)                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One store's figures for one stock item, as the Product Detail Inventory tab
+ * shows them. Plain numbers across every real inventory bucket, exactly as the
+ * Inventory page reports them, so the two never disagree.
+ */
+export type ProductInventoryStoreRow = {
+  storeId: string;
+  storeName: string;
+  available: number;
+  booked: number;
+  incomingTransit: number;
+  outgoingTransit: number;
+  damaged: number;
+  complete: number;
+  lost: number;
+  inAir: number;
+  lostInAir: number;
+};
+
+/** One stock item of a product, with its totals and its per-store breakdown. */
+export type ProductInventoryItemRow = StockVariantRow & {
+  isActive: boolean;
+  variantId: string | null;
+  /** Summed across the stores this user may view inventory in. */
+  figures: StockBucketFigures;
+  /** The same figures split per authorized store, ready to render. */
+  byStore: ProductInventoryStoreRow[];
+};
+
+/**
+ * One product's inventory, read for the Product Detail Inventory tab.
+ *
+ * Authorised by `inventory.view` in each store — NOT by `inventory.stock.view`
+ * and not by the ability to view the product. A store the user may not read
+ * inventory in never appears in `storeNames`, in any `byStore` list, or in any
+ * total.
+ */
+export type ProductInventoryView = {
+  productId: string;
+  title: string;
+  baseSku: string;
+  status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  productIsArchived: boolean;
+  axes: StockAxis[];
+  /** Every stock item of the product, active and inactive, with its figures. */
+  items: ProductInventoryItemRow[];
+  /** Product-wide totals across the authorized stores. */
+  figures: StockBucketFigures;
+  /** Names of the stores the figures were summed from, for the explanation line. */
+  storeNames: string[];
+  /** True when the user may view inventory in at least one store. */
+  hasInventoryScope: boolean;
+};

@@ -7,25 +7,31 @@ import { formatMoney } from '@/lib/money';
 import { EmptyState } from '@/components/ui/empty-state';
 import { StockItemRow } from '@/features/stock/ui/components/stock-item-row';
 import { StoreBreakdownDialog, type BreakdownTarget } from '@/features/stock/ui/components/store-breakdown-dialog';
-import { ScopedQuantityText, AvailableScopedQuantityText } from '@/features/stock/ui/components/stock-figure';
-import { onHandFigure, type ProductStockVisibility, type ScopedQuantity, type StockBucketFigures } from '@/features/stock/shared';
+import { AvailableScopedQuantityText, ScopedQuantityText } from '@/features/stock/ui/components/stock-figure';
+import { onHandFigure, type ProductInventoryView, type ScopedQuantity, type StockBucketFigures } from '@/features/stock/shared';
 
 /**
  * The Product Detail Inventory tab.
  *
- * Every stock item is rendered with `StockItemRow` — the exact component the
- * Stock page uses — and every figure comes from the Stock feature's own read
- * model (`getProductStockVisibility`), which folds balances through the same
- * `buildFigureIndex` and the same `resolveStoreScopes` as `getStockVisibilityPage`.
- * That is deliberate and load-bearing: for one stock item under one permission
- * scope, this tab and the Stock page report the same numbers, in the same
- * `order (visible)` notation, with the same Available emphasis and the same
- * store-breakdown interaction.
+ * Authorised by `inventory.view` in each store, and by nothing else. It used to
+ * read through `getProductStockVisibility`, whose store set is derived from
+ * `orders.create` and `inventory.stock.view` — the Stock page's and the order
+ * picker's question, not this one's. The result was that a user holding
+ * `inventory.view` in a store was shown "No stock visibility", while a user
+ * holding only `inventory.stock.view` could read balances the Inventory page
+ * would have refused them. The read model is now `getProductInventoryView`,
+ * which resolves stores from `inventory.view` assignments on the server and
+ * returns only those.
  *
- * Nothing here is hidden because of status: an inactive stock item, an
- * inactive product or an archived product still shows its stock, badged as
- * such, because the history is real. Stock ledger movements stay in the
- * Activity tab.
+ * The bucket figures themselves are unchanged: they are folded by the same
+ * helper the Stock page uses, on hand is still derived from Available + Booked,
+ * and inactive stock items, inactive products and archived products still show
+ * their history, badged as such.
+ *
+ * The per-store breakdown arrives with each variant (`byStore`), so the dialog
+ * renders immediately and makes no request. When it does need one, it is routed
+ * to `productInventoryBreakdownAction` — the action whose permission scope
+ * matches this page — rather than to the Stock page's own action.
  */
 export function ProductInventoryPanel({
   stock,
@@ -33,8 +39,8 @@ export function ProductInventoryPanel({
   showCosts,
   costByStockItemId,
 }: {
-  /** Read on the server by the Stock feature's product read operation. */
-  stock: ProductStockVisibility;
+  /** Read on the server by `getProductInventoryView`. */
+  stock: ProductInventoryView;
   /** The `?variant=<stockItemId>` deep link, highlighted in the list. */
   focusedStockItemId: string | null;
   /** Cost figures follow the existing `costs.view` permission. */
@@ -65,12 +71,12 @@ export function ProductInventoryPanel({
     return total + Number(cost) * itemOnHand.visible;
   }, 0);
 
-  if (!stock.hasStockScope) {
+  if (!stock.hasInventoryScope) {
     return (
       <EmptyState
         icon={Boxes}
-        title="No stock visibility"
-        description="You do not have stock visibility permission for any store, so this product's stock figures cannot be shown."
+        title="No inventory visibility"
+        description="You do not have Inventory view permission in any store, so this product's store-wise stock cannot be shown."
       />
     );
   }
@@ -87,19 +93,20 @@ export function ProductInventoryPanel({
           ) : null}
         </div>
         <p className="mt-1 text-xs text-muted-foreground">
-          Figures are shown as <span className="font-medium">order scope (visible scope)</span> — the same notation and the
-          same calculation as the Stock page. Order scope:{' '}
-          {stock.scopeLabels.order.length > 0 ? stock.scopeLabels.order.join(', ') : 'none'}. Visible scope:{' '}
-          {stock.scopeLabels.stockView.length > 0 ? stock.scopeLabels.stockView.join(', ') : 'none'}.
+          {/*
+            This tab has one store set, so there is no order-scope/visible-scope
+            split to explain the way the Stock page has. Name the stores instead:
+            they are exactly the ones the server authorised, and nothing else can
+            appear anywhere on this panel.
+          */}
+          Summed across the stores you may view inventory in:{' '}
+          <span className="font-medium text-foreground">{stock.storeNames.join(', ')}</span>. Only stores where you hold
+          Inventory view are included, and only those stores appear in the per-store breakdown.
         </p>
       </div>
 
       {stock.items.length === 0 ? (
-        <EmptyState
-          icon={Boxes}
-          title="No stock items"
-          description="This product has no stock items yet."
-        />
+        <EmptyState icon={Boxes} title="No stock items" description="This product has no stock items yet." />
       ) : (
         <ul className="space-y-2" ref={highlightedRef}>
           {stock.items.map((item) => (
@@ -107,7 +114,23 @@ export function ProductInventoryPanel({
               key={item.stockItemId}
               variant={item}
               product={{ productId: stock.productId, title: stock.title, axes: stock.axes }}
-              onBreakdown={setBreakdown}
+              onBreakdown={(target) =>
+                setBreakdown({
+                  ...target,
+                  // Authorised per store on the server and already loaded, so the
+                  // dialog renders without a second request under a different
+                  // permission.
+                  source: 'inventory',
+                  prefetchedStores: item.byStore.map((store) => ({
+                    storeId: store.storeId,
+                    storeName: store.storeName,
+                    available: store.available,
+                    booked: store.booked,
+                    inAir: store.inAir,
+                    incomingTransit: store.incomingTransit,
+                  })),
+                })
+              }
               highlighted={focusedStockItemId === item.stockItemId}
               inactive={!item.isActive || productInactive}
               inactiveLabel={
@@ -134,7 +157,7 @@ export function ProductInventoryPanel({
         </dl>
         {showCosts ? (
           <p className="mt-3 border-t pt-3 text-xs text-muted-foreground">
-            Estimated stock value (visible scope, current unit cost × on hand):{' '}
+            Estimated stock value (current unit cost × on hand):{' '}
             <span className="font-medium text-foreground">{formatMoney(estimatedValue)}</span>. This is an estimate only and
             never rewrites historical costs. Stock movements are in the Activity tab.
           </p>
@@ -159,4 +182,4 @@ function TotalCell({ label, value }: { label: string; value: React.ReactNode }) 
   );
 }
 
-export type { ProductStockVisibility, ScopedQuantity, StockBucketFigures };
+export type { ProductInventoryView, ScopedQuantity, StockBucketFigures };

@@ -13,9 +13,12 @@ import type {
   ProductStockItemRow,
   ProductStockVisibility,
   StockScopeLabels,
+  ProductInventoryItemRow,
+  ProductInventoryStoreRow,
+  ProductInventoryView,
 } from '../../shared';
 import { prisma } from '@/lib/db';
-import { resolveStoreScopes, type StoreScopes } from '@/lib/auth/store-scopes';
+import { resolveInventoryViewStoreIds, resolveStoreScopes, type StoreScopes } from '@/lib/auth/store-scopes';
 import {
   productIdsMatchingStatus,
   type StockStatus,
@@ -717,4 +720,257 @@ export async function productStockItemIds(productId: string): Promise<string[]> 
     orderBy: { sku: 'asc' },
   });
   return items.map((item) => item.id);
+}
+
+
+/* -------------------------------------------------------------------------- */
+/* Product-scoped INVENTORY (Product Detail -> Inventory tab)                 */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * One product's inventory, authorised by `inventory.view` in each store.
+ *
+ * This is NOT `getProductStockVisibility` and deliberately does not call
+ * `resolveStoreScopes`. That function derives its store set from `orders.create`
+ * and `inventory.stock.view`, which is the right answer for the Stock page and
+ * the order picker and the wrong one here: a user holding `inventory.view` in a
+ * store was told there was no store to view, while a user holding only
+ * `inventory.stock.view` — a permission about selling, not about reading
+ * balances — could see figures the Inventory page would have refused them.
+ *
+ * The two permissions stay separate in both directions: this path grants nothing
+ * on the strength of `inventory.stock.view`, and the Stock page and order picker
+ * are untouched by it.
+ *
+ * The bucket calculations, the "on hand is derived" rule and the visibility of
+ * historical and inactive stock are the existing ones, reused from the same
+ * helpers the Stock page folds with. Nothing about the figures changes — only
+ * which stores are summed, and therefore which stores the caller may see.
+ *
+ * Returns null when the product does not exist. Callers must already have
+ * checked `products.view`: seeing a product never on its own exposes a single
+ * balance, because an empty inventory scope yields `hasInventoryScope: false`
+ * and no store rows at all.
+ */
+export async function getProductInventoryView(
+  user: SessionUser,
+  productId: string,
+): Promise<ProductInventoryView | null> {
+  const inventoryStoreIds = await resolveInventoryViewStoreIds(user);
+  const product = await prisma.product.findUnique({ where: { id: productId }, select: PRODUCT_STOCK_SELECT });
+  if (!product) return null;
+
+  const axes = axesOf(product);
+  const configuredValueIds = new Set(axes.flatMap((axis) => axis.values.map((value) => value.id)));
+  const storeRows = inventoryStoreIds.length
+    ? await prisma.store.findMany({
+        where: { id: { in: inventoryStoreIds }, deletedAt: null },
+        orderBy: { name: 'asc' },
+        select: { id: true, name: true },
+      })
+    : [];
+  const storeNameById = new Map(storeRows.map((store) => [store.id, store.name]));
+  const allowedStoreIds = storeRows.map((store) => store.id);
+
+  const stockItemIds = product.stockItems.map((item) => item.id);
+  const balances =
+    stockItemIds.length > 0 && allowedStoreIds.length > 0
+      ? await prisma.inventoryBalance.findMany({
+          where: { stockItemId: { in: stockItemIds }, storeId: { in: allowedStoreIds }, bucket: { in: [...SCOPED_BUCKETS] } },
+          select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+        })
+      : [];
+
+  /*
+   * Fold the same rows twice, with one scope for both halves of each figure:
+   * this tab has a single authorised store set, so `order` and `visible` carry
+   * the same total and the existing bucket shape is preserved unchanged.
+   */
+  const scope: StoreScopes = {
+    orderStoreIds: allowedStoreIds,
+    stockViewStoreIds: allowedStoreIds,
+    visibleStoreIds: allowedStoreIds,
+  };
+  const figures = buildFigureIndex(balances, scope);
+
+  const emptyStoreBuckets = (storeId: string): ProductInventoryStoreRow => ({
+    storeId,
+    storeName: storeNameById.get(storeId) ?? storeId,
+    available: 0,
+    booked: 0,
+    incomingTransit: 0,
+    outgoingTransit: 0,
+    damaged: 0,
+    complete: 0,
+    lost: 0,
+    inAir: 0,
+    lostInAir: 0,
+  });
+  const bucketField: Record<string, keyof Omit<ProductInventoryStoreRow, 'storeId' | 'storeName'>> = {
+    AVAILABLE: 'available',
+    BOOKED: 'booked',
+    INCOMING_TRANSIT: 'incomingTransit',
+    OUTGOING_TRANSIT: 'outgoingTransit',
+    DAMAGED: 'damaged',
+    COMPLETE: 'complete',
+    LOST: 'lost',
+    IN_AIR: 'inAir',
+    LOST_IN_AIR: 'lostInAir',
+  };
+
+  const byStoreItemId = new Map<string, Map<string, ProductInventoryStoreRow>>();
+  for (const stockItemId of stockItemIds) {
+    const perStore = new Map<string, ProductInventoryStoreRow>();
+    for (const storeId of allowedStoreIds) perStore.set(storeId, emptyStoreBuckets(storeId));
+    byStoreItemId.set(stockItemId, perStore);
+  }
+  for (const row of balances) {
+    if (!row.storeId) continue;
+    // Defence in depth: a balance in a store outside the authorised set can
+    // never reach the response, whatever the query above returned.
+    if (!storeNameById.has(row.storeId)) continue;
+    const entry = byStoreItemId.get(row.stockItemId)?.get(row.storeId);
+    const field = bucketField[row.bucket];
+    if (!entry || !field) continue;
+    entry[field] += row.quantity;
+  }
+
+  const items: ProductInventoryItemRow[] = product.stockItems.map((item) => {
+    const attributeValueIds = item.variant
+      ? item.variant.attributes.map((attribute) => attribute.attributeValueId).filter((id) => configuredValueIds.has(id))
+      : [];
+    const price = item.variant ? priceOf(item.variant, product.sellingPrice) : priceOf(item, product.sellingPrice);
+    return {
+      stockItemId: item.id,
+      sku: item.sku,
+      label: item.variant?.label ?? null,
+      imageUrl: item.variant?.imageUrl ?? item.imageUrl ?? product.primaryImage,
+      attributeValueIds,
+      price,
+      figures: figures.get(item.id) ?? emptyFigures(),
+      isActive: item.isActive,
+      variantId: item.variantId,
+      byStore: allowedStoreIds.map((storeId) => byStoreItemId.get(item.id)!.get(storeId)!),
+    };
+  });
+
+  const totals = emptyFigures();
+  for (const item of items) {
+    for (const key of Object.keys(totals) as Array<keyof StockBucketFigures>) {
+      totals[key].order += item.figures[key].order;
+      totals[key].visible += item.figures[key].visible;
+    }
+  }
+
+  return {
+    productId: product.id,
+    title: product.title,
+    baseSku: product.baseSku,
+    status: product.status,
+    productIsArchived: product.archivedAt !== null,
+    axes,
+    items,
+    figures: totals,
+    storeNames: storeRows.map((store) => store.name),
+    hasInventoryScope: allowedStoreIds.length > 0,
+  };
+}
+
+/**
+ * The store-wise breakdown behind one stock item, for the Product Detail
+ * Inventory tab — authorised by `inventory.view`, never by `inventory.stock.view`.
+ *
+ * The Stock page's `stockStoreBreakdownAction` answers the same shape of question
+ * under a different permission, so this tab does not reuse it. Only stores the
+ * user may view inventory in are returned; a store they may not read is absent
+ * from the response rather than zeroed, so its existence is not disclosed either.
+ */
+export async function getProductInventoryStoreBreakdown(
+  user: SessionUser,
+  params: { stockItemIds: string[] },
+): Promise<StockStoreBreakdown | null> {
+  const stockItemIds = [...new Set(params.stockItemIds)].filter(Boolean);
+  if (stockItemIds.length === 0) return null;
+  const inventoryStoreIds = await resolveInventoryViewStoreIds(user);
+  if (inventoryStoreIds.length === 0) return null;
+
+  const items = await prisma.stockItem.findMany({
+    where: { id: { in: stockItemIds } },
+    select: { id: true, sku: true },
+    orderBy: { sku: 'asc' },
+  });
+  if (items.length === 0) return null;
+  const primary = items[0]!;
+  const sku = items.length === 1 ? primary.sku : `${primary.sku} +${items.length - 1} more`;
+
+  const stores = await prisma.store.findMany({
+    where: { id: { in: inventoryStoreIds }, deletedAt: null },
+    orderBy: { name: 'asc' },
+    select: { id: true, name: true },
+  });
+  const allowedIds = stores.map((store) => store.id);
+  const storeNameById = new Map(stores.map((store) => [store.id, store.name]));
+
+  const storeBalances = allowedIds.length
+    ? await prisma.inventoryBalance.findMany({
+        where: { stockItemId: { in: items.map((item) => item.id) }, storeId: { in: allowedIds }, bucket: { in: [...SCOPED_BUCKETS] } },
+        select: { stockItemId: true, storeId: true, bucket: true, quantity: true },
+      })
+    : [];
+
+  type StoreBuckets = {
+    available: number;
+    booked: number;
+    incomingTransit: number;
+    outgoingTransit: number;
+    damaged: number;
+    complete: number;
+    lost: number;
+    inAir: number;
+    lostInAir: number;
+  };
+  const emptyStoreBuckets = (): StoreBuckets => ({
+    available: 0,
+    booked: 0,
+    incomingTransit: 0,
+    outgoingTransit: 0,
+    damaged: 0,
+    complete: 0,
+    lost: 0,
+    inAir: 0,
+    lostInAir: 0,
+  });
+  const byStore = new Map<string, StoreBuckets>();
+  for (const store of stores) byStore.set(store.id, emptyStoreBuckets());
+  for (const row of storeBalances) {
+    if (!row.storeId) continue;
+    if (!storeNameById.has(row.storeId)) continue;
+    const entry = byStore.get(row.storeId);
+    if (!entry) continue;
+    if (row.bucket === 'AVAILABLE') entry.available += row.quantity;
+    if (row.bucket === 'BOOKED') entry.booked += row.quantity;
+    if (row.bucket === 'INCOMING_TRANSIT') entry.incomingTransit += row.quantity;
+    if (row.bucket === 'OUTGOING_TRANSIT') entry.outgoingTransit += row.quantity;
+    if (row.bucket === 'DAMAGED') entry.damaged += row.quantity;
+    if (row.bucket === 'COMPLETE') entry.complete += row.quantity;
+    if (row.bucket === 'LOST') entry.lost += row.quantity;
+    if (row.bucket === 'IN_AIR') entry.inAir += row.quantity;
+    if (row.bucket === 'LOST_IN_AIR') entry.lostInAir += row.quantity;
+  }
+
+  const rows: StockStoreBreakdownRow[] = stores.map((store) => {
+    const entry = byStore.get(store.id)!;
+    return {
+      storeId: store.id,
+      storeName: store.name,
+      // Every store listed here is one the user may view inventory in, so the
+      // scope label is always the inventory one.
+      scope: 'STOCK_VIEW',
+      // On hand is derived for display (Available + Booked) — never a bucket.
+      onHand: entry.available + entry.booked,
+      ...entry,
+    };
+  });
+
+  return { stockItemId: primary.id, sku, rows };
 }

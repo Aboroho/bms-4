@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -19,15 +19,17 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), refresh: 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), message: vi.fn() } }));
 
 const stockStoreBreakdownAction = vi.fn();
+const productInventoryBreakdownAction = vi.fn();
 vi.mock('@/features/stock/server/stock.actions', () => ({
   stockStoreBreakdownAction: (...args: unknown[]) => stockStoreBreakdownAction(...args),
+  productInventoryBreakdownAction: (...args: unknown[]) => productInventoryBreakdownAction(...args),
 }));
 
 import { CartProvider } from '@/features/cart/ui/cart-provider';
 import { StockItemRow } from '@/features/stock/ui/components/stock-item-row';
 import { ProductInventoryPanel } from '@/features/catalogue/ui/components/product-inventory-panel';
 import { cartStorageKey, parseStoredCart } from '@/features/cart/shared';
-import type { ProductStockItemRow, ProductStockVisibility, StockAxis } from '@/features/stock/shared';
+import type { ProductInventoryItemRow, ProductInventoryView, StockAxis } from '@/features/stock/shared';
 
 const USER_ID = 'user-1';
 const SRC = path.resolve(__dirname, '../../src');
@@ -56,7 +58,22 @@ const figures = (available: [number, number], booked: [number, number], inAir: [
   lostInAir: { order: 0, visible: 0 },
 });
 
-const redItem: ProductStockItemRow = {
+/** The per-store rows the server authorises and sends with each variant. */
+const storeRow = (storeId: string, storeName: string, available: number) => ({
+  storeId,
+  storeName,
+  available,
+  booked: 1,
+  incomingTransit: 5,
+  outgoingTransit: 0,
+  damaged: 0,
+  complete: 0,
+  lost: 0,
+  inAir: 3,
+  lostInAir: 0,
+});
+
+const redItem: ProductInventoryItemRow = {
   stockItemId: 'si-red',
   sku: 'TOTE-001-RED',
   label: 'Red',
@@ -66,9 +83,10 @@ const redItem: ProductStockItemRow = {
   figures: figures([4, 11], [1, 2], [3, 3], [5, 5]),
   isActive: true,
   variantId: 'var-red',
+  byStore: [storeRow('s-dhaka', 'Dhaka', 4), storeRow('s-ctg', 'Chittagong', 7)],
 };
 
-const blueItem: ProductStockItemRow = {
+const blueItem: ProductInventoryItemRow = {
   stockItemId: 'si-blue',
   sku: 'TOTE-001-BLUE',
   label: 'Blue',
@@ -78,9 +96,15 @@ const blueItem: ProductStockItemRow = {
   figures: figures([0, 0], [0, 0], [0, 0], [0, 0]),
   isActive: false,
   variantId: 'var-blue',
+  byStore: [storeRow('s-dhaka', 'Dhaka', 0), storeRow('s-ctg', 'Chittagong', 0)],
 };
 
-const stock: ProductStockVisibility = {
+/*
+ * The Product Detail Inventory tab's own read model: authorised by
+ * `inventory.view` per store, so it carries the store names and a per-store
+ * breakdown rather than the Stock page's order/visible scope labels.
+ */
+const stock: ProductInventoryView = {
   productId: 'p1',
   title: 'Leather tote',
   baseSku: 'TOTE-001',
@@ -89,8 +113,8 @@ const stock: ProductStockVisibility = {
   axes,
   items: [redItem, blueItem],
   figures: figures([4, 11], [1, 2], [3, 3], [5, 5]),
-  scopeLabels: { order: ['Dhaka'], stockView: ['Dhaka', 'Chittagong'] },
-  hasStockScope: true,
+  storeNames: ['Dhaka', 'Chittagong'],
+  hasInventoryScope: true,
 };
 
 function renderRow(overrides: Partial<React.ComponentProps<typeof StockItemRow>> = {}) {
@@ -120,6 +144,8 @@ beforeEach(() => {
   window.localStorage.clear();
   stockStoreBreakdownAction.mockReset();
   stockStoreBreakdownAction.mockResolvedValue({ ok: true, data: null });
+  productInventoryBreakdownAction.mockReset();
+  productInventoryBreakdownAction.mockResolvedValue({ ok: true, data: null });
 });
 
 describe('the shared stock item row', () => {
@@ -239,11 +265,14 @@ describe('Product Detail Inventory tab', () => {
     expect(scopes).toContain('4 (11)');
   });
 
-  it('explains the scope and the order (visible) notation', () => {
+  it('names the authorised stores rather than the Stock page’s two scopes', () => {
     renderPanel();
     expect(screen.getByText('Stock by variant')).toBeInTheDocument();
-    expect(screen.getByText('order scope (visible scope)')).toBeInTheDocument();
-    expect(screen.getByText(/Order scope: Dhaka\. Visible scope: Dhaka, Chittagong\./)).toBeInTheDocument();
+    // This tab has one store set — the ones `inventory.view` was granted in —
+    // so it names them instead of explaining an order/visible split.
+    expect(screen.getByText('Dhaka, Chittagong')).toBeInTheDocument();
+    expect(screen.getByText(/Only stores where you hold/)).toBeInTheDocument();
+    expect(screen.queryByText(/Order scope: /)).not.toBeInTheDocument();
   });
 
   it('keeps an inactive stock item visible and marked', () => {
@@ -280,16 +309,30 @@ describe('Product Detail Inventory tab', () => {
     expect(screen.getByText(/Estimated stock value/)).toBeInTheDocument();
   });
 
-  it('shows no stock at all when the user has no stock-visibility scope', () => {
-    renderPanel({ stock: { ...stock, hasStockScope: false, items: [] } });
-    expect(screen.getByText('No stock visibility')).toBeInTheDocument();
+  it('shows no stock at all when the user may view inventory in no store', () => {
+    renderPanel({ stock: { ...stock, hasInventoryScope: false, storeNames: [], items: [] } });
+    expect(screen.getByText('No inventory visibility')).toBeInTheDocument();
+    expect(screen.getByText(/do not have Inventory view permission in any store/)).toBeInTheDocument();
     expect(document.querySelectorAll('[data-stock-item-id]')).toHaveLength(0);
   });
 
-  it('opens the shared store-breakdown dialog', async () => {
+  it('shows store-wise stock for the authorised stores', async () => {
     renderPanel();
     await userEvent.click(screen.getAllByRole('button', { name: /Stores/ })[0]!);
-    expect(stockStoreBreakdownAction).toHaveBeenCalledWith({ stockItemId: 'si-red' });
+    const dialog = within(screen.getByRole('dialog'));
+    // The per-store rows arrived with the variant, authorised server-side.
+    expect(dialog.getByText('Dhaka')).toBeInTheDocument();
+    expect(dialog.getByText('Chittagong')).toBeInTheDocument();
+  });
+
+  it('opens the shared store-breakdown dialog without calling the Stock page’s action', async () => {
+    renderPanel();
+    await userEvent.click(screen.getAllByRole('button', { name: /Stores/ })[0]!);
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    // The rows were prefetched, so no request is made at all — and in
+    // particular the `inventory.stock.view`-gated Stock action is never used.
+    expect(stockStoreBreakdownAction).not.toHaveBeenCalled();
+    expect(productInventoryBreakdownAction).not.toHaveBeenCalled();
   });
 });
 
@@ -312,8 +355,10 @@ describe('one implementation, two call sites', () => {
     const panel = read('features/catalogue/ui/components/product-inventory-panel.tsx');
     expect(panel).toContain("from '@/features/stock/shared'");
     const detailPage = read('app/(dashboard)/products/[id]/page.tsx');
-    // The detail page uses the Stock feature's product-scoped read…
-    expect(detailPage).toContain('getProductStockVisibility');
+    // The Inventory tab reads through the Stock feature's own inventory-scoped
+    // read model — authorised by `inventory.view`, not by the Stock scope…
+    expect(detailPage).toContain('getProductInventoryView');
+    expect(detailPage).not.toContain('getProductStockVisibility');
     // …and no longer builds its own balance table.
     expect(detailPage).not.toContain('StockBalanceFigure');
     expect(detailPage).not.toContain('getAvailabilityForStores');

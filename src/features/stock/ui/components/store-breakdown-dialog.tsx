@@ -4,7 +4,7 @@ import * as React from 'react';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
-import { stockStoreBreakdownAction } from '@/features/stock/server/stock.actions';
+import { productInventoryBreakdownAction, stockStoreBreakdownAction } from '@/features/stock/server/stock.actions';
 import { availableClass } from '@/features/inventory/ui/components/inventory-indicators';
 import { STOCK_PAGE_BREAKDOWN_FIGURES, type StockStoreBreakdown } from '@/features/stock/shared';
 import { cn } from '@/lib/utils';
@@ -21,6 +21,16 @@ export type BreakdownTarget = {
    * supplied the dialog renders it as-is and makes no server request.
    */
   prefetchedStores?: PrefetchedStoreRow[];
+  /**
+   * Which server read to use when the rows are not supplied up front.
+   *
+   * `'stock'` (the default) is the Stock page's own breakdown, gated by
+   * `inventory.stock.view`. `'inventory'` is the Product Detail Inventory tab's,
+   * gated by `inventory.view`. They answer the same shape of question under
+   * different permissions, so a caller picks the one whose scope matches the
+   * page it is on rather than borrowing the other's.
+   */
+  source?: 'stock' | 'inventory';
 };
 
 /** One already-loaded store row: the four Stock-page buckets, no scope label. */
@@ -71,9 +81,12 @@ const STORE_FIGURES = STOCK_PAGE_BREAKDOWN_FIGURES as ReadonlyArray<{
  * store that owns it.
  *
  * A caller that already holds the per-store rows (the Inventory page, whose
- * read model returns `variant.byStore` with every variant) passes them as
+ * read model returns `variant.byStore` with every variant, and the Product
+ * Detail Inventory tab, whose read model returns the same) passes them as
  * `prefetchedStores`; the dialog then shows them immediately without calling
- * the breakdown action.
+ * any action at all. When they are not supplied, `target.source` decides which
+ * server read is used, so the permission checked is always the one that matches
+ * the page the dialog was opened from.
  */
 export function StoreBreakdownDialog({
   target,
@@ -93,7 +106,8 @@ export function StoreBreakdownDialog({
     setLoading(true);
     setError(null);
     setData(null);
-    void stockStoreBreakdownAction({ stockItemId: target.stockItemId, productId: target.productId }).then((result) => {
+    const load = target.source === 'inventory' ? productInventoryBreakdownAction : stockStoreBreakdownAction;
+    void load({ stockItemId: target.stockItemId, productId: target.productId }).then((result) => {
       if (cancelled) return;
       setLoading(false);
       if (result.ok) setData(result.data);
@@ -126,7 +140,11 @@ export function StoreBreakdownDialog({
         <EmptyState
           icon={Boxes}
           title="No stores in your scope"
-          description="Ask an administrator for order-creation or stock-visibility store access."
+          description={
+            target?.source === 'inventory'
+              ? 'Ask an administrator for Inventory view access in a store.'
+              : 'Ask an administrator for order-creation or stock-visibility store access.'
+          }
         />
       ) : (
         <ul className="space-y-3">

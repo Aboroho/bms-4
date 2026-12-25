@@ -352,6 +352,34 @@ export function stockViewStoreIds(user: PermissionSubject): string[] {
   return getStoresWithPermission(user, 'inventory.stock.view');
 }
 
+/**
+ * Guard for an operation whose scope is "any store I hold this permission in",
+ * rather than "the store I happen to have selected in the header".
+ *
+ * `requirePermission` deliberately checks a STORE permission against the ACTIVE
+ * store, which is right for work being done *in* a store — taking an order,
+ * posting an adjustment. It is the wrong shape for a read model that reports
+ * across every store the user is assigned to: someone holding `inventory.view`
+ * in Store B but currently viewing Store A must still see Store B's figures, and
+ * refusing them because their header selector points elsewhere is exactly the
+ * defect this exists to prevent.
+ *
+ * The caller must still narrow what it returns to those stores — this guard only
+ * decides whether the request may proceed at all.
+ */
+export async function requireStorePermissionAnywhere(key: PermissionKey): Promise<SessionUser> {
+  const user = await getPermittedUser();
+  if (!isKnownPermission(key)) throw new ForbiddenError(`Unknown permission "${String(key)}".`);
+  if (permissionScope(key) !== 'STORE') {
+    throw new ForbiddenError(`Permission "${key}" is not a store permission and cannot be checked per store. This is a programming error.`);
+  }
+  if (user.isSuperAdmin) return user;
+  if (getStoresWithPermission(user, key).length === 0) {
+    throw new ForbiddenError(`You need the "${permissionLabel(key)}" permission in at least one store.`);
+  }
+  return user;
+}
+
 /** Stores where the user holds `inventory.view` (Inventory page). */
 export function inventoryViewStoreIds(user: PermissionSubject): string[] {
   return getStoresWithPermission(user, 'inventory.view');

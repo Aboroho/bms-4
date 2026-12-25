@@ -270,16 +270,33 @@ describe('§4 inventory uses one shared stock item component', () => {
   });
 
   it('reads stock through the Stock feature on Product Detail', () => {
-    expect(detailPage).toContain("import { getProductStockVisibility } from '@/features/stock/server';");
-    expect(detailPage).toContain('getProductStockVisibility(user, product.id)');
+    expect(detailPage).toContain("import { getProductInventoryView } from '@/features/stock/server';");
+    expect(detailPage).toContain('getProductInventoryView(user, product.id)');
     expect(detailPage).not.toContain('StockBalanceFigure');
   });
 
-  it('shares the scope resolution and bucket folding with the Stock page', () => {
-    // The product read reuses the same helpers rather than reimplementing them.
+  it('resolves the Inventory tab scope from inventory.view, not from the Stock scopes', () => {
+    /*
+     * The Inventory tab used to call `resolveStoreScopes`, which derives its set
+     * from `orders.create` and `inventory.stock.view` — the Stock page's and the
+     * order picker's question. The two permissions are separate and stay
+     * separate; the Stock page's own scope rule below is untouched.
+     */
+    const inventoryRead = visibility.slice(visibility.indexOf('export async function getProductInventoryView'));
+    expect(inventoryRead).toContain('await resolveInventoryViewStoreIds(user)');
+    expect(inventoryRead.slice(0, inventoryRead.indexOf('export async function getProductInventoryStoreBreakdown'))).not.toContain(
+      'resolveStoreScopes(user)',
+    );
+    // The bucket folding is still the shared helper, not a reimplementation.
+    expect(inventoryRead).toContain('figures = buildFigureIndex(balances, scope);');
+    expect(visibility).toContain("from '@/lib/auth/store-scopes';");
+  });
+
+  it('keeps the Stock page scope resolution and bucket folding unchanged', () => {
+    // The Stock page's own read still resolves order + stock-visibility scopes.
     expect(visibility).toContain('const scopes = await resolveStoreScopes(user);');
-    expect(visibility.match(/buildFigureIndex\(storeBalances, scopes\)/g) ?? []).toHaveLength(2);
-    expect(visibility.match(/bucket: \{ in: \[\.\.\.SCOPED_BUCKETS\] \}/g) ?? []).toHaveLength(3);
+    expect(visibility).toContain('figures = buildFigureIndex(storeBalances, scopes);');
+    expect(visibility).toContain('bucket: { in: [...SCOPED_BUCKETS] }');
   });
 
   it('does not hide inactive or archived stock on the product read', () => {

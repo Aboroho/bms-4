@@ -4,20 +4,28 @@ import { InventoryBucket, type PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique, stockIn } from '../helpers/factories';
 import { createProduct, archiveProduct, deactivateProduct } from '@/features/catalogue/server';
-import { getProductStockVisibility, getStockVisibilityPage } from '@/features/stock/server';
+import {
+  getProductInventoryStoreBreakdown,
+  getProductInventoryView,
+  getProductStockVisibility,
+  getStockVisibilityPage,
+} from '@/features/stock/server';
 import { getProductOverviewData } from '@/features/catalogue/application/queries/product-overview';
 import { loadUser, type SessionUser } from '@/lib/auth/session';
 import { ALL_PERMISSION_KEYS, permissionScope, type PermissionKey } from '@/lib/permissions';
 
 /**
- * The Inventory tab's read model, and the promise it makes.
+ * The Inventory tab's read model, and the promises it makes.
  *
- * §4 requires that the Stock page and the Product Detail Inventory tab show
- * **identical figures for the same stock item and the same permission scope**.
- * These tests assert exactly that by reading both surfaces and comparing them
- * figure by figure, and cover the edge cases the requirement names: store
- * permission isolation, inactive and archived stock staying visible, and the
- * deep-linked stock item.
+ * The tab is authorised by `inventory.view` in each store, and by nothing else.
+ * It used to read through `getProductStockVisibility`, whose store set comes from
+ * `orders.create` and `inventory.stock.view` — the Stock page's and the order
+ * picker's question. That is why a user holding Inventory view was told there
+ * was no store to view, and why a user holding only Stock view could read
+ * balances the Inventory page would have refused them. These tests pin both
+ * directions of that separation, and keep covering the edge cases the
+ * requirement names: store permission isolation, inactive and archived stock
+ * staying visible, the per-store breakdown and the deep-linked stock item.
  */
 
 let prisma: PrismaClient;
@@ -147,8 +155,8 @@ beforeEach(async () => {
   categoryId = (await createCategory(prisma, 'Inventory category')).id;
 });
 
-describe('Stock page and Product Detail report identical figures', () => {
-  it('matches every bucket in both scopes for the same stock item', async () => {
+describe('Product Detail Inventory is authorised by inventory.view', () => {
+  it('matches every bucket of the Stock page for a user who holds both permissions', async () => {
     const product = await makeVariantProduct('Matching figures', 2);
     await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 5 });
     await stockIn(prisma, { storeId: storeB, stockItemId: product.stockItemIds[0]!, quantity: 3 });
@@ -164,8 +172,9 @@ describe('Stock page and Product Detail report identical figures', () => {
     const stockPage = await getStockVisibilityPage(admin, { q: '', page: 1, pageSize: 50 });
     const stockRow = stockPage.rows.find((row) => row.productId === product.id)!;
 
-    // …and the Product Detail Inventory tab's read model.
-    const detail = (await getProductStockVisibility(admin, product.id))!;
+    // …and the Product Detail Inventory tab's read model. A Super Administrator
+    // holds both permissions everywhere, so the two agree figure for figure.
+    const detail = (await getProductInventoryView(admin, product.id))!;
 
     for (const detailItem of detail.items) {
       const stockItemRow = stockRow.variants.find((variant) => variant.stockItemId === detailItem.stockItemId)!;
@@ -178,63 +187,137 @@ describe('Stock page and Product Detail report identical figures', () => {
     expect(detail.figures).toEqual(stockRow.figures);
   });
 
-  it('agrees for a store-limited user, and never exposes the store they cannot see', async () => {
+  it('shows only the stores the user may view inventory in', async () => {
     const product = await makeVariantProduct('Scope limited', 1);
     await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 6 });
     await stockIn(prisma, { storeId: storeB, stockItemId: product.stockItemIds[0]!, quantity: 9 });
 
-    // This user may only see stock in store A.
+    // This user may view inventory in store A only.
     const limited = (await createUserContext(prisma, {
+      permissions: ['products.view', 'inventory.view'],
+      storeIds: [storeA],
+    })) as never as SessionUser;
+
+    const detail = (await getProductInventoryView(limited, product.id))!;
+    const item = detail.items[0]!;
+    // Only store A's six units are counted — store B's nine are never read.
+    expect(item.figures.available.visible).toBe(6);
+    expect(detail.storeNames).toHaveLength(1);
+    const stores = await prisma.store.findMany({ where: { id: { in: [storeA, storeB] } }, select: { id: true, name: true } });
+    const nameOfB = stores.find((store) => store.id === storeB)!.name;
+    expect(detail.storeNames).not.toContain(nameOfB);
+    // The store the user may not read is absent from the breakdown entirely,
+    // rather than being listed with zeroes — its existence is not disclosed.
+    expect(item.byStore.map((store) => store.storeId)).toEqual([storeA]);
+  });
+
+  it('gives Inventory view access without any stock-visibility permission at all', async () => {
+    /*
+     * The reported defect: a user holding `inventory.view` in a store but no
+     * `inventory.stock.view` was told there was no viewable store, because the
+     * tab resolved its scope from order creation and stock visibility.
+     */
+    const product = await makeVariantProduct('Inventory view only', 1);
+    await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 7 });
+    const inventoryOnly = (await createUserContext(prisma, {
+      permissions: ['products.view', 'inventory.view'],
+      storeIds: [storeA],
+    })) as never as SessionUser;
+
+    const detail = (await getProductInventoryView(inventoryOnly, product.id))!;
+    expect(detail.hasInventoryScope).toBe(true);
+    expect(detail.storeNames).toHaveLength(1);
+    expect(detail.items[0]!.figures.available.visible).toBe(7);
+    expect(detail.items[0]!.byStore[0]!.available).toBe(7);
+
+    // The Stock page's own read still refuses them, because they hold no
+    // `inventory.stock.view` — the two permissions stay separate in this
+    // direction too.
+    const stockView = (await getProductStockVisibility(inventoryOnly, product.id))!;
+    expect(stockView.hasStockScope).toBe(false);
+  });
+
+  it('does not give Stock view holders access through the inventory path', async () => {
+    /*
+     * The other direction of the separation: `inventory.stock.view` is about
+     * selling, and must not unlock Inventory balances on this tab.
+     */
+    const product = await makeVariantProduct('Stock view only', 1);
+    await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 5 });
+    const stockOnly = (await createUserContext(prisma, {
       permissions: ['products.view', 'inventory.stock.view'],
       storeIds: [storeA],
     })) as never as SessionUser;
 
-    const detail = (await getProductStockVisibility(limited, product.id))!;
-    const item = detail.items[0]!;
-    // Only store A's six units are counted — store B's nine are never read.
-    expect(item.figures.available.visible).toBe(6);
-    expect(detail.scopeLabels.stockView).toHaveLength(1);
-    expect(detail.scopeLabels.stockView[0]).not.toBe('');
-    const stores = await prisma.store.findMany({ where: { id: { in: [storeA, storeB] } }, select: { id: true, name: true } });
-    const nameOfB = stores.find((store) => store.id === storeB)!.name;
-    expect(detail.scopeLabels.stockView).not.toContain(nameOfB);
-
-    // The Stock page reports exactly the same number for the same user.
-    const stockPage = await getStockVisibilityPage(limited, { q: '', page: 1, pageSize: 50 });
-    const stockRow = stockPage.rows.find((row) => row.productId === product.id)!;
-    expect(stockRow.variants[0]!.figures).toEqual(item.figures);
-  });
-
-  it('reports an order scope that is a subset of the visible scope, as `order (visible)`', async () => {
-    const product = await makeVariantProduct('Dual scope', 1);
-    await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 4 });
-    await stockIn(prisma, { storeId: storeB, stockItemId: product.stockItemIds[0]!, quantity: 7 });
-
-    // Can create orders in A only, but can view stock in both A and B.
-    const dualScope = await scopedUser([storeA], [storeA, storeB]);
-
-    const detail = (await getProductStockVisibility(dualScope, product.id))!;
-    const available = detail.items[0]!.figures.available;
-    // Order scope is A alone; visible scope is A ∪ B.
-    expect(available.order).toBe(4);
-    expect(available.visible).toBe(11);
-    expect(detail.scopeLabels.order).toHaveLength(1);
-    expect(detail.scopeLabels.stockView).toHaveLength(2);
-  });
-
-  it('shows no stock at all to a user with no stock-visibility permission, without erroring', async () => {
-    const product = await makeVariantProduct('No permission', 1);
-    await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 5 });
-    const noStock = (await createUserContext(prisma, { permissions: ['products.view'], storeIds: [] })) as never as SessionUser;
-
-    const detail = (await getProductStockVisibility(noStock, product.id))!;
-    expect(detail.hasStockScope).toBe(false);
-    expect(detail.scopeLabels.stockView).toEqual([]);
+    const detail = (await getProductInventoryView(stockOnly, product.id))!;
+    expect(detail.hasInventoryScope).toBe(false);
+    expect(detail.storeNames).toEqual([]);
     // Nothing unauthorized leaks through as a number.
     expect(detail.items[0]!.figures.available.visible).toBe(0);
-    expect(detail.items[0]!.figures.available.order).toBe(0);
+    expect(detail.items[0]!.byStore).toEqual([]);
     // The stock item itself is still listed, so history is not hidden.
     expect(detail.items).toHaveLength(1);
+    // Meanwhile the Stock page read, which IS gated by `inventory.stock.view`,
+    // still works for exactly this user. That scope rule is unchanged.
+    const stockView = (await getProductStockVisibility(stockOnly, product.id))!;
+    expect(stockView.hasStockScope).toBe(true);
+    expect(stockView.items[0]!.figures.available.visible).toBe(5);
+  });
+
+  it('exposes no balances merely because the user can view the product', async () => {
+    const product = await makeVariantProduct('Product view only', 1);
+    await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 5 });
+    const productViewer = (await createUserContext(prisma, { permissions: ['products.view'], storeIds: [] })) as never as SessionUser;
+
+    const detail = (await getProductInventoryView(productViewer, product.id))!;
+    expect(detail.hasInventoryScope).toBe(false);
+    expect(detail.storeNames).toEqual([]);
+    expect(detail.items[0]!.figures.available.visible).toBe(0);
+    expect(detail.items[0]!.figures.available.order).toBe(0);
+  });
+
+  it('sums every store the user may view inventory in, wherever it is in their assignments', async () => {
+    const product = await makeVariantProduct('Two inventory stores', 1);
+    await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 4 });
+    await stockIn(prisma, { storeId: storeB, stockItemId: product.stockItemIds[0]!, quantity: 7 });
+    const stores = await prisma.store.findMany({ where: { id: { in: [storeA, storeB] } }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
+    const both = (await createUserContext(prisma, {
+      permissions: ['products.view', 'inventory.view'],
+      storeIds: [storeA, storeB],
+    })) as never as SessionUser;
+
+    const detail = (await getProductInventoryView(both, product.id))!;
+    expect(detail.items[0]!.figures.available.visible).toBe(11);
+    expect(detail.storeNames).toEqual(stores.map((store) => store.name));
+    expect(detail.items[0]!.byStore).toHaveLength(2);
+  });
+});
+
+describe('the per-store breakdown uses the same authorization', () => {
+  it('returns only stores the user may view inventory in', async () => {
+    const product = await makeVariantProduct('Breakdown scope', 1);
+    await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 6 });
+    await stockIn(prisma, { storeId: storeB, stockItemId: product.stockItemIds[0]!, quantity: 9 });
+    const limited = (await createUserContext(prisma, {
+      permissions: ['products.view', 'inventory.view'],
+      storeIds: [storeA],
+    })) as never as SessionUser;
+
+    const breakdown = (await getProductInventoryStoreBreakdown(limited, { stockItemIds: [product.stockItemIds[0]!] }))!;
+    expect(breakdown.rows).toHaveLength(1);
+    expect(breakdown.rows[0]!.storeId).toBe(storeA);
+    expect(breakdown.rows[0]!.available).toBe(6);
+  });
+
+  it('returns nothing at all to a user without Inventory view anywhere', async () => {
+    const product = await makeVariantProduct('Breakdown refused', 1);
+    await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 6 });
+    const stockOnly = (await createUserContext(prisma, {
+      permissions: ['products.view', 'inventory.stock.view'],
+      storeIds: [storeA],
+    })) as never as SessionUser;
+
+    expect(await getProductInventoryStoreBreakdown(stockOnly, { stockItemIds: [product.stockItemIds[0]!] })).toBeNull();
   });
 });
 
@@ -249,7 +332,7 @@ describe('historical stock stays visible', () => {
     expect(stockPage.rows.some((row) => row.productId === product.id)).toBe(false);
 
     // …but the product's own Inventory tab must NOT hide the stock that exists.
-    const detail = (await getProductStockVisibility(admin, product.id))!;
+    const detail = (await getProductInventoryView(admin, product.id))!;
     expect(detail.status).toBe('INACTIVE');
     expect(detail.items).toHaveLength(2);
     expect(detail.items.every((item) => item.isActive === false)).toBe(true);
@@ -261,7 +344,7 @@ describe('historical stock stays visible', () => {
     await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 3 });
     await archiveProduct(admin, product.id, 'Archived for the historical visibility test');
 
-    const detail = (await getProductStockVisibility(admin, product.id))!;
+    const detail = (await getProductInventoryView(admin, product.id))!;
     expect(detail.status).toBe('ARCHIVED');
     expect(detail.productIsArchived).toBe(true);
     expect(detail.items).toHaveLength(1);
@@ -274,7 +357,7 @@ describe('historical stock stays visible', () => {
     await prisma.stockItem.update({ where: { id: product.stockItemIds[1]! }, data: { isActive: false } });
     await prisma.productVariant.updateMany({ where: { stockItem: { id: product.stockItemIds[1]! } }, data: { isActive: false } });
 
-    const detail = (await getProductStockVisibility(admin, product.id))!;
+    const detail = (await getProductInventoryView(admin, product.id))!;
     expect(detail.items).toHaveLength(2);
     const inactive = detail.items.find((item) => item.stockItemId === product.stockItemIds[1])!;
     expect(inactive.isActive).toBe(false);
@@ -285,7 +368,7 @@ describe('historical stock stays visible', () => {
 describe('product shape and deep link', () => {
   it('lists every stock item of a variant product, with the variantId for each', async () => {
     const product = await makeVariantProduct('Variant listing', 3);
-    const detail = (await getProductStockVisibility(admin, product.id))!;
+    const detail = (await getProductInventoryView(admin, product.id))!;
     expect(detail.items).toHaveLength(3);
     expect(detail.items.every((item) => item.variantId !== null)).toBe(true);
     expect(detail.axes).toHaveLength(1);
@@ -295,26 +378,26 @@ describe('product shape and deep link', () => {
 
   it('lists the single default stock item of a regular product with a null variantId', async () => {
     const { id } = await createProduct(admin, input('Regular listing', unique('REG').toUpperCase()) as never);
-    const detail = (await getProductStockVisibility(admin, id))!;
+    const detail = (await getProductInventoryView(admin, id))!;
     expect(detail.items).toHaveLength(1);
     expect(detail.items[0]!.variantId).toBeNull();
     expect(detail.axes).toEqual([]);
   });
 
   it('returns null for a product that does not exist', async () => {
-    expect(await getProductStockVisibility(admin, 'no-such-product-id')).toBeNull();
+    expect(await getProductInventoryView(admin, 'no-such-product-id')).toBeNull();
   });
 
   it('exposes the deep-linked stock item so ?variant= can highlight it', async () => {
     const product = await makeVariantProduct('Deep link', 2);
-    const detail = (await getProductStockVisibility(admin, product.id))!;
+    const detail = (await getProductInventoryView(admin, product.id))!;
     const target = product.stockItemIds[1]!;
     expect(detail.items.some((item) => item.stockItemId === target)).toBe(true);
   });
 });
 
-describe('Overview availability uses the same figures', () => {
-  it('reports the same available number on the Overview as on the Inventory tab', async () => {
+describe('Overview availability', () => {
+  it('reports the same available number on the Overview as on the stock-visibility read it uses', async () => {
     const product = await makeVariantProduct('Overview availability', 2);
     await stockIn(prisma, { storeId: storeA, stockItemId: product.stockItemIds[0]!, quantity: 5 });
     await stockIn(prisma, { storeId: storeB, stockItemId: product.stockItemIds[0]!, quantity: 2 });

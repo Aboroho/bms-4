@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Package, Pencil, Star } from 'lucide-react';
+import { Package, Pencil, SlidersHorizontal, Star, Tag, TrendingDown } from 'lucide-react';
 
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
@@ -10,8 +10,8 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
-import { ProductStatusActions } from '@/features/catalogue/ui/components/product-status-actions';
-import { ProductDeleteAction, ProductDeletionBlockedNote } from '@/features/catalogue/ui/components/product-delete-action';
+import { ProductDeletionBlockedNote } from '@/features/catalogue/ui/components/product-delete-action';
+import { ProductDetailActions, QuickActionMenuItem } from '@/features/catalogue/ui/components/product-detail-actions';
 import { ProductDetailTabs } from '@/features/catalogue/ui/components/product-detail-tabs';
 import { ProductOverviewLayout } from '@/features/catalogue/ui/components/product-overview';
 import { RichContent } from '@/features/catalogue/ui/components/rich-content';
@@ -32,7 +32,7 @@ import {
   getProductTitle,
   loadProductDetailPage,
 } from '@/features/catalogue/server';
-import { getProductStockVisibility } from '@/features/stock/server';
+import { getProductInventoryView } from '@/features/stock/server';
 import { getProductReviewsAcrossSites } from '@/features/ecommerce/server';
 import { resolveEffectiveSizeGuide } from '@/features/catalogue/domain/size-guide';
 import { BUCKET_LABELS } from '@/features/inventory/shared';
@@ -97,6 +97,10 @@ export default async function ProductDetailPage({
 
   const canEdit =
     user.isSuperAdmin || canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
+  const canEditPricing = user.isSuperAdmin || can(user, 'products.pricing.edit');
+  const canEditStockPolicy = user.isSuperAdmin || can(user, 'products.stock_policy.manage');
+  const canArchive = user.isSuperAdmin || can(user, 'products.archive');
+  const canRestore = user.isSuperAdmin || can(user, 'products.restore');
   const canDelete = user.isSuperAdmin || can(user, 'products.delete');
 
   // `?variant=<stockItemId>` preserves variant context when arriving from a
@@ -106,9 +110,14 @@ export default async function ProductDetailPage({
 
   const [overviewData, stockVisibility, deletionCheck] = await Promise.all([
     getProductOverviewData(user, product.id),
-    // The Stock feature's product-scoped read model — NOT the product-detail
-    // balance query, whose figures and scope differ from the Stock page.
-    getProductStockVisibility(user, product.id),
+    /*
+     * The Inventory tab's own read model, authorised by `inventory.view` in each
+     * store. It deliberately does NOT reuse the Stock page's product read: that
+     * one derives its store set from `orders.create` and `inventory.stock.view`,
+     * which is why a user holding Inventory view was told there was no store to
+     * view here.
+     */
+    getProductInventoryView(user, product.id),
     // Only asked for someone who could actually delete: no one else needs the
     // association counts, and the Delete control is not rendered without the
     // permission anyway.
@@ -178,34 +187,6 @@ export default async function ProductDetailPage({
       summary={
         product.shortDescriptionHtml || product.shortDescription ? (
           <RichContent html={product.shortDescriptionHtml} text={product.shortDescription} />
-        ) : null
-      }
-      editActions={
-        canEdit ? (
-          <>
-            <Button asChild size="sm" variant="outline">
-              <Link href={`/products/${product.id}/edit`}>
-                <Pencil className="size-3.5" /> Edit product
-              </Link>
-            </Button>
-            <ClassificationDialog
-              productId={product.id}
-              categoryId={product.category.id}
-              brandId={product.brand?.id ?? null}
-              isFeatured={product.isFeatured}
-              categories={options.categories.map((category) => ({ id: category.id, name: category.name }))}
-              brands={options.brands.map((brand) => ({ id: brand.id, name: brand.name }))}
-            />
-            {showCosts || canEdit ? (
-              <ProductPricingDialog
-                productId={product.id}
-                sellingPrice={product.sellingPrice.toString()}
-                discountPrice={product.discountPrice?.toString() ?? null}
-                variantCount={product.variants.length}
-              />
-            ) : null}
-            <StockPolicyDialog productId={product.id} lowStockThreshold={product.lowStockThreshold?.toString() ?? ''} />
-          </>
         ) : null
       }
     >
@@ -582,27 +563,60 @@ export default async function ProductDetailPage({
         }
         breadcrumbs={[{ label: 'Products', href: '/products' }, { label: product.title }]}
         actions={
-          <>
-            <ProductStatusActions
-              productId={product.id}
-              productTitle={product.title}
-              status={product.status}
-              canArchive={user.isSuperAdmin || can(user, 'products.archive')}
-              canRestore={user.isSuperAdmin || can(user, 'products.restore')}
-            />
-            {/* Offered only when the viewer holds products.delete AND the product
-                is eligible; the server re-checks both inside the transaction. */}
-            {canDelete && deletionCheck && deletionCheck.permitted && deletionCheck.eligible ? (
-              <ProductDeleteAction productId={product.id} productTitle={product.title} baseSku={product.baseSku} blockers={deletionCheck.blockers} />
-            ) : null}
-            {canEdit ? (
-              <Button asChild size="sm">
-                <Link href={`/products/${product.id}/edit`}>
-                  <Pencil className="size-4" /> Edit
-                </Link>
-              </Button>
-            ) : null}
-          </>
+          /*
+           * One three-dot menu holds every action for this product. The page used
+           * to offer two separate Edit buttons — one here, one below Add to
+           * Cart — plus Archive and Restore as standalone buttons, so the same
+           * action appeared twice and comparable actions looked unrelated. Each
+           * entry keeps the permission it already had; the server re-checks all
+           * of them, and the delete command re-counts its blockers inside its own
+           * transaction.
+           */
+          <ProductDetailActions
+            productId={product.id}
+            productTitle={product.title}
+            status={product.status}
+            canEdit={canEdit}
+            canEditPricing={canEditPricing}
+            canEditStockPolicy={canEditStockPolicy}
+            canArchive={canArchive}
+            canRestore={canRestore}
+            canDelete={Boolean(canDelete && deletionCheck && deletionCheck.permitted && deletionCheck.eligible)}
+            deleteBlockers={(deletionCheck?.blockers ?? []).map((blocker) => blocker.label)}
+            classification={
+              <ClassificationDialog
+                productId={product.id}
+                categoryId={product.category.id}
+                brandId={product.brand?.id ?? null}
+                isFeatured={product.isFeatured}
+                categories={options.categories.map((category) => ({ id: category.id, name: category.name }))}
+                brands={options.brands.map((brand) => ({ id: brand.id, name: brand.name }))}
+                trigger={(openDialog) => (
+                  <QuickActionMenuItem icon={<Tag className="size-4" />} label="Classification" openDialog={openDialog} />
+                )}
+              />
+            }
+            pricing={
+              <ProductPricingDialog
+                productId={product.id}
+                sellingPrice={product.sellingPrice.toString()}
+                discountPrice={product.discountPrice?.toString() ?? null}
+                variantCount={product.variants.length}
+                trigger={(openDialog) => (
+                  <QuickActionMenuItem icon={<TrendingDown className="size-4" />} label="Pricing" openDialog={openDialog} />
+                )}
+              />
+            }
+            stockPolicy={
+              <StockPolicyDialog
+                productId={product.id}
+                lowStockThreshold={product.lowStockThreshold?.toString() ?? ''}
+                trigger={(openDialog) => (
+                  <QuickActionMenuItem icon={<SlidersHorizontal className="size-4" />} label="Stock policy" openDialog={openDialog} />
+                )}
+              />
+            }
+          />
         }
       />
 

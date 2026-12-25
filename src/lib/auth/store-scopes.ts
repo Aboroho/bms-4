@@ -63,6 +63,36 @@ export const resolveStoreScopes = cache(async (user: SessionUser): Promise<Store
   };
 });
 
+/**
+ * The stores whose INVENTORY this user may read — `inventory.view`, and only
+ * `inventory.view`.
+ *
+ * This is deliberately separate from `resolveStoreScopes` above and must stay
+ * separate. That function answers the Stock page's and the order picker's
+ * question — "which stores may I sell from and see stock in" — and is derived
+ * from `orders.create` and `inventory.stock.view`. The Inventory page and the
+ * Product Detail Inventory tab ask a different question, and answering it with
+ * the stock scope is why a user holding `inventory.view` in a store was told
+ * there was no store to view, while a user holding only `inventory.stock.view`
+ * could see balances they were never granted inventory access to.
+ *
+ * A Super Administrator holds `inventory.view` in every active store, so the
+ * set follows automatically. Deleted and inactive stores are excluded, exactly
+ * as they are for the stock scopes.
+ */
+export const resolveInventoryViewStoreIds = cache(async (user: SessionUser): Promise<string[]> => {
+  const active = await prisma.store.findMany({ where: { isActive: true, deletedAt: null }, select: { id: true } });
+  const activeIds = active.map((store) => store.id);
+  if (user.isSuperAdmin) return activeIds;
+  const allowed = new Set(activeIds);
+  return getStoresWithPermission(user, 'inventory.view').filter((id) => allowed.has(id));
+});
+
+/** Whether the user may read this store's inventory balances. */
+export function canViewInventoryIn(user: SessionUser, storeId: string): boolean {
+  return canInStore(user, storeId, 'inventory.view');
+}
+
 /** Whether the user may take customer orders from this store. */
 export function canOrderFrom(user: SessionUser, storeId: string): boolean {
   return canInStore(user, storeId, 'orders.create');
