@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
-import { applyMovements, createRack, applyRackTask, listReadyParcelBatchHistory, getReadyParcelPageData, startReadyParcelBatch } from '@/features/inventory/server';
+import { applyMovements, createRack, applyRackTask, listReadyParcelBatchHistory, getReadyParcelLandingData, loadReadyParcelWorkspace, startReadyParcelBatch } from '@/features/inventory/server';
 import { createTestClient } from './setup';
 
 /**
@@ -131,7 +131,7 @@ describe('pending rack work blocks Ready Parcel batch creation', () => {
     await makeReadyOrder(storeId, [{ ...bag, quantity: 2 }]);
 
     // The page warns before the user presses Start.
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.canStart).toBe(true);
     expect(page.startReadiness.blocked).toBe(true);
     expect(page.startReadiness.blockers).toHaveLength(1);
@@ -170,7 +170,7 @@ describe('pending rack work blocks Ready Parcel batch creation', () => {
     await prisma.rackPending.updateMany({ where: { storeId, stockItemId: bag.stockItemId }, data: { pendingOut: 3 } });
     await makeReadyOrder(storeId, [{ ...bag, quantity: 1 }]);
 
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.startReadiness.blocked).toBe(true);
     expect(page.startReadiness.blockers[0]).toMatchObject({ pendingIn: 0, pendingOut: 3 });
     expect(page.startReadiness.pendingOutHref).toContain('task=OUT');
@@ -190,7 +190,7 @@ describe('pending rack work blocks Ready Parcel batch creation', () => {
     await stockIntoOnHand(mug.stockItemId, 9);
     await makeReadyOrder(storeId, [{ ...bag, quantity: 2 }]);
 
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.startReadiness.blocked).toBe(false);
     expect(page.startReadiness.blockers).toEqual([]);
 
@@ -209,7 +209,7 @@ describe('pending rack work blocks Ready Parcel batch creation', () => {
     await stockIntoOnHand(bag.stockItemId, 7, otherStore.id);
     await makeReadyOrder(storeId, [{ ...bag, quantity: 2 }]);
 
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.startReadiness.blocked).toBe(false);
     await expect(startReadyParcelBatch(actor, { storeId, idempotencyKey: unique('idem-start') })).resolves.toMatchObject({ totalOrders: 1 });
   });
@@ -221,7 +221,7 @@ describe('pending rack work blocks Ready Parcel batch creation', () => {
     await stockIntoOnHand(mug.stockItemId, 6);
     await makeReadyOrder(storeId, [{ ...bag, quantity: 1 }, { ...mug, quantity: 2 }]);
 
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.startReadiness.blockers).toHaveLength(2);
     const names = page.startReadiness.blockers.map((blocker) => blocker.productName).sort();
     expect(names).toEqual(['Canvas bag', 'Ceramic mug']);
@@ -240,7 +240,7 @@ describe('pending rack work blocks Ready Parcel batch creation', () => {
     const rack = await createRack(actor, { storeId, number: 1, idempotencyKey: unique('idem-rack') });
     await rackInEverything(bag.stockItemId, rack.id);
 
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.startReadiness.blocked).toBe(false);
     const batch = await startReadyParcelBatch(actor, { storeId, idempotencyKey: unique('idem-start-2') });
     expect(batch.totalOrders).toBe(1);
@@ -256,7 +256,7 @@ describe('the batch-start transaction re-checks pending work itself', () => {
     await makeReadyOrder(storeId, [{ ...bag, quantity: 2 }]);
 
     // The page is loaded and says the batch may start.
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.startReadiness.blocked).toBe(false);
 
     // Rack-in work then appears — for example new stock landed in On hand
@@ -289,8 +289,10 @@ describe('batch history is a separate, permission-checked read', () => {
     await rackInEverything(bag.stockItemId, rack.id);
     await makeReadyOrder(storeId, [{ ...bag, quantity: 2 }]);
 
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page).not.toHaveProperty('history');
+    // The landing payload is a summary only: no workspace is resolved on open.
+    expect(page).not.toHaveProperty('workspace');
   });
 
   it('returns completed and discarded batches through the dedicated read', async () => {
@@ -334,7 +336,7 @@ describe('batch history is a separate, permission-checked read', () => {
 });
 
 describe('unfinished batch recovery', () => {
-  it('resolves the unfinished batch as the workspace when the page is opened', async () => {
+  it('summarises the unfinished batch on the landing read without resolving a workspace', async () => {
     const bag = await makeProduct('Canvas bag');
     const rack = await createRack(actor, { storeId, number: 1, idempotencyKey: unique('idem-rack') });
     await stockIntoOnHand(bag.stockItemId, 5);
@@ -342,12 +344,17 @@ describe('unfinished batch recovery', () => {
     await makeReadyOrder(storeId, [{ ...bag, quantity: 2 }]);
     const batch = await startReadyParcelBatch(actor, { storeId, idempotencyKey: unique('idem-start') });
 
-    const page = await getReadyParcelPageData(actor, storeId);
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.activeBatch?.id).toBe(batch.batchId);
-    expect(page.workspace?.batch.id).toBe(batch.batchId);
+    expect(page).not.toHaveProperty('workspace');
+
+    // The workspace loads only on explicit Resume/View.
+    const workspace = await loadReadyParcelWorkspace(actor, storeId, batch.batchId);
+    expect(workspace.batch.id).toBe(batch.batchId);
+    expect(workspace.entries).toHaveLength(1);
   });
 
-  it('keeps resolving the unfinished batch after a completed batch exists', async () => {
+  it('keeps summarising the unfinished batch after a discarded batch exists', async () => {
     const bag = await makeProduct('Canvas bag');
     const rack = await createRack(actor, { storeId, number: 1, idempotencyKey: unique('idem-rack') });
     await stockIntoOnHand(bag.stockItemId, 9);
@@ -365,15 +372,16 @@ describe('unfinished batch recovery', () => {
     await makeReadyOrder(storeId, [{ ...bag, quantity: 1 }]);
     const second = await startReadyParcelBatch(actor, { storeId, idempotencyKey: unique('idem-start-2') });
 
-    // Completed and discarded history must not interfere with recovery.
-    const page = await getReadyParcelPageData(actor, storeId);
+    // Completed and discarded history must not interfere with the summary.
+    const page = await getReadyParcelLandingData(actor, storeId);
     expect(page.activeBatch?.id).toBe(second.batchId);
-    expect(page.workspace?.batch.id).toBe(second.batchId);
 
-    // Even asking for the discarded snapshot keeps the unfinished batch visible
-    // as the active one, so closing the snapshot returns the user to it.
-    const withHistory = await getReadyParcelPageData(actor, storeId, first.batchId);
-    expect(withHistory.workspace?.batch.id).toBe(first.batchId);
-    expect(withHistory.activeBatch?.id).toBe(second.batchId);
+    // The discarded snapshot loads explicitly by id, and the landing summary
+    // keeps pointing at the unfinished batch regardless.
+    const discarded = await loadReadyParcelWorkspace(actor, storeId, first.batchId);
+    expect(discarded.batch.id).toBe(first.batchId);
+    expect(discarded.batch.status).toBe('DISCARDED');
+    const after = await getReadyParcelLandingData(actor, storeId);
+    expect(after.activeBatch?.id).toBe(second.batchId);
   });
 });

@@ -1,31 +1,35 @@
 'use client';
 
+import * as React from 'react';
 import { ArrowLeft, ArrowRight, CheckCircle2, Clock3, Loader2, SkipForward, X, XCircle } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import type { ReadyParcelEntryView, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
 import { BatchOverview, BatchStatus, CompletedSnapshot, ParcelCard, ParcelStepNavigation, packageConflictsForEntries } from '@/features/inventory/ui/components/ready-parcel-shared';
-import { can } from '@/lib/auth/authorize';
 
-/** Active batch editing workspace used inside the ready-parcel flow. */
+/**
+ * The batch editing workspace. Browsing (previous/next/direct number/overview)
+ * is entirely local state owned by the parent: this component never fetches,
+ * writes or refreshes — it renders whichever parcel `activeSequence` names
+ * and slides it in directionally. Header, footer and step navigation stay
+ * fixed; only the parcel card animates.
+ */
 export function BatchWorkspace({
   open,
   onOpenChange,
   workspace,
-  currentEntry,
-  entries,
-  isActive,
-  isPaused,
-  isReadOnly,
+  activeSequence,
+  direction,
+  onNavigate,
+  onAnimationEnd,
   canUpdate,
   canConfirm,
   canDiscard,
   canMutateCurrent,
   canConfirmNow,
-  hasUnprocessed,
-  pending,
-  navigate,
+  packagingPendingEntryId,
+  actionPending,
   saveDecision,
   requestSkip,
   refreshSuggestion,
@@ -38,19 +42,18 @@ export function BatchWorkspace({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspace: ReadyParcelWorkflowView;
-  currentEntry: ReadyParcelEntryView | undefined;
-  entries: ReadyParcelEntryView[];
-  isActive: boolean;
-  isPaused: boolean;
-  isReadOnly: boolean;
+  /** Local browsing position; null means the final overview. */
+  activeSequence: number | null;
+  direction: 'next' | 'prev' | null;
+  onNavigate: (sequence: number) => void;
+  onAnimationEnd: () => void;
   canUpdate: boolean;
   canConfirm: boolean;
   canDiscard: boolean;
   canMutateCurrent: boolean;
   canConfirmNow: boolean;
-  hasUnprocessed: boolean;
-  pending: boolean;
-  navigate: (sequence: number) => void;
+  packagingPendingEntryId: string | null;
+  actionPending: string | null;
   saveDecision: (entry: ReadyParcelEntryView, decision: 'PACKAGED' | 'UNPROCESSED') => void;
   requestSkip: (entry: ReadyParcelEntryView) => void;
   refreshSuggestion: (entry: ReadyParcelEntryView) => void;
@@ -60,17 +63,34 @@ export function BatchWorkspace({
   openConfirm: () => void;
   openDiscard: () => void;
 }) {
-  const { batch } = workspace;
+  const { batch, entries } = workspace;
+  const isActive = batch.status === 'IN_PROGRESS';
+  const isPaused = batch.status === 'PAUSED';
+  const isReadOnly = batch.status === 'COMPLETED' || batch.status === 'DISCARDED';
   const isCompleted = batch.status === 'COMPLETED';
   const isDiscarded = batch.status === 'DISCARDED';
+  const currentEntry = activeSequence != null ? entries.find((entry) => entry.sequence === activeSequence) : undefined;
   const isOverview = isReadOnly || !currentEntry;
   const sequence = currentEntry?.sequence ?? batch.currentSequence;
   const packageConflicts = packageConflictsForEntries(entries);
+  const unprocessedCount = entries.filter((entry) => entry.decision === 'UNPROCESSED').length;
+  const busy = actionPending !== null || packagingPendingEntryId !== null;
   const canTogglePackage = Boolean(
     currentEntry
       && canMutateCurrent
+      && packagingPendingEntryId === null
       && (currentEntry.decision === 'PACKAGED' || (currentEntry.decision === 'UNPROCESSED' && currentEntry.conflicts.length === 0)),
   );
+  const slideClass = direction === 'next' ? 'ready-parcel-slide-next' : direction === 'prev' ? 'ready-parcel-slide-prev' : undefined;
+
+  const scrollRef = React.useRef<HTMLElement | null>(null);
+  const viewKey = currentEntry ? `parcel-${currentEntry.id}` : 'overview';
+  React.useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === 'function') el.scrollTo({ top: 0 });
+    else el.scrollTop = 0;
+  }, [viewKey]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -93,13 +113,13 @@ export function BatchWorkspace({
             <div className="flex shrink-0 items-center gap-1.5">
               <BatchStatus status={batch.status} />
               {isActive && canUpdate ? (
-                <Button type="button" variant="ghost" className="min-h-10 px-2" aria-label="Pause batch" onClick={pauseBatch} disabled={pending}>
-                  <Clock3 className="size-4" /> <span className="hidden sm:inline">Pause</span>
+                <Button type="button" variant="ghost" className="min-h-10 px-2" aria-label="Pause batch" onClick={pauseBatch} disabled={busy}>
+                  {actionPending === 'pause' ? <Loader2 className="size-4 animate-spin" /> : <Clock3 className="size-4" />} <span className="hidden sm:inline">Pause</span>
                 </Button>
               ) : null}
               {isPaused && canUpdate ? (
-                <Button type="button" variant="outline" className="min-h-10 px-2" aria-label="Resume batch" onClick={resumeBatch} disabled={pending}>
-                  <Clock3 className="size-4" /> <span className="hidden sm:inline">Resume</span>
+                <Button type="button" variant="outline" className="min-h-10 px-2" aria-label="Resume batch" onClick={resumeBatch} disabled={busy}>
+                  {actionPending === 'resume' ? <Loader2 className="size-4 animate-spin" /> : <Clock3 className="size-4" />} <span className="hidden sm:inline">Resume</span>
                 </Button>
               ) : null}
               <DialogClose asChild>
@@ -110,9 +130,9 @@ export function BatchWorkspace({
             </div>
           </DialogHeader>
 
-          <main className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6 sm:py-5">
+          <main ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-4 sm:px-6 sm:py-5">
             {isOverview ? (
-              <div className="mx-auto max-w-5xl space-y-4 pb-2">
+              <div key="overview" className={`mx-auto max-w-5xl space-y-4 pb-2 ${slideClass ?? ''}`} onAnimationEnd={onAnimationEnd}>
                 <BatchOverview
                   batch={batch}
                   entries={entries}
@@ -122,13 +142,12 @@ export function BatchWorkspace({
                   isCompleted={isCompleted}
                   isDiscarded={isDiscarded}
                   canUpdate={canUpdate}
-                  pending={pending}
-                  navigate={navigate}
+                  navigate={onNavigate}
                 />
                 {isCompleted && batch.snapshot ? <CompletedSnapshot snapshot={batch.snapshot} /> : null}
               </div>
             ) : currentEntry ? (
-              <div className="mx-auto max-w-4xl space-y-4 pb-2">
+              <div key={`parcel-${currentEntry.id}`} className={`mx-auto max-w-4xl space-y-4 pb-2 ${slideClass ?? ''}`} onAnimationEnd={onAnimationEnd}>
                 {isPaused ? (
                   <Alert>
                     <Clock3 className="size-4" />
@@ -141,7 +160,8 @@ export function BatchWorkspace({
                   readOnly={isPaused || isReadOnly}
                   canUpdate={canUpdate}
                   canMutate={canMutateCurrent}
-                  pending={pending}
+                  pending={actionPending === 'refresh' || actionPending === 'reset'}
+                  packagingPending={packagingPendingEntryId === currentEntry.id}
                   canTogglePackage={canTogglePackage}
                   saveDecision={saveDecision}
                   refreshSuggestion={refreshSuggestion}
@@ -159,7 +179,7 @@ export function BatchWorkspace({
                     {isReadOnly
                       ? isCompleted ? 'Completed batch' : 'Discarded batch'
                       : isPaused ? 'Batch is paused.'
-                        : hasUnprocessed ? `${batch.unprocessedCount} parcel${batch.unprocessedCount === 1 ? '' : 's'} still need a decision.`
+                        : unprocessedCount > 0 ? `${unprocessedCount} parcel${unprocessedCount === 1 ? '' : 's'} still need a decision.`
                           : packageConflicts.length > 0 ? 'Fix the rack selection problems before confirming.'
                             : 'All decisions are saved.'}
                   </p>
@@ -175,25 +195,25 @@ export function BatchWorkspace({
                       type="button"
                       variant="outline"
                       className="min-h-11"
-                      onClick={() => navigate(entries.length)}
-                      disabled={!isActive || !canUpdate || pending || entries.length === 0}
+                      onClick={() => onNavigate(entries.length)}
+                      disabled={entries.length === 0}
                     >
                       <ArrowLeft className="size-4" /> Review parcels
                     </Button>
                   ) : null}
                   {!isReadOnly && canDiscard ? (
-                    <Button type="button" variant="destructive" className="min-h-11" onClick={openDiscard} disabled={pending}>
+                    <Button type="button" variant="destructive" className="min-h-11" onClick={openDiscard} disabled={busy}>
                       <XCircle className="size-4" /> Discard batch
                     </Button>
                   ) : null}
                   {!isReadOnly ? (
                     <DialogClose asChild>
-                      <Button type="button" variant="ghost" className="min-h-11" disabled={pending}>Cancel</Button>
+                      <Button type="button" variant="ghost" className="min-h-11" disabled={busy}>Cancel</Button>
                     </DialogClose>
                   ) : null}
                   {!isReadOnly ? (
-                    <Button type="button" className="min-h-11" onClick={openConfirm} disabled={!canConfirm || !canConfirmNow || pending || !isActive}>
-                      {pending ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
+                    <Button type="button" className="min-h-11" onClick={openConfirm} disabled={!canConfirm || !canConfirmNow || busy || !isActive}>
+                      {actionPending === 'confirm' ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
                       Confirm rack-out
                     </Button>
                   ) : (
@@ -206,13 +226,15 @@ export function BatchWorkspace({
                 <ParcelStepNavigation
                   entries={entries}
                   currentSequence={sequence}
-                  pending={pending}
-                  disabled={!isActive || !canUpdate}
-                  navigate={navigate}
+                  pending={false}
+                  disabled={false}
+                  navigate={onNavigate}
                 />
                 {/*
-                  The packaging checkbox moved inside the order card above, so
-                  this bar carries navigation only.
+                  The packaging checkbox lives inside the order card above, so
+                  this bar carries navigation only. Browsing is local state:
+                  these controls stay enabled through in-flight saves and even
+                  if the server is unreachable.
                 */}
                 <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <p className="text-xs text-muted-foreground">
@@ -229,8 +251,8 @@ export function BatchWorkspace({
                       type="button"
                       variant="outline"
                       className="min-h-11 px-2 sm:px-3"
-                      onClick={() => navigate(sequence - 1)}
-                      disabled={!isActive || !canUpdate || pending || sequence <= 1}
+                      onClick={() => onNavigate(sequence - 1)}
+                      disabled={sequence <= 1}
                     >
                       <ArrowLeft className="size-4" /> Previous
                     </Button>
@@ -240,7 +262,7 @@ export function BatchWorkspace({
                         variant="outline"
                         className="min-h-11 px-2 sm:px-3"
                         onClick={() => saveDecision(currentEntry, 'UNPROCESSED')}
-                        disabled={!canMutateCurrent || pending}
+                        disabled={!canMutateCurrent || packagingPendingEntryId === currentEntry.id}
                       >Undo skip</Button>
                     ) : (
                       <Button
@@ -248,14 +270,14 @@ export function BatchWorkspace({
                         variant="outline"
                         className="min-h-11 px-2 sm:px-3"
                         onClick={() => requestSkip(currentEntry)}
-                        disabled={!canMutateCurrent || pending}
+                        disabled={!canMutateCurrent || packagingPendingEntryId !== null}
                       ><SkipForward className="size-4" /> Skip</Button>
                     )}
                     <Button
                       type="button"
                       className="min-h-11 px-2 sm:px-3"
-                      onClick={() => navigate(sequence + 1)}
-                      disabled={!isActive || !canUpdate || pending || sequence > entries.length}
+                      onClick={() => onNavigate(sequence + 1)}
+                      disabled={sequence > entries.length}
                     >
                       {sequence === entries.length ? 'Review batch' : 'Next'} <ArrowRight className="size-4" />
                     </Button>

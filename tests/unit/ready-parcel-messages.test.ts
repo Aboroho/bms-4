@@ -55,15 +55,15 @@ describe('product labels', () => {
 
 describe('issue messages', () => {
   const cases: Array<[ReadyParcelAllocationIssue, RegExp]> = [
-    [{ code: 'ALLOCATION_PENDING_RACK_IN', stockItemId: 'si-1' }, /^Complete the pending rack-in before packaging Canvas bag \(BAG-001\)\.$/],
-    [{ code: 'ALLOCATION_PENDING_RACK_OUT', stockItemId: 'si-1' }, /^Complete the pending rack-out before packaging Canvas bag \(BAG-001\)\.$/],
-    [{ code: 'ALLOCATION_PENDING_RACK_BOTH', stockItemId: 'si-1' }, /^Complete the pending rack work before packaging Canvas bag \(BAG-001\)\.$/],
+    [{ code: 'ALLOCATION_PENDING_RACK_IN', stockItemId: 'si-1' }, /^Complete the pending rack-in before packaging BAG-001\.$/],
+    [{ code: 'ALLOCATION_PENDING_RACK_OUT', stockItemId: 'si-1' }, /^Complete the pending rack-out before packaging BAG-001\.$/],
+    [{ code: 'ALLOCATION_PENDING_RACK_BOTH', stockItemId: 'si-1' }, /^Complete the pending rack work before packaging BAG-001\.$/],
     [{ code: 'ALLOCATION_RACK_STOCK_CHANGED', stockItemId: 'si-1', rackNumber: 101 }, /^Rack 101 quantity changed\. Review the allocation again\.$/],
     [{ code: 'ALLOCATION_RACK_RENUMBERED', stockItemId: 'si-1', rackNumber: 101 }, /^Rack 101 was renumbered\. Review the allocation again\.$/],
-    [{ code: 'ALLOCATION_RACK_MISSING', stockItemId: 'si-1', rackNumber: 101 }, /^Rack 101 no longer holds Canvas bag \(BAG-001\)\. Review the allocation again\.$/],
+    [{ code: 'ALLOCATION_RACK_MISSING', stockItemId: 'si-1', rackNumber: 101 }, /^Rack 101 no longer holds BAG-001\. Review the allocation again\.$/],
     [{ code: 'ALLOCATION_INSUFFICIENT_UNRESERVED', stockItemId: 'si-1', rackNumber: 101 }, /^Not enough stock is available in Rack 101\.$/],
-    [{ code: 'ALLOCATION_NOT_FULLY_COVERED', stockItemId: 'si-1' }, /^Not enough stock is available in the selected racks for Canvas bag \(BAG-001\)\.$/],
-    [{ code: 'ALLOCATION_INCOMPLETE', stockItemId: 'si-1' }, /^Not enough stock is available in the selected racks for Canvas bag \(BAG-001\)\.$/],
+    [{ code: 'ALLOCATION_NOT_FULLY_COVERED', stockItemId: 'si-1' }, /^Not enough stock is available in the selected racks for BAG-001\.$/],
+    [{ code: 'ALLOCATION_INCOMPLETE', stockItemId: 'si-1' }, /^Not enough stock is available in the selected racks for BAG-001\.$/],
     [{ code: 'ALLOCATION_RACK_QUANTITY_INVALID', rackNumber: 3 }, /^The saved rack selection needs to be updated\.$/],
     [{ code: 'ALLOCATION_DUPLICATE_VARIANT' }, /^The saved rack selection needs to be updated\.$/],
     [{ code: 'ALLOCATION_VARIANT_SET_MISMATCH' }, /^The saved rack selection needs to be updated\.$/],
@@ -99,9 +99,9 @@ describe('issue messages', () => {
       .toBe('Not enough stock is available in the selected racks.');
   });
 
-  it('uses the variant label when the product has one', () => {
+  it('identifies items by SKU only, even when the product has a variant label', () => {
     expect(readyParcelIssueMessage({ code: 'ALLOCATION_PENDING_RACK_OUT', stockItemId: 'si-2' }, labels))
-      .toBe('Complete the pending rack-out before packaging Ceramic mug · Blue (MUG-BLU).');
+      .toBe('Complete the pending rack-out before packaging MUG-BLU.');
   });
 });
 
@@ -125,7 +125,7 @@ describe('deduplication', () => {
     ], labels);
     expect(conflicts).toHaveLength(3);
     expect(conflicts.map((conflict) => conflict.message)).toEqual([
-      'Complete the pending rack-in before packaging Canvas bag (BAG-001).',
+      'Complete the pending rack-in before packaging BAG-001.',
       'Rack 101 quantity changed. Review the allocation again.',
       'Not enough stock is available in Rack 7.',
     ]);
@@ -150,7 +150,7 @@ describe('deduplication', () => {
     expect(firstReadyParcelMessage([
       { code: 'ALLOCATION_PENDING_RACK_IN', stockItemId: 'si-1' },
       { code: 'ALLOCATION_LINES_MISSING' },
-    ], labels)).toBe('Complete the pending rack-in before packaging Canvas bag (BAG-001).');
+    ], labels)).toBe('Complete the pending rack-in before packaging BAG-001.');
   });
 
   it('falls back when there is nothing to report', () => {

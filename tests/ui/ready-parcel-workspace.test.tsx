@@ -1,13 +1,14 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { toast } from 'sonner';
 
 const mocks = vi.hoisted(() => ({
   router: { replace: vi.fn(), refresh: vi.fn() },
   actions: {
     confirm: vi.fn(),
     discard: vi.fn(),
-    navigate: vi.fn(),
+    loadWorkspace: vi.fn(),
     pause: vi.fn(),
     refreshSuggestion: vi.fn(),
     resetAllocation: vi.fn(),
@@ -24,7 +25,7 @@ vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
 vi.mock('@/features/inventory/server/ready-parcel.actions', () => ({
   confirmReadyParcelBatchAction: mocks.actions.confirm,
   discardReadyParcelBatchAction: mocks.actions.discard,
-  navigateReadyParcelBatchAction: mocks.actions.navigate,
+  loadReadyParcelWorkspaceAction: mocks.actions.loadWorkspace,
   pauseReadyParcelBatchAction: mocks.actions.pause,
   refreshReadyParcelSuggestionAction: mocks.actions.refreshSuggestion,
   resetReadyParcelAllocationAction: mocks.actions.resetAllocation,
@@ -38,7 +39,7 @@ vi.mock('@/features/inventory/server/ready-parcel.actions', () => ({
 import { ReadyParcelWorkspace } from '@/features/inventory/ui/components//ready-parcel-workspace';
 import { lineStatusSummary, rowTargets } from '@/features/orders/ui/components//order-list-card';
 import type { OrderListCardRow } from '@/features/orders/server';
-import type { ReadyParcelEntryView, ReadyParcelPageData } from '@/features/inventory/shared';
+import type { ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelMutationResult, ReadyParcelPageData, ReadyParcelWorkflowView } from '@/features/inventory/shared';
 
 afterEach(() => {
   cleanup();
@@ -110,47 +111,93 @@ function entry(sequence: number, decision: ReadyParcelEntryView['decision'], cod
   };
 }
 
-function pageData(
+const CODES = ['ORD-PACKAGED', 'ORD-SKIPPED', 'ORD-UNPROCESSED'] as const;
+
+function batchSummary(
   currentSequence = 1,
   decisions: ReadyParcelEntryView['decision'][] = ['PACKAGED', 'SKIPPED', 'UNPROCESSED'],
-): ReadyParcelPageData {
-  const entries = [
-    entry(1, decisions[0] ?? 'UNPROCESSED', 'ORD-PACKAGED'),
-    entry(2, decisions[1] ?? 'UNPROCESSED', 'ORD-SKIPPED'),
-    entry(3, decisions[2] ?? 'UNPROCESSED', 'ORD-UNPROCESSED'),
-  ];
-  const batch = {
+  overrides: Partial<ReadyParcelBatchSummary> = {},
+): ReadyParcelBatchSummary {
+  return {
     id: 'batch-ready-12345678',
     storeId: 'store-1',
     storeName: 'Central store',
-    status: 'IN_PROGRESS' as const,
+    status: 'IN_PROGRESS',
     creatorName: 'Test user',
     discardedByName: null,
     createdAt: '2026-12-13T10:00:00.000Z',
     completedAt: null,
     currentSequence,
-    totalOrders: entries.length,
-    packagedCount: entries.filter((row) => row.decision === 'PACKAGED').length,
-    skippedCount: entries.filter((row) => row.decision === 'SKIPPED').length,
-    unprocessedCount: entries.filter((row) => row.decision === 'UNPROCESSED').length,
+    totalOrders: decisions.length,
+    packagedCount: decisions.filter((row) => row === 'PACKAGED').length,
+    skippedCount: decisions.filter((row) => row === 'SKIPPED').length,
+    unprocessedCount: decisions.filter((row) => row === 'UNPROCESSED').length,
     version: 1,
+    ...overrides,
   };
+}
+
+/** Landing payload: summary only, no workspace. */
+function landingData(
+  currentSequence = 1,
+  decisions: ReadyParcelEntryView['decision'][] = ['PACKAGED', 'SKIPPED', 'UNPROCESSED'],
+  activeBatch: ReadyParcelBatchSummary | null = batchSummary(currentSequence, decisions),
+): ReadyParcelPageData {
   return {
     store: { id: 'store-1', name: 'Central store' },
     eligibleOrderCount: 0,
     canStart: false,
-    activeBatch: batch,
+    activeBatch,
     startReadiness: { blocked: false, blockers: [], pendingInHref: null, pendingOutHref: null },
-    workspace: {
-      batch: { ...batch, createdById: 'user-1', snapshot: null },
-      entries,
-      eligibleOrderCount: 0,
-      canStart: false,
+  };
+}
+
+function workspaceView(
+  currentSequence = 1,
+  decisions: ReadyParcelEntryView['decision'][] = ['PACKAGED', 'SKIPPED', 'UNPROCESSED'],
+  status: ReadyParcelBatchSummary['status'] = 'IN_PROGRESS',
+): ReadyParcelWorkflowView {
+  const entries = decisions.map((decision, index) => entry(index + 1, decision, CODES[index] ?? `ORD-${index + 1}`));
+  const batch = batchSummary(currentSequence, decisions, { status });
+  return {
+    batch: {
+      ...batch,
+      createdById: 'user-1',
+      snapshot: status === 'COMPLETED' ? {
+        snapshotVersion: 1 as const,
+        batchId: batch.id,
+        store: { id: 'store-1', name: 'Central store' },
+        createdBy: { id: 'user-1', name: 'Test user' },
+        confirmedBy: { id: 'user-2', name: 'Confirmer' },
+        createdAt: '2026-12-12T09:00:00.000Z',
+        completedAt: '2026-12-12T10:00:00.000Z',
+        rackMutations: [],
+        totalOrders: entries.length,
+        packagedCount: batch.packagedCount,
+        skippedCount: batch.skippedCount,
+        orders: [],
+      } : null,
+    },
+    entries,
+  };
+}
+
+function mutationResult(updated: ReadyParcelEntryView, decisionsAfter: ReadyParcelEntryView['decision'][]): ReadyParcelMutationResult {
+  return {
+    entry: updated,
+    refreshed: [],
+    batchVersion: 2,
+    currentSequence: updated.sequence,
+    counts: {
+      totalOrders: decisionsAfter.length,
+      packaged: decisionsAfter.filter((row) => row === 'PACKAGED').length,
+      skipped: decisionsAfter.filter((row) => row === 'SKIPPED').length,
+      unprocessed: decisionsAfter.filter((row) => row === 'UNPROCESSED').length,
     },
   };
 }
 
-function renderWorkspace(data = pageData()) {
+function renderWorkspace(data: ReadyParcelPageData = landingData()) {
   return render(
     <ReadyParcelWorkspace
       storeId="store-1"
@@ -163,6 +210,13 @@ function renderWorkspace(data = pageData()) {
   );
 }
 
+/** Clicks Resume batch and waits for the workspace dialog to open. */
+async function openActiveBatch(view: ReadyParcelWorkflowView = workspaceView()) {
+  mocks.actions.loadWorkspace.mockResolvedValue({ ok: true, data: view });
+  fireEvent.click(screen.getByRole('button', { name: /Resume batch/ }));
+  return screen.findByRole('dialog');
+}
+
 /** A page with no unfinished batch, so the Start card is offered. */
 function startablePageData(overrides: Partial<ReadyParcelPageData> = {}): ReadyParcelPageData {
   return {
@@ -171,54 +225,26 @@ function startablePageData(overrides: Partial<ReadyParcelPageData> = {}): ReadyP
     canStart: true,
     activeBatch: null,
     startReadiness: { blocked: false, blockers: [], pendingInHref: null, pendingOutHref: null },
-    workspace: null,
     ...overrides,
   };
 }
 
-/** A completed historical batch, viewed on its own. */
-function historicalPageData(activeBatch: ReadyParcelPageData['activeBatch']): ReadyParcelPageData {
-  const base = pageData(1, ['PACKAGED', 'SKIPPED', 'UNPROCESSED']);
-  const completed = {
-    ...base.workspace!.batch,
-    id: 'batch-history-87654321',
-    status: 'COMPLETED' as const,
-    completedAt: '2026-12-12T10:00:00.000Z',
-    snapshot: {
-      snapshotVersion: 1 as const,
-      batchId: 'batch-history-87654321',
-      store: { id: 'store-1', name: 'Central store' },
-      createdBy: { id: 'user-1', name: 'Test user' },
-      confirmedBy: { id: 'user-2', name: 'Confirmer' },
-      createdAt: '2026-12-12T09:00:00.000Z',
-      completedAt: '2026-12-12T10:00:00.000Z',
-      rackMutations: [],
-      totalOrders: 3,
-      packagedCount: 1,
-      skippedCount: 1,
-      orders: [],
-    },
-  };
-  return {
-    store: { id: 'store-1', name: 'Central store' },
-    eligibleOrderCount: 0,
-    canStart: false,
-    activeBatch,
-    startReadiness: { blocked: false, blockers: [], pendingInHref: null, pendingOutHref: null },
-    workspace: {
-      batch: completed,
-      entries: base.workspace!.entries.map((row) => ({ ...row, conflicts: [] })),
-      eligibleOrderCount: 0,
-      canStart: false,
-    },
-  };
-}
-
 describe('Ready Parcel workspace', () => {
-  it('opens one saved parcel in a full-screen modal with fixed controls and compact numbered navigation', () => {
+  it('shows a compact landing summary and never auto-opens the workspace', () => {
     renderWorkspace();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: /Resume batch/ })).toBeInTheDocument();
+    expect(screen.getByText(/1 packaged · 1 skipped · 1 unprocessed · 3 total/)).toBeInTheDocument();
+    expect(mocks.actions.loadWorkspace).not.toHaveBeenCalled();
+  });
 
-    const dialog = screen.getByRole('dialog');
+  it('loads the workspace only on explicit Resume and opens the saved parcel', async () => {
+    mocks.actions.loadWorkspace.mockResolvedValue({ ok: true, data: workspaceView() });
+    renderWorkspace();
+    fireEvent.click(screen.getByRole('button', { name: /Resume batch/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(mocks.actions.loadWorkspace).toHaveBeenCalledWith({ storeId: 'store-1', batchId: 'batch-ready-12345678' });
     expect(dialog).toHaveClass('h-[100dvh]', 'w-screen', 'sm:h-[min(92dvh,900px)]');
     expect(dialog.querySelector('main.overflow-y-auto')).toBeInTheDocument();
     expect(dialog.querySelector('.shrink-0.border-t')).toBeInTheDocument();
@@ -229,8 +255,7 @@ describe('Ready Parcel workspace', () => {
     expect(screen.getByText('ORD-PACKAGED')).toBeInTheDocument();
     expect(screen.queryByText('ORD-SKIPPED')).not.toBeInTheDocument();
     expect(screen.queryByText('ORD-UNPROCESSED')).not.toBeInTheDocument();
-    // The packaging checkbox now lives inside this order's own card and its
-    // label names the order, so it is unambiguous which parcel it applies to.
+    // The packaging checkbox lives inside this order's own card and names the order.
     expect(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' })).toBeChecked();
     const card = document.querySelector('[data-order-code="ORD-PACKAGED"]')!;
     expect(card.contains(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' }))).toBe(true);
@@ -242,58 +267,75 @@ describe('Ready Parcel workspace', () => {
     expect(screen.queryByText('Packaged orders')).not.toBeInTheDocument();
   });
 
-  it('saves the package decision before navigating and replaces the current parcel after refresh', async () => {
-    mocks.actions.setDecision.mockResolvedValue({ ok: true, data: { saved: true } });
-    mocks.actions.navigate.mockResolvedValue({ ok: true, data: { saved: true } });
-    const view = renderWorkspace(pageData(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
+  it('identifies item lines by SKU only, never the product title', async () => {
+    renderWorkspace();
+    const dialog = await openActiveBatch();
+    expect(within(dialog).getByText('SKU BAG-001')).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Canvas bag/)).toBeNull();
+  });
 
+  it('navigates entirely client-side: no action calls, no refresh, works mid-save', async () => {
+    let resolveDecision: (value: unknown) => void = () => {};
+    mocks.actions.setDecision.mockReturnValue(new Promise((resolve) => { resolveDecision = resolve; }));
+    renderWorkspace(landingData(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
+    await openActiveBatch(workspaceView(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
+
+    // Start a packaging save that stays in flight...
     fireEvent.click(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' }));
-    await waitFor(() => expect(mocks.actions.setDecision).toHaveBeenCalledWith(expect.objectContaining({
-      entryId: 'entry-1',
-      decision: 'PACKAGED',
-    })));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByText('Saving…')).toBeInTheDocument());
+    // ...the control shows inline pending (no checkbox to double-submit)...
+    expect(screen.queryByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' })).toBeNull();
+    // ...and navigation still works immediately, with zero further requests.
+    expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText('ORD-SKIPPED')).toBeInTheDocument();
+    expect(mocks.actions.setDecision).toHaveBeenCalledTimes(1);
+    expect(mocks.actions.loadWorkspace).toHaveBeenCalledTimes(1);
+    expect(mocks.router.refresh).not.toHaveBeenCalled();
+
+    // The save resolves: applied by entry ID even though the user navigated away.
+    const packaged = entry(1, 'PACKAGED', 'ORD-PACKAGED');
+    resolveDecision({ ok: true, data: mutationResult(packaged, ['PACKAGED', 'SKIPPED', 'UNPROCESSED']) });
+    fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' })).toBeChecked());
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it('slides parcels directionally (next forward, previous backward) and clears after', async () => {
+    renderWorkspace();
+    const dialog = await openActiveBatch();
 
     fireEvent.click(screen.getByRole('button', { name: 'Next' }));
-    await waitFor(() => expect(mocks.actions.navigate).toHaveBeenCalledWith(expect.objectContaining({ sequence: 2 })));
-
-    view.rerender(
-      <ReadyParcelWorkspace
-        storeId="store-1"
-        data={pageData(2, ['PACKAGED', 'SKIPPED', 'UNPROCESSED'])}
-        canStart
-        canUpdate
-        canConfirm
-        canDiscard
-      />,
-    );
     expect(screen.getByText('ORD-SKIPPED')).toBeInTheDocument();
-    expect(screen.queryByText('ORD-PACKAGED')).not.toBeInTheDocument();
-    expect(screen.queryByText('ORD-UNPROCESSED')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Previous' })).toBeEnabled();
-  });
-
-  it('moves backward, jumps by parcel number, and opens the final overview after the last parcel', async () => {
-    mocks.actions.navigate.mockResolvedValue({ ok: true, data: { saved: true } });
-    const view = renderWorkspace(pageData(2));
+    expect(dialog.querySelector('.ready-parcel-slide-next')).not.toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Previous' }));
-    await waitFor(() => expect(mocks.actions.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 1 })));
-    view.rerender(
-      <ReadyParcelWorkspace storeId="store-1" data={pageData(2)} canStart canUpdate canConfirm canDiscard />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Open parcel 3, unprocessed' }));
-    await waitFor(() => expect(mocks.actions.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 3 })));
+    expect(dialog.querySelector('.ready-parcel-slide-prev')).not.toBeNull();
+    expect(dialog.querySelector('.ready-parcel-slide-next')).toBeNull();
 
-    view.rerender(
-      <ReadyParcelWorkspace storeId="store-1" data={pageData(3)} canStart canUpdate canConfirm canDiscard />,
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Review batch' }));
-    await waitFor(() => expect(mocks.actions.navigate).toHaveBeenLastCalledWith(expect.objectContaining({ sequence: 4 })));
+    // The slide class clears once the animation settles.
+    await waitFor(() => expect(dialog.querySelector('.ready-parcel-slide-prev')).toBeNull());
+    expect(mocks.actions.loadWorkspace).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a separate final overview with parcel review, confirmation, and cancel actions', () => {
-    renderWorkspace(pageData(4, ['PACKAGED', 'SKIPPED', 'PACKAGED']));
+  it('jumps by parcel number and opens the final overview after the last parcel', async () => {
+    renderWorkspace();
+    await openActiveBatch();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open parcel 3, unprocessed' }));
+    expect(screen.getByText('ORD-UNPROCESSED')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Review batch' }));
+    expect(screen.getByText('Review before rack-out')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Review parcel 2' })).toBeInTheDocument();
+    // All of that happened locally — the only request was the initial load.
+    expect(mocks.actions.loadWorkspace).toHaveBeenCalledTimes(1);
+    expect(mocks.router.refresh).not.toHaveBeenCalled();
+  });
+
+  it('shows a separate final overview with parcel review, confirmation, and cancel actions', async () => {
+    renderWorkspace(landingData(4, ['PACKAGED', 'SKIPPED', 'PACKAGED']));
+    await openActiveBatch(workspaceView(4, ['PACKAGED', 'SKIPPED', 'PACKAGED']));
 
     expect(screen.getByText('Review before rack-out')).toBeInTheDocument();
     expect(screen.getByText('ORD-PACKAGED')).toBeInTheDocument();
@@ -307,9 +349,14 @@ describe('Ready Parcel workspace', () => {
     expect(screen.getByRole('button', { name: 'Discard batch' })).toBeInTheDocument();
   });
 
-  it('requires skip confirmation and invokes the save-and-advance action for the current parcel', async () => {
-    mocks.actions.skip.mockResolvedValue({ ok: true, data: { saved: true } });
-    renderWorkspace(pageData(2, ['PACKAGED', 'UNPROCESSED', 'UNPROCESSED']));
+  it('requires skip confirmation, advances locally on success, and shows no success toast', async () => {
+    const skipped = entry(2, 'SKIPPED', 'ORD-SKIPPED');
+    mocks.actions.skip.mockResolvedValue({
+      ok: true,
+      data: mutationResult(skipped, ['PACKAGED', 'SKIPPED', 'UNPROCESSED']),
+    });
+    renderWorkspace(landingData(2, ['PACKAGED', 'UNPROCESSED', 'UNPROCESSED']));
+    await openActiveBatch(workspaceView(2, ['PACKAGED', 'UNPROCESSED', 'UNPROCESSED']));
 
     fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
@@ -321,18 +368,56 @@ describe('Ready Parcel workspace', () => {
       expectedSequence: 2,
       confirmation: 'SKIP',
     })));
+    // Advanced to the next parcel locally; no toast, no refresh.
+    await waitFor(() => expect(screen.getByText('ORD-UNPROCESSED')).toBeInTheDocument());
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mocks.router.refresh).not.toHaveBeenCalled();
+  });
+
+  it('does not advance on a failed skip and surfaces the error', async () => {
+    mocks.actions.skip.mockResolvedValue({ ok: false, code: 'VALIDATION', error: 'This parcel is already skipped.' });
+    renderWorkspace(landingData(2, ['PACKAGED', 'UNPROCESSED', 'UNPROCESSED']));
+    await openActiveBatch(workspaceView(2, ['PACKAGED', 'UNPROCESSED', 'UNPROCESSED']));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Skip' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Skip order' }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('This parcel is already skipped.'));
+    // Still on the same parcel: the skip dialog remains and position is unchanged.
+    expect(screen.getByText('Parcel 2 of 3', { exact: false })).toBeInTheDocument();
+  });
+
+  it('keeps the saved state after packaging confirms, with no success toast', async () => {
+    const packaged = entry(1, 'PACKAGED', 'ORD-PACKAGED');
+    mocks.actions.setDecision.mockResolvedValue({ ok: true, data: mutationResult(packaged, ['PACKAGED', 'SKIPPED', 'UNPROCESSED']) });
+    renderWorkspace(landingData(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
+    await openActiveBatch(workspaceView(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' }));
+    await waitFor(() => expect(mocks.actions.setDecision).toHaveBeenCalledWith(expect.objectContaining({
+      entryId: 'entry-1',
+      decision: 'PACKAGED',
+    })));
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' })).toBeChecked());
+    expect(screen.getByText('Saved')).toBeInTheDocument();
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(mocks.router.refresh).not.toHaveBeenCalled();
+  });
+
+  it('shows an error toast and keeps the decision when packaging fails', async () => {
+    mocks.actions.setDecision.mockResolvedValue({ ok: false, code: 'VALIDATION', error: 'Not enough stock is available in the selected racks for BAG-001.' });
+    renderWorkspace(landingData(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
+    await openActiveBatch(workspaceView(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']));
+
+    fireEvent.click(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Not enough stock is available in the selected racks for BAG-001.'));
+    expect(screen.getByRole('checkbox', { name: 'I have completed packaging order ORD-PACKAGED.' })).not.toBeChecked();
   });
 
   /* ---------------- lazy batch history ---------------- */
 
-  /*
-   * Batch history sits on the page behind the batch modal, so these scenarios
-   * render a page with no open workspace — the same state a user is in when
-   * they reach for "Batch history".
-   */
   it('shows a Batch history button and fetches nothing until it is pressed', () => {
     renderWorkspace(startablePageData());
-    // The page payload contains no history at all, and nothing was requested.
     expect(screen.getByRole('button', { name: 'Batch history' })).toBeInTheDocument();
     expect(screen.queryByTestId('batch-history')).toBeNull();
     expect(mocks.actions.history).not.toHaveBeenCalled();
@@ -361,10 +446,11 @@ describe('Ready Parcel workspace', () => {
     });
     await waitFor(() => expect(screen.getByTestId('batch-history')).toBeInTheDocument());
     expect(screen.getByText(/Batch 87654321/)).toBeInTheDocument();
-    // The snapshot can still be opened.
-    expect(screen.getByRole('link', { name: 'View snapshot' })).toHaveAttribute(
-      'href', '/inventory/racks/ready-parcel?store=store-1&batch=batch-history-87654321',
-    );
+    // The snapshot opens in place via the workspace loader, not a page navigation.
+    mocks.actions.loadWorkspace.mockResolvedValue({ ok: true, data: workspaceView(1, ['PACKAGED', 'SKIPPED', 'PACKAGED'], 'COMPLETED') });
+    fireEvent.click(screen.getByRole('button', { name: 'View snapshot' }));
+    await waitFor(() => expect(mocks.actions.loadWorkspace).toHaveBeenCalledWith({ storeId: 'store-1', batchId: 'batch-history-87654321' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
   });
 
   it('surfaces a clear error when history cannot be loaded, and allows a retry', async () => {
@@ -436,25 +522,36 @@ describe('Ready Parcel workspace', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Finish the pending rack work for Canvas bag (BAG-001)'));
   });
 
+  it('starts a batch and opens its workspace at the first parcel', async () => {
+    mocks.actions.start.mockResolvedValue({ ok: true, data: { batchId: 'batch-ready-12345678', totalOrders: 3 } });
+    mocks.actions.loadWorkspace.mockResolvedValue({ ok: true, data: workspaceView(1, ['UNPROCESSED', 'UNPROCESSED', 'UNPROCESSED']) });
+    renderWorkspace(startablePageData());
+
+    fireEvent.click(screen.getByRole('button', { name: /Start batch/ }));
+    await waitFor(() => expect(mocks.actions.loadWorkspace).toHaveBeenCalledWith({ storeId: 'store-1', batchId: 'batch-ready-12345678' }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(screen.getByText('Parcel 1 of 3', { exact: false })).toBeInTheDocument();
+  });
+
   /* ---------------- friendly conflicts, no raw IDs ---------------- */
 
-  it('reports conflicts by product name and SKU, once, with no database IDs', () => {
-    const data = pageData(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']);
-    const target = data.workspace!.entries[0]!;
+  it('reports conflicts by SKU, once, with no product titles or database IDs', async () => {
+    const view = workspaceView(1, ['UNPROCESSED', 'SKIPPED', 'UNPROCESSED']);
+    const target = view.entries[0]!;
     target.conflicts = [{ key: 'ALLOCATION_RACK_STOCK_CHANGED:si-1:1', message: 'Rack quantity changed. Review the allocation again.' }];
     target.suggestion = {
       ...allocation,
       variants: [{ ...allocation.variants[0]!, blockedByPending: true, pendingIn: 2, shortfall: 3, planned: 0 }],
     };
-    renderWorkspace(data);
+    renderWorkspace();
+    await openActiveBatch(view);
 
     const conflicts = screen.getByTestId('parcel-conflicts');
     const text = conflicts.textContent ?? '';
     expect(text).toContain('Rack quantity changed. Review the allocation again.');
-    // Product name and SKU, resolved from the order line.
-    expect(text).toContain('Canvas bag');
+    // SKU only — no product title, no raw identifiers anywhere in the alert.
     expect(text).toContain('BAG-001');
-    // No raw identifiers anywhere in the alert.
+    expect(text).not.toContain('Canvas bag');
     expect(text).not.toContain('stock-1');
     expect(text).not.toContain('si-1');
     expect(text).not.toMatch(/line-\d/);
@@ -462,78 +559,58 @@ describe('Ready Parcel workspace', () => {
     expect(screen.getAllByTestId('parcel-conflicts')).toHaveLength(1);
   });
 
-  it('shows a single ready-to-pack message when nothing is wrong', () => {
-    renderWorkspace(pageData(1, ['PACKAGED', 'SKIPPED', 'UNPROCESSED']));
+  it('shows a single ready-to-pack message when nothing is wrong', async () => {
+    renderWorkspace();
+    await openActiveBatch();
     expect(screen.queryByTestId('parcel-conflicts')).toBeNull();
     expect(screen.getByText('Ready to pack')).toBeInTheDocument();
   });
 
-  /* ---------------- unfinished batch recovery ---------------- */
+  /* ---------------- closing returns to the landing summary ---------------- */
 
-  it('opens the unfinished batch automatically when the page is opened', () => {
-    renderWorkspace(pageData());
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    expect(screen.getByText('ORD-PACKAGED')).toBeInTheDocument();
-  });
-
-  it('reopens the unfinished batch after the user closes it', async () => {
-    renderWorkspace(pageData());
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  it('closes back to the landing summary and can resume again', async () => {
+    renderWorkspace();
+    await openActiveBatch();
 
     fireEvent.click(screen.getByRole('button', { name: 'Close Ready Parcel workspace' }));
-    // An unfinished batch is always restored rather than dismissed.
-    await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith(
-      '/inventory/racks/ready-parcel?store=store-1&batch=batch-ready-12345678',
-      { scroll: false },
-    ));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(screen.getByRole('button', { name: /Resume batch/ })).toBeInTheDocument();
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+
+    // Reopening loads the workspace afresh.
+    mocks.actions.loadWorkspace.mockResolvedValue({ ok: true, data: workspaceView() });
+    fireEvent.click(screen.getByRole('button', { name: /Resume batch/ }));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+    expect(mocks.actions.loadWorkspace).toHaveBeenCalledTimes(2);
   });
 
-  it('returns to the unfinished batch after a historical snapshot is closed', async () => {
-    const unfinished = pageData().activeBatch;
-    renderWorkspace(historicalPageData(unfinished));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-    // The completed snapshot is what is open, not the unfinished batch.
-    expect(within(screen.getByRole('dialog')).getByText('Confirmation record')).toBeInTheDocument();
+  it('views a completed snapshot in the overview without displacing the active batch summary', async () => {
+    const { container } = renderWorkspace();
+    const completed = workspaceView(1, ['PACKAGED', 'SKIPPED', 'PACKAGED'], 'COMPLETED');
+    completed.batch.id = 'batch-history-87654321';
+    mocks.actions.loadWorkspace.mockResolvedValue({ ok: true, data: completed });
+    mocks.actions.history.mockResolvedValue({
+      ok: true,
+      data: {
+        batches: [{
+          id: 'batch-history-87654321', storeId: 'store-1', storeName: 'Central store', status: 'COMPLETED',
+          creatorName: 'Test user', discardedByName: null, createdAt: '2026-12-12T09:00:00.000Z',
+          completedAt: '2026-12-12T10:00:00.000Z', currentSequence: 4, totalOrders: 3,
+          packagedCount: 2, skippedCount: 1, unprocessedCount: 0, version: 3,
+        }],
+      },
+    });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Close Ready Parcel workspace' }));
-    await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith(
-      '/inventory/racks/ready-parcel?store=store-1&batch=batch-ready-12345678',
-      { scroll: false },
-    ));
-  });
+    fireEvent.click(screen.getByRole('button', { name: 'Batch history' }));
+    await waitFor(() => expect(screen.getByTestId('batch-history')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'View snapshot' }));
 
-  it('closes normally when there is no unfinished batch to restore', async () => {
-    renderWorkspace(historicalPageData(null));
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Close Ready Parcel workspace' }));
-    await waitFor(() => expect(mocks.router.replace).toHaveBeenCalledWith(
-      '/inventory/racks/ready-parcel?store=store-1',
-      { scroll: false },
-    ));
-  });
-
-  it('offers a way back to the unfinished batch while a historical one is open', () => {
-    const unfinished = pageData().activeBatch;
-    const { container } = renderWorkspace(historicalPageData(unfinished));
-    /*
-     * The notice sits on the page behind the modal, and a Radix modal marks the
-     * rest of the page aria-hidden, so it is queried from the container rather
-     * than by accessible role. The user sees it once the modal is dismissed.
-     */
-    const link = container.querySelector('a[href="/inventory/racks/ready-parcel?store=store-1&batch=batch-ready-12345678"]');
-    expect(link).not.toBeNull();
-    expect(link!.textContent).toBe('Open batch');
-    expect(container.textContent).toContain('You have an unfinished batch');
-  });
-
-  it('does not let a completed batch take the place of an unfinished one', () => {
-    // With no ?batch= the server resolves the unfinished batch, so the workspace
-    // shown is the in-progress one, never the completed snapshot.
-    renderWorkspace(pageData());
-    expect(screen.queryByText('Completed batch')).toBeNull();
-    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('Confirmation record')).toBeInTheDocument();
+    // The active batch is still offered on the landing summary behind the modal
+    // (queried from the container: a Radix modal aria-hides the page behind it).
+    expect(container.textContent).toContain('Resume batch');
+    expect(within(dialog).getAllByText('Completed batch').length).toBeGreaterThan(0);
   });
 
   it('recognizes Packaged lines as dispatchable and distinguishes direct rack-out warnings in order rows', () => {

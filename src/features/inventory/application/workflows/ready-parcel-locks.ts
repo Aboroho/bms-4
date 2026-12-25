@@ -3,7 +3,7 @@ import 'server-only';
 import { type Tx } from '@/lib/db';
 import { Prisma } from '@prisma/client';
 import { DomainError, NotFoundError, VersionConflictError } from '@/lib/errors';
-import { assertStoreAccess } from '../queries/ready-parcel-page';
+import { assertStoreAccess, entryRecord, type ReadyParcelEntryRecord } from '../queries/ready-parcel-page';
 import { type SessionUser } from '@/lib/auth/session';
 
 export async function lockStore(tx: Tx, user: SessionUser, storeId: string): Promise<{ id: string; name: string }> {
@@ -38,11 +38,20 @@ export async function lockBatch(tx: Tx, input: { batchId: string; storeId: strin
   return row;
 }
 
-export async function lockEntries(tx: Tx, batchId: string): Promise<void> {
-  await tx.$queryRaw<Array<{ id: string }>>`
-    SELECT "id" FROM "ReadyParcelBatchOrder" WHERE "batchId" = ${batchId}
+/**
+ * Locks every entry of the batch FOR UPDATE in sequence order and returns the
+ * locked records in the same statement — callers work from these rows instead
+ * of locking and then re-reading. The deterministic sequence order keeps the
+ * lock order identical across concurrent transactions.
+ */
+export async function lockEntries(tx: Tx, batchId: string): Promise<ReadyParcelEntryRecord[]> {
+  const rows = await tx.$queryRaw<Array<ReadyParcelEntryRecord>>`
+    SELECT "id", "orderId", "sequence", "decision", "version",
+           "orderSnapshot", "savedAllocation", "suggestion", "movementIds", "rackMutations"
+    FROM "ReadyParcelBatchOrder" WHERE "batchId" = ${batchId}
     ORDER BY "sequence" FOR UPDATE
   `;
+  return rows.map(entryRecord);
 }
 
 export async function lockOrders(tx: Tx, orderIds: string[]): Promise<void> {

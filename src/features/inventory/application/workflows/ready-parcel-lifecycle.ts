@@ -1,43 +1,22 @@
 import 'server-only';
 
 import { withTransaction } from '@/lib/db-utils';
-import { ConflictError, ValidationError, VersionConflictError } from '@/lib/errors';
+import { ConflictError, VersionConflictError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { UNFINISHED, assertStoreAccess, requireCapability } from '../queries/ready-parcel-page';
 import { READY_PARCEL_SCOPE, createEvent } from './ready-parcel-support';
 import { lockStore, lockBatch } from './ready-parcel-locks';
-import { can } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 
-export async function navigateReadyParcelBatch(
-  user: SessionUser,
-  input: { storeId: string; batchId: string; expectedBatchVersion: number; sequence: number; idempotencyKey: string },
-): Promise<void> {
-  requireCapability(user, 'inventory.ready_parcel.update');
-  assertStoreAccess(user, input.storeId);
-  return withTransaction(async (tx) => {
-    await reserveIdempotencyKey(tx, input.idempotencyKey, `${READY_PARCEL_SCOPE}.navigate`);
-    await lockStore(tx, user, input.storeId);
-    const batch = await lockBatch(tx, input);
-    if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before navigating.');
-    const lastSequence = await tx.readyParcelBatchOrder.count({ where: { batchId: input.batchId } });
-    if (input.sequence < 1 || input.sequence > lastSequence + 1) throw new ValidationError('Choose a parcel number or the final batch overview.');
-    const updated = await tx.readyParcelBatch.updateMany({
-      where: { id: input.batchId, version: input.expectedBatchVersion, status: 'IN_PROGRESS' },
-      data: { currentSequence: input.sequence, version: { increment: 1 } },
-    });
-    if (updated.count !== 1) throw new VersionConflictError('Ready Parcel batch');
-    await createEvent(tx, {
-      batchId: input.batchId,
-      eventType: 'NAVIGATED',
-      user,
-      sequence: input.sequence,
-      detail: { fromSequence: batch.currentSequence, toSequence: input.sequence, openedOverview: input.sequence === lastSequence + 1 },
-    });
-  });
-}
+/*
+ * Browsing between parcels (next/previous/direct number/overview) is purely
+ * client-side state over the loaded workspace — it writes nothing and creates
+ * no events. `currentSequence` remains only as the resume bookmark, updated
+ * by meaningful mutations (decisions and skips). There is deliberately no
+ * navigate operation here.
+ */
 
 export async function pauseReadyParcelBatch(
   user: SessionUser,

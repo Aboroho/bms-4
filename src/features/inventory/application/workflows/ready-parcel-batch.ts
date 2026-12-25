@@ -10,8 +10,8 @@ import { applyReadyParcelRackOutInTransaction } from '@/features/inventory/appli
 import { rackStockKey, suggestReadyParcelAllocation, validateReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
 import { firstReadyParcelMessage, formatItemLabel, stockItemLabelsFromLines } from '@/features/inventory/domain/ready-parcel-messages';
 import type { ReadyParcelCompletedOrderSnapshot, ReadyParcelFinalSnapshot, ReadyParcelOrderSnapshot } from '@/features/inventory/domain/ready-parcel.types';
-import { READY_ORDER_INCLUDE, ReadyParcelOrderRecord, UNFINISHED, allocationFrom, assertStoreAccess, entryRecord, loadRackState, orderSnapshot, packagedAllocations, pendingWorkBlockedMessage, readOrderSnapshot, readStartReadiness, requireCapability, snapshotLines } from '../queries/ready-parcel-page';
-import { READY_PARCEL_SCOPE, createEvent, rackShortages, assertOrderSnapshotStillReady } from './ready-parcel-support';
+import { READY_ORDER_INCLUDE, ReadyParcelOrderRecord, UNFINISHED, allocationFrom, assertStoreAccess, loadRackState, orderSnapshot, packagedAllocations, pendingWorkBlockedMessage, readOrderSnapshot, readStartReadiness, requireCapability, snapshotLines } from '../queries/ready-parcel-page';
+import { READY_PARCEL_SCOPE, createEvent, rackShortages, assertLiveOrderMatchesSnapshot } from './ready-parcel-support';
 import { lockStore, lockBatch, lockEntries, lockOrders, lockOrderLines } from './ready-parcel-locks';
 import { type SessionUser } from '@/lib/auth/session';
 
@@ -139,8 +139,7 @@ export async function confirmReadyParcelBatch(
     const store = await lockStore(tx, user, input.storeId);
     const batch = await lockBatch(tx, input);
     if (batch.status !== 'IN_PROGRESS') throw new ConflictError('Resume the batch before confirming its physical rack-out.');
-    await lockEntries(tx, input.batchId);
-    const entries = (await tx.readyParcelBatchOrder.findMany({ where: { batchId: input.batchId }, orderBy: { sequence: 'asc' } })).map(entryRecord);
+    const entries = await lockEntries(tx, input.batchId);
     if (entries.length === 0) throw new ConflictError('This batch has no orders to confirm.');
     const unprocessed = entries.filter((entry) => entry.decision === 'UNPROCESSED');
     if (unprocessed.length > 0) throw new ConflictError(`All parcels must be packaged or skipped before confirmation (${unprocessed.length} remain).`);
@@ -153,10 +152,21 @@ export async function confirmReadyParcelBatch(
     }
     await lockOrders(tx, entries.map((entry) => entry.orderId));
     await lockOrderLines(tx, entries.map((entry) => entry.orderId));
+    // One batched read for the whole batch (orders are already locked), then
+    // the same live-vs-frozen assertions applied in memory — confirmation
+    // cost grows with writes, not with per-order reads.
+    const liveOrderRows = await tx.order.findMany({
+      where: { id: { in: entries.map((entry) => entry.orderId) } },
+      include: READY_ORDER_INCLUDE,
+    });
+    const liveOrderById = new Map(liveOrderRows.map((order) => [order.id, order]));
     const liveOrders = new Map<string, ReadyParcelOrderRecord>();
     for (const entry of entries) {
       const frozen = frozenOrders.get(entry.id)!;
-      liveOrders.set(entry.id, await assertOrderSnapshotStillReady(tx, entry.orderId, store.id, frozen));
+      const live = liveOrderById.get(entry.orderId);
+      if (!live) throw new ConflictError(`Order ${frozen.code} changed after this batch started. Its saved parcel cannot be applied; resume or discard the batch.`);
+      assertLiveOrderMatchesSnapshot(live, store.id, frozen);
+      liveOrders.set(entry.id, live);
     }
 
     const allStockItemIds = entries.flatMap((entry) => frozenOrders.get(entry.id)!.lines.map((line) => line.stockItemId));
@@ -243,6 +253,11 @@ export async function confirmReadyParcelBatch(
     const packagedCount = allPackaged.length;
     const skippedCount = entries.filter((entry) => entry.decision === 'SKIPPED').length;
     const completedOrders: ReadyParcelCompletedOrderSnapshot[] = [];
+    // Status-history and delivery-log rows are collected here and inserted
+    // with createMany after the loop instead of one INSERT per line.
+    const lineHistoryRows: Prisma.OrderStatusHistoryCreateManyInput[] = [];
+    const orderHistoryRows: Prisma.OrderStatusHistoryCreateManyInput[] = [];
+    const deliveryLogRows: Prisma.OrderDeliveryLogCreateManyInput[] = [];
     for (const entry of entries) {
       const frozenOrder = frozenOrders.get(entry.id)!;
       const allocation = entry.decision === 'PACKAGED' ? allocationFrom(entry.savedAllocation) : null;
@@ -258,18 +273,16 @@ export async function confirmReadyParcelBatch(
         });
         if (packagedLines.count !== frozenOrder.lines.length) throw new VersionConflictError('order lines');
         for (const line of frozenOrder.lines) {
-          await tx.orderStatusHistory.create({
-            data: {
-              orderId: live.id,
-              fromStatus: 'READY_TO_DISPATCH',
-              toStatus: 'PACKAGED',
-              scope: 'LINE',
-              orderLineId: line.id,
-              quantity: line.quantity,
-              reason: `Ready Parcel batch ${batch.id} confirmed`,
-              actorId: user.id,
-              actorName: user.name,
-            },
+          lineHistoryRows.push({
+            orderId: live.id,
+            fromStatus: 'READY_TO_DISPATCH',
+            toStatus: 'PACKAGED',
+            scope: 'LINE',
+            orderLineId: line.id,
+            quantity: line.quantity,
+            reason: `Ready Parcel batch ${batch.id} confirmed`,
+            actorId: user.id,
+            actorName: user.name,
           });
         }
         const claimed = await tx.order.updateMany({
@@ -284,20 +297,16 @@ export async function confirmReadyParcelBatch(
           },
         });
         if (claimed.count !== 1) throw new VersionConflictError('order');
-        await tx.orderStatusHistory.create({
-          data: {
-            orderId: live.id,
-            fromStatus: 'READY_TO_DISPATCH',
-            toStatus: 'PACKAGED',
-            scope: 'ORDER',
-            reason: `Ready Parcel batch ${batch.id} confirmed`,
-            actorId: user.id,
-            actorName: user.name,
-          },
+        orderHistoryRows.push({
+          orderId: live.id,
+          fromStatus: 'READY_TO_DISPATCH',
+          toStatus: 'PACKAGED',
+          scope: 'ORDER',
+          reason: `Ready Parcel batch ${batch.id} confirmed`,
+          actorId: user.id,
+          actorName: user.name,
         });
-        await tx.orderDeliveryLog.create({
-          data: { orderId: live.id, event: 'PACKAGED', detail: `Ready Parcel batch ${batch.id} confirmed`, actorId: user.id, actorName: user.name },
-        });
+        deliveryLogRows.push({ orderId: live.id, event: 'PACKAGED', detail: `Ready Parcel batch ${batch.id} confirmed`, actorId: user.id, actorName: user.name });
         await tx.readyParcelBatchOrder.update({
           where: { id: entry.id },
           data: {
@@ -324,6 +333,9 @@ export async function confirmReadyParcelBatch(
         rackMutations,
       });
     }
+    if (lineHistoryRows.length > 0) await tx.orderStatusHistory.createMany({ data: lineHistoryRows });
+    if (orderHistoryRows.length > 0) await tx.orderStatusHistory.createMany({ data: orderHistoryRows });
+    if (deliveryLogRows.length > 0) await tx.orderDeliveryLog.createMany({ data: deliveryLogRows });
     const finalSnapshot: ReadyParcelFinalSnapshot = {
       snapshotVersion: 1,
       batchId: batch.id,

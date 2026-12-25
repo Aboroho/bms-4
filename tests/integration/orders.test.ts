@@ -5,7 +5,7 @@ import { createCategory, createPurchaseMovementReference, createStore, createUse
 import { createProduct } from '@/features/catalogue/server';
 import { applyMovements, getAvailability } from '@/features/inventory/server';
 import { applyRackTask, createRack } from '@/features/inventory/server';
-import { confirmReadyParcelBatch, getReadyParcelPageData, navigateReadyParcelBatch, pauseReadyParcelBatch, resetReadyParcelAllocation, resumeReadyParcelBatch, setReadyParcelDecision, skipReadyParcelOrder, startReadyParcelBatch } from '@/features/inventory/server';
+import { confirmReadyParcelBatch, getReadyParcelLandingData, loadReadyParcelWorkspace, pauseReadyParcelBatch, resetReadyParcelAllocation, resumeReadyParcelBatch, setReadyParcelDecision, skipReadyParcelOrder, startReadyParcelBatch } from '@/features/inventory/server';
 import { bookConsignment, cancelConsignment } from '@/features/courier/server';
 import { loadCourierInvoicePrintRows, searchCourierInvoiceOrders } from '@/features/pos/server';
 import { withTransaction } from '@/lib/db-utils';
@@ -694,8 +694,8 @@ describe('Ready Parcel dispatch handoff', () => {
       permissions: ['inventory.ready_parcel.view'],
       storeIds: [storeId],
     });
-    const initialView = await getReadyParcelPageData(viewer, storeId, batch.id);
-    expect(initialView.workspace?.entries.map((row) => row.order.id)).toEqual([firstOrder.id]);
+    const initialView = await loadReadyParcelWorkspace(viewer, storeId, batch.id);
+    expect(initialView.entries.map((row) => row.order.id)).toEqual([firstOrder.id]);
     await expect(startReadyParcelBatch(viewer, { storeId, idempotencyKey: unique('ready-parcel-viewer-start') }))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(pauseReadyParcelBatch(viewer, {
@@ -734,24 +734,10 @@ describe('Ready Parcel dispatch handoff', () => {
     expect(batch.currentSequence).toBe(2); // one-past-last is the persisted final overview step
     expect(await prisma.inventoryMovement.count({ where: { orderLineId: firstLine.id } })).toBe(movementCountBeforeSkip);
 
-    await navigateReadyParcelBatch(admin, {
-      storeId,
-      batchId: batch.id,
-      expectedBatchVersion: batch.version,
-      sequence: 2,
-      idempotencyKey: unique('ready-parcel-open-overview'),
-    });
-    batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
+    // Browsing is client-side: there is no navigate operation, no NAVIGATED
+    // event, and the resume bookmark only moves on meaningful mutations.
+    expect(await prisma.readyParcelBatchEvent.count({ where: { batchId: batch.id, eventType: 'NAVIGATED' } })).toBe(0);
     expect(batch.currentSequence).toBe(2);
-    await navigateReadyParcelBatch(admin, {
-      storeId,
-      batchId: batch.id,
-      expectedBatchVersion: batch.version,
-      sequence: 1,
-      idempotencyKey: unique('ready-parcel-review-after-skip'),
-    });
-    batch = await prisma.readyParcelBatch.findUniqueOrThrow({ where: { id: batch.id } });
-    expect(batch.currentSequence).toBe(1);
 
     await pauseReadyParcelBatch(admin, {
       storeId,
@@ -767,13 +753,14 @@ describe('Ready Parcel dispatch handoff', () => {
       permissions: ['inventory.ready_parcel.view'],
       storeIds: [otherStore.id],
     });
-    await expect(getReadyParcelPageData(outsider, storeId)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(getReadyParcelLandingData(outsider, storeId)).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
-    const pausedView = await getReadyParcelPageData(admin, storeId, batch.id);
-    expect(pausedView.eligibleOrderCount).toBe(2);
-    expect(pausedView.workspace?.batch.status).toBe('PAUSED');
-    expect(pausedView.workspace?.entries).toHaveLength(1);
-    expect(pausedView.workspace?.entries[0]).toMatchObject({ order: { id: firstOrder.id }, decision: 'SKIPPED' });
+    const pausedLanding = await getReadyParcelLandingData(admin, storeId);
+    expect(pausedLanding.eligibleOrderCount).toBe(2);
+    const pausedView = await loadReadyParcelWorkspace(admin, storeId, batch.id);
+    expect(pausedView.batch.status).toBe('PAUSED');
+    expect(pausedView.entries).toHaveLength(1);
+    expect(pausedView.entries[0]).toMatchObject({ order: { id: firstOrder.id }, decision: 'SKIPPED' });
 
     await resumeReadyParcelBatch(admin, {
       storeId,

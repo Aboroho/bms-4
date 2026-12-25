@@ -273,6 +273,27 @@
   }
 }
 
+/* Ready Parcel parcel-to-parcel slide (250ms, directional). The global
+   reduced-motion reset above collapses these to ~0ms when the user prefers
+   reduced motion, so positions change instantly without movement. */
+@keyframes ready-parcel-slide-next {
+  from { opacity: 0; transform: translate3d(2.5rem, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes ready-parcel-slide-prev {
+  from { opacity: 0; transform: translate3d(-2.5rem, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.ready-parcel-slide-next {
+  animation: ready-parcel-slide-next 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ready-parcel-slide-prev {
+  animation: ready-parcel-slide-prev 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* Mobile controls need enough space to be reached reliably by a thumb. */
 @layer base {
   @media (max-width: 767px) {

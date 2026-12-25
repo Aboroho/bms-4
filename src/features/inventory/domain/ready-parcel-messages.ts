@@ -72,6 +72,17 @@ export function formatItemLabel(label: ReadyParcelItemLabel | undefined): string
 }
 
 /**
+ * The SKU on its own. Ready Parcel item cards identify stock by SKU only, so
+ * staff-facing conflict sentences in the workspace use this form; the product
+ * title stays in the server snapshot, it is simply not rendered.
+ */
+export function formatSkuLabel(label: ReadyParcelItemLabel | undefined): string | null {
+  if (!label) return null;
+  const sku = label.sku.trim();
+  return sku || label.productName.trim() || null;
+}
+
+/**
  * Frozen order lines already carry the product title and SKU, so the lookup
  * the interface needs is built from the snapshot with no extra query.
  */
@@ -90,7 +101,7 @@ export function stockItemLabelsFromLines(
 }
 
 function describe(issue: ReadyParcelAllocationIssue, labels: ReadyParcelLabelLookup): string | null {
-  return issue.stockItemId ? formatItemLabel(labels.get(issue.stockItemId)) : null;
+  return issue.stockItemId ? formatSkuLabel(labels.get(issue.stockItemId)) : null;
 }
 
 /** One short, actionable sentence per issue. No IDs, no validator jargon. */

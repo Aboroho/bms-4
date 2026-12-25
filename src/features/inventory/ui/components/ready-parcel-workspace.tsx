@@ -3,7 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertTriangle, CheckCircle2, Clock3, Loader2, PackageCheck, PackageOpen, ShieldAlert, SkipForward, XCircle } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Loader2, PackageCheck, PackageOpen, Play, ShieldAlert, SkipForward, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
@@ -12,23 +12,26 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Input } from '@/components/ui/input';
 import { generateIdempotencyKey } from '@/lib/utils';
 import type { ActionResult } from '@/lib/errors';
-import type { ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelPageData } from '@/features/inventory/domain/ready-parcel.types';
-import { confirmReadyParcelBatchAction, discardReadyParcelBatchAction, loadReadyParcelHistoryAction, navigateReadyParcelBatchAction, pauseReadyParcelBatchAction, refreshReadyParcelSuggestionAction, resetReadyParcelAllocationAction, resumeReadyParcelBatchAction, setReadyParcelDecisionAction, skipReadyParcelOrderAction, startReadyParcelBatchAction } from '@/features/inventory/server/ready-parcel.actions';
-import { BatchHistory, BatchStatus, batchHref } from '@/features/inventory/ui/components/ready-parcel-shared';
+import type { ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelMutationResult, ReadyParcelPageData, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
+import { confirmReadyParcelBatchAction, discardReadyParcelBatchAction, loadReadyParcelHistoryAction, loadReadyParcelWorkspaceAction, pauseReadyParcelBatchAction, refreshReadyParcelSuggestionAction, resetReadyParcelAllocationAction, resumeReadyParcelBatchAction, setReadyParcelDecisionAction, skipReadyParcelOrderAction, startReadyParcelBatchAction } from '@/features/inventory/server/ready-parcel.actions';
+import { BatchHistory, BatchStatus } from '@/features/inventory/ui/components/ready-parcel-shared';
 import { BatchWorkspace } from '@/features/inventory/ui/components/batch-workspace';
 
 /**
  * Ready Parcel: start, work through and confirm a parcel batch.
  *
- * Two behaviours are worth calling out.
+ * Opening this page loads only the landing summary (store, eligible count,
+ * unfinished-batch counts, start readiness). The workspace — entries and rack
+ * state — is loaded afterwards by an explicit Resume/View action and held in
+ * local state. From then on:
  *
- * 1. **Unfinished-batch recovery.** An unfinished batch is always the resolved
- *    workspace, so opening this page opens it. Closing any batch — active or
- *    historical — returns to the unfinished batch and reopens it; completed and
- *    discarded batches can never take its place.
- * 2. **Lazy history.** Historical batches are not part of this page's data at
- *    all. They are fetched by the dedicated `loadReadyParcelHistoryAction`
- *    only when the user presses "Batch history".
+ *   - browsing parcels (previous/next/number/overview) is pure client state:
+ *     zero requests, zero writes, works with the server slow or down;
+ *   - each mutation returns the updated entry views, applied locally by ID —
+ *     no success toast and no page refresh for packaging, skipping or
+ *     browsing;
+ *   - `currentSequence` is only the resume bookmark the server updates on
+ *     meaningful mutations.
  */
 export function ReadyParcelWorkspace({
   storeId,
@@ -46,95 +49,310 @@ export function ReadyParcelWorkspace({
   canDiscard: boolean;
 }) {
   const router = useRouter();
-  const [pending, startTransition] = React.useTransition();
+  const [workspace, setWorkspace] = React.useState<ReadyParcelWorkflowView | null>(null);
+  const [workspaceOpen, setWorkspaceOpen] = React.useState(false);
+  const [loadingBatchId, setLoadingBatchId] = React.useState<string | null>(null);
+  const [activeSequence, setActiveSequence] = React.useState<number | null>(null);
+  const [direction, setDirection] = React.useState<'next' | 'prev' | null>(null);
+  const [packagingPendingId, setPackagingPendingId] = React.useState<string | null>(null);
+  const [actionPending, setActionPending] = React.useState<string | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
   const [actionErrorCode, setActionErrorCode] = React.useState<string | null>(null);
-  const [skipTarget, setSkipTarget] = React.useState<ReadyParcelEntryView | null>(null);
+  const [skipTargetId, setSkipTargetId] = React.useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [discardOpen, setDiscardOpen] = React.useState(false);
   const [discardText, setDiscardText] = React.useState('');
+  const dirtyRef = React.useRef(false);
 
-  const workspace = data.workspace;
   const batch = workspace?.batch;
-  const workspaceId = workspace?.batch.id;
-  const hasWorkspace = Boolean(workspace);
-  /*
-   * The workspace opens itself whenever there is a batch to show, and the
-   * effect below re-opens it whenever the resolved batch changes — including
-   * after the user closes a historical snapshot and the page falls back to the
-   * unfinished one.
-   */
-  const [workspaceOpen, setWorkspaceOpen] = React.useState(hasWorkspace);
-  React.useEffect(() => {
-    if (workspaceId) setWorkspaceOpen(true);
-    else setWorkspaceOpen(false);
-  }, [workspaceId]);
-
   const entries = workspace?.entries ?? [];
-  const currentEntry = batch ? entries.find((entry) => entry.sequence === batch.currentSequence) : undefined;
   const isActive = batch?.status === 'IN_PROGRESS';
   const isPaused = batch?.status === 'PAUSED';
-  const isReadOnly = Boolean(batch && (batch.status === 'COMPLETED' || batch.status === 'DISCARDED'));
-  const hasUnprocessed = (batch?.unprocessedCount ?? 0) > 0;
+  const canMutateCurrent = Boolean(canUpdate && isActive);
   const packageConflicts = entries.filter((entry) => entry.decision === 'PACKAGED' && entry.conflicts.length > 0);
-  const canConfirmNow = Boolean(isActive && !hasUnprocessed && packageConflicts.length === 0 && canConfirm);
+  const unprocessedCount = entries.filter((entry) => entry.decision === 'UNPROCESSED').length;
+  const canConfirmNow = Boolean(isActive && unprocessedCount === 0 && packageConflicts.length === 0 && canConfirm);
+  const skipTarget = skipTargetId ? entries.find((entry) => entry.id === skipTargetId) ?? null : null;
+  const eligibleForStart = data.eligibleOrderCount;
+  const readiness = data.startReadiness;
 
-  const invoke = <T,>(
-    action: (input: unknown) => Promise<ActionResult<T>>,
-    input: unknown,
-    successMessage: string,
-    onSuccess?: (data: T) => void,
-  ) => {
+  const handleError = React.useCallback((result: { error: string; code?: string }) => {
+    setActionError(result.error);
+    setActionErrorCode(result.code ?? null);
+    toast.error(result.error);
+    return result.code ?? null;
+  }, []);
+
+  const isConflictCode = (code: string | null) => code === 'CONFLICT' || code === 'VERSION_CONFLICT' || code === 'NOT_FOUND';
+
+  /** Re-reads the open workspace after a conflict so versions resync; browsing position is local and survives. */
+  const reloadWorkspace = React.useCallback(async (batchId: string) => {
+    const result = await loadReadyParcelWorkspaceAction({ storeId, batchId });
+    if (result.ok) setWorkspace(result.data);
+  }, [storeId]);
+
+  const initialPosition = (view: ReadyParcelWorkflowView): number | null => {
+    if (view.batch.status === 'COMPLETED' || view.batch.status === 'DISCARDED') return null;
+    const seq = view.batch.currentSequence;
+    return seq >= 1 && seq <= view.entries.length ? seq : null;
+  };
+
+  const openBatch = React.useCallback(async (batchId: string) => {
     setActionError(null);
     setActionErrorCode(null);
-    startTransition(async () => {
-      const result = await action(input);
+    setLoadingBatchId(batchId);
+    try {
+      const result = await loadReadyParcelWorkspaceAction({ storeId, batchId });
       if (!result.ok) {
-        setActionError(result.error);
-        setActionErrorCode(result.code ?? null);
-        toast.error(result.error);
-        if (result.code === 'CONFLICT' || result.code === 'VERSION_CONFLICT' || result.code === 'NOT_FOUND') router.refresh();
+        handleError(result);
         return;
       }
-      setActionError(null);
-      setActionErrorCode(null);
-      toast.success(successMessage);
-      onSuccess?.(result.data);
-      router.refresh();
-    });
-  };
-
-  const currentBatchInput = batch ? {
-    storeId,
-    batchId: batch.id,
-    expectedBatchVersion: batch.version,
-    idempotencyKey: generateIdempotencyKey(),
-  } : null;
-
-  /*
-   * Closing always lands back on the unfinished batch when one exists: the
-   * `?batch=` parameter is dropped, the server resolves the unfinished batch as
-   * the workspace, and the effect above reopens it. With no unfinished batch
-   * the workspace simply closes.
-   */
-  const handleWorkspaceOpenChange = (nextOpen: boolean) => {
-    if (nextOpen) {
+      setWorkspace(result.data);
+      setActiveSequence(initialPosition(result.data));
+      setDirection(null);
       setWorkspaceOpen(true);
-      return;
+    } finally {
+      setLoadingBatchId(null);
     }
-    if (data.activeBatch) {
-      router.replace(batchHref(storeId, data.activeBatch.id), { scroll: false });
-      setWorkspaceOpen(true);
-      return;
-    }
+  }, [storeId, handleError]);
+
+  const closeWorkspace = React.useCallback(() => {
     setWorkspaceOpen(false);
-    router.replace(`/inventory/racks/ready-parcel?store=${encodeURIComponent(storeId)}`, { scroll: false });
+    setWorkspace(null);
+    setActiveSequence(null);
+    setDirection(null);
+    setSkipTargetId(null);
+    if (dirtyRef.current) {
+      dirtyRef.current = false;
+      router.refresh();
+    }
+  }, [router]);
+
+  const animationTokenRef = React.useRef(0);
+
+  /** Local parcel browsing: no requests, no writes. Direction drives the slide animation (CSS collapses it under reduced-motion). */
+  const goTo = (sequence: number) => {
+    if (!workspace) return;
+    const target = sequence > entries.length ? null : Math.max(1, sequence);
+    const currentPos = activeSequence ?? entries.length + 1;
+    const targetPos = target ?? entries.length + 1;
+    if (targetPos === currentPos) return;
+    setDirection(targetPos > currentPos ? 'next' : 'prev');
+    setActiveSequence(target);
+    // Fallback clear if animationend never fires (e.g. element remounts);
+    // tokenised so a rapid second navigation is never cut short.
+    const token = ++animationTokenRef.current;
+    window.setTimeout(() => {
+      if (animationTokenRef.current === token) setDirection(null);
+    }, 320);
   };
 
-  const openWorkspace = () => {
-    if (!workspace) return;
-    setWorkspaceOpen(true);
-    router.replace(batchHref(storeId, workspace.batch.id), { scroll: false });
+  const batchInput = React.useCallback(() => {
+    if (!workspace) return null;
+    return {
+      storeId,
+      batchId: workspace.batch.id,
+      expectedBatchVersion: workspace.batch.version,
+      idempotencyKey: generateIdempotencyKey(),
+    };
+  }, [workspace, storeId]);
+
+  const applyMutation = React.useCallback((result: ReadyParcelMutationResult) => {
+    dirtyRef.current = true;
+    setWorkspace((prev) => {
+      if (!prev) return prev;
+      const byId = new Map<string, ReadyParcelEntryView>([[result.entry.id, result.entry], ...result.refreshed.map((entry) => [entry.id, entry] as const)]);
+      return {
+        ...prev,
+        batch: {
+          ...prev.batch,
+          version: result.batchVersion,
+          currentSequence: result.currentSequence,
+          totalOrders: result.counts.totalOrders,
+          packagedCount: result.counts.packaged,
+          skippedCount: result.counts.skipped,
+          unprocessedCount: result.counts.unprocessed,
+        },
+        entries: prev.entries.map((entry) => byId.get(entry.id) ?? entry),
+      };
+    });
+  }, []);
+
+  const saveDecision = async (entry: ReadyParcelEntryView, decision: 'PACKAGED' | 'UNPROCESSED') => {
+    const input = batchInput();
+    if (!input || !canUpdate || !isActive || packagingPendingId !== null) return;
+    setPackagingPendingId(entry.id);
+    try {
+      const result = await setReadyParcelDecisionAction({
+        ...input,
+        entryId: entry.id,
+        expectedEntryVersion: entry.version,
+        decision,
+      });
+      if (!result.ok) {
+        const code = handleError(result);
+        if (isConflictCode(code)) await reloadWorkspace(input.batchId);
+        return;
+      }
+      applyMutation(result.data);
+    } finally {
+      setPackagingPendingId(null);
+    }
+  };
+
+  const skipEntry = async () => {
+    const input = batchInput();
+    if (!input || !skipTarget || !canUpdate || !isActive) return;
+    setActionPending('skip');
+    try {
+      const result = await skipReadyParcelOrderAction({
+        ...input,
+        entryId: skipTarget.id,
+        expectedEntryVersion: skipTarget.version,
+        expectedSequence: skipTarget.sequence,
+        confirmation: 'SKIP',
+      });
+      if (!result.ok) {
+        const code = handleError(result);
+        if (isConflictCode(code)) {
+          setSkipTargetId(null);
+          await reloadWorkspace(input.batchId);
+        }
+        return;
+      }
+      applyMutation(result.data);
+      setSkipTargetId(null);
+      // Advance locally to the next parcel (or the overview past the last),
+      // without waiting on any refresh. Failure above never advances.
+      const next = skipTarget.sequence >= entries.length ? null : skipTarget.sequence + 1;
+      setDirection('next');
+      const token = ++animationTokenRef.current;
+      window.setTimeout(() => {
+        if (animationTokenRef.current === token) setDirection(null);
+      }, 320);
+      setActiveSequence(next);
+    } finally {
+      setActionPending(null);
+    }
+  };
+
+  const runEntryAction = async (key: string, entry: ReadyParcelEntryView, call: (input: NonNullable<ReturnType<typeof batchInput>>, entry: ReadyParcelEntryView) => Promise<ActionResult<ReadyParcelMutationResult>>, successMessage: string) => {
+    const input = batchInput();
+    if (!input || !canUpdate || !isActive) return;
+    setActionPending(key);
+    try {
+      const result = await call(input, entry);
+      if (!result.ok) {
+        const code = handleError(result);
+        if (isConflictCode(code)) await reloadWorkspace(input.batchId);
+        return;
+      }
+      applyMutation(result.data);
+      toast.success(successMessage);
+    } finally {
+      setActionPending(null);
+    }
+  };
+
+  const refreshSuggestion = (entry: ReadyParcelEntryView) => runEntryAction('refresh', entry,
+    (input, target) => refreshReadyParcelSuggestionAction({ ...input, entryId: target.id, expectedEntryVersion: target.version }),
+    'Rack suggestion refreshed.');
+
+  const resetAllocation = (entry: ReadyParcelEntryView) => runEntryAction('reset', entry,
+    (input, target) => resetReadyParcelAllocationAction({ ...input, entryId: target.id, expectedEntryVersion: target.version }),
+    'Rack selection reset.');
+
+  const runLifecycle = async (key: string, call: () => Promise<ActionResult<{ saved: boolean; batchVersion: number; status: 'PAUSED' | 'IN_PROGRESS' | 'DISCARDED' }>>, successMessage: string) => {
+    setActionPending(key);
+    try {
+      const result = await call();
+      if (!result.ok) {
+        const code = handleError(result);
+        if (isConflictCode(code) && batch) await reloadWorkspace(batch.id);
+        return;
+      }
+      dirtyRef.current = true;
+      setWorkspace((prev) => prev ? { ...prev, batch: { ...prev.batch, version: result.data.batchVersion, status: result.data.status } } : prev);
+      toast.success(successMessage);
+    } finally {
+      setActionPending(null);
+    }
+  };
+
+  const pauseBatch = () => {
+    const input = batchInput();
+    if (!input || !canUpdate || !isActive) return;
+    void runLifecycle('pause', () => pauseReadyParcelBatchAction(input), 'Batch paused.');
+  };
+
+  const resumeBatch = () => {
+    const input = batchInput();
+    if (!input || !canUpdate || !isPaused) return;
+    void runLifecycle('resume', () => resumeReadyParcelBatchAction(input), 'Batch resumed.');
+  };
+
+  const confirmBatch = async () => {
+    const input = batchInput();
+    if (!input || !canConfirmNow) return;
+    setActionPending('confirm');
+    try {
+      const result = await confirmReadyParcelBatchAction(input);
+      if (!result.ok) {
+        const code = handleError(result);
+        if (isConflictCode(code)) await reloadWorkspace(input.batchId);
+        return;
+      }
+      setConfirmOpen(false);
+      toast.success('Rack-out confirmed.');
+      setWorkspaceOpen(false);
+      setWorkspace(null);
+      setActiveSequence(null);
+      dirtyRef.current = false;
+      router.refresh();
+    } finally {
+      setActionPending(null);
+    }
+  };
+
+  const discardBatch = async () => {
+    const input = batchInput();
+    if (!input || !canDiscard || (!isActive && !isPaused) || discardText.trim() !== 'DISCARD') return;
+    setActionPending('discard');
+    try {
+      const result = await discardReadyParcelBatchAction({ ...input, confirmation: 'DISCARD' });
+      if (!result.ok) {
+        const code = handleError(result);
+        if (isConflictCode(code)) await reloadWorkspace(input.batchId);
+        return;
+      }
+      setDiscardOpen(false);
+      setDiscardText('');
+      toast.success('Batch discarded. Nothing was moved.');
+      setWorkspaceOpen(false);
+      setWorkspace(null);
+      setActiveSequence(null);
+      dirtyRef.current = false;
+      router.refresh();
+    } finally {
+      setActionPending(null);
+    }
+  };
+
+  const startBatch = async () => {
+    setActionPending('start');
+    setActionError(null);
+    setActionErrorCode(null);
+    try {
+      const result = await startReadyParcelBatchAction({ storeId, idempotencyKey: generateIdempotencyKey() });
+      if (!result.ok) {
+        handleError(result);
+        return;
+      }
+      toast.success('Ready Parcel batch started.');
+      await openBatch(result.data.batchId);
+    } finally {
+      setActionPending(null);
+    }
   };
 
   const loadHistory = React.useCallback(async (): Promise<
@@ -145,85 +363,8 @@ export function ReadyParcelWorkspace({
     return { ok: true, batches: result.data.batches };
   }, [storeId]);
 
-  const startBatch = () => invoke(startReadyParcelBatchAction, {
-    storeId,
-    idempotencyKey: generateIdempotencyKey(),
-  }, 'Ready Parcel batch started.', (result) => {
-    setWorkspaceOpen(true);
-    router.replace(batchHref(storeId, result.batchId), { scroll: false });
-  });
-
-  const navigate = (sequence: number) => {
-    if (!batch || !currentBatchInput || !canUpdate || !isActive) return;
-    invoke(navigateReadyParcelBatchAction, { ...currentBatchInput, sequence }, `Opened parcel ${sequence}.`);
-  };
-
-  const saveDecision = (entry: ReadyParcelEntryView, decision: 'PACKAGED' | 'UNPROCESSED') => {
-    if (!batch || !currentBatchInput || !canUpdate || !isActive) return;
-    invoke(setReadyParcelDecisionAction, {
-      ...currentBatchInput,
-      entryId: entry.id,
-      expectedEntryVersion: entry.version,
-      decision,
-    }, decision === 'PACKAGED' ? 'Packaging saved.' : 'Packaging decision removed.');
-  };
-
-  const skip = () => {
-    if (!batch || !currentBatchInput || !skipTarget || !canUpdate || !isActive) return;
-    invoke(skipReadyParcelOrderAction, {
-      ...currentBatchInput,
-      entryId: skipTarget.id,
-      expectedEntryVersion: skipTarget.version,
-      expectedSequence: skipTarget.sequence,
-      confirmation: 'SKIP',
-    }, 'Order skipped.', () => setSkipTarget(null));
-  };
-
-  const refreshSuggestion = (entry: ReadyParcelEntryView) => {
-    if (!batch || !currentBatchInput || !canUpdate || !isActive) return;
-    invoke(refreshReadyParcelSuggestionAction, {
-      ...currentBatchInput,
-      entryId: entry.id,
-      expectedEntryVersion: entry.version,
-    }, 'Rack suggestion refreshed.');
-  };
-
-  const resetAllocation = (entry: ReadyParcelEntryView) => {
-    if (!batch || !currentBatchInput || !canUpdate || !isActive) return;
-    invoke(resetReadyParcelAllocationAction, {
-      ...currentBatchInput,
-      entryId: entry.id,
-      expectedEntryVersion: entry.version,
-    }, 'Rack selection reset.');
-  };
-
-  const pauseBatch = () => {
-    if (!batch || !currentBatchInput || !canUpdate || !isActive) return;
-    invoke(pauseReadyParcelBatchAction, currentBatchInput, 'Batch paused.');
-  };
-
-  const resumeBatch = () => {
-    if (!batch || !currentBatchInput || !canUpdate || (!isPaused && !isActive)) return;
-    invoke(resumeReadyParcelBatchAction, currentBatchInput, 'Batch resumed.');
-  };
-
-  const confirmBatch = () => {
-    if (!batch || !currentBatchInput || !canConfirmNow) return;
-    invoke(confirmReadyParcelBatchAction, currentBatchInput, 'Rack-out confirmed.', () => setConfirmOpen(false));
-  };
-
-  const discardBatch = () => {
-    if (!batch || !currentBatchInput || !canDiscard || !isPaused && !isActive || discardText.trim() !== 'DISCARD') return;
-    invoke(discardReadyParcelBatchAction, { ...currentBatchInput, confirmation: 'DISCARD' }, 'Batch discarded. Nothing was moved.', () => {
-      setDiscardOpen(false);
-      setDiscardText('');
-      router.replace(`/inventory/racks/ready-parcel?store=${encodeURIComponent(storeId)}`);
-    });
-  };
-
-  const canMutateCurrent = Boolean(canUpdate && isActive && currentEntry);
-  const eligibleForStart = data.eligibleOrderCount;
-  const readiness = data.startReadiness;
+  const activeBatch = data.activeBatch;
+  const showingActive = Boolean(activeBatch && batch?.id === activeBatch.id && workspaceOpen);
 
   return (
     <div className="space-y-4">
@@ -234,17 +375,27 @@ export function ReadyParcelWorkspace({
           <AlertDescription>{actionError}</AlertDescription>
         </Alert>
       ) : null}
-      {pending ? <div className="flex min-h-10 items-center gap-2 rounded-lg border bg-muted/40 px-3 text-sm text-muted-foreground" role="status" aria-live="polite"><Loader2 className="size-4 animate-spin" /> Saving…</div> : null}
 
-      {data.activeBatch && batch?.id !== data.activeBatch.id ? (
-        <Alert>
-          <Clock3 className="size-4" />
-          <AlertTitle>You have an unfinished batch</AlertTitle>
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-            <span>Finish or discard it before starting another.</span>
-            <Link className="font-medium text-primary underline-offset-4 hover:underline" href={batchHref(storeId, data.activeBatch.id)}>Open batch</Link>
-          </AlertDescription>
-        </Alert>
+      {activeBatch && !showingActive ? (
+        <Card>
+          <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <CardTitle className="flex flex-wrap items-center gap-2">Batch {activeBatch.id.slice(-8)} <BatchStatus status={activeBatch.status} /></CardTitle>
+              <CardDescription>
+                {activeBatch.storeName} · {activeBatch.packagedCount} packaged · {activeBatch.skippedCount} skipped · {activeBatch.unprocessedCount} unprocessed · {activeBatch.totalOrders} total
+              </CardDescription>
+            </div>
+            <Button
+              type="button"
+              className="min-h-11 shrink-0"
+              onClick={() => void openBatch(activeBatch.id)}
+              disabled={loadingBatchId !== null}
+            >
+              {loadingBatchId === activeBatch.id ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
+              Resume batch
+            </Button>
+          </CardHeader>
+        </Card>
       ) : null}
 
       {!data.activeBatch && canStart ? (
@@ -256,8 +407,8 @@ export function ReadyParcelWorkspace({
           <CardContent className="space-y-3">
             {readiness.blocked ? <PendingRackWorkWarning readiness={readiness} /> : null}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
-              <Button className="min-h-11" onClick={startBatch} disabled={pending || eligibleForStart === 0 || readiness.blocked}>
-                {pending ? <Loader2 className="size-4 animate-spin" /> : <PackageCheck className="size-4" />}
+              <Button className="min-h-11" onClick={() => void startBatch()} disabled={actionPending === 'start' || eligibleForStart === 0 || readiness.blocked}>
+                {actionPending === 'start' ? <Loader2 className="size-4 animate-spin" /> : <PackageCheck className="size-4" />}
                 Start batch
               </Button>
             </div>
@@ -272,54 +423,35 @@ export function ReadyParcelWorkspace({
       ) : null}
 
       {workspace ? (
-        <>
-          {!workspaceOpen ? (
-            <Card>
-              <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div className="space-y-1">
-                  <CardTitle className="flex flex-wrap items-center gap-2">Batch {workspace.batch.id.slice(-8)} <BatchStatus status={workspace.batch.status} /></CardTitle>
-                  <CardDescription>
-                    {workspace.batch.storeName} · {workspace.batch.packagedCount} packaged · {workspace.batch.skippedCount} skipped · {workspace.batch.unprocessedCount} unprocessed
-                  </CardDescription>
-                </div>
-                <Button type="button" className="min-h-11 shrink-0" onClick={openWorkspace}>
-                  {isReadOnly ? 'View batch' : 'Continue batch'}
-                </Button>
-              </CardHeader>
-            </Card>
-          ) : null}
-          <BatchWorkspace
-            open={workspaceOpen}
-            onOpenChange={handleWorkspaceOpenChange}
-            workspace={workspace}
-            currentEntry={currentEntry}
-            entries={entries}
-            isActive={isActive}
-            isPaused={isPaused}
-            isReadOnly={isReadOnly}
-            canUpdate={canUpdate}
-            canConfirm={canConfirm}
-            canDiscard={canDiscard}
-            canMutateCurrent={canMutateCurrent}
-            canConfirmNow={canConfirmNow}
-            hasUnprocessed={hasUnprocessed}
-            pending={pending}
-            navigate={navigate}
-            saveDecision={saveDecision}
-            requestSkip={(entry) => setSkipTarget(entry)}
-            refreshSuggestion={refreshSuggestion}
-            resetAllocation={resetAllocation}
-            resumeBatch={resumeBatch}
-            pauseBatch={pauseBatch}
-            openConfirm={() => setConfirmOpen(true)}
-            openDiscard={() => { setDiscardText(''); setDiscardOpen(true); }}
-          />
-        </>
+        <BatchWorkspace
+          open={workspaceOpen}
+          onOpenChange={(next) => { if (!next) closeWorkspace(); }}
+          workspace={workspace}
+          activeSequence={activeSequence}
+          direction={direction}
+          onNavigate={goTo}
+          onAnimationEnd={() => setDirection(null)}
+          canUpdate={canUpdate}
+          canConfirm={canConfirm}
+          canDiscard={canDiscard}
+          canMutateCurrent={canMutateCurrent}
+          canConfirmNow={canConfirmNow}
+          packagingPendingEntryId={packagingPendingId}
+          actionPending={actionPending}
+          saveDecision={(entry, decision) => void saveDecision(entry, decision)}
+          requestSkip={(entry) => setSkipTargetId(entry.id)}
+          refreshSuggestion={refreshSuggestion}
+          resetAllocation={resetAllocation}
+          resumeBatch={resumeBatch}
+          pauseBatch={pauseBatch}
+          openConfirm={() => setConfirmOpen(true)}
+          openDiscard={() => { setDiscardText(''); setDiscardOpen(true); }}
+        />
       ) : null}
 
-      <BatchHistory storeId={storeId} currentId={workspace?.batch.id ?? null} load={loadHistory} />
+      <BatchHistory storeId={storeId} currentId={workspace?.batch.id ?? null} load={loadHistory} onView={(batchId) => void openBatch(batchId)} />
 
-      <AlertDialog open={Boolean(skipTarget)} onOpenChange={(open) => { if (!open) setSkipTarget(null); }}>
+      <AlertDialog open={Boolean(skipTarget)} onOpenChange={(open) => { if (!open) setSkipTargetId(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Skip this order?</AlertDialogTitle>
@@ -328,9 +460,9 @@ export function ReadyParcelWorkspace({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending}>Keep processing</AlertDialogCancel>
-            <AlertDialogAction disabled={pending || !canUpdate || !isActive} onClick={(event) => { event.preventDefault(); skip(); }}>
-              {pending ? <Loader2 className="size-4 animate-spin" /> : <SkipForward className="size-4" />} Skip order
+            <AlertDialogCancel disabled={actionPending === 'skip'}>Keep processing</AlertDialogCancel>
+            <AlertDialogAction disabled={actionPending === 'skip' || !canUpdate || !isActive} onClick={(event) => { event.preventDefault(); void skipEntry(); }}>
+              {actionPending === 'skip' ? <Loader2 className="size-4 animate-spin" /> : <SkipForward className="size-4" />} Skip order
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -345,9 +477,9 @@ export function ReadyParcelWorkspace({
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending}>Review batch</AlertDialogCancel>
-            <AlertDialogAction disabled={pending || !canConfirmNow} onClick={(event) => { event.preventDefault(); confirmBatch(); }}>
-              {pending ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />} Confirm rack-out
+            <AlertDialogCancel disabled={actionPending === 'confirm'}>Review batch</AlertDialogCancel>
+            <AlertDialogAction disabled={actionPending === 'confirm' || !canConfirmNow} onClick={(event) => { event.preventDefault(); void confirmBatch(); }}>
+              {actionPending === 'confirm' ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />} Confirm rack-out
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -361,15 +493,15 @@ export function ReadyParcelWorkspace({
               Nothing is moved and the orders stay as they are. Type <strong>DISCARD</strong> to confirm.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <Input autoComplete="off" aria-label="Type DISCARD to confirm" value={discardText} onChange={(event) => setDiscardText(event.target.value)} placeholder="Type DISCARD" className="min-h-11" disabled={pending} />
+          <Input autoComplete="off" aria-label="Type DISCARD to confirm" value={discardText} onChange={(event) => setDiscardText(event.target.value)} placeholder="Type DISCARD" className="min-h-11" disabled={actionPending === 'discard'} />
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={pending}>Keep batch</AlertDialogCancel>
+            <AlertDialogCancel disabled={actionPending === 'discard'}>Keep batch</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              disabled={pending || discardText.trim() !== 'DISCARD' || !canDiscard || !batch || (!isActive && !isPaused)}
-              onClick={(event) => { event.preventDefault(); discardBatch(); }}
+              disabled={actionPending === 'discard' || discardText.trim() !== 'DISCARD' || !canDiscard || !batch || (!isActive && !isPaused)}
+              onClick={(event) => { event.preventDefault(); void discardBatch(); }}
             >
-              {pending ? <Loader2 className="size-4 animate-spin" /> : <XCircle className="size-4" />} Discard batch
+              {actionPending === 'discard' ? <Loader2 className="size-4 animate-spin" /> : <XCircle className="size-4" />} Discard batch
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

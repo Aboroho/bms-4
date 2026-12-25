@@ -10,7 +10,6 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Checkbox } from '@/components/ui/checkbox';
 import { formatDateTime } from '@/lib/dates';
 import type { ReadyParcelBatchSummary, ReadyParcelEntryView, ReadyParcelWorkflowView } from '@/features/inventory/domain/ready-parcel.types';
-import type { ReadyParcelConflict } from '@/features/inventory/domain/ready-parcel-messages';
 
 /** Shared ready-parcel components: step nav, batch cards, status badges, helpers. */
 export function ParcelStepNavigation({
@@ -52,7 +51,6 @@ export function BatchOverview({
   isCompleted,
   isDiscarded,
   canUpdate,
-  pending,
   navigate,
 }: {
   batch: ReadyParcelWorkflowView['batch'];
@@ -63,7 +61,6 @@ export function BatchOverview({
   isCompleted: boolean;
   isDiscarded: boolean;
   canUpdate: boolean;
-  pending: boolean;
   navigate: (sequence: number) => void;
 }) {
   const packagedConflicts = packageConflictsForEntries(entries);
@@ -127,7 +124,6 @@ export function BatchOverview({
                         variant="outline"
                         className="min-h-10"
                         onClick={() => navigate(entry.sequence)}
-                        disabled={!isActive || !canUpdate || pending}
                       >Review parcel {entry.sequence}</Button>
                     ) : null}
                   </div>
@@ -158,6 +154,7 @@ export function ParcelCard({
   canUpdate,
   canMutate,
   pending,
+  packagingPending,
   canTogglePackage,
   saveDecision,
   refreshSuggestion,
@@ -167,7 +164,10 @@ export function ParcelCard({
   readOnly: boolean;
   canUpdate: boolean;
   canMutate: boolean;
+  /** Any card action (refresh/reset) is in flight — disables those buttons. */
   pending: boolean;
+  /** This parcel's packaging toggle is saving; shown inline in the control. */
+  packagingPending: boolean;
   canTogglePackage: boolean;
   saveDecision: (entry: ReadyParcelEntryView, decision: 'PACKAGED' | 'UNPROCESSED') => void;
   refreshSuggestion: (entry: ReadyParcelEntryView) => void;
@@ -207,8 +207,8 @@ export function ParcelCard({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-col gap-1 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0">
-                      <p className="font-medium">{line.productTitle}{line.variantLabel ? ` · ${line.variantLabel}` : ''}</p>
-                      <p className="font-mono text-xs text-muted-foreground">SKU {line.sku}</p>
+                      {/* SKU only: the product title stays in the server snapshot but is not rendered. */}
+                      <p className="font-mono text-sm font-medium">SKU {line.sku}</p>
                     </div>
                     <Badge variant="outline" className="self-start tabular-nums">Required × {line.quantity}</Badge>
                   </div>
@@ -254,30 +254,39 @@ export function ParcelCard({
 
         {/*
           The packaging decision belongs to this order, so it is made here and
-          the label names the order. The saving behaviour, permission check and
-          allocation validation are unchanged.
+          the label names the order. While the save is in flight the spinner
+          replaces the checkbox *inside this control only* — the rest of the
+          workspace stays interactive, and the saved state appears once the
+          server confirms. The toggle is not clickable again until it settles.
         */}
         {!readOnly ? (
           <label
             htmlFor={packagingId}
             data-testid="parcel-packaging-checkbox"
-            className={`flex min-h-12 min-w-0 items-center gap-3 rounded-lg border px-3 py-2 ${entry.decision === 'PACKAGED' ? 'border-success/50 bg-success/5' : 'bg-background'} ${canTogglePackage ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}
+            aria-busy={packagingPending || undefined}
+            className={`flex min-h-12 min-w-0 items-center gap-3 rounded-lg border px-3 py-2 ${entry.decision === 'PACKAGED' ? 'border-success/50 bg-success/5' : 'bg-background'} ${canTogglePackage && !packagingPending ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'}`}
           >
-            <Checkbox
-              id={packagingId}
-              checked={entry.decision === 'PACKAGED'}
-              onCheckedChange={(checked) => saveDecision(entry, checked ? 'PACKAGED' : 'UNPROCESSED')}
-              disabled={!canTogglePackage || pending}
-              aria-label={`I have completed packaging order ${order.code}.`}
-            />
+            {packagingPending ? (
+              <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden="true" />
+            ) : (
+              <Checkbox
+                id={packagingId}
+                checked={entry.decision === 'PACKAGED'}
+                onCheckedChange={(checked) => saveDecision(entry, checked ? 'PACKAGED' : 'UNPROCESSED')}
+                disabled={!canTogglePackage}
+                aria-label={`I have completed packaging order ${order.code}.`}
+              />
+            )}
             <span className="min-w-0">
               <span className="block truncate text-sm font-semibold">I have completed packaging {order.code}.</span>
               <span className="block truncate text-xs text-muted-foreground">
-                {entry.decision === 'PACKAGED'
-                  ? 'Saved'
-                  : entry.decision === 'SKIPPED'
-                    ? 'Skipped · undo the skip to change this parcel'
-                    : canUpdate ? 'Saves the decision for this order' : 'View-only access'}
+                {packagingPending
+                  ? 'Saving…'
+                  : entry.decision === 'PACKAGED'
+                    ? 'Saved'
+                    : entry.decision === 'SKIPPED'
+                      ? 'Skipped · undo the skip to change this parcel'
+                      : canUpdate ? 'Saves the decision for this order' : 'View-only access'}
               </span>
             </span>
           </label>
@@ -361,12 +370,10 @@ function ParcelConflicts({
   );
 }
 
-/** `Canvas bag (BAG-001)` for a stock item in this parcel — never its ID. */
+/** The SKU for a stock item in this parcel — never its ID or title. */
 function itemLabelForEntry(entry: ReadyParcelEntryView, stockItemId: string): string {
   const line = entry.order.lines.find((row) => row.stockItemId === stockItemId);
-  if (!line) return 'this product';
-  const name = line.variantLabel ? `${line.productTitle} · ${line.variantLabel}` : line.productTitle;
-  return `${name} (${line.sku})`;
+  return line ? line.sku : 'this product';
 }
 
 export function ProductImage({ src }: { src: string | null }) {
@@ -388,10 +395,13 @@ export function BatchHistory({
   storeId,
   currentId,
   load,
+  onView,
 }: {
   storeId: string;
   currentId: string | null;
   load: () => Promise<{ ok: true; batches: ReadyParcelBatchSummary[] } | { ok: false; error: string }>;
+  /** Opens the batch's workspace client-side; falls back to a link when absent. */
+  onView?: (batchId: string) => void;
 }) {
   const [state, setState] = React.useState<
     { status: 'idle' } | { status: 'loading' } | { status: 'error'; error: string } | { status: 'loaded'; batches: ReadyParcelBatchSummary[] }
@@ -438,7 +448,11 @@ export function BatchHistory({
                   <p className="flex flex-wrap items-center gap-2 font-medium">Batch {row.id.slice(-8)} <BatchStatus status={row.status} /></p>
                   <p className="text-xs text-muted-foreground">{formatDateTime(row.completedAt ?? row.createdAt)} · {row.packagedCount} packaged · {row.skippedCount} skipped · {row.totalOrders} total · {row.creatorName}</p>
                 </div>
-                <Link href={batchHref(storeId, row.id)} aria-current={currentId === row.id ? 'page' : undefined} className="inline-flex min-h-10 items-center justify-center rounded-md border px-3 text-sm font-medium hover:bg-accent">View snapshot</Link>
+                {onView ? (
+                  <button type="button" onClick={() => onView(row.id)} aria-current={currentId === row.id ? 'page' : undefined} className="inline-flex min-h-10 items-center justify-center rounded-md border px-3 text-sm font-medium hover:bg-accent">View snapshot</button>
+                ) : (
+                  <Link href={batchHref(storeId, row.id)} aria-current={currentId === row.id ? 'page' : undefined} className="inline-flex min-h-10 items-center justify-center rounded-md border px-3 text-sm font-medium hover:bg-accent">View snapshot</Link>
+                )}
               </li>
             ))}
           </ul>

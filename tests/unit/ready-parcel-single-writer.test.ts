@@ -22,8 +22,8 @@ const OPERATIONS: Record<string, string[]> = {
     'refreshReadyParcelSuggestion',
     'resetReadyParcelAllocation',
   ],
+  // Browsing is client-side state; there is deliberately no navigate operation.
   'src/features/inventory/application/workflows/ready-parcel-lifecycle.ts': [
-    'navigateReadyParcelBatch',
     'pauseReadyParcelBatch',
     'resumeReadyParcelBatch',
     'discardReadyParcelBatch',
@@ -65,12 +65,10 @@ describe('Ready Parcel operations are single-transaction and replay-safe', () =>
   });
 
   it('the workflow exports its operations only through the original path', async () => {
-    const { startReadyParcelBatch, confirmReadyParcelBatch, setReadyParcelDecision, navigateReadyParcelBatch } = await import(
-      '@/features/inventory/application/workflows/ready-parcel'
-    );
-    expect(typeof startReadyParcelBatch).toBe('function');
-    expect(typeof confirmReadyParcelBatch).toBe('function');
-    expect(typeof setReadyParcelDecision).toBe('function');
-    expect(typeof navigateReadyParcelBatch).toBe('function');
+    const workflow = await import('@/features/inventory/application/workflows/ready-parcel');
+    expect(typeof workflow.startReadyParcelBatch).toBe('function');
+    expect(typeof workflow.confirmReadyParcelBatch).toBe('function');
+    expect(typeof workflow.setReadyParcelDecision).toBe('function');
+    expect(workflow).not.toHaveProperty('navigateReadyParcelBatch');
   });
 });

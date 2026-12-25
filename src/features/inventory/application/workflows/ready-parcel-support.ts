@@ -2,10 +2,10 @@ import 'server-only';
 
 import { type Tx } from '@/lib/db';
 import { Prisma } from '@prisma/client';
-import { ConflictError, NotFoundError } from '@/lib/errors';
+import { ConflictError, NotFoundError, VersionConflictError } from '@/lib/errors';
 import { logger } from '@/lib/logging';
 import { suggestReadyParcelAllocation, type ReadyParcelAllocation } from '@/features/inventory/domain/policies/ready-parcel.policy';
-import { INSUFFICIENT_RACK_STOCK_MESSAGE, formatItemLabel, stockItemLabelsFromLines, type ReadyParcelLabelLookup } from '@/features/inventory/domain/ready-parcel-messages';
+import { INSUFFICIENT_RACK_STOCK_MESSAGE, formatSkuLabel, stockItemLabelsFromLines, type ReadyParcelLabelLookup } from '@/features/inventory/domain/ready-parcel-messages';
 import type { ReadyParcelOrderSnapshot } from '@/features/inventory/domain/ready-parcel.types';
 import { READY_ORDER_INCLUDE, RackState, ReadyParcelEntryRecord, ReadyParcelOrderRecord, loadRackState, orderSnapshot, packagedAllocations, readOrderSnapshot, snapshotLines } from '../queries/ready-parcel-page';
 import { type SessionUser } from '@/lib/auth/session';
@@ -29,6 +29,26 @@ export async function findReadyOrder(tx: Tx, orderId: string): Promise<ReadyParc
   return order;
 }
 
+/**
+ * The live-vs-frozen check every parcel mutation runs inside its transaction:
+ * the order must still be in this store, still ready to dispatch, not already
+ * racked out or packaged, and byte-identical to the frozen snapshot. Pure
+ * over an already-loaded order row, so batch confirmation can apply it to a
+ * whole set of orders read with one query.
+ */
+export function assertLiveOrderMatchesSnapshot(
+  order: ReadyParcelOrderRecord,
+  storeId: string,
+  frozenSnapshot: ReadyParcelOrderSnapshot,
+): void {
+  if (
+    order.storeId !== storeId || order.status !== 'READY_TO_DISPATCH' || order.readyParcelRackOutBatchId ||
+    order.packagedAt || !snapshotsEqual(orderSnapshot(order), frozenSnapshot)
+  ) {
+    throw new ConflictError(`Order ${frozenSnapshot.code} changed after this batch started. Its saved parcel cannot be applied; resume or discard the batch.`);
+  }
+}
+
 export async function assertOrderSnapshotStillReady(
   tx: Tx,
   orderId: string,
@@ -36,12 +56,7 @@ export async function assertOrderSnapshotStillReady(
   frozenSnapshot: ReadyParcelOrderSnapshot,
 ): Promise<ReadyParcelOrderRecord> {
   const order = await findReadyOrder(tx, orderId);
-  if (
-    order.storeId !== storeId || order.status !== 'READY_TO_DISPATCH' || order.readyParcelRackOutBatchId ||
-    order.packagedAt || !snapshotsEqual(orderSnapshot(order), frozenSnapshot)
-  ) {
-    throw new ConflictError(`Order ${frozenSnapshot.code} changed after this batch started. Its saved parcel cannot be applied; resume or discard the batch.`);
-  }
+  assertLiveOrderMatchesSnapshot(order, storeId, frozenSnapshot);
   return order;
 }
 
@@ -73,7 +88,7 @@ export function rackShortages(
       planned: variant.planned,
       shortfall: variant.shortfall,
     });
-    const label = formatItemLabel(labels.get(variant.stockItemId));
+    const label = formatSkuLabel(labels.get(variant.stockItemId));
     const message = label
       ? `Not enough stock is available in the selected racks for ${label}.`
       : INSUFFICIENT_RACK_STOCK_MESSAGE;
@@ -89,15 +104,44 @@ export function labelForOrder(order: ReadyParcelOrderSnapshot): ReadyParcelLabel
   return stockItemLabelsFromLines(order.lines);
 }
 
+export type RefreshedSuggestions = {
+  /** Entry records with refreshed suggestions/version applied in memory. */
+  entries: ReadyParcelEntryRecord[];
+  /** IDs whose suggestion actually changed (and were therefore written). */
+  changedIds: string[];
+  /** The rack-state snapshot the suggestions were computed from. */
+  rackState: RackState;
+};
+
+/**
+ * Recomputes suggestions for every unfrozen parcel from one rack-state read.
+ *
+ * Suggestions are calculated in memory first; entries whose suggestion is
+ * unchanged are not written and keep their version (their frozen suggestion
+ * was already correct, and bumping their version would only manufacture
+ * conflicts for other operators). Changed entries are written with ONE
+ * parameterized bulk UPDATE guarded per row by the version that was read —
+ * rows are already locked FOR UPDATE by `lockEntries`, so the guard is a
+ * consistency assertion, not the locking mechanism. Packaged parcels keep
+ * their frozen allocation untouched.
+ *
+ * Callers that already loaded rack state in the same transaction (the
+ * packaging decision) pass it in instead of paying for a second read.
+ */
 export async function refreshUnfrozenSuggestions(
   tx: Tx,
   storeId: string,
   entries: ReadyParcelEntryRecord[],
-): Promise<ReadyParcelEntryRecord[]> {
-  const stockItemIds = entries.flatMap((entry) => readOrderSnapshot(entry.orderSnapshot)?.lines.map((line) => line.stockItemId) ?? []);
-  const rackState = await loadRackState(tx, storeId, stockItemIds);
+  rackState?: RackState,
+): Promise<RefreshedSuggestions> {
+  const state = rackState ?? await loadRackState(
+    tx,
+    storeId,
+    entries.flatMap((entry) => readOrderSnapshot(entry.orderSnapshot)?.lines.map((line) => line.stockItemId) ?? []),
+  );
   const reserved = packagedAllocations(entries);
   const refreshed: ReadyParcelEntryRecord[] = [];
+  const changed: Array<{ id: string; expectedVersion: number; suggestion: ReadyParcelAllocation }> = [];
   for (const entry of entries) {
     const order = readOrderSnapshot(entry.orderSnapshot);
     if (!order || entry.decision === 'PACKAGED') {
@@ -106,17 +150,31 @@ export async function refreshUnfrozenSuggestions(
     }
     const suggestion = suggestReadyParcelAllocation({
       lines: snapshotLines(order),
-      rackStocks: rackState.rackStocks,
+      rackStocks: state.rackStocks,
       packagedAllocations: reserved,
-      pendingByStockItem: rackState.pendingByStockItem,
+      pendingByStockItem: state.pendingByStockItem,
     });
-    await tx.readyParcelBatchOrder.update({
-      where: { id: entry.id },
-      data: { suggestion: suggestion as unknown as Prisma.InputJsonValue, version: { increment: 1 } },
-    });
+    if (snapshotsEqual(entry.suggestion, suggestion)) {
+      refreshed.push(entry);
+      continue;
+    }
+    changed.push({ id: entry.id, expectedVersion: entry.version, suggestion });
     refreshed.push({ ...entry, suggestion: suggestion as unknown as Prisma.JsonValue, version: entry.version + 1 });
   }
-  return refreshed;
+  if (changed.length > 0) {
+    const values = Prisma.join(
+      changed.map((row) => Prisma.sql`(${row.id}::text, ${JSON.stringify(row.suggestion)}::jsonb, ${row.expectedVersion}::int)`),
+      ', ',
+    );
+    const updated = await tx.$executeRaw`
+      UPDATE "ReadyParcelBatchOrder" AS entry
+      SET "suggestion" = v.suggestion, "version" = entry."version" + 1, "updatedAt" = NOW()
+      FROM (VALUES ${values}) AS v(id, suggestion, version)
+      WHERE entry."id" = v.id AND entry."version" = v.version
+    `;
+    if (updated !== changed.length) throw new VersionConflictError('Ready Parcel parcel');
+  }
+  return { entries: refreshed, changedIds: changed.map((row) => row.id), rackState: state };
 }
 
 export async function createEvent(

@@ -62,10 +62,8 @@ export const readyParcelSkipSchema = z.object({
   expectedSequence: z.number().int().positive(),
   confirmation: z.literal('SKIP'),
 });
-export const readyParcelNavigateSchema = z.object({
-  ...batchBase,
-  sequence: z.number().int().positive(),
-});
+/** Explicit workspace load (Resume/View a batch) — a read, so no idempotency key. */
+export const readyParcelWorkspaceSchema = z.object({ storeId: id, batchId: id });
 export const readyParcelDiscardSchema = z.object({
   ...batchBase,
   confirmation: z.literal('DISCARD'),

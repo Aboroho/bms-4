@@ -5,7 +5,7 @@ import { PageHeader } from '@/components/shared/page-header';
 import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
 import { ReadyParcelWorkspace } from '@/features/inventory/ui/components//ready-parcel-workspace';
 import { getRackStoreSelection } from '@/features/inventory/server';
-import { getReadyParcelPageData } from '@/features/inventory/server';
+import { getReadyParcelLandingData } from '@/features/inventory/server';
 import { can } from '@/lib/auth/authorize';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 
@@ -29,7 +29,9 @@ export default async function ReadyParcelPage({ searchParams }: {
     return <div className="space-y-4"><PageHeader title="Ready Parcel" /><EmptyState icon={PackageCheck} title="No accessible stores" description="Ask an administrator to assign you to a store." /></div>;
   }
 
-  const data = await getReadyParcelPageData(user, storeId, first('batch') || null);
+  // Landing summary only: the workspace (entries + rack state) is loaded
+  // later, explicitly, by the Resume/View action — never on page open.
+  const data = await getReadyParcelLandingData(user, storeId);
   const availableSections: RackSectionKey[] = [];
   if (user.isSuperAdmin || can(user, 'inventory.racks.view') || can(user, 'inventory.racks.manage')) availableSections.push('list');
   if (user.isSuperAdmin || can(user, 'inventory.racks.transfer')) availableSections.push('transfer');

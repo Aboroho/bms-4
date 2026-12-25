@@ -110,8 +110,6 @@ export type ReadyParcelWorkflowView = {
     snapshot: ReadyParcelFinalSnapshot | null;
   };
   entries: ReadyParcelEntryView[];
-  eligibleOrderCount: number;
-  canStart: boolean;
 };
 
 /**
@@ -141,9 +139,12 @@ export type ReadyParcelHistoryResult = {
 };
 
 /**
- * The Ready Parcel page payload. Batch history is deliberately absent: it is
- * fetched on demand by a separate permission-checked read, so opening the page
- * never loads historical batch records.
+ * The Ready Parcel landing payload. Opening the page loads ONLY this summary:
+ * the store, the eligible-order count, the unfinished batch summary (counts,
+ * not entries), and start readiness. The workspace itself — entries, rack
+ * state, snapshots — is loaded afterwards by `loadReadyParcelWorkspace` when
+ * the user explicitly resumes or views a batch, and batch history has its own
+ * on-demand read.
  */
 export type ReadyParcelPageData = {
   store: { id: string; name: string };
@@ -151,5 +152,27 @@ export type ReadyParcelPageData = {
   canStart: boolean;
   activeBatch: ReadyParcelBatchSummary | null;
   startReadiness: ReadyParcelStartReadiness;
-  workspace: ReadyParcelWorkflowView | null;
+};
+
+/** Decision tallies for one batch, as maintained by every mutation. */
+export type ReadyParcelDecisionCounts = {
+  totalOrders: number;
+  packaged: number;
+  skipped: number;
+  unprocessed: number;
+};
+
+/**
+ * What a parcel mutation returns so the workspace can apply the result locally
+ * (by entry ID) instead of refetching the whole page. `entry` is the mutated
+ * parcel's fresh view; `refreshed` holds the full views of any other parcels
+ * whose suggestions changed in the same transaction; `counts` and
+ * `currentSequence` are the batch's new bookmark values.
+ */
+export type ReadyParcelMutationResult = {
+  entry: ReadyParcelEntryView;
+  refreshed: ReadyParcelEntryView[];
+  batchVersion: number;
+  currentSequence: number;
+  counts: ReadyParcelDecisionCounts;
 };
