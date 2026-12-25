@@ -4,7 +4,18 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Archive, ArchiveRestore, MoreHorizontal, PauseCircle, Pencil, PlayCircle, Trash2 } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  MoreHorizontal,
+  PauseCircle,
+  Pencil,
+  PlayCircle,
+  SlidersHorizontal,
+  Tag,
+  Trash2,
+  TrendingDown,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -22,6 +33,7 @@ import {
   deleteProductAction,
   restoreProductAction,
 } from '@/features/catalogue/server/actions';
+import { ClassificationDialog, ProductPricingDialog, StockPolicyDialog } from './quick-edit-dialogs';
 
 /**
  * The product's actions, in one three-dot menu in the page header.
@@ -44,6 +56,15 @@ import {
  * Every entry keeps the permission it had. Hiding an entry is a convenience,
  * never the authorization: each server action re-checks, and the delete command
  * re-counts its blockers inside the transaction.
+ *
+ * The three quick-edit dialogs are built HERE, from plain data, rather than being
+ * passed in as elements by the page. The page is a Server Component and these
+ * dialogs are Client Components, and their `trigger` is a FUNCTION — which React
+ * cannot serialise across that boundary, so passing them in from the server
+ * threw "Functions cannot be passed directly to Client Components" on every
+ * render and the three menu rows never appeared at all. The page now sends only
+ * serialisable props and this component constructs the triggers itself, which is
+ * client-to-client and therefore fine.
  */
 export function ProductDetailActions({
   productId,
@@ -56,6 +77,7 @@ export function ProductDetailActions({
   canRestore,
   canDelete,
   deleteBlockers,
+  /** Plain data for the quick-edit dialogs — never functions or elements. */
   classification,
   pricing,
   stockPolicy,
@@ -70,10 +92,18 @@ export function ProductDetailActions({
   canRestore: boolean;
   canDelete: boolean;
   deleteBlockers: string[];
-  /** The existing dialog triggers, rendered as menu rows when opened. */
-  classification: React.ReactNode;
-  pricing: React.ReactNode;
-  stockPolicy: React.ReactNode;
+  /** Current values the existing Classification dialog needs. */
+  classification: {
+    categoryId: string;
+    brandId: string | null;
+    isFeatured: boolean;
+    categories: Array<{ id: string; name: string }>;
+    brands: Array<{ id: string; name: string }>;
+  };
+  /** Current values the existing Pricing dialog needs. */
+  pricing: { sellingPrice: string; discountPrice: string | null; variantCount: number };
+  /** Current values the existing Stock policy dialog needs. */
+  stockPolicy: { lowStockThreshold: string };
 }) {
   const router = useRouter();
   const [pending, startTransition] = React.useTransition();
@@ -144,11 +174,52 @@ export function ProductDetailActions({
           ) : null}
 
           {/* The quick actions that used to sit below Add to Cart. Each keeps
-              its own permission gate, applied by the caller. */}
-          {hasQuickActions ? <DropdownMenuSeparator /> : null}
-          {hasQuickActions ? <div className="contents">{classification}</div> : null}
-          {canEditPricing ? <div className="contents">{pricing}</div> : null}
-          {canEditStockPolicy ? <div className="contents">{stockPolicy}</div> : null}
+              its own permission gate, and each dialog is rendered here on the
+              client with a client-side `trigger` function. */}
+          {hasQuickActions || canEditPricing || canEditStockPolicy ? <DropdownMenuSeparator /> : null}
+          {hasQuickActions ? (
+            <div className="contents">
+              <ClassificationDialog
+                productId={productId}
+                categoryId={classification.categoryId}
+                brandId={classification.brandId}
+                isFeatured={classification.isFeatured}
+                categories={classification.categories}
+                brands={classification.brands}
+                trigger={(openDialog) => (
+                  <QuickActionMenuItem icon={<Tag className="size-4" />} label="Classification" openDialog={openDialog} />
+                )}
+              />
+            </div>
+          ) : null}
+          {canEditPricing ? (
+            <div className="contents">
+              <ProductPricingDialog
+                productId={productId}
+                sellingPrice={pricing.sellingPrice}
+                discountPrice={pricing.discountPrice}
+                variantCount={pricing.variantCount}
+                trigger={(openDialog) => (
+                  <QuickActionMenuItem icon={<TrendingDown className="size-4" />} label="Pricing" openDialog={openDialog} />
+                )}
+              />
+            </div>
+          ) : null}
+          {canEditStockPolicy ? (
+            <div className="contents">
+              <StockPolicyDialog
+                productId={productId}
+                lowStockThreshold={stockPolicy.lowStockThreshold}
+                trigger={(openDialog) => (
+                  <QuickActionMenuItem
+                    icon={<SlidersHorizontal className="size-4" />}
+                    label="Stock policy"
+                    openDialog={openDialog}
+                  />
+                )}
+              />
+            </div>
+          ) : null}
 
           {/* Lifecycle, from the same rule the Product List uses. */}
           {hasLifecycle ? <DropdownMenuSeparator /> : null}

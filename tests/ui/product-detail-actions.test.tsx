@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, within } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import userEvent from '@testing-library/user-event';
 
 const mocks = vi.hoisted(() => ({
@@ -27,7 +29,7 @@ vi.mock('@/features/catalogue/server/actions', () => ({
   updateProductStockPolicyAction: vi.fn(),
 }));
 
-import { ProductDetailActions, QuickActionMenuItem } from '@/features/catalogue/ui/components/product-detail-actions';
+import { ProductDetailActions } from '@/features/catalogue/ui/components/product-detail-actions';
 import { ProductDetailTabs } from '@/features/catalogue/ui/components/product-detail-tabs';
 
 const baseProps = {
@@ -41,9 +43,11 @@ const baseProps = {
   canRestore: true,
   canDelete: false,
   deleteBlockers: [] as string[],
-  classification: <QuickActionMenuItem icon={<span />} label="Classification" openDialog={vi.fn()} />,
-  pricing: <QuickActionMenuItem icon={<span />} label="Pricing" openDialog={vi.fn()} />,
-  stockPolicy: <QuickActionMenuItem icon={<span />} label="Stock policy" openDialog={vi.fn()} />,
+  // Plain data, exactly as the server page sends it — never elements or
+  // functions, which cannot cross the server/client boundary.
+  classification: { categoryId: 'cat-1', brandId: null, isFeatured: false, categories: [{ id: 'cat-1', name: 'Bags' }], brands: [] },
+  pricing: { sellingPrice: '1500.00', discountPrice: null, variantCount: 2 },
+  stockPolicy: { lowStockThreshold: '' },
 };
 
 const openMenu = async (props = {}) => {
@@ -137,6 +141,47 @@ describe('product detail action menu', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(/Archive “Leather tote”\?/)).toBeInTheDocument();
     expect(mocks.archive).not.toHaveBeenCalled();
+  });
+});
+
+describe('the server/client boundary', () => {
+  /*
+   * Regression guard for a bug that TypeScript, ESLint, the jsdom UI tests and
+   * `next build` all let through: the Product Detail page is a Server Component
+   * and it passed each quick-edit dialog a `trigger` FUNCTION. React cannot
+   * serialise a function across that boundary, so every render of the product
+   * page threw "Functions cannot be passed directly to Client Components" and
+   * the Classification / Pricing / Stock policy rows never appeared in the menu
+   * in the running app. These assertions read the page itself.
+   */
+  it('passes plain values to the action menu, never a trigger function or an element', () => {
+    const page = readFileSync(path.resolve(__dirname, '../../src/app/(dashboard)/products/[id]/page.tsx'), 'utf8');
+    const menuCall = page.slice(page.indexOf('<ProductDetailActions'), page.indexOf('<ProductDetailActions') + 1600);
+    // No `trigger=` is handed across the boundary any more…
+    expect(menuCall).not.toContain('trigger=');
+    // …and the three quick-edit dialogs are no longer rendered by the server page.
+    expect(page).not.toContain('<ClassificationDialog');
+    expect(page).not.toContain('<ProductPricingDialog');
+    expect(page).not.toContain('<StockPolicyDialog');
+    // Only serialisable objects are passed.
+    expect(menuCall).toContain('classification={{');
+    expect(menuCall).toContain('pricing={{');
+    expect(menuCall).toContain('stockPolicy={{');
+  });
+
+  it('builds the dialog triggers inside the client component instead', () => {
+    const menu = readFileSync(path.resolve(__dirname, '../../src/features/catalogue/ui/components/product-detail-actions.tsx'), 'utf8');
+    expect(menu).toContain("'use client';");
+    expect(menu).toContain('<ClassificationDialog');
+    expect(menu).toContain('<ProductPricingDialog');
+    expect(menu).toContain('<StockPolicyDialog');
+    expect(menu).toContain('trigger={(openDialog) =>');
+  });
+
+  it('shows all three quick actions in the menu when permitted', async () => {
+    await openMenu();
+    // The rows that were missing in the running app are present now.
+    expect(menuItems()).toEqual(expect.arrayContaining(['Classification', 'Pricing', 'Stock policy']));
   });
 });
 

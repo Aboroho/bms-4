@@ -11,7 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ProductDeletionBlockedNote } from '@/features/catalogue/ui/components/product-delete-action';
-import { ProductDetailActions, QuickActionMenuItem } from '@/features/catalogue/ui/components/product-detail-actions';
+import { ProductDetailActions } from '@/features/catalogue/ui/components/product-detail-actions';
 import { ProductDetailTabs } from '@/features/catalogue/ui/components/product-detail-tabs';
 import { ProductOverviewLayout } from '@/features/catalogue/ui/components/product-overview';
 import { RichContent } from '@/features/catalogue/ui/components/rich-content';
@@ -19,12 +19,7 @@ import { SizeGuideChart } from '@/features/catalogue/ui/components/size-guide-ch
 import { ProductInventoryPanel } from '@/features/catalogue/ui/components/product-inventory-panel';
 import { VariantTable, type VariantRow } from '@/features/catalogue/ui/components/variant-table';
 import { ProductReviewsPanel } from '@/features/catalogue/ui/components/product-reviews-panel';
-import {
-  AttributePriorityDialog,
-  ClassificationDialog,
-  ProductPricingDialog,
-  StockPolicyDialog,
-} from '@/features/catalogue/ui/components/quick-edit-dialogs';
+import { AttributePriorityDialog } from '@/features/catalogue/ui/components/quick-edit-dialogs';
 import {
   getCatalogueOptions,
   getProductDeletionCheck,
@@ -583,39 +578,26 @@ export default async function ProductDetailPage({
             canRestore={canRestore}
             canDelete={Boolean(canDelete && deletionCheck && deletionCheck.permitted && deletionCheck.eligible)}
             deleteBlockers={(deletionCheck?.blockers ?? []).map((blocker) => blocker.label)}
-            classification={
-              <ClassificationDialog
-                productId={product.id}
-                categoryId={product.category.id}
-                brandId={product.brand?.id ?? null}
-                isFeatured={product.isFeatured}
-                categories={options.categories.map((category) => ({ id: category.id, name: category.name }))}
-                brands={options.brands.map((brand) => ({ id: brand.id, name: brand.name }))}
-                trigger={(openDialog) => (
-                  <QuickActionMenuItem icon={<Tag className="size-4" />} label="Classification" openDialog={openDialog} />
-                )}
-              />
-            }
-            pricing={
-              <ProductPricingDialog
-                productId={product.id}
-                sellingPrice={product.sellingPrice.toString()}
-                discountPrice={product.discountPrice?.toString() ?? null}
-                variantCount={product.variants.length}
-                trigger={(openDialog) => (
-                  <QuickActionMenuItem icon={<TrendingDown className="size-4" />} label="Pricing" openDialog={openDialog} />
-                )}
-              />
-            }
-            stockPolicy={
-              <StockPolicyDialog
-                productId={product.id}
-                lowStockThreshold={product.lowStockThreshold?.toString() ?? ''}
-                trigger={(openDialog) => (
-                  <QuickActionMenuItem icon={<SlidersHorizontal className="size-4" />} label="Stock policy" openDialog={openDialog} />
-                )}
-              />
-            }
+            /*
+             * Plain values only. This page is a Server Component and the three
+             * quick-edit dialogs are Client Components whose `trigger` is a
+             * function, so rendering them here threw "Functions cannot be passed
+             * directly to Client Components" and the menu rows never appeared.
+             * `ProductDetailActions` builds them on the client instead.
+             */
+            classification={{
+              categoryId: product.category.id,
+              brandId: product.brand?.id ?? null,
+              isFeatured: product.isFeatured,
+              categories: options.categories.map((category) => ({ id: category.id, name: category.name })),
+              brands: options.brands.map((brand) => ({ id: brand.id, name: brand.name })),
+            }}
+            pricing={{
+              sellingPrice: product.sellingPrice.toString(),
+              discountPrice: product.discountPrice?.toString() ?? null,
+              variantCount: product.variants.length,
+            }}
+            stockPolicy={{ lowStockThreshold: product.lowStockThreshold?.toString() ?? '' }}
           />
         }
       />
