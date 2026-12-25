@@ -292,6 +292,124 @@ export async function productIdsMatchingStatus(
   return rows.map((row) => row.productId);
 }
 
+/**
+ * The filter dimensions that select candidate stock items, in the plain shape
+ * both the Inventory and Stock read models build from their request params.
+ * This is exactly the item-filter set the old candidate read applied with
+ * Prisma (`isActive` plus these), expressed once so the selection can happen
+ * inside SQL.
+ */
+export type StockItemFilterSpec = {
+  q?: string;
+  categoryId?: string;
+  brandId?: string;
+  /** One value-id list per attribute group; a candidate must match every group. */
+  attributeValueGroups?: string[][];
+  productIds?: string[];
+};
+
+/**
+ * Wrap a search term in `%…%` for ILIKE, mirroring Prisma's case-insensitive
+ * `contains` VERBATIM — including its treatment of `%` and `_` in the term.
+ * That consistency matters more than the wildcard surprise: the product page
+ * these candidates feed selects products with the very same Prisma `contains`
+ * predicate, so escaping here would make the status filter disagree with the
+ * page's own search (a product the search matched could be folded out of its
+ * status bucket). Mirroring the predicate keeps the two in lockstep.
+ */
+function likePattern(term: string): string {
+  return `%${term}%`;
+}
+
+/**
+ * Products whose worst candidate-variant status equals `status`, with the
+ * candidate selection folded into the same statement.
+ *
+ * This replaces the previous two-step shape — `findMany` every candidate item
+ * id into Node.js, then submit them back as a potentially huge `IN` list for
+ * the status fold — which transferred the whole candidate set twice and put
+ * an unbounded id list on the wire. The candidate predicate below mirrors,
+ * condition for condition, the Prisma item filters both callers build (active
+ * items, optional product restriction, the four-way text search, category/
+ * brand on the product, and one EXISTS per attribute group against the
+ * variant's attribute links), and the fold is the same MIN(CASE …) ranking
+ * `productIdsMatchingStatus` applies over explicit ids. The empty-scope rule
+ * is the same too: no store in scope reads as zero Available everywhere, so
+ * only OUT matches.
+ */
+export async function productIdsMatchingItemFilters(
+  spec: StockItemFilterSpec,
+  storeIds: string[],
+  status: StockStatus,
+): Promise<string[]> {
+  const rank = STATUS_RANK[status];
+  const conditions: PrismaNs.Sql[] = [PrismaNs.sql`si."isActive" = true`];
+  if (spec.productIds && spec.productIds.length > 0) {
+    conditions.push(PrismaNs.sql`si."productId" IN (${PrismaNs.join(spec.productIds)})`);
+  }
+  if (spec.q) {
+    const pattern = likePattern(spec.q);
+    conditions.push(PrismaNs.sql`(
+      si.sku ILIKE ${pattern}
+      OR si.title ILIKE ${pattern}
+      OR p.title ILIKE ${pattern}
+      OR p."baseSku" ILIKE ${pattern}
+    )`);
+  }
+  if (spec.categoryId) conditions.push(PrismaNs.sql`p."categoryId" = ${spec.categoryId}`);
+  if (spec.brandId) conditions.push(PrismaNs.sql`p."brandId" = ${spec.brandId}`);
+  for (const group of spec.attributeValueGroups ?? []) {
+    if (group.length === 0) continue;
+    conditions.push(PrismaNs.sql`EXISTS (
+      SELECT 1 FROM "ProductVariantAttribute" pva
+      WHERE pva."variantId" = si."variantId"
+        AND pva."attributeValueId" IN (${PrismaNs.join(group)})
+    )`);
+  }
+  const candidates = PrismaNs.sql`candidates AS (
+    SELECT si.id AS "stockItemId", si."productId" AS "productId"
+    FROM "StockItem" si
+    JOIN "Product" p ON p.id = si."productId"
+    WHERE ${PrismaNs.join(conditions, ' AND ')}
+  )`;
+
+  if (storeIds.length === 0) {
+    if (status !== 'OUT') return [];
+    const rows = await prisma.$queryRaw<Array<{ productId: string }>>`
+      WITH ${candidates}
+      SELECT DISTINCT "productId" FROM candidates
+    `;
+    return rows.map((row) => row.productId);
+  }
+
+  const rows = await prisma.$queryRaw<Array<{ productId: string }>>`
+    WITH ${candidates},
+    avail AS (
+      SELECT "stockItemId", COALESCE(SUM(quantity), 0)::int AS available
+      FROM "InventoryBalance"
+      WHERE bucket = 'AVAILABLE'
+        AND "storeId" IN (${PrismaNs.join(storeIds)})
+        AND "stockItemId" IN (SELECT "stockItemId" FROM candidates)
+      GROUP BY "stockItemId"
+    )
+    SELECT c."productId" AS "productId"
+    FROM candidates c
+    JOIN "StockItem" si ON si.id = c."stockItemId"
+    JOIN "Product" p ON p.id = si."productId"
+    LEFT JOIN avail a ON a."stockItemId" = si.id
+    GROUP BY c."productId"
+    HAVING MIN(
+      CASE
+        WHEN COALESCE(a.available, 0) < 0 THEN 0
+        WHEN COALESCE(a.available, 0) = 0 THEN 1
+        WHEN COALESCE(a.available, 0) <= COALESCE(si."lowStockThreshold", p."lowStockThreshold", 5) THEN 2
+        ELSE 3
+      END
+    ) = ${rank}
+  `;
+  return rows.map((row) => row.productId);
+}
+
 async function distinctProductIdsForItems(itemIds: string[]): Promise<string[]> {
   const rows = await prisma.stockItem.findMany({
     where: { id: { in: itemIds } },
@@ -377,12 +495,17 @@ export async function getInventoryOverview(params: {
   // worst variant status), so `total` always equals the filtered set.
   const statusFilter = params.stockStatus && params.stockStatus !== 'ALL' ? (params.stockStatus as StockStatus) : null;
   if (statusFilter) {
-    const candidates = await prisma.stockItem.findMany({
-      where: { isActive: true, ...(itemFilters.length ? { AND: itemFilters } : {}) },
-      select: { id: true },
-    });
-    const matchingIds = await productIdsMatchingStatus(
-      candidates.map((item) => item.id),
+    // Candidate selection and the worst-variant fold run in ONE statement:
+    // previously every candidate item id was read into Node.js and submitted
+    // back as an IN list for the fold.
+    const matchingIds = await productIdsMatchingItemFilters(
+      {
+        q: params.q,
+        categoryId: params.categoryId,
+        brandId: params.brandId,
+        attributeValueGroups: attributeGroups.map((group) => group.valueIds),
+        productIds: params.productIds && params.productIds.length ? params.productIds : undefined,
+      },
       scopedStoreIds,
       statusFilter,
     );

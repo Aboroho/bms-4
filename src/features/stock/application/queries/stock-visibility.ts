@@ -20,7 +20,7 @@ import type {
 import { prisma } from '@/lib/db';
 import { resolveInventoryViewStoreIds, resolveStoreScopes, type StoreScopes } from '@/lib/auth/store-scopes';
 import {
-  productIdsMatchingStatus,
+  productIdsMatchingItemFilters,
   type StockStatus,
   type VariantAttributeFilter,
 } from '@/features/inventory/server';
@@ -377,11 +377,19 @@ export async function getStockVisibilityPage(
   // visible scope, so `total` always equals the filtered set.
   const statusFilter = params.stockStatus && params.stockStatus !== 'ALL' ? (params.stockStatus as StockStatus) : null;
   if (statusFilter) {
-    const candidates = await prisma.stockItem.findMany({
-      where: { isActive: true, ...(itemFilters.length ? { AND: itemFilters } : {}) },
-      select: { id: true },
-    });
-    const matchingIds = await productIdsMatchingStatus(candidates.map((item) => item.id), scopes.visibleStoreIds, statusFilter);
+    // Candidate selection and the worst-variant fold run in ONE statement:
+    // previously every candidate item id was read into Node.js and submitted
+    // back as an IN list for the fold.
+    const matchingIds = await productIdsMatchingItemFilters(
+      {
+        q: params.q,
+        categoryId: params.categoryId,
+        brandId: params.brandId,
+        attributeValueGroups: attributeGroups.map((group) => group.valueIds),
+      },
+      scopes.visibleStoreIds,
+      statusFilter,
+    );
     where.id = { in: matchingIds };
   }
 
