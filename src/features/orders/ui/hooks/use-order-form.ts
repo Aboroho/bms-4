@@ -6,7 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import type { FormStage } from '@/components/shared/form-stages';
 import { useCart } from '@/features/cart/ui/cart-provider';
-import { hydrateOrderCartItemsAction } from '@/features/orders/server/picker.actions';
+import { hydrateOrderCartItemsAction, orderCatalogueFilterOptionsAction } from '@/features/orders/server/picker.actions';
 import type { CartImportIssue } from '@/features/orders/ui/forms/cart-import';
 import { formatMoney, dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
@@ -34,8 +34,8 @@ export function useOrderForm({
   activeStoreId,
   initial,
   exchange,
-  categories = [],
-  brands = [],
+  categories: categoriesProp,
+  brands: brandsProp,
   canPrintInvoice = false,
   requiresEditReason = false,
   deliveryRateCards = [],
@@ -72,7 +72,46 @@ export function useOrderForm({
   const inStore = channel === 'IN_STORE';
   const holdUntilValue = form.watch('holdUntil');
 
-  const [pickerOpen, setPickerOpen] = React.useState(false);
+  const [pickerOpen, setPickerOpenState] = React.useState(false);
+  /*
+   * The picker's category/brand filter lists are needed only once the picker
+   * opens, so the create/edit pages no longer load them on every render
+   * (mirrors the order-detail line editor). Callers may still pass lists
+   * through explicitly; `undefined` means "load lazily on first open".
+   * A failed load leaves the picker with empty filter lists and is retried
+   * on the next open — it never blocks adding items.
+   */
+  const [filterOptions, setFilterOptions] = React.useState<{
+    categories: Array<{ id: string; name: string }>;
+    brands: Array<{ id: string; name: string }>;
+  } | null>(null);
+  const filterLoadAttemptedRef = React.useRef(false);
+  const categories = categoriesProp ?? filterOptions?.categories ?? [];
+  const brands = brandsProp ?? filterOptions?.brands ?? [];
+  const setPickerOpen = React.useCallback(
+    (open: boolean) => {
+      if (
+        open &&
+        categoriesProp === undefined &&
+        brandsProp === undefined &&
+        !filterOptions &&
+        !filterLoadAttemptedRef.current
+      ) {
+        filterLoadAttemptedRef.current = true;
+        void (async () => {
+          try {
+            const result = await orderCatalogueFilterOptionsAction();
+            if (result.ok) setFilterOptions(result.data);
+            else filterLoadAttemptedRef.current = false;
+          } catch {
+            filterLoadAttemptedRef.current = false;
+          }
+        })();
+      }
+      setPickerOpenState(open);
+    },
+    [categoriesProp, brandsProp, filterOptions],
+  );
   const [scanOpen, setScanOpen] = React.useState(false);
   const [inStoreConfirmed, setInStoreConfirmed] = React.useState(false);
   const [showInStoreDialog, setShowInStoreDialog] = React.useState(false);

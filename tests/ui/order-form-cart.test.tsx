@@ -43,6 +43,7 @@ vi.mock('@/features/orders/server/actions', () => ({
 
 vi.mock('@/features/orders/server/picker.actions', () => ({
   orderPickerStockScopesAction: vi.fn(async () => ({ ok: true, data: {} })),
+  orderCatalogueFilterOptionsAction: vi.fn(async () => ({ ok: true, data: { categories: [], brands: [] } })),
   hydrateOrderCartItemsAction: (...args: unknown[]) => hydrateOrderCartItemsAction(...args),
 }));
 

@@ -40,6 +40,7 @@ vi.mock('@/features/orders/server/actions', () => ({
 
 vi.mock('@/features/orders/server/picker.actions', () => ({
   orderPickerStockScopesAction: vi.fn(async () => ({ ok: true, data: {} })),
+  orderCatalogueFilterOptionsAction: vi.fn(async () => ({ ok: true, data: { categories: [], brands: [] } })),
 }));
 
 vi.mock('@/features/customers/server/actions', () => ({
@@ -285,6 +286,19 @@ describe('create order', () => {
     expect(push).not.toHaveBeenCalled();
     // The basket is cleared, so the next sale starts empty.
     await waitFor(() => expect(screen.queryByText('Test Shoe')).not.toBeInTheDocument());
+
+    // And the next sale can actually be saved: the idempotency key rotates
+    // after a successful create, otherwise the server rejects the second
+    // order as a duplicate submission and Save & New breaks on order two.
+    await fillCustomer(user);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+    await waitFor(() => expect(createOrderAction).toHaveBeenCalledTimes(2));
+    const firstKey = (createOrderAction.mock.calls[0]?.[0] as Record<string, unknown>).idempotencyKey;
+    const secondKey = (createOrderAction.mock.calls[1]?.[0] as Record<string, unknown>).idempotencyKey;
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
   });
 
   it('reports a rejected save instead of appearing to do nothing', async () => {

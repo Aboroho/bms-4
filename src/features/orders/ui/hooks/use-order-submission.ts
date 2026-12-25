@@ -171,7 +171,7 @@ export function useOrderSubmission({
   }, [initialStatus, combinedShort, transferResolvable, holdUntilValue]);
   /** Set only after staff have seen the open-order warning and chosen to proceed. */
   const forceCreateRef = React.useRef(false);
-  const [idempotencyKey] = React.useState(() => generateIdempotencyKey());
+  const [idempotencyKey, setIdempotencyKey] = React.useState(() => generateIdempotencyKey());
 
   const validate = (): boolean => {
     const next: Record<string, string> = {};
@@ -458,6 +458,13 @@ export function useOrderSubmission({
     setServerError(null);
     setErrors({});
     setInStoreConfirmed(false);
+    /*
+     * Rotate the idempotency key: the previous key now belongs to the order
+     * just created, and resubmitting it makes the server reject the next sale
+     * as a duplicate ("already submitted") — Save & another broke on the
+     * second order unless the page was refreshed.
+     */
+    setIdempotencyKey(generateIdempotencyKey());
     // The next sale starts from the default rather than inheriting this choice.
     setInitialStatus('PENDING');
     chooseIntent('save');

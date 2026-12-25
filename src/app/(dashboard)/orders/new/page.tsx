@@ -10,7 +10,6 @@ import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { OrderForm } from '@/features/orders/ui/components//order-form';
-import { purchasePickerFilters } from '@/features/purchases/server';
 import { getExchangeDraft } from '@/features/returns/server';
 import { listStoreDeliveryConfigs } from '@/features/store-delivery/server';
 import { can, requirePermission } from '@/lib/auth/authorize';
@@ -43,7 +42,6 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
       </div>
     );
   }
-  const filters = await purchasePickerFilters();
   const deliveryRateCards = await listStoreDeliveryConfigs(stores.map((store) => store.id));
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
@@ -155,8 +153,6 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
         activeStoreId={
           !context.isAllStores && scopes.orderStoreIds.includes(context.activeStoreId) ? context.activeStoreId : ''
         }
-        categories={filters.categories}
-        brands={filters.brands}
         canPrintInvoice={user.isSuperAdmin || can(user, 'invoices.print')}
         deliveryRateCards={deliveryRateCards}
         canOverrideDeliveryCharge={user.isSuperAdmin || can(user, 'orders.edit_price')}

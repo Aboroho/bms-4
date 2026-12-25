@@ -4,7 +4,6 @@ import { notFound } from 'next/navigation';
 import { PageHeader } from '@/components/shared/page-header';
 import { OrderForm, type OrderFormInitial } from '@/features/orders/ui/components//order-form';
 import { assertOrderEditable, getOrderDetail } from '@/features/orders/server';
-import { purchasePickerFilters } from '@/features/purchases/server';
 import { getAvailability } from '@/features/inventory/server';
 import { listStoreDeliveryConfigs } from '@/features/store-delivery/server';
 import { dec } from '@/lib/money';
@@ -48,7 +47,6 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
     order.lines.map((line) => line.stockItemId),
   );
 
-  const filters = await purchasePickerFilters();
   const deliveryRateCards = await listStoreDeliveryConfigs(stores.map((store) => store.id));
 
   const initial: OrderFormInitial = {
@@ -103,8 +101,6 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
         activeStoreId={order.storeId}
         initial={initial}
         requiresEditReason={requiresEditReason}
-        categories={filters.categories}
-        brands={filters.brands}
         deliveryRateCards={deliveryRateCards}
         canOverrideDeliveryCharge={user.isSuperAdmin || can(user, 'orders.edit_price')}
       />

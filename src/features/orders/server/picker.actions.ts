@@ -129,14 +129,16 @@ export async function hydrateOrderCartItemsAction(
  * Category/brand filter options for the order-detail line editor's product
  * picker. Loaded when the editor OPENS (see OrderLineEditor) instead of on
  * every order-detail page render, where most viewers never edit lines.
- * Gated on `orders.view` — the same gate as the order page that hosts the
- * editor; the line-edit command itself re-checks `orders.edit`.
+ * Gated on `orders.view` or `orders.create` (either host surface: the order
+ * detail page / edit form, or the create form, whose `orders.create` chain
+ * does not imply `orders.view`); the save commands themselves re-check their
+ * own permissions.
  */
 export async function orderCatalogueFilterOptionsAction(): Promise<
   ActionResult<{ categories: Array<{ id: string; name: string; parentId: string | null }>; brands: Array<{ id: string; name: string }> }>
 > {
   try {
-    await requirePermission('orders.view');
+    await requirePermission('orders.view', 'orders.create');
     return ok(await getCatalogueFilterOptions());
   } catch (error) {
     return toActionResult(error);
