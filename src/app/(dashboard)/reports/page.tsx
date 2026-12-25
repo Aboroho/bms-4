@@ -98,9 +98,6 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     groupBy: (first(params, 'groupBy') as ReportFilters['groupBy']) || null,
   };
 
-  // A report the user cannot run still shows in the list; selecting it explains
-  // why instead of silently falling back to another report.
-  const result = await runReport(user, requested.slug, filters, range);
 
   const activeFilters: ActiveFilters = {
     preset: range.preset,
@@ -120,7 +117,31 @@ export default async function ReportsPage({ searchParams }: { searchParams: Prom
     groupBy: filters.groupBy ?? '',
   };
 
-  const [options, recent] = await Promise.all([filterOptions(storeIds), listRecentExports(user.id)]);
+  /*
+   * The report itself, its filter dropdowns and the recent-export badges are
+   * three independent reads: `runReport` takes the filters built above from the
+   * URL, and neither `filterOptions` nor `listRecentExports` depends on the
+   * report's result. They used to run strictly one after another — the whole
+   * report finished before the filter bar's reference tables were even
+   * requested. Running them together removes two waits from the critical path
+   * without changing a single value any of them produces.
+   *
+   * `filterOptions` is additionally given the report's OWN declared filter
+   * list, so it reads only the reference tables this report actually offers a
+   * dropdown for. `sales-by-date` declares no filters, so it no longer queries
+   * Category, Brand, Supplier and CourierAccount at all.
+   *
+   * Authorization is unchanged: `runReport` applies its own permission gating
+   * and still returns null for a report this user may not run, which is what
+   * renders the "hidden for your role" panel.
+   */
+  const [result, options, recent] = await Promise.all([
+    // A report the user cannot run still shows in the list; selecting it
+    // explains why instead of silently falling back to another report.
+    runReport(user, requested.slug, filters, range),
+    filterOptions(storeIds, requested.filters),
+    listRecentExports(user.id),
+  ]);
 
   const canExport =
     result !== null && (user.isSuperAdmin || can(user, 'reports.export'));

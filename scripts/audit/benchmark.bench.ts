@@ -336,6 +336,32 @@ it('measures every audited read path', async () => {
   await measure('customers', 'list search', () => listCustomers({ page: 1, pageSize: 25, q: 'Bench' }));
   await measure('customers', 'list activity filter', () => listCustomers({ page: 1, pageSize: 25, activity: 'ACTIVE_30' }));
 
+  /* ------------------------------------------------------------------ reports */
+  // §10 requires reports "with different filter requirements". `sales-by-date`
+  // declares NO filters; `stock-on-hand` declares category + stockStatus.
+  const range = { from: new Date(Date.now() - 29 * 86_400_000).toISOString().slice(0, 10), to: new Date().toISOString().slice(0, 10), preset: 'last30' as const };
+  const reportFilters = { storeIds: null } as never;
+  await measure('reports', 'filter options (no filters)', async () => {
+    const { filterOptions } = await import('../../src/features/reports/application/queries/report-page');
+    return filterOptions(null, []);
+  });
+  await measure('reports', 'filter options (all)', async () => {
+    const { filterOptions } = await import('../../src/features/reports/application/queries/report-page');
+    return filterOptions(null, null);
+  });
+  await measure('reports', 'recent exports', async () => {
+    const { listRecentExports } = await import('../../src/features/reports/application/queries/report-page');
+    return listRecentExports(admin.id);
+  }, countRows);
+  await measure('reports', 'sales-by-date', async () => {
+    const { runReport } = await import('../../src/features/reports/application/report-engine');
+    return runReport(admin, 'sales-by-date', reportFilters, range as never);
+  });
+  await measure('reports', 'current-stock', async () => {
+    const { runReport } = await import('../../src/features/reports/application/report-engine');
+    return runReport(admin, 'current-stock', reportFilters, range as never);
+  });
+
   /* --------------------------------------------------------------- purchases */
   await measure('purchases', 'list page 1', () => listPurchases({ page: 1, pageSize: 25 } as never));
   if (samplePurchase) {
