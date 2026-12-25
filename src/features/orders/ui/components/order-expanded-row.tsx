@@ -4,12 +4,12 @@ import { Badge } from '@/components/ui/badge';
 import { cn } from '@/lib/utils';
 import { LINE_STATUS_LABELS, LINE_STATUS_TONES, STATUS_TONE_CLASSES } from '@/features/orders/domain/policies/order-status.policy';
 import { formatMoney } from '@/lib/money';
-import type { OrderListRow } from '@/features/orders/application/queries/order-list';
+import type { OrderListCardRow } from '@/features/orders/application/queries/order-list';
 
 const CHANNEL_LABELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 
 /** Store/channel snapshot and line items for the expanded order card. */
-export function OrderExpandedRow({ order }: { order: OrderListRow }) {
+export function OrderExpandedRow({ order }: { order: OrderListCardRow }) {
   const units = order.lines.reduce((total, line) => total + line.quantity, 0);
   const linesHeadingId = `order-lines-${order.id}`;
   const snapshotHeadingId = `order-snapshot-${order.id}`;

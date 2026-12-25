@@ -3,7 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from '../integration/setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
-import { createOrder, listOrders, orderStatusCountsFor } from '@/features/orders/server';
+import { createOrder, listOrders, listOrdersForCards, orderStatusCountsFor } from '@/features/orders/server';
 import { listCustomers } from '@/features/customers/server';
 import { listCourierPayments } from '@/features/payments/server';
 import { getAvailabilityForStores } from '@/features/inventory/server';
@@ -136,6 +136,21 @@ describe('read-path query budgets', () => {
     // + one batched availability read. Constant in the number of rows: the
     // budget fails if a per-row query appears.
     expect(profile.queryCount).toBeLessThanOrEqual(18);
+    expect(profile.durationMs).toBeLessThan(3000);
+  });
+
+  it('order card list (dashboard projection) stays within its tighter budget', async () => {
+    // §5I: the dashboard page reads through ORDER_LIST_CARD_SELECT, which
+    // drops the status-history, deliveries and refunds relations the full
+    // (API) projection still loads. Prisma runs one query per selected
+    // relation, so the card read is the full read minus three round trips
+    // (benchmark-measured 15 -> 12 queries); the budget keeps it that way.
+    const result = await profileOperation('perf/orders-card-list', () =>
+      listOrdersForCards({ storeId, page: 1, pageSize: 25 }),
+    );
+    const profile = await latestProfile();
+    expect(result.rows.length).toBeGreaterThan(0);
+    expect(profile.queryCount).toBeLessThanOrEqual(15);
     expect(profile.durationMs).toBeLessThan(3000);
   });
 

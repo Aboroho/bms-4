@@ -1,4 +1,4 @@
-import type { OrderListRow } from '@/features/orders/application/queries/order-list';
+import type { OrderListCardRow } from '@/features/orders/application/queries/order-list';
 import type { RowActionTarget } from '@/features/orders/ui/components//order-row-actions';
 import { fromPrismaOrderLabelType } from '@/features/orders/application/queries/order-labels';
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
@@ -19,7 +19,7 @@ export type OrderListCardData = {
   holdUntil?: string;
   labels: OrderLabelDisplay[];
   storeName: string;
-  status: OrderListRow['status'];
+  status: OrderListCardRow['status'];
   statusLabel?: string;
   isExchange: boolean;
   originalOrderHref?: string;
@@ -31,7 +31,7 @@ export type OrderListCardData = {
   collectedLabel: string;
   actionTotal: string;
   quantityOutcomes: Array<{ label: string; quantity: number }>;
-  courierStatus: OrderListRow['courierStatus'];
+  courierStatus: OrderListCardRow['courierStatus'];
   courierProvider: string | null;
   consignmentId: string | null;
   trackingCode: string | null;
@@ -46,7 +46,7 @@ export type OrderListCardData = {
  * are performed here; amounts are formatted for display only.
  */
 export function buildOrderListCardData(
-  row: OrderListRow,
+  row: OrderListCardRow,
   canSelect: boolean,
   targets: RowActionTarget[],
 ): OrderListCardData {

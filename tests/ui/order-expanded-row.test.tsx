@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import { OrderExpandedRow } from '@/features/orders/ui/components//order-expanded-row';
-import type { OrderListRow } from '@/features/orders/server';
+import type { OrderListCardRow } from '@/features/orders/server';
 
 afterEach(() => cleanup());
 
-function orderFixture(): OrderListRow {
+function orderFixture(): OrderListCardRow {
   return {
     id: 'order-1',
     channel: 'WEBSITE',
@@ -33,7 +33,7 @@ function orderFixture(): OrderListRow {
         product: { primaryImage: null },
       },
     }],
-  } as unknown as OrderListRow;
+  } as unknown as OrderListCardRow;
 }
 
 describe('expanded order card details', () => {

@@ -11,6 +11,18 @@ export type OrderListRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_SE
   preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null;
 };
 
+/**
+ * The display row both card surfaces render: the dashboard order list and
+ * global search. Deliberately smaller than `ORDER_LIST_SELECT` (which stays
+ * the full projection for the v1 orders API): it drops the relations no
+ * card reads — status history, delivery log entries and refund ids — plus
+ * label/collection/link/line sub-fields nothing in the card path uses.
+ * See `ORDER_LIST_CARD_SELECT` below for the field-by-field audit.
+ */
+export type OrderListCardRow = Prisma.OrderGetPayload<{ select: typeof ORDER_LIST_CARD_SELECT }> & {
+  preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null;
+};
+
 export type OrderListFilters = {
   q?: string;
   status?: OrderStatus | 'ALL';
@@ -50,7 +62,21 @@ export async function prepareOrderListScope(params: OrderListFilters): Promise<O
   return { conditions: await orderListConditions(params, false) };
 }
 
-export async function listOrders(params: OrderListFilters & { page: number; pageSize: number; scope?: OrderListScope }) {
+/** The fields enrichment and exact-match ranking read, whichever projection fetched the row. */
+type OrderListEnrichmentRow = {
+  status: OrderStatus;
+  code: string;
+  customerPhone: string | null;
+  customerAltPhone: string | null;
+  consignment: { trackingCode: string | null } | null;
+  store: { id: string };
+  lines: Array<{ stockItemId: string; quantity: number; status: OrderLineStatus }>;
+};
+
+async function listOrdersWithSelect<S extends Prisma.OrderSelect>(
+  select: S,
+  params: OrderListFilters & { page: number; pageSize: number; scope?: OrderListScope },
+): Promise<{ rows: Array<Prisma.OrderGetPayload<{ select: S }> & { preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null }>; total: number }> {
   const conditions = [...(params.scope?.conditions ?? await orderListConditions(params, false))];
   if (params.statuses && params.statuses.length > 0) conditions.push({ status: { in: params.statuses } });
   else if (params.status && params.status !== 'ALL') conditions.push({ status: params.status });
@@ -63,11 +89,14 @@ export async function listOrders(params: OrderListFilters & { page: number; page
       // Stable tie-breaker: createdAt alone repeats across pages when orders are
       // created in the same millisecond.
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      select: ORDER_LIST_SELECT,
+      select,
     }),
     prisma.order.count({ where }),
   ]);
-  const preOrders = rows.filter((row) => row.status === 'PRE_ORDER');
+  // Both projections carry the enrichment fields; read them through the
+  // minimal structural view so one core serves the full and card selects.
+  const enrichable = rows as unknown as OrderListEnrichmentRow[];
+  const preOrders = enrichable.filter((row) => row.status === 'PRE_ORDER');
   // One batched availability read for every store on the page, rather than one
   // query per store represented by a pre-order row.
   const preOrderStoreIds = [...new Set(preOrders.map((row) => row.store.id))];
@@ -75,22 +104,41 @@ export async function listOrders(params: OrderListFilters & { page: number; page
   const preOrderAvailability = preOrderStoreIds.length > 0
     ? await getAvailabilityForStores(preOrderStoreIds, preOrderStockIds)
     : null;
-  const enrichedRows: OrderListRow[] = rows.map((row) => {
-    if (row.status !== 'PRE_ORDER') return { ...row, preOrderAvailability: null };
-    const covered = row.lines
+  const enrichedRows: Array<Prisma.OrderGetPayload<{ select: S }> & { preOrderAvailability: 'AVAILABLE' | 'UNAVAILABLE' | null }> = rows.map((row, index) => {
+    const source = enrichable[index]!;
+    if (source.status !== 'PRE_ORDER') return { ...row, preOrderAvailability: null };
+    const covered = source.lines
       .filter((line) => line.status !== 'CANCELLED')
       .every((line) => {
         const own = line.status === 'PENDING' || line.status === 'CONFIRMED' ? line.quantity : 0;
-        return (preOrderAvailability?.get(row.store.id, line.stockItemId).available ?? 0) + own >= line.quantity;
+        return (preOrderAvailability?.get(source.store.id, line.stockItemId).available ?? 0) + own >= line.quantity;
       });
     return { ...row, preOrderAvailability: covered ? 'AVAILABLE' : 'UNAVAILABLE' };
   });
   if (!params.q) return { rows: enrichedRows, total };
   const ranked = enrichedRows
-    .map((row, index) => ({ row, index, rank: exactMatchRank(row, params.q!) }))
+    .map((row, index) => ({ row, index, rank: exactMatchRank(enrichable[index]!, params.q!) }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
     .map((entry) => entry.row);
   return { rows: ranked, total };
+}
+
+/**
+ * Full-projection order list. The v1 orders API returns these rows verbatim,
+ * so this projection is the API contract; the dashboard page and global
+ * search use the leaner `listOrdersForCards` instead.
+ */
+export async function listOrders(params: OrderListFilters & { page: number; pageSize: number; scope?: OrderListScope }) {
+  return listOrdersWithSelect(ORDER_LIST_SELECT, params);
+}
+
+/**
+ * Card-projection order list for the dashboard orders page. Same filters,
+ * ordering, pagination, pre-order enrichment and exact-match ranking as
+ * `listOrders`; only the fetched fields differ (see ORDER_LIST_CARD_SELECT).
+ */
+export async function listOrdersForCards(params: OrderListFilters & { page: number; pageSize: number; scope?: OrderListScope }) {
+  return listOrdersWithSelect(ORDER_LIST_CARD_SELECT, params);
 }
 
 export async function orderStatusCountsFor(params: OrderListFilters, scope?: OrderListScope): Promise<Record<string, number>> {
@@ -161,6 +209,79 @@ const ORDER_LIST_SELECT = {
   exchangeLinksAsNew: { where: { status: { not: 'CANCELLED' } }, select: { id: true, quantity: true, status: true } },
   statusHistory: { orderBy: { createdAt: 'desc' }, take: 2, select: { id: true, fromStatus: true, toStatus: true, scope: true, createdAt: true, actorName: true } },
   deliveries: { orderBy: { createdAt: 'desc' }, take: 2, select: { id: true, event: true, detail: true, createdAt: true, actorName: true } },
+} satisfies Prisma.OrderSelect;
+
+/**
+ * Card projection shared by the dashboard orders page (`listOrdersForCards`)
+ * and global order search. Field audit against every reader of a list row:
+ *
+ * Kept because a named reader needs it — card-data view model (labels,
+ * createdByName, holdUntil, orderDate, collections sum), order card +
+ * expanded row (line prices/images, consignment references, location),
+ * row targets/warnings (consignment cancellation, courier/attention flags,
+ * exchange-link statuses), search card (settlement, address, alt phone),
+ * and the server-side enrichment/ranking above (store id, line stock ids,
+ * phones, tracking code).
+ *
+ * Dropped versus `ORDER_LIST_SELECT` because no list/search reader uses
+ * them: `statusHistory` and `deliveries` (history belongs to the order
+ * detail page), `refunds` (ids only), `labels.createdByName/createdAt`,
+ * `collections.source`, `exchangeLinks.id/quantity/exchangeOrderId`,
+ * `exchangeLinksAsNew.id/quantity` (only the link status is read), and
+ * `lines.returnedQuantity/exchangedQuantity`. Prisma runs one query per
+ * selected relation, so dropping the three history-grade relations also
+ * removes three round trips from every list render.
+ *
+ * Print and bulk workflows never read list rows (print flows run their own
+ * POS queries; bulk operates on id/code/status maps), and delivery address
+ * is carried only for the search card's detail disclosure.
+ */
+export const ORDER_LIST_CARD_SELECT = {
+  id: true,
+  code: true,
+  channel: true,
+  status: true,
+  courierStatus: true,
+  settlementStatus: true,
+  customerName: true,
+  customerPhone: true,
+  customerAltPhone: true,
+  collectable: { select: { amount: true } },
+  collections: { select: { amount: true } },
+  createdByName: true,
+  orderDate: true,
+  holdUntil: true,
+  createdAt: true,
+  labels: {
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    select: { id: true, text: true, type: true, source: true },
+  },
+  dispatchedAt: true,
+  isExchange: true,
+  originalOrderId: true,
+  attentionNeeded: true,
+  courierSyncStatus: true,
+  consignment: { select: { consignmentId: true, trackingCode: true, provider: true, submittedAt: true, cancelledAt: true } },
+  deliveryAddress: true,
+  deliveryDistrict: true,
+  deliveryUpazila: true,
+  store: { select: { id: true, name: true } },
+  lines: {
+    select: {
+      id: true,
+      stockItemId: true,
+      sku: true,
+      productTitle: true,
+      variantLabel: true,
+      quantity: true,
+      unitPrice: true,
+      lineTotal: true,
+      status: true,
+      stockItem: { select: { imageUrl: true, product: { select: { primaryImage: true } } } },
+    },
+  },
+  exchangeLinks: { where: { status: { not: 'CANCELLED' } }, select: { status: true } },
+  exchangeLinksAsNew: { where: { status: { not: 'CANCELLED' } }, select: { status: true } },
 } satisfies Prisma.OrderSelect;
 
 /**
@@ -297,7 +418,7 @@ async function orderListConditions(params: OrderListFilters, includeStatus: bool
   return conditions;
 }
 
-function exactMatchRank(row: OrderListRow, rawQuery: string): number {
+function exactMatchRank(row: OrderListEnrichmentRow, rawQuery: string): number {
   const query = rawQuery.trim();
   if (!query) return 99;
   const digits = query.replace(/[^\d]/g, '').replace(/^880/, '').replace(/^0?/, '0');

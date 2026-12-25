@@ -10,7 +10,7 @@ import { Pagination } from '@/components/shared/pagination';
 
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { cn } from '@/lib/utils';
-import { listOrders, orderStatusCountsFor, prepareOrderListScope, type OrderListRow } from '@/features/orders/server';
+import { listOrdersForCards, orderStatusCountsFor, prepareOrderListScope, type OrderListCardRow } from '@/features/orders/server';
 import { INTERNAL_STATUS_LABELS, permissionForTransition } from '@/features/orders/shared';
 import { LINE_STATUS_FILTERS, STATUS_ORDER } from '@/features/orders/shared';
 import { type OrderCardGridItem } from '@/features/orders/ui/components//order-card-grid';
@@ -108,7 +108,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   // the rows and the status chips must not repeat that work.
   const scope = await prepareOrderListScope(filters);
   const [{ rows, total }, counts, couriers, courierLabelSettings] = await Promise.all([
-    listOrders({ ...filters, page, pageSize: PAGE_SIZE, scope }),
+    listOrdersForCards({ ...filters, page, pageSize: PAGE_SIZE, scope }),
     orderStatusCountsFor(filters, scope),
     courierConfigurationSummary().catch(() => []),
     canPrintInvoices ? getPrintDocumentSettings('courier-label') : Promise.resolve(null),
@@ -207,7 +207,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
       rowTargets(row).filter((target) => user.isSuperAdmin || can(user, permissionForTransition(target.status))),
     ] as const),
   );
-  const targetsForRow = (row: OrderListRow) => permittedTargetsById.get(row.id) ?? [];
+  const targetsForRow = (row: OrderListCardRow) => permittedTargetsById.get(row.id) ?? [];
   const activeStatusLabel = statuses.length === 1
     ? INTERNAL_STATUS_LABELS[statuses[0]!]
     : statuses.length > 1

@@ -9,7 +9,7 @@ import { formatDate } from '@/lib/dates';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
 import { ORDER_STATUS_LABELS, allowedOrderTransitions } from '@/features/orders/domain/status';
-import type { OrderListRow } from '@/features/orders/application/queries/order-list';
+import type { OrderListCardRow } from '@/features/orders/application/queries/order-list';
 import { can } from '@/lib/auth/authorize';
 
 const ACTION_EFFECTS: Partial<Record<OrderStatus, string>> = {
@@ -23,7 +23,7 @@ const ACTION_EFFECTS: Partial<Record<OrderStatus, string>> = {
   EXCHANGE_PROCESSING: 'Selected original quantities are linked after the replacement order saves. Physical receipt of the original goods remains separate from replacement delivery.',
 };
 
-export function rowTargets(row: OrderListRow): RowActionTarget[] {
+export function rowTargets(row: OrderListCardRow): RowActionTarget[] {
   const skip = new Set([
     'RETURN_PROCESSING',
     'RETURNED',
@@ -66,13 +66,13 @@ export function rowTargets(row: OrderListRow): RowActionTarget[] {
     }));
 }
 
-function hasOutstandingExchangeGoods(row: OrderListRow): boolean {
+function hasOutstandingExchangeGoods(row: OrderListCardRow): boolean {
   // A link owes its original units until it reaches EXCHANGED; PROCESSING means
   // the replacement went out but the original goods have not come back yet.
   return [...row.exchangeLinks, ...row.exchangeLinksAsNew].some((link) => link.status === 'PROCESSING');
 }
 
-export function rowWarnings(row: OrderListRow): string[] {
+export function rowWarnings(row: OrderListCardRow): string[] {
   const warnings: string[] = [];
   if (row.courierSyncStatus === 'REQUIRED') warnings.push('Courier sync required');
   if (row.courierStatus === 'UNKNOWN') warnings.push('Courier conflict');
@@ -82,7 +82,7 @@ export function rowWarnings(row: OrderListRow): string[] {
 }
 
 /** Operational quantity counts formerly shown in the order table's outcome column. */
-export function quantityOutcomeSummary(row: OrderListRow): Array<{ label: string; quantity: number }> {
+export function quantityOutcomeSummary(row: OrderListCardRow): Array<{ label: string; quantity: number }> {
   const totals = row.lines.reduce(
     (summary, line) => {
       if (line.status === 'READY_TO_DISPATCH') summary.ready += line.quantity;
@@ -121,7 +121,7 @@ function formatLineStatusLabel(status: string): string {
   return (ORDER_STATUS_LABELS as Record<string, string>)[status] ?? status.replaceAll('_', ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
-export function lineStatusSummary(row: OrderListRow): Array<{ status: OrderLineStatus; label: string; quantity: number }> {
+export function lineStatusSummary(row: OrderListCardRow): Array<{ status: OrderLineStatus; label: string; quantity: number }> {
   const totals = new Map<OrderLineStatus, number>();
   for (const line of row.lines) {
     totals.set(line.status, (totals.get(line.status) ?? 0) + line.quantity);
@@ -171,7 +171,7 @@ export function OrderListCard({
   targets,
   className,
 }: {
-  row: OrderListRow;
+  row: OrderListCardRow;
   canSelect?: boolean;
   bulkFormId?: string;
   /** Show the courier booking timestamp row (hidden by default to match the orders list mobile card). */

@@ -2,7 +2,7 @@ import 'server-only';
 
 import { prisma } from '@/lib/db';
 import { normalizePhone, isValidPhone } from '@/lib/validation/phone';
-import { ORDER_LIST_SELECT, type OrderListRow } from '@/features/orders/server';
+import { ORDER_LIST_CARD_SELECT, type OrderListCardRow } from '@/features/orders/server';
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { getProductStockForExactSku, type ProductStockRow } from '@/features/inventory/server';
 import { can } from '@/lib/auth/authorize';
@@ -15,7 +15,7 @@ export type GlobalSearchResult = {
   matchedKind: SearchKind | null;
   /** Kinds attempted, in priority order, for transparency/debuggability in the UI. */
   attemptedKinds: SearchKind[];
-  orders: OrderListRow[];
+  orders: OrderListCardRow[];
   products: ProductStockRow[];
 };
 
@@ -33,7 +33,7 @@ function normalizeOrderCode(raw: string): string {
   return raw.trim().toUpperCase();
 }
 
-async function enrichPreOrders(rows: Omit<OrderListRow, 'preOrderAvailability'>[]): Promise<OrderListRow[]> {
+async function enrichPreOrders(rows: Omit<OrderListCardRow, 'preOrderAvailability'>[]): Promise<OrderListCardRow[]> {
   const preOrders = rows.filter((row) => row.status === 'PRE_ORDER');
   const storeIds = [...new Set(preOrders.map((row) => row.store.id))];
   const stockIds = [...new Set(preOrders.flatMap((row) => row.lines.map((line) => line.stockItemId)))];
@@ -54,7 +54,7 @@ async function enrichPreOrders(rows: Omit<OrderListRow, 'preOrderAvailability'>[
   });
 }
 
-async function findOrdersByExactPhone(phone: string, storeScope: { storeId: string | null; storeIds: string[] }): Promise<OrderListRow[]> {
+async function findOrdersByExactPhone(phone: string, storeScope: { storeId: string | null; storeIds: string[] }): Promise<OrderListCardRow[]> {
   const rows = await prisma.order.findMany({
     where: {
       customerPhone: phone,
@@ -62,12 +62,12 @@ async function findOrdersByExactPhone(phone: string, storeScope: { storeId: stri
     },
     orderBy: { createdAt: 'desc' },
     take: 50,
-    select: ORDER_LIST_SELECT,
+    select: ORDER_LIST_CARD_SELECT,
   });
-  return enrichPreOrders(rows as unknown as Omit<OrderListRow, 'preOrderAvailability'>[]);
+  return enrichPreOrders(rows);
 }
 
-async function findOrdersByExactCode(code: string, storeScope: { storeId: string | null; storeIds: string[] }): Promise<OrderListRow[]> {
+async function findOrdersByExactCode(code: string, storeScope: { storeId: string | null; storeIds: string[] }): Promise<OrderListCardRow[]> {
   const rows = await prisma.order.findMany({
     where: {
       code,
@@ -75,9 +75,9 @@ async function findOrdersByExactCode(code: string, storeScope: { storeId: string
     },
     orderBy: { createdAt: 'desc' },
     take: 20,
-    select: ORDER_LIST_SELECT,
+    select: ORDER_LIST_CARD_SELECT,
   });
-  return enrichPreOrders(rows as unknown as Omit<OrderListRow, 'preOrderAvailability'>[]);
+  return enrichPreOrders(rows);
 }
 
 /**

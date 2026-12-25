@@ -8,11 +8,11 @@ import { formatDate } from '@/lib/dates';
 import { formatMoney, sum } from '@/lib/money';
 import { formatPhone } from '@/lib/validation/phone';
 import { cn } from '@/lib/utils';
-import type { OrderListRow } from '@/features/orders/server';
+import type { OrderListCardRow } from '@/features/orders/server';
 
 const CHANNELS: Record<string, string> = { FACEBOOK: 'Facebook', IN_STORE: 'In-store', OTHER: 'Other', WEBSITE: 'Website' };
 
-export function OrderSearchCard({ row }: { row: OrderListRow }) {
+export function OrderSearchCard({ row }: { row: OrderListCardRow }) {
   const location = [row.deliveryUpazila, row.deliveryDistrict].filter(Boolean).join(', ');
   const bookingDate = row.consignment?.submittedAt ? formatDate(row.consignment.submittedAt) : null;
   const lineStatuses = lineStatusSummary(row);

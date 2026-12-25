@@ -69,7 +69,7 @@ import { ALL_PERMISSION_KEYS, type PermissionKey } from '../../src/lib/permissio
 import type { SessionUser } from '../../src/lib/auth/session';
 
 import { getOverviewOrderStats } from '../../src/features/orders/application/queries/overview-stats';
-import { getCustomerOrderSummaries, listOrders, orderStatusCountsFor, prepareOrderListScope } from '../../src/features/orders/application/queries/order-list';
+import { getCustomerOrderSummaries, listOrders, listOrdersForCards, orderStatusCountsFor, prepareOrderListScope } from '../../src/features/orders/application/queries/order-list';
 import { loadOrderDetailPage } from '../../src/features/orders/application/queries/order-detail-page';
 import { getOrderDetail } from '../../src/features/orders/application/queries/order-detail';
 import { hydrateOrderCartItems, listOrderPickerProducts, orderPickerProduct, pickerAvailability } from '../../src/features/orders/application/queries/picker';
@@ -122,6 +122,29 @@ function countRows(value: unknown): number | null {
     }
   }
   return null;
+}
+
+
+/**
+ * Returned-data volume for order-list-shaped results: the order rows plus
+ * every nested collection row they carry (lines, labels, collections,
+ * exchange links, status history, deliveries, refunds). §5I compares this
+ * before/after the card projection split — query counts alone miss the
+ * history/delivery rows the list page never rendered.
+ */
+function countOrderListVolume(value: unknown): number | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  const orders = (Array.isArray(record.rows) ? record.rows : Array.isArray(record.orders) ? record.orders : []) as Array<Record<string, unknown>>;
+  if (orders.length === 0) return 0;
+  const nestedKeys = ['lines', 'labels', 'collections', 'exchangeLinks', 'exchangeLinksAsNew', 'statusHistory', 'deliveries', 'refunds'];
+  let volume = orders.length;
+  for (const order of orders) {
+    for (const key of nestedKeys) {
+      if (Array.isArray(order[key])) volume += (order[key] as unknown[]).length;
+    }
+  }
+  return volume;
 }
 
 /** Run one read path under the profiler and record what it cost. */
@@ -239,9 +262,13 @@ it('measures every audited read path', async () => {
 
   /* ----------------------------------------------------------- orders list */
   const orderScope = await prepareOrderListScope({ storeId, storeIds } as never);
-  await measure('orders', 'list page 1', () => listOrders({ storeId, storeIds, page: 1, pageSize: 25 } as never));
-  await measure('orders', 'list page 50 (deep)', () => listOrders({ storeId, storeIds, page: 50, pageSize: 25 } as never));
-  await measure('orders', 'list status filter', () => listOrders({ storeId, storeIds, status: 'PENDING', page: 1, pageSize: 25 } as never));
+  await measure('orders', 'list page 1 (full projection)', () => listOrders({ storeId, storeIds, page: 1, pageSize: 25 } as never), countOrderListVolume);
+  await measure('orders', 'list page 50 (deep, full)', () => listOrders({ storeId, storeIds, page: 50, pageSize: 25 } as never), countOrderListVolume);
+  await measure('orders', 'list status filter (full)', () => listOrders({ storeId, storeIds, status: 'PENDING', page: 1, pageSize: 25 } as never), countOrderListVolume);
+  // §5I card projection: what the dashboard orders page actually renders.
+  await measure('orders', 'list page 1 (card projection)', () => listOrdersForCards({ storeId, storeIds, page: 1, pageSize: 25 } as never), countOrderListVolume);
+  await measure('orders', 'list page 50 (deep, card)', () => listOrdersForCards({ storeId, storeIds, page: 50, pageSize: 25 } as never), countOrderListVolume);
+  await measure('orders', 'list status filter (card)', () => listOrdersForCards({ storeId, storeIds, status: 'PENDING', page: 1, pageSize: 25 } as never), countOrderListVolume);
   await measure('orders', 'status counts', () => orderStatusCountsFor({ storeId, storeIds } as never, orderScope));
   await measure('orders', 'customer order summaries', () => getCustomerOrderSummaries(sampleCustomer.id, 25));
 
@@ -292,9 +319,9 @@ it('measures every audited read path', async () => {
 
   /* ---------------------------------------------------------- global search */
   await measure('search', 'by exact phone', () =>
-    searchGlobalExact({ query: sampleOrder.customerPhone!, storeScope, canReadOrders: true, canReadProducts: true }));
+    searchGlobalExact({ query: sampleOrder.customerPhone!, storeScope, canReadOrders: true, canReadProducts: true }), countOrderListVolume);
   await measure('search', 'by order code', () =>
-    searchGlobalExact({ query: sampleOrder.code, storeScope, canReadOrders: true, canReadProducts: true }));
+    searchGlobalExact({ query: sampleOrder.code, storeScope, canReadOrders: true, canReadProducts: true }), countOrderListVolume);
   await measure('search', 'by exact sku', () =>
     searchGlobalExact({ query: sampleStockItem.sku, storeScope, canReadOrders: true, canReadProducts: true }));
 

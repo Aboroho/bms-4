@@ -37,7 +37,7 @@ vi.mock('@/features/inventory/server/ready-parcel.actions', () => ({
 
 import { ReadyParcelWorkspace } from '@/features/inventory/ui/components//ready-parcel-workspace';
 import { lineStatusSummary, rowTargets } from '@/features/orders/ui/components//order-list-card';
-import type { OrderListRow } from '@/features/orders/server';
+import type { OrderListCardRow } from '@/features/orders/server';
 import type { ReadyParcelEntryView, ReadyParcelPageData } from '@/features/inventory/shared';
 
 afterEach(() => {
@@ -544,7 +544,7 @@ describe('Ready Parcel workspace', () => {
       lines: [{ status: 'PACKAGED', quantity: 4 }],
       exchangeLinks: [],
       exchangeLinksAsNew: [],
-    } as unknown as OrderListRow;
+    } as unknown as OrderListCardRow;
     const packagedDispatch = rowTargets(packagedRow).find((target) => target.status === 'DISPATCHED');
     expect(packagedDispatch?.warnings).toBeUndefined();
     expect(packagedDispatch?.effect).toContain('Booked stock to Outgoing transit');
@@ -554,7 +554,7 @@ describe('Ready Parcel workspace', () => {
       ...packagedRow,
       status: 'READY_TO_DISPATCH',
       lines: [{ status: 'READY_TO_DISPATCH', quantity: 2 }],
-    } as unknown as OrderListRow;
+    } as unknown as OrderListCardRow;
     const readyDispatch = rowTargets(readyRow).find((target) => target.status === 'DISPATCHED');
     expect(readyDispatch?.warnings?.join(' ')).toContain('pending rack-out work');
     expect(readyDispatch?.effect).toContain('does not deduct rack quantities');
