@@ -6,6 +6,7 @@ import { ORDER_LIST_CARD_SELECT, type OrderListCardRow } from '@/features/orders
 import { getAvailabilityForStores } from '@/features/inventory/server';
 import { getProductStockForExactSku, type ProductStockRow } from '@/features/inventory/server';
 import { can } from '@/lib/auth/authorize';
+import type { SessionUser, StoreContext } from '@/lib/auth/session';
 
 export type SearchKind = 'phone' | 'order_code' | 'sku';
 
@@ -188,4 +189,58 @@ export async function searchGlobalExact(params: {
   // Phone/order-code branches above already fell through when no match was found; SKU was attempted last
   // when applicable. Nothing else to do.
   return { query: raw, matchedKind: null, attemptedKinds, orders: [], products: [] };
+}
+
+/** Permission/store-scope flags every search surface needs to render results. */
+export type GlobalSearchAccess = {
+  canReadOrders: boolean;
+  canReadProducts: boolean;
+  canViewProducts: boolean;
+  canAdjust: boolean;
+  canTransfer: boolean;
+  canViewMovements: boolean;
+  showInTransit: boolean;
+};
+
+export type GlobalSearchForUserResult =
+  | { kind: 'forbidden' }
+  | { kind: 'ok'; access: GlobalSearchAccess; result: GlobalSearchResult };
+
+/**
+ * Runs the global exact search for an authenticated user within their store
+ * context. This is the single derivation shared by every surface (the
+ * /search page and the topbar search dialog): permission flags and store
+ * scope resolve identically everywhere, so no surface can widen or narrow
+ * what a given user may see. Matching semantics are exactly
+ * `searchGlobalExact`'s; this function only adds identity-derived scoping.
+ */
+export async function searchForUser(params: {
+  user: SessionUser;
+  context: StoreContext;
+  query: string;
+}): Promise<GlobalSearchForUserResult> {
+  const { user, context } = params;
+  const storeId = context.isAllStores ? null : context.activeStoreId || null;
+  const access: GlobalSearchAccess = {
+    canReadOrders: user.isSuperAdmin || can(user, 'orders.view'),
+    canReadProducts: user.isSuperAdmin || can(user, 'inventory.view'),
+    canViewProducts: user.isSuperAdmin || can(user, 'products.view'),
+    canAdjust: user.isSuperAdmin || can(user, 'inventory.adjust'),
+    canTransfer: user.isSuperAdmin || can(user, 'transfers.create'),
+    canViewMovements: user.isSuperAdmin || can(user, 'inventory.movements.view'),
+    showInTransit: storeId === null,
+  };
+  if (!access.canReadOrders && !access.canReadProducts) return { kind: 'forbidden' };
+  const result = await searchGlobalExact({
+    query: params.query,
+    storeScope: {
+      storeId,
+      storeIds: context.stores.map((store) => store.id),
+      stores: context.stores.map((store) => ({ id: store.id, name: store.name })),
+      storeTotalLabel: user.isSuperAdmin ? 'All stores total' : 'Your stores total',
+    },
+    canReadOrders: access.canReadOrders,
+    canReadProducts: access.canReadProducts,
+  });
+  return { kind: 'ok', access, result };
 }

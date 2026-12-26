@@ -100,6 +100,7 @@ export function DraggableBottomSheet({
   title,
   description,
   defaultHeight,
+  defaultMode = 'default',
   children,
   className,
   scrollClassName,
@@ -110,15 +111,21 @@ export function DraggableBottomSheet({
   description?: React.ReactNode;
   /** Manually configured viewport-height ratio for this sheet (0.4 through 0.8). */
   defaultHeight: number;
+  /**
+   * Resting mode the sheet opens in. Sheets whose purpose is a full-height
+   * surface (e.g. global search) open at 'full' and still collapse to
+   * `defaultHeight` when the handle is dragged/tapped down.
+   */
+  defaultMode?: SheetMode;
   children: React.ReactNode;
   className?: string;
   scrollClassName?: string;
 }) {
   const defaultHeightRatio = resolveDefaultHeight(defaultHeight);
-  const [mode, setMode] = React.useState<SheetMode>('default');
+  const [mode, setMode] = React.useState<SheetMode>(defaultMode);
   const [sheetElement, setSheetElement] = React.useState<HTMLDivElement | null>(null);
   const sheetRef = React.useRef<HTMLDivElement>(null);
-  const modeRef = React.useRef<SheetMode>('default');
+  const modeRef = React.useRef<SheetMode>(defaultMode);
   const heightRef = React.useRef(0);
   const gestureRef = React.useRef<SheetGesture | null>(null);
   const keyboardSessionRef = React.useRef<KeyboardSession | null>(null);
@@ -180,19 +187,25 @@ export function DraggableBottomSheet({
     setSheetElement(element);
     if (!element || !open) return;
     const viewport = getViewport();
-    const height = viewport.height * defaultHeightRatio;
-    modeRef.current = 'default';
+    const height =
+      defaultMode === 'full' ? viewport.height : viewport.height * defaultHeightRatio;
+    modeRef.current = defaultMode;
     heightRef.current = height;
     element.style.height = `${height}px`;
     element.style.maxHeight = `${viewport.height}px`;
-    element.style.top = 'auto';
-    element.style.bottom = '0px';
+    if (defaultMode === 'full') {
+      element.style.top = `${viewport.offsetTop}px`;
+      element.style.bottom = 'auto';
+    } else {
+      element.style.top = 'auto';
+      element.style.bottom = '0px';
+    }
     element.style.transform = 'translate3d(0, 0, 0)';
     element.style.transition = 'none';
     window.requestAnimationFrame(() => {
       if (sheetRef.current === element) element.style.transition = SHEET_TRANSITION;
     });
-  }, [defaultHeightRatio, open]);
+  }, [defaultHeightRatio, defaultMode, open]);
 
   const revealFocusedControl = React.useCallback((target: HTMLElement) => {
     if (!target.isConnected || typeof target.scrollIntoView !== 'function') return;
@@ -337,15 +350,27 @@ export function DraggableBottomSheet({
     }
   }, [defaultHeightRatio, dismissKeyboardToDefault, setSheetMode]);
 
+  /**
+   * Drops transient interaction refs/timers (and optionally blurs a focused
+   * field) WITHOUT writing the sheet's inline styles or mode.
+   *
+   * Close initiation must never touch transform/height: Vaul owns the exit
+   * animation and animates transform from the sheet's CURRENT visual
+   * position (mid-drag offset, full height, keyboard-visual position) to
+   * fully closed. Resetting transform here raced that animation — the sheet
+   * snapped back toward its resting position before sliding away (the
+   * visible "jump to the default snap point"), and when Vaul initiated the
+   * close (backdrop tap, Escape) the reset landed after Vaul had already
+   * set its close transform, cancelling the slide-out altogether. Mode and
+   * height are re-initialized on the next open (attachSheet + the open
+   * effect below), so nothing needs tearing down here.
+   */
   const clearInteractionState = React.useCallback((blurActiveInput: boolean) => {
     gestureRef.current = null;
     keyboardSessionRef.current = null;
     clearTimer(revealTimerRef);
     clearTimer(blurTimerRef);
     const sheet = sheetRef.current;
-    if (sheet) sheet.style.transform = 'translate3d(0, 0, 0)';
-    modeRef.current = 'default';
-    setMode('default');
     if (blurActiveInput && isKeyboardControl(document.activeElement) && sheet?.contains(document.activeElement)) {
       document.activeElement.blur();
     }
@@ -392,6 +417,20 @@ export function DraggableBottomSheet({
     }
   }, [defaultHeightRatio, handleOpenChange, setSheetMode, updateDrag]);
 
+  /**
+   * Expand/collapse activation shared by pointer taps and keyboard
+   * activation. During a keyboard session the handle collapses the sheet to
+   * its default height and dismisses the keyboard instead of merely
+   * toggling mode, so the focused field never loses its place silently.
+   */
+  const toggleForKeyboardActivation = () => {
+    if (keyboardSessionRef.current) {
+      if (modeRef.current === 'full') dismissKeyboardToDefault();
+      return;
+    }
+    setSheetMode(modeRef.current === 'full' ? 'default' : 'full', { animate: true });
+  };
+
   const handlePointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     const keyboardSession = keyboardSessionRef.current;
@@ -425,7 +464,23 @@ export function DraggableBottomSheet({
   };
 
   const handlePointerUp = (event: React.PointerEvent<HTMLButtonElement>) => {
+    const gesture = gestureRef.current;
     finishDrag(event.pointerId, event.clientY);
+    // A press that never became a drag is a tap: toggle expand/collapse
+    // (animated). Pointer taps are handled here rather than in onClick so
+    // they still work when the press preserved a focused field (pointerdown
+    // preventDefault), and so a drag release can never double as a tap.
+    // Keyboard activation (Enter/Space) arrives separately via the button's
+    // click with detail === 0.
+    if (
+      gesture &&
+      gesture.pointerId === event.pointerId &&
+      !gesture.moved &&
+      !gesture.cancelled &&
+      !gesture.dismissedKeyboard
+    ) {
+      toggleForKeyboardActivation();
+    }
   };
 
   const handlePointerCancel = (event: React.PointerEvent<HTMLButtonElement>) => {
@@ -436,14 +491,6 @@ export function DraggableBottomSheet({
     if (sheet) sheet.style.transition = SHEET_TRANSITION;
     if (gesture.dismissedKeyboard) return;
     setSheetMode(gesture.startMode, { animate: true });
-  };
-
-  const toggleForKeyboardActivation = () => {
-    if (keyboardSessionRef.current) {
-      if (modeRef.current === 'full') dismissKeyboardToDefault();
-      return;
-    }
-    setSheetMode(modeRef.current === 'full' ? 'default' : 'full', { animate: true });
   };
 
   const onHandleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -465,13 +512,17 @@ export function DraggableBottomSheet({
     }
 
     const viewport = getViewport();
-    modeRef.current = 'default';
-    setMode('default');
-    writeHeight(viewport.height * defaultHeightRatio, viewport, {
-      position: 'bottom',
-      transition: 'none',
-      transform: 'translate3d(0, 0, 0)',
-    });
+    modeRef.current = defaultMode;
+    setMode(defaultMode);
+    writeHeight(
+      defaultMode === 'full' ? viewport.height : viewport.height * defaultHeightRatio,
+      viewport,
+      {
+        position: defaultMode === 'full' ? 'visual' : 'bottom',
+        transition: 'none',
+        transform: 'translate3d(0, 0, 0)',
+      },
+    );
     window.requestAnimationFrame(() => {
       if (sheetRef.current) sheetRef.current.style.transition = SHEET_TRANSITION;
     });
@@ -509,7 +560,11 @@ export function DraggableBottomSheet({
         session.revealScheduled = false;
       }
       session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
-      setSheetMode('full', { animate: false, position: 'visual', viewport });
+      // Expand with animation when the keyboard is not up yet: the sheet
+      // glides to full height instead of snapping. Once the keyboard starts
+      // resizing the visual viewport, updateViewport's animate:false writes
+      // take over and glue the sheet to the keyboard-adjusted height.
+      setSheetMode('full', { animate: !session.keyboardVisible, position: 'visual', viewport });
       scheduleFocusedReveal(target);
     };
 
@@ -559,6 +614,7 @@ export function DraggableBottomSheet({
     clearInteractionState,
     clearTimer,
     defaultHeightRatio,
+    defaultMode,
     open,
     restoreKeyboardSession,
     scheduleFocusedReveal,
@@ -587,7 +643,7 @@ export function DraggableBottomSheet({
           className,
         )}
         style={{
-          height: `${defaultHeightRatio * 100}dvh`,
+          height: defaultMode === 'full' ? '100dvh' : `${defaultHeightRatio * 100}dvh`,
           maxHeight: '100dvh',
           touchAction: 'pan-y',
         }}
@@ -605,29 +661,35 @@ export function DraggableBottomSheet({
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerCancel}
-          className="relative z-10 flex h-[max(2.5rem,calc(1rem+env(safe-area-inset-top)))] w-full shrink-0 items-center justify-center border-0 bg-transparent p-0 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2 text-transparent shadow-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring touch-none"
+          className="relative z-10 flex w-full shrink-0 items-center justify-center border-0 bg-transparent pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 text-transparent shadow-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring touch-none"
           style={{ touchAction: 'none' }}
         >
           <span className="h-1 w-10 rounded-full bg-muted-foreground/35" aria-hidden="true" />
         </button>
+        {/*
+          Pinned header: title and close live OUTSIDE the scroll region so
+          they stay reachable at every sheet height and cannot scroll away
+          with the content. The row reserves the space above the scrolling
+          content; only the region below scrolls.
+        */}
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border/80 px-4 pb-3">
+          <DrawerHeader className="min-w-0 flex-1 gap-1 p-0 text-left">
+            <DrawerTitle>{title}</DrawerTitle>
+            {description ? <DrawerDescription>{description}</DrawerDescription> : null}
+          </DrawerHeader>
+          <DrawerClose asChild>
+            <Button type="button" size="icon" variant="ghost" aria-label="Close bottom sheet" className="-mr-2 -mt-1 shrink-0">
+              <X className="size-4" aria-hidden="true" />
+            </Button>
+          </DrawerClose>
+        </div>
         <div
           data-draggable-bottom-sheet-scroll=""
           className={cn(
-            'draggable-bottom-sheet-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-2',
+            'draggable-bottom-sheet-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3',
             scrollClassName,
           )}
         >
-          <div className="mb-4 flex items-start justify-between gap-3 border-b border-border/80 pb-3">
-            <DrawerHeader className="min-w-0 flex-1 gap-1 p-0 text-left">
-              <DrawerTitle>{title}</DrawerTitle>
-              {description ? <DrawerDescription>{description}</DrawerDescription> : null}
-            </DrawerHeader>
-            <DrawerClose asChild>
-              <Button type="button" size="icon" variant="ghost" aria-label="Close bottom sheet" className="-mr-2 -mt-1 shrink-0">
-                <X className="size-4" aria-hidden="true" />
-              </Button>
-            </DrawerClose>
-          </div>
           {children}
         </div>
       </DrawerContent>

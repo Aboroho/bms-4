@@ -36,6 +36,7 @@ export function ResponsiveDialog({
   maxWidth = 'max-w-lg',
   mobilePresentation = 'bottom-sheet',
   mobileDefaultHeight,
+  mobileDefaultMode,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -49,6 +50,8 @@ export function ResponsiveDialog({
   mobilePresentation?: 'bottom-sheet' | 'dialog';
   /** Manually selected viewport-height ratio for this instance's mobile sheet. */
   mobileDefaultHeight: number;
+  /** Resting mode the mobile sheet opens in ('full' for full-screen surfaces). */
+  mobileDefaultMode?: 'default' | 'full';
 }) {
   const isMobile = useIsMobile();
 
@@ -60,6 +63,7 @@ export function ResponsiveDialog({
         title={title}
         description={description}
         defaultHeight={mobileDefaultHeight}
+        defaultMode={mobileDefaultMode}
         className={cn(mobilePresentation === 'dialog' && 'rounded-t-2xl', className)}
         scrollClassName={cn('px-4', mobilePresentation === 'dialog' && 'pt-3', contentClassName)}
       >

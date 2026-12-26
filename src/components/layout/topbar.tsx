@@ -17,6 +17,7 @@ import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ThemeOptions, ThemeToggle } from '@/components/theme-toggle';
 import { CartTopbarTrigger } from '@/features/cart/ui/components/cart-drawer';
+import { GlobalSearchDialog } from '@/features/search/ui/components/global-search-dialog';
 import { cn, initials } from '@/lib/utils';
 import type { ShellStore, ShellUser } from '@/components/layout/app-shell';
 import { signOutAction } from '@/features/auth/server/actions';
@@ -78,6 +79,7 @@ export function Topbar({
   leading?: React.ReactNode;
 }) {
   const [pending, startTransition] = React.useTransition();
+  const [searchOpen, setSearchOpen] = React.useState(false);
 
   return (
     <header className="sticky top-0 z-40 flex h-16 items-center gap-2 border-b border-border/80 bg-card/90 px-3 shadow-sm shadow-foreground/[0.02] backdrop-blur-xl supports-[backdrop-filter]:bg-card/80 sm:px-5">
@@ -96,11 +98,18 @@ export function Topbar({
           </div>
           {/* Desktop entry point for the staff cart; phones use the bottom navigation. */}
           <CartTopbarTrigger />
-          <Button variant="ghost" size="icon" className="text-muted-foreground" asChild>
-            <Link href="/search" aria-label="Search orders and products">
-              <Search className="size-4" />
-            </Link>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            className="text-muted-foreground"
+            aria-label="Search orders and products"
+            aria-haspopup="dialog"
+            onClick={() => setSearchOpen(true)}
+          >
+            <Search className="size-4" />
           </Button>
+          <GlobalSearchDialog open={searchOpen} onOpenChange={setSearchOpen} />
           <Button variant="ghost" size="icon" className="relative text-muted-foreground" asChild>
             <Link href="/notifications" aria-label={`Notifications${notificationsUnread ? `, ${notificationsUnread} unread` : ''}`}>
               <Bell className="size-4" />

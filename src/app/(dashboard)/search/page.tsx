@@ -1,15 +1,12 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { Search } from 'lucide-react';
 
 import { PageHeader } from '@/components/shared/page-header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { EmptyState } from '@/components/ui/empty-state';
-import { searchGlobalExact } from '@/features/search/server';
-import { OrderSearchCard } from '@/features/search/ui/components//order-search-card';
-import { MobileProductCard } from '@/features/inventory/ui/components//mobile-product-card';
-import { can } from '@/lib/auth/authorize';
+import { searchForUser } from '@/features/search/server';
+import { SearchResults } from '@/features/search/ui/components/search-results';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Search' };
@@ -25,31 +22,11 @@ export default async function SearchPage({
   const rawQ = Array.isArray(params.q) ? params.q[0] : params.q;
   const q = (rawQ ?? '').trim();
 
-  const canReadOrders = user.isSuperAdmin || can(user, 'orders.view');
-  const canReadProducts = user.isSuperAdmin || can(user, 'inventory.view');
-  const canViewProducts = user.isSuperAdmin || can(user, 'products.view');
-
-  const storeScope = {
-    storeId: context.isAllStores ? null : (context.activeStoreId || null),
-    storeIds: context.stores.map((store) => store.id),
-    stores: context.stores.map((store) => ({ id: store.id, name: store.name })),
-    storeTotalLabel: user.isSuperAdmin ? 'All stores total' : 'Your stores total',
-  };
-
-  const result = q
-    ? await searchGlobalExact({
-        query: q,
-        storeScope,
-        canReadOrders,
-        canReadProducts,
-      })
-    : null;
-
-  const showCosts = false;
-  const showInTransit = storeScope.storeId === null;
-  const canAdjust = user.isSuperAdmin || can(user, 'inventory.adjust');
-  const canTransfer = user.isSuperAdmin || can(user, 'transfers.create');
-  const canViewMovements = user.isSuperAdmin || can(user, 'inventory.movements.view');
+  // Same server-side derivation the topbar search dialog uses: permissions
+  // and store scope resolve identically on the page and in the dialog.
+  const outcome = q ? await searchForUser({ user, context, query: q }) : null;
+  const result = outcome?.kind === 'ok' ? outcome.result : null;
+  const access = outcome?.kind === 'ok' ? outcome.access : null;
 
   const hasResults = (result?.orders.length ?? 0) > 0 || (result?.products.length ?? 0) > 0;
 
@@ -97,7 +74,7 @@ export default async function SearchPage({
           title="Nothing searched yet"
           description="Enter a complete phone number, order number or SKU."
         />
-      ) : !canReadOrders && !canReadProducts ? (
+      ) : outcome?.kind === 'forbidden' ? (
         <EmptyState
           icon={Search}
           title="No search access"
@@ -108,81 +85,13 @@ export default async function SearchPage({
           icon={Search}
           title="No exact match found"
           description={`No ${[
-            canReadOrders ? 'order' : null,
-            canReadProducts ? 'product' : null,
+            access?.canReadOrders ? 'order' : null,
+            access?.canReadProducts ? 'product' : null,
           ].filter(Boolean).join(' or ')} matched "${q}". Check the identifier and try again.`}
         />
-      ) : (
-        <div className="space-y-6">
-          {result && result.orders.length > 0 ? (
-            <section className="space-y-3" aria-labelledby="search-orders-heading">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 id="search-orders-heading" className="text-base font-semibold text-foreground">
-                    Orders
-                  </h2>
-                  <p className="text-sm text-muted-foreground">
-                    {result.orders.length} exact {result.orders.length === 1 ? 'match' : 'matches'}
-                    {result.matchedKind === 'phone' ? ' by phone number' : result.matchedKind === 'order_code' ? ' by order ID' : ''}.
-                  </p>
-                </div>
-                {canReadOrders ? (
-                  <Button asChild variant="outline" size="sm">
-                    <Link href="/orders">All orders</Link>
-                  </Button>
-                ) : null}
-              </div>
-              <div className="space-y-3">
-                {result.orders.map((row) => (
-                  <OrderSearchCard key={row.id} row={row} />
-                ))}
-              </div>
-            </section>
-          ) : null}
-
-          {result && result.products.length > 0 ? (
-            <section className="space-y-3" aria-labelledby="search-products-heading">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h2 id="search-products-heading" className="text-base font-semibold text-foreground">
-                    Products
-                  </h2>
-                  <p className="text-sm text-muted-foreground">
-                    {result.products.length} exact {result.products.length === 1 ? 'match' : 'matches'} by SKU.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2">
-                  {canViewProducts ? (
-                    <Button asChild variant="outline" size="sm">
-                      <Link href="/products">Product catalogue</Link>
-                    </Button>
-                  ) : null}
-                  {canReadProducts ? (
-                    <Button asChild variant="outline" size="sm">
-                      <Link href="/inventory">Inventory</Link>
-                    </Button>
-                  ) : null}
-                </div>
-              </div>
-              <div className="grid gap-3">
-                {result.products.map((row) => (
-                  <MobileProductCard
-                    key={row.productId}
-                    row={row}
-                    showCosts={showCosts}
-                    showInTransit={showInTransit}
-                    canAdjust={canAdjust}
-                    canTransfer={canTransfer}
-                    canViewMovements={canViewMovements}
-                    defaultOpen={false}
-                    showCatalogueLink={canViewProducts}
-                  />
-                ))}
-              </div>
-            </section>
-          ) : null}
-        </div>
-      )}
+      ) : result && access ? (
+        <SearchResults result={result} access={access} />
+      ) : null}
     </div>
   );
 }

@@ -3,8 +3,8 @@ import type { PrismaClient } from '@prisma/client';
 
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn, unique } from '../helpers/factories';
-import type { SessionUser } from '@/lib/auth/session';
-import { searchGlobalExact } from '@/features/search/application/queries/search';
+import type { SessionUser, StoreContext } from '@/lib/auth/session';
+import { searchForUser, searchGlobalExact } from '@/features/search/application/queries/search';
 import { getInventoryOverview } from '@/features/inventory/application/queries/stock-list';
 import { getRequestProfileSnapshot, profileOperation } from '@/lib/db-query-profiler';
 
@@ -276,5 +276,128 @@ describe('exact SKU global search', () => {
     });
     expect(result.products).toEqual([]);
     expect(result.matchedKind).toBeNull();
+  });
+});
+
+describe('searchForUser access derivation (dialog + page share one scope)', () => {
+  const PROBE_PHONE = '01712345678';
+
+  function contextFor(
+    stores: Array<{ id: string; name: string }>,
+    activeStoreId: string,
+    isAllStores = false,
+  ): StoreContext {
+    return {
+      stores: stores.map((store) => ({ ...store, code: 'TST', isActive: true })),
+      activeStoreId,
+      isAllStores,
+    };
+  }
+
+  async function createPhoneOrder(storeId: string) {
+    return prisma.order.create({
+      data: {
+        code: unique('ORD').toUpperCase(),
+        storeId,
+        orderDate: new Date(),
+        customerName: 'Phone Probe',
+        customerPhone: PROBE_PHONE,
+        status: 'PENDING',
+      },
+    });
+  }
+
+  it('forbids a user with neither orders.view nor inventory.view', async () => {
+    await createPhoneOrder(storeB.id);
+    const noAccess = (await createUserContext(prisma, {
+      permissions: [],
+      storeIds: [storeA.id, storeB.id],
+    })) as unknown as SessionUser;
+
+    const outcome = await searchForUser({
+      user: noAccess,
+      context: contextFor([storeA, storeB], storeA.id, true),
+      query: PROBE_PHONE,
+    });
+
+    expect(outcome.kind).toBe('forbidden');
+  });
+
+  it('lets an orders-only user read orders but not products', async () => {
+    const order = await createPhoneOrder(storeB.id);
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Scoped Product' });
+    await createStockItem(product.id, 'SCOPED-SKU-01', 'Scoped Product Item');
+    const ordersOnly = (await createUserContext(prisma, {
+      permissions: ['orders.view'],
+      storeIds: [storeA.id, storeB.id],
+    })) as unknown as SessionUser;
+    const context = contextFor([storeA, storeB], storeA.id, true);
+
+    const byPhone = await searchForUser({ user: ordersOnly, context, query: PROBE_PHONE });
+    expect(byPhone.kind).toBe('ok');
+    if (byPhone.kind === 'ok') {
+      expect(byPhone.access.canReadOrders).toBe(true);
+      expect(byPhone.access.canReadProducts).toBe(false);
+      expect(byPhone.result.orders.map((row) => row.id)).toEqual([order.id]);
+    }
+
+    const bySku = await searchForUser({ user: ordersOnly, context, query: 'SCOPED-SKU-01' });
+    expect(bySku.kind).toBe('ok');
+    if (bySku.kind === 'ok') {
+      expect(bySku.result.products).toEqual([]);
+    }
+  });
+
+  it('lets an inventory-only user read products but not orders', async () => {
+    await createPhoneOrder(storeA.id);
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Stock Only Product' });
+    await createStockItem(product.id, 'STOCKONLY-01', 'Stock Only Item');
+    const inventoryOnly = (await createUserContext(prisma, {
+      permissions: ['inventory.view'],
+      storeIds: [storeA.id, storeB.id],
+    })) as unknown as SessionUser;
+    const context = contextFor([storeA, storeB], storeA.id, true);
+
+    const bySku = await searchForUser({ user: inventoryOnly, context, query: 'STOCKONLY-01' });
+    expect(bySku.kind).toBe('ok');
+    if (bySku.kind === 'ok') {
+      expect(bySku.access.canReadProducts).toBe(true);
+      expect(bySku.access.canReadOrders).toBe(false);
+      expect(bySku.result.products).toHaveLength(1);
+    }
+
+    const byPhone = await searchForUser({ user: inventoryOnly, context, query: PROBE_PHONE });
+    expect(byPhone.kind).toBe('ok');
+    if (byPhone.kind === 'ok') {
+      expect(byPhone.result.orders).toEqual([]);
+    }
+  });
+
+  it('enforces the context store scope for order results', async () => {
+    const order = await createPhoneOrder(storeB.id);
+    const ordersOnly = (await createUserContext(prisma, {
+      permissions: ['orders.view'],
+      storeIds: [storeA.id, storeB.id],
+    })) as unknown as SessionUser;
+
+    const storeAOnly = await searchForUser({
+      user: ordersOnly,
+      context: contextFor([storeA], storeA.id),
+      query: PROBE_PHONE,
+    });
+    expect(storeAOnly.kind).toBe('ok');
+    if (storeAOnly.kind === 'ok') {
+      expect(storeAOnly.result.orders).toEqual([]);
+    }
+
+    const allStores = await searchForUser({
+      user: ordersOnly,
+      context: contextFor([storeA, storeB], storeA.id, true),
+      query: PROBE_PHONE,
+    });
+    expect(allStores.kind).toBe('ok');
+    if (allStores.kind === 'ok') {
+      expect(allStores.result.orders.map((row) => row.id)).toEqual([order.id]);
+    }
   });
 });

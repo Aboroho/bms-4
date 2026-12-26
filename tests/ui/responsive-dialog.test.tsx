@@ -421,3 +421,67 @@ describe('responsive dialog', () => {
     expect(screen.getByText('Store quantities')).toBeInTheDocument();
   });
 });
+
+describe('bottom sheet close initiation and handle tap', () => {
+  it('does not reset the sheet transform when close is requested', async () => {
+    const onOpenChange = vi.fn();
+    render(
+      <DraggableBottomSheet open onOpenChange={onOpenChange} title="Sheet" defaultHeight={0.62}>
+        <p>Body</p>
+      </DraggableBottomSheet>,
+    );
+    const sheet = await screen.findByRole('dialog');
+    // Simulate a sheet resting away from its origin (e.g. mid-interaction):
+    // close initiation must leave the transform alone so the exit animation
+    // starts from the current visual position instead of snapping back.
+    sheet.style.transform = 'translate3d(0, 42px, 0)';
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Close bottom sheet' }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    // jsdom normalizes the readback to px units; the 42px offset must survive.
+    expect(sheet.style.transform).toBe('translate3d(0px, 42px, 0px)');
+  });
+
+  it('toggles expand/collapse on a handle tap with no drag movement', async () => {
+    render(
+      <DraggableBottomSheet open onOpenChange={() => {}} title="Sheet" defaultHeight={0.62}>
+        <p>Body</p>
+      </DraggableBottomSheet>,
+    );
+    const sheet = await screen.findByRole('dialog');
+    expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
+
+    let handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
+    pointerDown(handle, 21, 300);
+    pointerUp(handle, 21, 300);
+    await waitFor(() => expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full'));
+
+    handle = screen.getByRole('button', { name: 'Collapse bottom sheet' });
+    pointerDown(handle, 22, 300);
+    pointerUp(handle, 22, 300);
+    await waitFor(() => expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default'));
+  });
+
+  it('pins the title and close button outside the scroll region', async () => {
+    render(
+      <DraggableBottomSheet open onOpenChange={() => {}} title="Pinned sheet" defaultHeight={0.62}>
+        <p>Body</p>
+      </DraggableBottomSheet>,
+    );
+    const sheet = await screen.findByRole('dialog');
+    const scroll = sheet.querySelector('[data-draggable-bottom-sheet-scroll]');
+    expect(scroll).not.toBeNull();
+    expect(scroll?.contains(screen.getByRole('button', { name: 'Close bottom sheet' }))).toBe(false);
+    expect(scroll?.contains(screen.getByRole('heading', { name: 'Pinned sheet' }))).toBe(false);
+  });
+
+  it('opens at full height when defaultMode is full', async () => {
+    render(
+      <DraggableBottomSheet open onOpenChange={() => {}} title="Sheet" defaultHeight={0.8} defaultMode="full">
+        <p>Body</p>
+      </DraggableBottomSheet>,
+    );
+    const sheet = await screen.findByRole('dialog');
+    await waitFor(() => expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full'));
+    expect(sheetHeight(sheet)).toBeCloseTo(844, 0);
+  });
+});
