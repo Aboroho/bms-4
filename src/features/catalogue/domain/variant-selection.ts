@@ -104,6 +104,57 @@ export function reachableValueIds(
 }
 
 /**
+ * Re-resolves a complete selection after ONE axis changes value — the rule an
+ * already-picked order line needs when its attribute is edited in place.
+ *
+ * Unlike the picker (where an impossible combination simply stays unresolved
+ * and unaddable), a line that already exists must always land on a real
+ * variant. So the changed axis is fixed first; each remaining axis then keeps
+ * its current value whenever a candidate variant still carries it, and only
+ * when it cannot does that axis move — to the first of its values (in the
+ * axis's own order) that a remaining candidate carries. The result is the
+ * valid combination closest to what was there. Returns null when the new
+ * value belongs to no candidate variant at all: the caller keeps the old
+ * selection rather than silently landing on an unrelated variant.
+ *
+ * `input.variants` should already be narrowed to the buyable set by the
+ * caller (see `sellableVariants`); inactive variants are additionally
+ * skipped here so a retired combination can never resolve.
+ */
+export function resolveSelectionAfterChange(
+  input: VariantSelectionInput,
+  currentSelection: VariantSelection,
+  attributeId: string,
+  valueId: string,
+): { selection: VariantSelection; variant: SelectionVariant } | null {
+  const { axes, variants } = input;
+  const axis = axes.find((candidate) => candidate.attributeId === attributeId);
+  if (!axis || !axis.values.some((value) => value.id === valueId)) return null;
+
+  let remaining = variants.filter(
+    (variant) => variant.isActive !== false && variant.attributeValueIds.includes(valueId),
+  );
+  if (remaining.length === 0) return null;
+
+  const selection: VariantSelection = { [attributeId]: valueId };
+  for (const other of axes) {
+    if (other.attributeId === attributeId) continue;
+    const preferredId = currentSelection[other.attributeId];
+    const preferred =
+      preferredId && remaining.some((variant) => variant.attributeValueIds.includes(preferredId)) ? preferredId : undefined;
+    const chosen =
+      preferred ?? other.values.find((value) => remaining.some((variant) => variant.attributeValueIds.includes(value.id)))?.id;
+    if (!chosen) return null;
+    selection[other.attributeId] = chosen;
+    remaining = remaining.filter((variant) => variant.attributeValueIds.includes(chosen));
+    if (remaining.length === 0) return null;
+  }
+
+  const variant = resolveSelectedVariant(input, selection);
+  return variant ? { selection, variant } : null;
+}
+
+/**
  * The picture to show for the current selection.
  *
  * 1. Nothing chosen yet → the product's own base image.

@@ -563,6 +563,10 @@ export type HydratedCartPickerItem = {
   unitPrice: string | null;
   listPrice: string | null;
   chips: string[];
+  /** Owning product, so the form can load variant axes for in-place attribute editing. */
+  productId: string | null;
+  /** Selectable-axis selection (attributeId → attributeValueId) for this variant, when the product has axes. */
+  attributeSelection: Record<string, string> | null;
 };
 
 /**
@@ -612,19 +616,24 @@ export async function hydrateOrderCartItems(stockItemIds: string[]): Promise<Hyd
   return ids.map((stockItemId): HydratedCartPickerItem => {
     const item = itemById.get(stockItemId);
     if (!item) {
-      return { stockItemId, status: 'INVALID', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [] };
+      return { stockItemId, status: 'INVALID', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [], productId: null, attributeSelection: null };
     }
     if (!isSellable(item)) {
-      return { stockItemId, status: 'INACTIVE', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [] };
+      return { stockItemId, status: 'INACTIVE', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [], productId: null, attributeSelection: null };
     }
     const found = variantByStockItem.get(stockItemId);
     if (!found) {
-      return { stockItemId, status: 'INACTIVE', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [] };
+      return { stockItemId, status: 'INACTIVE', variantId: null, sku: null, productTitle: null, variantLabel: null, imageUrl: null, unitPrice: null, listPrice: null, chips: [], productId: null, attributeSelection: null };
     }
     const { product, variant } = found;
     const chips = product.axes.flatMap((axis) =>
       axis.values.filter((value) => variant.attributeValueIds.includes(value.id)).map((value) => value.value),
     );
+    const attributeSelection: Record<string, string> = {};
+    for (const axis of product.axes) {
+      const hit = axis.values.find((value) => variant.attributeValueIds.includes(value.id));
+      if (hit) attributeSelection[axis.attributeId] = hit.id;
+    }
     return {
       stockItemId,
       status: 'OK',
@@ -636,6 +645,8 @@ export async function hydrateOrderCartItems(stockItemIds: string[]): Promise<Hyd
       unitPrice: variant.unitPrice,
       listPrice: variant.sellingPrice,
       chips,
+      productId: product.id,
+      attributeSelection: product.axes.length > 0 ? attributeSelection : null,
     };
   });
 }

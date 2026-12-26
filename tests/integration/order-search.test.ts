@@ -133,7 +133,7 @@ beforeEach(async () => {
   otherStoreId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   stockItemId = await makeProduct();
   clerk = await createUserContext(prisma, {
-    permissions: ['orders.view', 'orders.create', 'orders.confirm', 'courier.booking.create'],
+    permissions: ['orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'orders.confirm', 'courier.booking.create'],
     storeIds: [storeId],
   });
   await stockIn(500);

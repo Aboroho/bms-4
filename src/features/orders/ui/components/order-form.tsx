@@ -20,7 +20,6 @@ import { ScanProductDialog } from '@/features/pos/ui/components//scan-product-di
 import { formatMoney } from '@/lib/money';
 import { payableAfterAdvance } from '@/features/orders/domain/pricing';
 import { nextBusinessDateInput } from '@/features/orders/domain/hold-until';
-import { CHANNELS } from '@/features/orders/ui/forms/order-form-schema';
 import type { FormValues } from '@/features/orders/ui/forms/order-form-schema';
 import { useOrderForm } from '@/features/orders/ui/hooks/use-order-form';
 import type { OrderFormProps } from '@/features/orders/ui/forms/order-form-schema';
@@ -66,7 +65,12 @@ export function OrderForm(props: OrderFormProps) {
     applyPicked,
     applyLines,
     handleScanAdd,
+    variantDetailByProduct,
+    selectionForLine,
+    changeLineVariant,
     channel,
+    channelOptions,
+    channelUnavailable,
     inStore,
     holdUntilValue,
     shortLines,
@@ -176,17 +180,26 @@ export function OrderForm(props: OrderFormProps) {
                 </SelectContent>
               </Select>
             </FormField>
-            <FormField id="channel" label="Channel" required>
+            <FormField
+              id="channel"
+              label="Channel"
+              required
+              description={
+                channelUnavailable
+                  ? 'Your role has no order channel enabled at this store yet. Ask an administrator to grant one in Roles & Permissions.'
+                  : undefined
+              }
+            >
               <Select
-                value={form.watch('channel')}
+                value={channelOptions.length === 0 ? '' : form.watch('channel')}
                 onValueChange={(value) => form.setValue('channel', value as FormValues['channel'])}
-                disabled={initial?.channel === 'WEBSITE' || exchange?.channel === 'WEBSITE'}
+                disabled={initial?.channel === 'WEBSITE' || exchange?.channel === 'WEBSITE' || channelOptions.length <= 1}
               >
                 <SelectTrigger id="channel">
-                  <SelectValue />
+                  <SelectValue placeholder={channelOptions.length === 0 ? 'No channel available' : undefined} />
                 </SelectTrigger>
                 <SelectContent>
-                  {CHANNELS.filter((channel) => channel.value !== 'WEBSITE' || initial?.channel === 'WEBSITE' || exchange?.channel === 'WEBSITE').map((channel) => (
+                  {channelOptions.map((channel) => (
                     <SelectItem key={channel.value} value={channel.value}>
                       {channel.label}
                     </SelectItem>
@@ -421,6 +434,9 @@ export function OrderForm(props: OrderFormProps) {
                 inStore={inStore}
                 storeName={stores.find((store) => store.id === storeId)?.name ?? 'this store'}
                 hideLineDiscounts={!isEdit}
+                onAttributeChange={isEdit ? undefined : changeLineVariant}
+                variantDetailByProduct={isEdit ? undefined : variantDetailByProduct}
+                selectionForLine={isEdit ? undefined : selectionForLine}
               />
             )}
             {inStore ? (

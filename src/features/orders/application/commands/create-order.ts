@@ -22,7 +22,8 @@ import type { CreateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
 import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
-import { can } from '@/lib/auth/authorize';
+import { can, canInStore } from '@/lib/auth/authorize';
+import { ORDER_CHANNEL_LABELS, ORDER_CHANNEL_PERMISSIONS } from '@/features/orders/domain/channels';
 import { type SessionUser } from '@/lib/auth/session';
 
 export type EcommerceOrderCreateContext = {
@@ -42,9 +43,6 @@ export async function createOrder(
   transaction?: Tx,
   ecommerce?: EcommerceOrderCreateContext,
 ): Promise<{ id: string; code: string }> {
-  if (rawInput.channel === 'WEBSITE' && !ecommerce) {
-    throw new ValidationError('Website orders must be created through an authenticated Ecommerce site.');
-  }
   if (ecommerce && rawInput.channel !== 'WEBSITE') {
     throw new ValidationError('Ecommerce orders must use the Website channel.');
   }
@@ -62,6 +60,25 @@ export async function createOrder(
     const scopes = await resolveStoreScopes(user);
     if (!scopes.orderStoreIds.includes(input.storeId)) {
       throw new ForbiddenError('You are not assigned to that store for order creation.');
+    }
+    /*
+     * Channel capability, checked against the TARGET store (never the header's
+     * selected store) and only after the assignment above: every creation that
+     * does not arrive through an authenticated Ecommerce site — the dashboard
+     * form, the API action and exchange replacements alike — must hold the
+     * channel's own permission (`orders.create.facebook`, …) in that store.
+     * Hiding options in the browser is never the enforcement; a modified
+     * request lands here.
+     *
+     * Ecommerce placements are the one exception: the site credential is the
+     * authority, the channel is forced to WEBSITE by the context check at the
+     * top of this command, and no dashboard permission is consulted. Manual
+     * WEBSITE entry is therefore possible only for holders of
+     * `orders.create.website`, while storefront orders keep flowing through
+     * the integration exactly as before.
+     */
+    if (!ecommerce && !canInStore(user, input.storeId, ORDER_CHANNEL_PERMISSIONS[input.channel])) {
+      throw new ForbiddenError(`You do not have permission to create ${ORDER_CHANNEL_LABELS[input.channel]} orders at this store.`);
     }
 
     if (new Set(input.lines.map((line) => line.stockItemId)).size !== input.lines.length) {

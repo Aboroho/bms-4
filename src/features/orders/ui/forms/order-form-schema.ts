@@ -3,6 +3,7 @@ import type { OrderDraftLine } from '@/features/orders/ui/components/order-line-
 import type { StoreDeliveryConfig } from '@/features/store-delivery/shared';
 import type { CustomerMatch } from '@/features/customers/server';
 import { can } from '@/lib/auth/authorize';
+import type { OrderChannel } from '@/features/orders/domain/channels';
 
 /**
  * A customer resolved SERVER-SIDE for a brand-new order (the "Create order"
@@ -99,6 +100,14 @@ export type OrderFormProps = {
   brands?: Array<{ id: string; name: string }>;
   /** Shows the in-store "Create & Print Invoice" action when permitted. */
   canPrintInvoice?: boolean;
+  /**
+   * Channels the current user may create through, per store, resolved on the
+   * server from the channel capabilities (`orders.create.<channel>`). Only the
+   * create page passes this; when absent the form keeps its legacy channel
+   * list (edit mode and tests). The server re-checks the same mapping at
+   * submit time — this prop only decides what the form honestly offers.
+   */
+  authorizedChannelsByStore?: Record<string, OrderChannel[]>;
   /** Restricted lifecycle edits must carry an audit reason. */
   requiresEditReason?: boolean;
   /** Delivery rules of every store the user can sell from, for the auto-calculation. */

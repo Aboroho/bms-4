@@ -33,7 +33,7 @@ beforeEach(async () => {
   storeA = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   storeB = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   multiStoreClerk = await createUserContext(prisma, {
-    permissions: ['orders.view', 'orders.create', 'invoices.print'],
+    permissions: ['orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'invoices.print'],
     storeIds: [storeA, storeB],
   });
   const category = await createCategory(prisma);
@@ -128,7 +128,7 @@ describe('courier-label store scoping', () => {
   it('rejects a store the user has no access to', async () => {
     await makeOrder(storeA);
     const outsider = await createUserContext(prisma, {
-      permissions: ['orders.view', 'orders.create', 'invoices.print'],
+      permissions: ['orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'invoices.print'],
       storeIds: [storeB],
     });
     await expect(searchCourierInvoiceOrders(outsider, { query: '', storeId: storeA, page: 1 }))
@@ -221,7 +221,7 @@ describe('Print all server-side selection (Ready to dispatch)', () => {
   it('refuses the sweep for a store the user cannot access', async () => {
     await makeOrder(storeB);
     const outsider = await createUserContext(prisma, {
-      permissions: ['orders.view', 'orders.create', 'invoices.print'],
+      permissions: ['orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'invoices.print'],
       storeIds: [storeB],
     });
     await expect(countReadyToDispatchPrintable(outsider, storeA)).rejects.toMatchObject({ code: 'FORBIDDEN' });

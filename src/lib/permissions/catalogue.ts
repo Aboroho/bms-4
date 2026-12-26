@@ -123,6 +123,10 @@ export type PermissionKey =
   // Orders
   | 'orders.view'
   | 'orders.create'
+  | 'orders.create.in_store'
+  | 'orders.create.facebook'
+  | 'orders.create.website'
+  | 'orders.create.other'
   | 'orders.edit'
   | 'orders.edit_price'
   | 'orders.labels.manage'
@@ -381,6 +385,10 @@ export const PERMISSIONS: PermissionDefinition[] = [
     accessMode: 'ACTIVE_STORE',
     dependencies: allOf(global('products.lookup'), global('customers.lookup'), same('inventory.stock.view')),
   },
+  { key: 'orders.create.in_store', label: 'Create in-store orders', description: 'Create counter sales handed to the customer at the store. Requires Create orders in the same store.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('orders.create')) },
+  { key: 'orders.create.facebook', label: 'Create Facebook orders', description: 'Create orders taken through Facebook. Requires Create orders in the same store.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('orders.create')) },
+  { key: 'orders.create.website', label: 'Create website orders', description: 'Manually create Website-channel orders from the dashboard. Orders arriving through an authenticated Ecommerce site do not need this permission. Requires Create orders in the same store.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('orders.create')) },
+  { key: 'orders.create.other', label: 'Create other-channel orders', description: 'Create orders taken through any other channel. Requires Create orders in the same store.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('orders.create')) },
   { key: 'orders.edit', label: 'Edit orders', description: 'Edit order lines, customer and delivery details before dispatch.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
   { key: 'orders.edit_price', label: 'Override prices', description: 'Change line or order prices.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: anyOf(same('orders.create'), same('orders.edit')) },
   { key: 'orders.labels.manage', label: 'Manage order labels', description: 'Add and remove manual order labels.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },

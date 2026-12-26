@@ -7,8 +7,12 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { toast } from 'sonner';
 import { formatMoney, lineAmount, dec, discountAmount, money } from '@/lib/money';
 import type { PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
+import type { PickerProduct } from '@/features/orders/application/queries/picker';
+import { reachableValueIds } from '@/features/catalogue/domain/variant-selection';
+import { sellableSelectionInputFor } from '@/features/orders/ui/components/order-picker-shared';
 import { COMPACT_ICON_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
 import { can } from '@/lib/auth/authorize';
 
@@ -33,6 +37,19 @@ export type OrderDraftLine = {
   imageUrl: string | null;
   chips: string[];
   /**
+   * Owning product, when known. With the product detail loaded, the line's
+   * selectable attributes render as editors instead of informational chips.
+   * Optional because edit-mode server lines and older drafts predate it.
+   */
+  productId?: string | null;
+  /**
+   * Selectable-axis selection for this variant (attributeId →
+   * attributeValueId). Persisted in the creation draft so a restored or
+   * refreshed form keeps the exact variant that was chosen; stock figures
+   * are never persisted this way.
+   */
+  attributeSelection?: Record<string, string> | null;
+  /**
    * AVAILABLE at the selected store when known. `undefined` means the figure
    * has not been answered yet (picker still checking, store just changed, or
    * the check failed) — unknown is not zero and must never render as a
@@ -45,6 +62,18 @@ export type OrderDraftLine = {
   discountType: 'FIXED' | 'PERCENT';
   discountValue: string;
 };
+
+/**
+ * What an in-place attribute edit on a line produced, so the table can tell
+ * the operator how to read the change (combined into an existing line, or a
+ * combination that does not exist and was refused).
+ */
+export type VariantChangeOutcome =
+  | { status: 'changed'; sku: string }
+  | { status: 'merged'; sku: string }
+  | { status: 'invalid' }
+  | { status: 'unavailable' }
+  | { status: 'unchanged' };
 
 export function lineTotalOf(line: OrderDraftLine) {
   const gross = lineAmount(Number(line.quantity) || 0, line.unitPrice || '0');
@@ -62,6 +91,8 @@ export function pickedToDraftLines(picked: PickedOrderLine[], available: Record<
     variantLabel: line.variantLabel,
     imageUrl: line.imageUrl,
     chips: line.chips,
+    productId: line.productId ?? null,
+    attributeSelection: line.attributeSelection ?? null,
     available: available[line.stockItemId],
     listPrice: line.listPrice,
     quantity: String(line.quantity),
@@ -69,6 +100,55 @@ export function pickedToDraftLines(picked: PickedOrderLine[], available: Record<
     discountType: 'FIXED',
     discountValue: '',
   }));
+}
+
+/**
+ * In-place attribute editors for one line: one compact Select per selectable
+ * axis, labelled with the axis name and showing the currently selected value.
+ * Options are the values at least one buyable variant carries (resolved
+ * through the catalogue's shared reachability rules), plus the line's current
+ * value so a since-retired combination still displays honestly. Changing a
+ * select delegates resolution to the form hook — this component only renders
+ * and reports.
+ */
+function LineAttributeEditors({
+  line,
+  product,
+  selection,
+  onAttributeChange,
+}: {
+  line: OrderDraftLine;
+  product: PickerProduct;
+  selection: Record<string, string>;
+  onAttributeChange: (key: string, attributeId: string, valueId: string) => void;
+}) {
+  const input = sellableSelectionInputFor(product);
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+      {product.axes.map((axis) => {
+        const reachable = reachableValueIds(input, {}, axis.attributeId);
+        const currentId = selection[axis.attributeId] ?? '';
+        const options = axis.values.filter((value) => reachable.has(value.id) || value.id === currentId);
+        return (
+          <span key={axis.attributeId} className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+            <span>{axis.name}</span>
+            <Select value={currentId} onValueChange={(value) => onAttributeChange(line.key, axis.attributeId, value)} disabled={options.length === 0}>
+              <SelectTrigger className="h-8 w-auto min-w-16 max-w-44 px-2 text-xs" aria-label={`${axis.name} for ${line.sku}`}>
+                <SelectValue placeholder="Select" />
+              </SelectTrigger>
+              <SelectContent>
+                {options.map((option) => (
+                  <SelectItem key={option.id} value={option.id}>
+                    {option.value}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </span>
+        );
+      })}
+    </div>
+  );
 }
 
 /**
@@ -86,6 +166,9 @@ export function OrderLineTable({
   inStore,
   storeName,
   hideLineDiscounts = false,
+  onAttributeChange,
+  variantDetailByProduct,
+  selectionForLine,
 }: {
   lines: OrderDraftLine[];
   onChange: (lines: OrderDraftLine[]) => void;
@@ -97,9 +180,35 @@ export function OrderLineTable({
    * edit, line editor, history) are untouched — this only hides the controls.
    */
   hideLineDiscounts?: boolean;
+  /**
+   * When provided (creation forms), a line whose product detail is loaded
+   * renders one Select per selectable attribute instead of informational
+   * chips; changing one re-resolves the line's variant in place. Absent on
+   * edit surfaces, where the chips stay as they were.
+   */
+  onAttributeChange?: (key: string, attributeId: string, valueId: string) => VariantChangeOutcome;
+  variantDetailByProduct?: Record<string, PickerProduct>;
+  selectionForLine?: (line: OrderDraftLine) => Record<string, string>;
 }) {
   const update = (key: string, patch: Partial<OrderDraftLine>) => {
     onChange(lines.map((line) => (line.key === key ? { ...line, ...patch } : line)));
+  };
+
+  const handleAttributeChange = (key: string, attributeId: string, valueId: string) => {
+    const outcome = onAttributeChange?.(key, attributeId, valueId);
+    if (outcome?.status === 'merged') {
+      toast.success(`${outcome.sku} is already in the order — quantities combined into one line.`);
+    } else if (outcome?.status === 'invalid') {
+      toast.error('That combination is not available. The line was left unchanged.');
+    }
+  };
+
+  /** The loaded detail + current selection for a line, when editing is on the table. */
+  const editorsFor = (line: OrderDraftLine) => {
+    if (!onAttributeChange || !selectionForLine || !variantDetailByProduct || !line.productId) return null;
+    const product = variantDetailByProduct[line.productId];
+    if (!product || product.axes.length === 0) return null;
+    return { product, selection: selectionForLine(line) };
   };
 
   // Typing a quantity above the shelf is allowed — staff may be selling what is
@@ -117,6 +226,7 @@ export function OrderLineTable({
       <ul className="mobile-data-card space-y-2 md:hidden">
         {lines.map((line) => {
           const short = line.available === undefined ? 0 : Number(line.quantity) - line.available;
+          const editors = editorsFor(line);
           return (
             <li key={line.key} className="space-y-2 rounded-lg border bg-card p-3">
               <div className="flex items-start gap-2">
@@ -134,7 +244,7 @@ export function OrderLineTable({
                       not repeated here. */}
                   <p className="flex flex-wrap items-center gap-1">
                     <span data-line-sku className="break-all font-mono text-sm font-semibold text-foreground">{line.sku}</span>
-                    {line.chips.length > 0
+                    {editors ? null : line.chips.length > 0
                       ? line.chips.map((chip) => (
                           <Badge key={chip} variant="secondary" className="text-xs">
                             {chip}
@@ -149,6 +259,9 @@ export function OrderLineTable({
                   <p className="text-xs text-muted-foreground">
                     {line.available === undefined ? 'Checking stock…' : `${line.available} available at ${storeName}`}
                   </p>
+                  {editors ? (
+                    <LineAttributeEditors line={line} product={editors.product} selection={editors.selection} onAttributeChange={handleAttributeChange} />
+                  ) : null}
                 </div>
                 <Button
                   type="button"
@@ -238,6 +351,7 @@ export function OrderLineTable({
         <TableBody>
           {lines.map((line) => {
             const short = line.available === undefined ? 0 : Number(line.quantity) - line.available;
+            const editors = editorsFor(line);
             return (
               <TableRow key={line.key}>
                 <TableCell>
@@ -261,7 +375,7 @@ export function OrderLineTable({
                           data and order snapshots). */}
                       <p className="flex flex-wrap items-center gap-1">
                         <span data-line-sku className="break-all font-mono text-sm font-semibold text-foreground">{line.sku}</span>
-                        {line.chips.length > 0
+                        {editors ? null : line.chips.length > 0
                           ? line.chips.map((chip) => (
                               <Badge key={chip} variant="secondary" className="text-xs">
                                 {chip}
@@ -276,6 +390,9 @@ export function OrderLineTable({
                       <p className="text-xs text-muted-foreground">
                         {line.available === undefined ? 'Checking stock…' : `${line.available} available at ${storeName}`}
                       </p>
+                      {editors ? (
+                        <LineAttributeEditors line={line} product={editors.product} selection={editors.selection} onAttributeChange={handleAttributeChange} />
+                      ) : null}
                       {short > 0 ? (
                         <Badge variant={inStore ? 'warning' : 'info'} className="mt-0.5 text-xs">
                           {inStore ? `Not on the shelf — short by ${short}` : `Pre-order, short by ${short}`}

@@ -89,7 +89,7 @@ async function scopedUser(orderStores: string[], stockViewStores: string[], perm
   const storeKeys = [...new Set(permissions.filter((key) => !isGlobalKey(key)))];
   const globalKeys = [...new Set(['products.lookup', 'customers.lookup', ...permissions.filter(isGlobalKey)])];
   // A role that creates orders also views stock there (dependency invariant).
-  const orderKeys = [...new Set([...storeKeys, 'orders.create', 'orders.view', 'inventory.stock.view'])];
+  const orderKeys = [...new Set([...storeKeys, 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'orders.view', 'inventory.stock.view'])];
   const stockKeys = [...new Set([...storeKeys.filter((key) => key !== 'orders.create'), 'inventory.stock.view'])];
 
   const permissionRows = async (keys: string[]) => {
@@ -203,7 +203,7 @@ describe('permission-derived store scopes', () => {
       name: unique('Creator'),
       description: null,
       scope: 'STORE',
-      permissions: ['orders.view', 'orders.create', 'inventory.stock.view'],
+      permissions: ['orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'inventory.stock.view'],
     });
     const lookups = await createRole(admin, {
       name: unique('Lookups'),

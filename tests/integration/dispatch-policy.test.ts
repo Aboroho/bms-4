@@ -50,7 +50,7 @@ beforeEach(async () => {
   secondStockItemId = await makeProduct(unique('Policy item B'), '1500.00', '900.00');
   clerk = await createUserContext(prisma, {
     permissions: [
-      'orders.view', 'orders.create', 'orders.edit', 'orders.confirm', 'orders.hold',
+      'orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'orders.edit', 'orders.confirm', 'orders.hold',
       'orders.cancel', 'orders.mark_dispatched', 'courier.booking.create', 'courier.booking.manual', 'courier.booking.cancel', 'courier.booking.resume', 'courier.status.sync',
       'returns.view', 'orders.lines.mark_delivered', 'returns.lines.start_processing', 'returns.lines.mark_returned', 'returns.lines.mark_damaged', 'returns.lines.mark_lost', 'exchanges.view', 'exchanges.create', 'exchanges.cancel', 'exchanges.receive',
     ],

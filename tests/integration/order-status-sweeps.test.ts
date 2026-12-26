@@ -160,7 +160,7 @@ beforeEach(async () => {
   otherStoreId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
   stockItemId = await makeProduct(unique('Sweep item'));
   clerk = await createUserContext(prisma, {
-    permissions: ['orders.view', 'orders.create', 'orders.confirm', 'orders.mark_dispatched', 'courier.booking.create'],
+    permissions: ['orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'orders.confirm', 'orders.mark_dispatched', 'courier.booking.create'],
     storeIds: [storeId],
   });
   await stockIn(10);
@@ -309,7 +309,7 @@ describe('status-wide courier sending', () => {
 describe('status-wide store scope (selected store, not every assigned store)', () => {
   it('pins a multi-store regular user to their ONE selected store for counts and processing', async () => {
     const multi = await createUserContext(prisma, {
-      permissions: ['orders.view', 'orders.create', 'orders.confirm', 'orders.mark_dispatched', 'courier.booking.create'],
+      permissions: ['orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'orders.confirm', 'orders.mark_dispatched', 'courier.booking.create'],
       storeIds: [storeId, otherStoreId],
     });
     const home = await createOrder(multi, baseOrder(storeId));

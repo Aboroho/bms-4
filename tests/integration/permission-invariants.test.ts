@@ -129,7 +129,7 @@ describe('order-creation invariants (forged body / forged cookie)', () => {
 
   it('denies creation even when the forged cookie (active store) points at the target', async () => {
     const user = await createUserContext(prisma, {
-      permissions: ['orders.create'],
+      permissions: ['orders.create', 'orders.create.facebook'],
       storeIds: [storeA],
     });
     // Forged bms_store cookie: the session's active store claims store B.
@@ -153,7 +153,10 @@ describe('order-creation invariants (forged body / forged cookie)', () => {
      */
     const forged = await createUserContext(prisma, {
       globalPermissions: ['products.lookup', 'customers.lookup'],
-      storePermissions: ['orders.create'],
+      // The Facebook channel capability also rides along (its prerequisite is
+      // orders.create, derived like the rest of the chain) so the creation
+      // below is authorised for the channel the input uses.
+      storePermissions: ['orders.create', 'orders.create.facebook'],
       storeIds: [storeA],
     });
     const storeRole = forged.storeRoles.find((role) => role.storeId === storeA);
@@ -177,7 +180,7 @@ describe('order-creation invariants (forged body / forged cookie)', () => {
 
 describe('per-store isolation', () => {
   it('keeps order reads inside the owning store', async () => {
-    const creatorA = await createUserContext(prisma, { permissions: ['orders.create'], storeIds: [storeA] });
+    const creatorA = await createUserContext(prisma, { permissions: ['orders.create', 'orders.create.facebook'], storeIds: [storeA] });
     const viewerB = await createUserContext(prisma, { permissions: ['orders.view'], storeIds: [storeB] });
     const { id } = await createOrder(creatorA, orderInput(storeA, stockItemId));
     await expect(stockShortagesFor(id, viewerB)).rejects.toThrow('You do not have access to that order.');
@@ -185,7 +188,7 @@ describe('per-store isolation', () => {
   });
 
   it('does not let the selected store grant access to another store’s record', async () => {
-    const creatorA = await createUserContext(prisma, { permissions: ['orders.create'], storeIds: [storeA] });
+    const creatorA = await createUserContext(prisma, { permissions: ['orders.create', 'orders.create.facebook'], storeIds: [storeA] });
     const { id } = await createOrder(creatorA, orderInput(storeA, stockItemId));
     // Forged cookie flips the active store to the record's store; access is
     // decided by the store role, not by the selection.

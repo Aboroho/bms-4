@@ -11,6 +11,8 @@ import type { SessionUser } from '@/lib/auth/session';
 export type ScannedVariantResult = {
   variantId: string;
   stockItemId: string;
+  /** Owning product — lets the order form load the product's variant axes for in-place attribute editing. */
+  productId: string;
   sku: string;
   productTitle: string;
   variantLabel: string | null;
@@ -110,6 +112,7 @@ export async function scanBarcode(user: SessionUser, input: { barcode: string; s
     return {
       variantId,
       stockItemId: stockItem.id,
+      productId: stockItem.product.id,
       sku: stockItem.sku,
       productTitle: stockItem.product.title,
       variantLabel: variantLabel && variantLabel !== 'Default' ? variantLabel : null,

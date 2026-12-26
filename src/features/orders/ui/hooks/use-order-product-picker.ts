@@ -15,6 +15,18 @@ export type PickedOrderLine = {
   variantLabel: string | null;
   imageUrl: string | null;
   chips: string[];
+  /**
+   * Owning product, when known. Lets the order form load the product's variant
+   * axes so an already-picked line's attributes can be edited in place.
+   * Optional because older drafts and some construction paths predate it.
+   */
+  productId?: string | null;
+  /**
+   * Selectable-axis selection for this variant (attributeId →
+   * attributeValueId), when the picker resolved one. The form derives it from
+   * the product detail when absent (scanned/cart lines).
+   */
+  attributeSelection?: Record<string, string> | null;
   unitPrice: string;
   listPrice: string;
   quantity: number;
@@ -393,6 +405,15 @@ export function useOrderProductPicker({
         chips: product.axes
           .map((axis) => axis.values.find((value) => value.id === choices[product.id]?.[axis.attributeId])?.value)
           .filter((value): value is string => Boolean(value)),
+        productId: product.id,
+        attributeSelection:
+          product.axes.length > 0
+            ? Object.fromEntries(
+                product.axes
+                  .map((axis) => [axis.attributeId, choices[product.id]?.[axis.attributeId]] as const)
+                  .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
+              )
+            : null,
         unitPrice: variant.unitPrice,
         listPrice: variant.sellingPrice,
         quantity: 1,

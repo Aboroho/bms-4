@@ -283,8 +283,11 @@ describe('exchange permissions are independent per operation', () => {
 
   it('lets a creator create but never cancel or receive', async () => {
     const { order, created, link } = await exchangeFixture();
+    // Mirrors the Exchange Creator seed template, channel capabilities
+    // included: a replacement order inherits the original channel, and
+    // creating it must be authorised for that channel.
     const creator = await createUserContext(prisma, {
-      permissions: ['exchanges.view', 'exchanges.create', 'orders.create'],
+      permissions: ['exchanges.view', 'exchanges.create', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other'],
       storeIds: [storeA],
     });
 
@@ -593,6 +596,10 @@ describe('cross-scope prerequisites and migration compatibility', () => {
       'returns.lines.mark_lost',
       'orders.view',
       'orders.create',
+      // Channel capabilities are separate grants (a migrated role needs one
+      // granted per channel it creates through); this simulation exercises an
+      // IN_STORE replacement below, so that is the one it holds.
+      'orders.create.in_store',
       'orders.cancel',
     ];
     const role = await createRole(admin, { name: unique('Migrated'), description: null, scope: 'STORE', permissions: migrated });

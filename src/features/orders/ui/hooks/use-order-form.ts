@@ -43,10 +43,12 @@ type OrderFormDraft = {
 import { useOrderLineSelection } from './use-order-line-selection';
 import { useOrderSubmission } from './use-order-submission';
 import {
+  CHANNELS,
   formSchema,
   type FormValues,
   type OrderFormProps,
 } from '@/features/orders/ui/forms/order-form-schema';
+import { preferredOrderChannel } from '@/features/orders/domain/channels';
 
 /**
  * The order form's parent hook.
@@ -67,6 +69,7 @@ export function useOrderForm({
   requiresEditReason = false,
   deliveryRateCards = [],
   canOverrideDeliveryCharge = false,
+  authorizedChannelsByStore,
   customerPrefill,
   importCartOnMount = false,
   cartImportNonce = null,
@@ -80,11 +83,26 @@ export function useOrderForm({
       }
     : null;
 
+  /*
+   * Creation starts on a channel the user is actually authorised for at the
+   * initially selected store: Facebook when available (the historical
+   * default), otherwise the first authorised channel — a single authorised
+   * channel is therefore selected automatically. Without server-supplied
+   * channel capabilities (edit mode, tests) the legacy default stands.
+   */
+  const initialStoreId = exchangeDefaults?.storeId ?? (activeStoreId || stores[0]?.id || '');
+  const creationDefaultChannel =
+    initial?.channel ??
+    exchangeDefaults?.channel ??
+    (authorizedChannelsByStore
+      ? preferredOrderChannel(authorizedChannelsByStore[initialStoreId] ?? []) ?? 'FACEBOOK'
+      : 'FACEBOOK');
+
   const form = useForm<FormValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
-      storeId: exchangeDefaults?.storeId ?? (activeStoreId || stores[0]?.id || ''),
-      channel: initial?.channel ?? exchangeDefaults?.channel ?? 'FACEBOOK',
+      storeId: initialStoreId,
+      channel: creationDefaultChannel,
       orderDate: initial?.orderDate ?? toDateInputValue(new Date()),
       holdUntil: initial?.holdUntil ?? '',
       deliveryCharge: initial?.deliveryCharge ?? '',
@@ -99,6 +117,41 @@ export function useOrderForm({
   const channel = form.watch('channel');
   const inStore = channel === 'IN_STORE';
   const holdUntilValue = form.watch('holdUntil');
+
+  /*
+   * Which channels the Channel select may offer. Creation is limited to the
+   * channels the server authorised for the selected store (the server
+   * re-checks at submit time, so this filtering is honesty, not security).
+   * Edit and exchange keep their legacy lists: an existing order's channel is
+   * fixed by its origin, and an exchange replacement inherits the original
+   * order's channel — Website is only shown when the order being edited or
+   * exchanged already is one, exactly as before.
+   */
+  const authorizedChannels = authorizedChannelsByStore ? (authorizedChannelsByStore[storeId] ?? []) : undefined;
+  const channelOptions = (() => {
+    if (isEdit) return CHANNELS.filter((option) => option.value !== 'WEBSITE' || initial?.channel === 'WEBSITE');
+    if (exchange) return CHANNELS.filter((option) => option.value !== 'WEBSITE' || exchange.channel === 'WEBSITE');
+    if (authorizedChannels) return CHANNELS.filter((option) => authorizedChannels.includes(option.value));
+    return CHANNELS.filter((option) => option.value !== 'WEBSITE');
+  })();
+  /** Creation at a store whose role grants no channel capability at all. */
+  const channelUnavailable = !isEdit && !exchange && authorizedChannels !== undefined && authorizedChannels.length === 0;
+
+  /*
+   * Keep the selected channel inside the authorised set when the store (or a
+   * restored draft) changes it: an unauthorised value would only be refused by
+   * the server, so the form moves it to the preferred authorised channel
+   * immediately. A single authorised channel is thus auto-selected, and with
+   * several the first (Facebook-preferred) wins.
+   */
+  React.useEffect(() => {
+    if (isEdit || exchange || !authorizedChannelsByStore) return;
+    const list = authorizedChannelsByStore[storeId] ?? [];
+    if (list.length === 0) return;
+    if (!list.includes(form.getValues('channel'))) {
+      form.setValue('channel', preferredOrderChannel(list) ?? list[0]!);
+    }
+  }, [isEdit, exchange, authorizedChannelsByStore, storeId, form]);
 
   const [pickerOpen, setPickerOpenState] = React.useState(false);
   /*
@@ -212,6 +265,9 @@ export function useOrderForm({
     applyLines,
     handleScanAdd,
     importCartLines,
+    detailByProduct,
+    selectionForLine,
+    changeLineVariant,
     shortLines,
     shortVisibleLines,
     combinedShort,
@@ -623,7 +679,12 @@ export function useOrderForm({
     applyPicked,
     applyLines,
     handleScanAdd,
+    variantDetailByProduct: detailByProduct,
+    selectionForLine,
+    changeLineVariant,
     channel,
+    channelOptions,
+    channelUnavailable,
     inStore,
     holdUntilValue,
     shortLines,

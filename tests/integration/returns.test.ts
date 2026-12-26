@@ -427,7 +427,7 @@ describe('return and exchange store permissions', () => {
     await deliver(order.id);
     const otherStoreId = (await createStore(prisma)).id;
     const limitedUser = await createUserContext(prisma, {
-      permissions: ['returns.view', 'returns.inspect', 'orders.lines.mark_delivered', 'returns.lines.start_processing', 'returns.lines.mark_returned', 'returns.lines.mark_damaged', 'returns.lines.mark_lost', 'refunds.record', 'exchanges.view', 'exchanges.create', 'exchanges.cancel', 'exchanges.receive', 'orders.view', 'orders.create', 'orders.cancel'],
+      permissions: ['returns.view', 'returns.inspect', 'orders.lines.mark_delivered', 'returns.lines.start_processing', 'returns.lines.mark_returned', 'returns.lines.mark_damaged', 'returns.lines.mark_lost', 'refunds.record', 'exchanges.view', 'exchanges.create', 'exchanges.cancel', 'exchanges.receive', 'orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'orders.cancel'],
       storeIds: [otherStoreId],
     });
 
@@ -877,11 +877,11 @@ describe('atomic exchange replacement workflow', () => {
      * cancellation or receipt.
      */
     const exchangeCreator = await createUserContext(prisma, {
-      permissions: ['exchanges.view', 'exchanges.create', 'orders.create'],
+      permissions: ['exchanges.view', 'exchanges.create', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other'],
       storeIds: [storeId],
     });
     const exchangeViewer = await createUserContext(prisma, { permissions: ['exchanges.view'], storeIds: [storeId] });
-    const orderCreator = await createUserContext(prisma, { permissions: ['orders.create'], storeIds: [storeId] });
+    const orderCreator = await createUserContext(prisma, { permissions: ['orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other'], storeIds: [storeId] });
     const orderCanceller = await createUserContext(prisma, { permissions: ['orders.cancel'], storeIds: [storeId] });
 
     // Creation needs exchanges.create (and visibility), not merely orders.create.
@@ -1082,7 +1082,7 @@ describe('atomic exchange replacement workflow', () => {
     const order = await makeOrder(1);
     await deliver(order.id);
     const otherStoreId = (await createStore(prisma)).id;
-    const limitedUser = await createUserContext(prisma, { permissions: ['exchanges.view', 'exchanges.create', 'exchanges.cancel', 'exchanges.receive', 'orders.view', 'orders.create', 'orders.cancel'], storeIds: [otherStoreId] });
+    const limitedUser = await createUserContext(prisma, { permissions: ['exchanges.view', 'exchanges.create', 'exchanges.cancel', 'exchanges.receive', 'orders.view', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'orders.cancel'], storeIds: [otherStoreId] });
     const input = exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 1 }]);
     await expect(createExchangeOrder(limitedUser, input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(await prisma.exchangeLink.count({ where: { originalOrderId: order.id } })).toBe(0);

@@ -26,6 +26,8 @@ const hydrated = (overrides: Partial<HydratedCartPickerItem> = {}): HydratedCart
   unitPrice: '900.00',
   listPrice: '1000.00',
   chips: ['Black', '40'],
+  productId: 'product-1',
+  attributeSelection: { color: 'black', size: '40' },
   ...overrides,
 });
 

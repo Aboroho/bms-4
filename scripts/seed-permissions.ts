@@ -141,6 +141,10 @@ export function roleTemplates(): RoleTemplate[] {
           'inventory.stock.view',
           'orders.view',
           'orders.create',
+          'orders.create.in_store',
+          'orders.create.facebook',
+          'orders.create.website',
+          'orders.create.other',
           'orders.edit',
           'orders.confirm',
           'orders.mark_dispatched',
@@ -172,6 +176,10 @@ export function roleTemplates(): RoleTemplate[] {
         [
           'orders.view',
           'orders.create',
+          'orders.create.in_store',
+          'orders.create.facebook',
+          'orders.create.website',
+          'orders.create.other',
           'orders.cancel',
           'returns.view',
           'returns.inspect',
@@ -196,7 +204,14 @@ export function roleTemplates(): RoleTemplate[] {
       scope: 'STORE',
       // A deliberately narrow template: the catalogue guarantees that creation
       // never drags cancellation or receipt in with it.
-      permissions: requireCatalogueKeys(['exchanges.view', 'exchanges.create', 'orders.create'], 'STORE', 'Exchange Creator'),
+      // The channel capabilities ride along because a replacement order inherits
+      // the original order's channel, and creating it must be authorised for
+      // that channel in the replacement store.
+      permissions: requireCatalogueKeys(
+        ['exchanges.view', 'exchanges.create', 'orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other'],
+        'STORE',
+        'Exchange Creator',
+      ),
     },
   ];
 }

@@ -12,8 +12,9 @@ import { Badge } from '@/components/ui/badge';
 import { OrderForm } from '@/features/orders/ui/components//order-form';
 import { getExchangeDraft } from '@/features/returns/server';
 import { listStoreDeliveryConfigs } from '@/features/store-delivery/server';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { can, canInStore, requirePermission } from '@/lib/auth/authorize';
 import { getStoreContext } from '@/lib/auth/session';
+import { ORDER_CHANNELS, ORDER_CHANNEL_PERMISSIONS, type OrderChannel } from '@/features/orders/domain/channels';
 
 export const metadata: Metadata = { title: 'Create order' };
 
@@ -42,6 +43,19 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
       </div>
     );
   }
+  /*
+   * Channel capabilities are per store: the channels this user may create
+   * through at each store they can sell from, resolved here on the server.
+   * The form only ever offers these (hiding is for honesty, not enforcement —
+   * `createOrder` re-checks the same mapping against the submitted store).
+   */
+  const authorizedChannelsByStore: Record<string, OrderChannel[]> = {};
+  for (const store of stores) {
+    authorizedChannelsByStore[store.id] = ORDER_CHANNELS.filter((channel) =>
+      canInStore(user, store.id, ORDER_CHANNEL_PERMISSIONS[channel]),
+    );
+  }
+
   const deliveryRateCards = await listStoreDeliveryConfigs(stores.map((store) => store.id));
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
@@ -157,6 +171,7 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
           !context.isAllStores && scopes.orderStoreIds.includes(context.activeStoreId) ? context.activeStoreId : ''
         }
         canPrintInvoice={user.isSuperAdmin || can(user, 'invoices.print')}
+        authorizedChannelsByStore={authorizedChannelsByStore}
         deliveryRateCards={deliveryRateCards}
         canOverrideDeliveryCharge={user.isSuperAdmin || can(user, 'orders.edit_price')}
         customerPrefill={customerPrefill}

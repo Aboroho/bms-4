@@ -177,9 +177,9 @@ export async function createShippingOrder(page: Page, input: ShippingOrderInput)
   const qty = page.getByLabel(`Quantity for ${input.sku}`).locator('visible=true').first();
   await qty.fill(String(input.quantity));
 
-  if (input.lineDiscount) {
-    await page.getByLabel(`Discount value for ${input.sku}`).locator('visible=true').first().fill(input.lineDiscount);
-  }
+  // Line-discount controls are intentionally not rendered on the create form
+  // (they live on the edit form), so a requested line discount is applied
+  // right after creation via the edit page below.
   if (input.deliveryCharge) {
     /*
      * Delivery is calculated from the store's rules now, so the field starts
@@ -187,7 +187,9 @@ export async function createShippingOrder(page: Page, input: ShippingOrderInput)
      * through the permitted override and then type it — the same path an
      * operator uses.
      */
-    const override = page.getByRole('button', { name: /^override$/i }).locator('visible=true').first();
+    // The button's accessible name comes from its aria-label, not its
+    // visible "Override" text.
+    const override = page.getByRole('button', { name: /^override delivery charge$/i }).locator('visible=true').first();
     if (await override.count()) await override.click();
     await page.locator('#deliveryCharge').locator('visible=true').first().fill(input.deliveryCharge);
   }
@@ -220,7 +222,22 @@ export async function createShippingOrder(page: Page, input: ShippingOrderInput)
   await page.getByRole('button', { name: 'Create order' }).first().click();
   await page.waitForURL(/\/orders\/(?!new)[a-z0-9]{15,}/i, { timeout: 90_000 });
   const url = new URL(page.url());
-  return url.pathname.split('/').pop()!;
+  const orderId = url.pathname.split('/').pop()!;
+
+  if (input.lineDiscount) {
+    /*
+     * Only the edit form renders line-discount controls (the create form
+     * hides them by design). Create first, then apply the requested discount
+     * through the normal edit + Save path so the persisted document matches
+     * what the operator would have entered on any surface where the field
+     * exists.
+     */
+    await page.goto(`/orders/${orderId}/edit`);
+    await page.getByLabel(`Discount value for ${input.sku}`).locator('visible=true').first().fill(input.lineDiscount);
+    await page.getByRole('button', { name: 'Save changes' }).first().click();
+    await page.waitForURL(new RegExp(`/orders/${orderId}$`), { timeout: 90_000 });
+  }
+  return orderId;
 }
 
 /**

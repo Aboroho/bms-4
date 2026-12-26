@@ -85,7 +85,7 @@ function isGlobalKey(key: string): boolean {
 
 /** A user whose per-store roles grant order creation in `orderStores` (and stock visibility there). */
 async function scopedUser(orderStores: string[]): Promise<SessionUser> {
-  const orderKeys = ['orders.create', 'orders.view', 'inventory.stock.view'];
+  const orderKeys = ['orders.create', 'orders.create.in_store', 'orders.create.facebook', 'orders.create.website', 'orders.create.other', 'orders.view', 'inventory.stock.view'];
   const globalKeys = ['products.lookup', 'customers.lookup'];
   const permissionRows = async (keys: string[]) => {
     const rows = await Promise.all(

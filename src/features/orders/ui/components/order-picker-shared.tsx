@@ -44,6 +44,29 @@ export function selectionInputFor(product: PickerProduct): VariantSelectionInput
 }
 
 /**
+ * The same input narrowed to variants an order line can actually hold: active
+ * AND backed by a stock item. Editing an existing line resolves exclusively
+ * inside this set, so a combination whose variant was retired or never
+ * stocked can never be landed on (matching the picker's refusal to add a
+ * stock-item-less variant).
+ */
+export function sellableSelectionInputFor(product: PickerProduct): VariantSelectionInput {
+  return {
+    axes: product.axes,
+    variants: product.variants
+      .filter((variant) => variant.isActive && variant.stockItemId)
+      .map((variant) => ({
+        id: variant.id,
+        sku: variant.sku,
+        imageUrl: variant.imageUrl,
+        isActive: variant.isActive,
+        attributeValueIds: variant.attributeValueIds,
+      })),
+    productImageUrl: product.imageUrl,
+  };
+}
+
+/**
  * The picture the product area shows.
  *
  * Nothing chosen → the product's base image. A chosen attribute value that has
