@@ -80,6 +80,13 @@ type SubmissionDeps = {
    * failed submissions, imports or navigation.
    */
   onOrderCreated?: (ordered: Array<{ stockItemId: string; quantity: number }>) => void;
+  /**
+   * Called once a brand-new order has been saved (every intent: save,
+   * save & print, save & create another) so the browser-side creation draft
+   * can be cleared. Never called for edits, exchanges or failed submissions:
+   * a failed save keeps the draft exactly as it was.
+   */
+  onDraftConsumed?: () => void;
 };
 
 /**
@@ -111,6 +118,7 @@ export function useOrderSubmission({
   exchange,
   requiresEditReason,
   deliveryChargeOverride,
+  onDraftConsumed,
 }: SubmissionDeps) {
   const router = useRouter();
   const [editReason, setEditReason] = React.useState('');
@@ -361,6 +369,11 @@ export function useOrderSubmission({
       // the staff cart, preserving unused quantities and items added since the
       // import. A failed submission never reaches this branch.
       onOrderCreated?.(shared.lines.map((line) => ({ stockItemId: line.stockItemId, quantity: line.quantity })));
+
+      // The saved order supersedes the browser draft: clear it for every
+      // create intent (save / save & print / save & create another). Edits
+      // and exchanges never record a draft, so this is a no-op there.
+      if (!exchange) onDraftConsumed?.();
 
       // Create returns `id`; the exchange action returns `orderId` for the same thing.
       const payload = (result as { data: { id?: string; orderId?: string; code: string } }).data;

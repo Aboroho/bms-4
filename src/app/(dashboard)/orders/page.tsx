@@ -224,29 +224,29 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   // Status-wide sweeps ("Mark all as confirmed", "Send all to courier",
   // "Mark all as dispatched") act on every matching order in the caller's
   // store scope — never the page, the selection, or any non-status filter.
-  // Visibility therefore combines three independent facts: the status filter
-  // makes the action relevant (no status filter → all three actions are
-  // relevant; a multi-status filter shows each action whose source status is
-  // among the selected ones), the caller holds the permission the underlying
-  // workflow requires, and the server's own status-wide count is non-zero.
-  // The counts are deliberately NOT the list totals above, which reflect the
-  // current non-status filters.
-  const statusFilterRelevant = (sources: OrderStatus[]) =>
-    statuses.length === 0 || statuses.some((status) => sources.includes(status));
+  // Each button appears ONLY when the status filter is exactly that one
+  // status (Pending → confirm all, Confirmed → send all to courier,
+  // Packaged → mark all as dispatched): with no filter, several statuses, or
+  // any other single status, no status-wide button shows. Visibility also
+  // requires the permission the underlying workflow requires and a non-zero
+  // server count. The counts are deliberately NOT the list totals above,
+  // which reflect the current non-status filters. Ready-to-dispatch orders
+  // are never swept: they dispatch one by one through the normal status
+  // workflow, which confirms the rack-out warning first.
+  const isSoleStatusFilter = (source: OrderStatus) =>
+    statuses.length === 1 && statuses[0] === source;
   const mayConfirmAll = user.isSuperAdmin || can(user, 'orders.confirm');
   const mayDispatchAll = user.isSuperAdmin || can(user, 'orders.mark_dispatched');
   const wideCounts =
     mayConfirmAll || mayDispatchAll || canBookCourier
       ? await statusWideCounts(user)
-      : { pending: 0, confirmedBookable: 0, readyToDispatch: 0, packaged: 0 };
+      : { pending: 0, confirmedBookable: 0, packaged: 0 };
   const canMarkAllConfirmed =
-    statusFilterRelevant(['PENDING']) && mayConfirmAll && wideCounts.pending > 0;
+    isSoleStatusFilter('PENDING') && mayConfirmAll && wideCounts.pending > 0;
   const canMarkAllDispatched =
-    statusFilterRelevant(['READY_TO_DISPATCH', 'PACKAGED']) &&
-    mayDispatchAll &&
-    wideCounts.readyToDispatch + wideCounts.packaged > 0;
+    isSoleStatusFilter('PACKAGED') && mayDispatchAll && wideCounts.packaged > 0;
   const canSendAllToCourier =
-    canBookCourier && statusFilterRelevant(['CONFIRMED']) && wideCounts.confirmedBookable > 0;
+    canBookCourier && isSoleStatusFilter('CONFIRMED') && wideCounts.confirmedBookable > 0;
 
   // "Print all" sweeps every eligible READY_TO_DISPATCH order of one store —
   // never the current page or the card selection, never across stores. Its
@@ -393,9 +393,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           canMarkAllConfirmed ? <MarkAllConfirmed count={wideCounts.pending} /> : undefined
         }
         dispatchAll={
-          canMarkAllDispatched ? (
-            <MarkAllDispatched count={wideCounts.readyToDispatch + wideCounts.packaged} />
-          ) : undefined
+          canMarkAllDispatched ? <MarkAllDispatched count={wideCounts.packaged} /> : undefined
         }
         bulkPrint={bulkPrintNode}
         printAll={printAllNode}

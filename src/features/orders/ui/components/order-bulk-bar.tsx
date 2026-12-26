@@ -93,8 +93,21 @@ export function OrderBulkBar({
   const [applying, setApplying] = React.useState(false);
   const [rackOutConfirmed, setRackOutConfirmed] = React.useState(false);
   const [result, setResult] = React.useState<BulkResult | null>(null);
-  const [showBlocked, setShowBlocked] = React.useState(false);
   const [showFailed, setShowFailed] = React.useState(false);
+  /*
+   * The preview's final set. `previewIds` is what will actually be submitted;
+   * unticking a row in the modal moves its entry to `excludedEntries` (still
+   * shown, greyed) and re-runs the server preview over the remaining ids, so
+   * the counts and consequences always describe the final selection. Apply
+   * submits exactly `previewIds`, and the server revalidates that set again
+   * immediately before executing — nothing is ever applied silently to a
+   * subset the person did not see and untick themselves.
+   */
+  const [previewIds, setPreviewIds] = React.useState<string[]>([]);
+  const [excludedEntries, setExcludedEntries] = React.useState<
+    Array<{ orderId: string; code: string; from: OrderStatus }>
+  >([]);
+  const previewGeneration = React.useRef(0);
 
   /*
    * Only a confirmed order can go to a courier: the parcel has to exist before it
@@ -115,9 +128,13 @@ export function OrderBulkBar({
   };
 
   const runPreview = React.useCallback(
-    async (nextTarget: OrderStatus, isOverride: boolean) => {
+    async (nextTarget: OrderStatus, isOverride: boolean, ids: string[]) => {
+      // Stale responses (a slower earlier request landing after a newer one)
+      // are discarded by generation, never painted over the current preview.
+      const generation = ++previewGeneration.current;
       setPreviewing(true);
-      const response = await previewBulkStatusAction({ orderIds: selected, target: nextTarget, override: isOverride });
+      const response = await previewBulkStatusAction({ orderIds: ids, target: nextTarget, override: isOverride });
+      if (generation !== previewGeneration.current) return;
       setPreviewing(false);
       if (response.ok) {
         setPreview(response.data);
@@ -126,8 +143,31 @@ export function OrderBulkBar({
       setPreview(null);
       toast.error(response.error);
     },
-    [selected],
+    [],
   );
+
+  /** Re-prices the preview over a new final set after a row tick/untick. */
+  const refreshPreview = (ids: string[]) => {
+    setPreviewIds(ids);
+    if (!target) return;
+    if (ids.length === 0) {
+      previewGeneration.current += 1;
+      setPreview(null);
+      setPreviewing(false);
+      return;
+    }
+    void runPreview(target, override, ids);
+  };
+
+  const togglePreviewOrder = (entry: { orderId: string; code: string; from: OrderStatus }, include: boolean) => {
+    if (include) {
+      setExcludedEntries((current) => current.filter((item) => item.orderId !== entry.orderId));
+      refreshPreview([...previewIds, entry.orderId]);
+      return;
+    }
+    setExcludedEntries((current) => [...current, entry]);
+    refreshPreview(previewIds.filter((id) => id !== entry.orderId));
+  };
 
   const chooseTarget = (value: string) => {
     if (value === '__override__') {
@@ -135,6 +175,8 @@ export function OrderBulkBar({
       setRackOutConfirmed(false);
       setTarget('');
       setPreview(null);
+      setPreviewIds(selected);
+      setExcludedEntries([]);
       return;
     }
     setOverride(false);
@@ -142,7 +184,9 @@ export function OrderBulkBar({
     const nextTarget = value as OrderStatus;
     setTarget(nextTarget);
     setPreview(null);
-    void runPreview(nextTarget, false);
+    setPreviewIds(selected);
+    setExcludedEntries([]);
+    void runPreview(nextTarget, false, selected);
   };
 
   const chooseOverrideTarget = (value: string) => {
@@ -150,7 +194,9 @@ export function OrderBulkBar({
     setRackOutConfirmed(false);
     setTarget(nextTarget);
     setPreview(null);
-    void runPreview(nextTarget, true);
+    setPreviewIds(selected);
+    setExcludedEntries([]);
+    void runPreview(nextTarget, true, selected);
   };
 
   // Routine workflow moves need no reason; an override or a cancellation does.
@@ -181,10 +227,13 @@ export function OrderBulkBar({
   const canChangeSelectedStatus = selected.length > 0 && canChangeStatus && (permittedCommonTargets.length > 0 || canOverride);
 
   const apply = async () => {
-    if (!target) return;
+    if (!target || previewIds.length === 0) return;
     setApplying(true);
+    // Exactly the final preview set — the server revalidates these ids
+    // (eligibility, permissions, transitions) immediately before executing,
+    // and refuses the whole set if any of them has become ineligible.
     const response = await bulkOrderStatusAction({
-      orderIds: selected,
+      orderIds: previewIds,
       target,
       reason: reason.trim() || null,
       override,
@@ -201,6 +250,8 @@ export function OrderBulkBar({
     setOverride(false);
     setReason('');
     setPreview(null);
+    setPreviewIds([]);
+    setExcludedEntries([]);
     if (response.data.updated.length > 0) clearSelection();
     router.refresh();
   };
@@ -229,21 +280,29 @@ export function OrderBulkBar({
     router.refresh();
   };
 
+  /*
+   * Courier booking gets the same order-by-order preview as bulk status:
+   * every affected order is listed (code, Confirmed → booked) with a tick
+   * box, unticking leaves it out, and confirming books exactly the ticked
+   * set. The server revalidates that final set before any provider call.
+   */
+  const [bookingExcludedIds, setBookingExcludedIds] = React.useState<string[]>([]);
+  const bookingIncludedIds = bookingOrderIds.filter((id) => !bookingExcludedIds.includes(id));
+
   const startCourierBooking = () => {
     setResult(null);
     setShowFailed(false);
-    if (!demoCourierActive) {
-      void bookAll(confirmedSelected, {});
-      return;
-    }
     const orderIdsForBooking = [...confirmedSelected];
     setBookingOrderIds(orderIdsForBooking);
+    setBookingExcludedIds([]);
     setConsignmentIds(Object.fromEntries(orderIdsForBooking.map((id) => [id, ''])));
     setBookingDialogOpen(true);
   };
 
-  const bookingOrders = bookingOrderIds.map((id) => ({ id, code: orderCodes[id] ?? id }));
-  const bookingIdsComplete = bookingOrderIds.length > 0 && bookingOrderIds.every((id) => Boolean(consignmentIds[id]?.trim()));
+  const bookingOrders = bookingIncludedIds.map((id) => ({ id, code: orderCodes[id] ?? id }));
+  const bookingIdsComplete =
+    bookingIncludedIds.length > 0 &&
+    (!demoCourierActive || bookingIncludedIds.every((id) => Boolean(consignmentIds[id]?.trim())));
 
   const copyFailed = async () => {
     if (!result) return;
@@ -374,11 +433,13 @@ export function OrderBulkBar({
             setOverride(false);
             setReason('');
             setPreview(null);
+            setPreviewIds([]);
+            setExcludedEntries([]);
           }
         }}
         mobilePresentation="dialog"
         title="Change status"
-        description={`${selected.length} ${selected.length === 1 ? 'order' : 'orders'} selected. Every order is validated first; blocked ones are left untouched.`}
+        description={`${selected.length} ${selected.length === 1 ? 'order' : 'orders'} selected. Choose a status, review every order below, and untick any you want to leave out — only the ticked orders will change.`}
         maxWidth="sm:max-w-2xl"
         footer={
           <>
@@ -391,7 +452,7 @@ export function OrderBulkBar({
               disabled={!preview || preview.eligible.length === 0 || preview.blocked.length > 0 || (reasonRequired && reason.trim().length < 5) || (requiresRackOutConfirmation && !rackOutConfirmed)}
               onClick={apply}
             >
-              Apply to {preview?.eligible.length ?? 0} eligible {preview?.eligible.length === 1 ? 'order' : 'orders'}
+              Apply to {preview?.eligible.length ?? 0} {preview?.eligible.length === 1 ? 'order' : 'orders'}
             </Button>
           </>
         }
@@ -471,8 +532,8 @@ export function OrderBulkBar({
 
           {requiresRackOutConfirmation ? (
             <div role="alert" className="space-y-2 rounded-lg border border-warning/40 bg-warning/10 p-3 text-sm">
-              <p className="font-semibold">Ready-to-dispatch orders create pending rack-out work.</p>
-              <p className="text-xs text-muted-foreground">Dispatch moves Booked stock to Outgoing transit. It does not deduct rack quantities; remove those units later from Pending Rack Assign → Rack out.</p>
+              <p className="font-semibold">Dispatching Ready-to-dispatch orders bypasses the Ready Parcel packaging step.</p>
+              <p className="text-xs text-muted-foreground">It creates pending rack-out work: Booked stock moves to Outgoing transit, but rack quantities are not deducted — remove those units later from Pending Rack Assign → Rack out. Packaged orders in this selection create no such work.</p>
               <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs font-medium">
                 <input
                   type="checkbox"
@@ -480,7 +541,7 @@ export function OrderBulkBar({
                   onChange={(event) => setRackOutConfirmed(event.target.checked)}
                   className="size-4 accent-primary"
                 />
-                I understand and want to dispatch these Ready-to-dispatch orders.
+                I understand this bypasses packaging and creates pending rack-out work — dispatch anyway.
               </label>
             </div>
           ) : null}
@@ -488,31 +549,80 @@ export function OrderBulkBar({
           {preview ? (
             <div className="space-y-2 rounded-lg border p-2">
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <Badge variant="success">Eligible {preview.eligible.length}</Badge>
+                <Badge variant="success">Will change {preview.eligible.length}</Badge>
                 <Badge variant={preview.blocked.length > 0 ? 'destructive' : 'muted'}>Blocked {preview.blocked.length}</Badge>
+                {excludedEntries.length > 0 ? (
+                  <Badge variant="muted">Left out {excludedEntries.length}</Badge>
+                ) : null}
               </div>
-              {preview.blocked.length > 0 ? (
-                <>
-                  <button
-                    type="button"
-                    className="flex items-center gap-1 text-xs text-muted-foreground underline"
-                    onClick={() => setShowBlocked((value) => !value)}
-                  >
-                    <ChevronDown className={`size-3 transition-transform ${showBlocked ? 'rotate-180' : ''}`} /> Why{' '}
-                    {preview.blocked.length} cannot change
-                  </button>
-                  {showBlocked ? (
-                    <ul className="space-y-1 rounded-md bg-muted/40 p-2 text-xs">
-                      {preview.blocked.map((entry) => (
-                        <li key={entry.orderId} className="flex gap-1.5">
-                          <AlertTriangle className="mt-0.5 size-3 shrink-0 text-warning" />
-                          <span>{entry.reason}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                </>
-              ) : null}
+              <p className="text-xs text-muted-foreground">
+                Every affected order is listed — untick any order to leave it out of this action.
+                {preview.blocked.length > 0
+                  ? ' Blocked orders must be unticked before applying; the rest change together or not at all.'
+                  : ''}
+              </p>
+              <ul className="max-h-56 space-y-1 overflow-y-auto rounded-md bg-muted/40 p-2 text-xs">
+                {preview.eligible.map((entry) => (
+                  <li key={entry.orderId} className="flex items-center gap-2">
+                    <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked
+                        aria-label={`Include ${entry.code} in this status change`}
+                        onChange={(event) => togglePreviewOrder(entry, event.target.checked)}
+                        className="size-4 shrink-0 rounded border-input accent-primary"
+                      />
+                      <span className="min-w-0">
+                        <span className="font-mono font-medium">{entry.code}</span>{' '}
+                        <span className="text-muted-foreground tabular-nums">
+                          {ORDER_STATUS_LABELS[entry.from]} → {target ? ORDER_STATUS_LABELS[target] : ''}
+                        </span>
+                      </span>
+                    </label>
+                  </li>
+                ))}
+                {preview.blocked.map((entry) => (
+                  <li key={entry.orderId} className="flex items-start gap-2">
+                    <label className="flex min-w-0 cursor-pointer items-start gap-2">
+                      <input
+                        type="checkbox"
+                        checked
+                        aria-label={`Include ${entry.code} in this status change`}
+                        onChange={(event) => togglePreviewOrder(entry, event.target.checked)}
+                        className="mt-0.5 size-4 shrink-0 rounded border-input accent-primary"
+                      />
+                      <span className="min-w-0">
+                        <AlertTriangle className="mr-1 inline size-3.5 shrink-0 text-warning" aria-hidden="true" />
+                        <span className="font-mono font-medium">{entry.code}</span>{' '}
+                        <span className="text-muted-foreground tabular-nums">
+                          {ORDER_STATUS_LABELS[entry.from]} → {target ? ORDER_STATUS_LABELS[target] : ''}
+                        </span>{' '}
+                        <span className="text-destructive">{entry.reason}</span>
+                      </span>
+                    </label>
+                  </li>
+                ))}
+                {excludedEntries.map((entry) => (
+                  <li key={entry.orderId} className="flex items-center gap-2 text-muted-foreground">
+                    <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={false}
+                        aria-label={`Include ${entry.code} in this status change`}
+                        onChange={(event) => togglePreviewOrder(entry, event.target.checked)}
+                        className="size-4 shrink-0 rounded border-input accent-primary"
+                      />
+                      <span className="min-w-0 line-through">
+                        <span className="font-mono font-medium">{entry.code}</span>{' '}
+                        <span className="tabular-nums">
+                          {ORDER_STATUS_LABELS[entry.from]} → {target ? ORDER_STATUS_LABELS[target] : ''}
+                        </span>{' '}
+                        left out
+                      </span>
+                    </label>
+                  </li>
+                ))}
+              </ul>
               <div className="rounded-md bg-muted/40 p-2 text-xs text-muted-foreground">
                 {preview.unitsToReserve > 0 ? `${preview.unitsToReserve} units will be reserved. ` : ''}
                 {preview.unitsToRelease > 0 ? `${preview.unitsToRelease} units will be released. ` : ''}
@@ -535,37 +645,77 @@ export function OrderBulkBar({
           setBookingDialogOpen(open);
           if (!open) {
             setBookingOrderIds([]);
+            setBookingExcludedIds([]);
             setConsignmentIds({});
           }
         }}
-        title="Enter courier consignment IDs"
-        description={`The demo courier is active. Enter a consignment ID for each of the ${bookingOrderIds.length} confirmed orders.`}
+        title="Send to Courier"
+        description="Review every order below — untick any you want to leave out. Only the ticked orders will be booked, and the server revalidates that exact set before any courier call."
         maxWidth="sm:max-w-xl"
         footer={
           <>
             <Button type="button" variant="outline" onClick={() => setBookingDialogOpen(false)} disabled={booking}>
               Cancel
             </Button>
-            <Button type="submit" form="bulk-demo-courier-form" loading={booking} disabled={!bookingIdsComplete || booking}>
-              <Truck className="size-4" /> Send {bookingOrderIds.length} to Courier
+            <Button type="submit" form="bulk-courier-form" loading={booking} disabled={!bookingIdsComplete || booking}>
+              <Truck className="size-4" /> Send {bookingIncludedIds.length} to Courier
             </Button>
           </>
         }
       >
         <form
-          id="bulk-demo-courier-form"
+          id="bulk-courier-form"
           onSubmit={(event) => {
             event.preventDefault();
-            void bookAll(bookingOrderIds, consignmentIds);
+            void bookAll(bookingIncludedIds, consignmentIds);
           }}
-          className="py-2"
+          className="space-y-3 py-2"
         >
-          <DemoConsignmentIdFields
-            orders={bookingOrders}
-            values={consignmentIds}
-            onValueChange={(orderId, value) => setConsignmentIds((current) => ({ ...current, [orderId]: value }))}
-            disabled={booking}
-          />
+          <ul className="max-h-56 space-y-1 overflow-y-auto rounded-md bg-muted/40 p-2 text-xs">
+            {bookingOrderIds.map((id) => {
+              const included = !bookingExcludedIds.includes(id);
+              const code = orderCodes[id] ?? id;
+              return (
+                <li key={id} className={`flex items-center gap-2 ${included ? '' : 'text-muted-foreground'}`}>
+                  <label className="flex min-w-0 cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={included}
+                      disabled={booking}
+                      aria-label={`Include ${code} in this courier booking`}
+                      onChange={(event) =>
+                        setBookingExcludedIds((current) =>
+                          event.target.checked
+                            ? current.filter((excludedId) => excludedId !== id)
+                            : [...current, id],
+                        )
+                      }
+                      className="size-4 shrink-0 rounded border-input accent-primary"
+                    />
+                    <span className={`min-w-0 ${included ? '' : 'line-through'}`}>
+                      <span className="font-mono font-medium">{code}</span>{' '}
+                      <span className="text-muted-foreground tabular-nums">
+                        {ORDER_STATUS_LABELS[currentStatuses[id] ?? 'CONFIRMED']} → Courier booking
+                      </span>
+                    </span>
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+          {demoCourierActive ? (
+            <DemoConsignmentIdFields
+              orders={bookingOrders}
+              values={consignmentIds}
+              onValueChange={(orderId, value) => setConsignmentIds((current) => ({ ...current, [orderId]: value }))}
+              disabled={booking}
+            />
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Each ticked order is booked through the normal courier workflow. If any ticked order is no longer
+              eligible, the whole booking is refused before a provider call is made.
+            </p>
+          )}
         </form>
       </ResponsiveDialog>
 

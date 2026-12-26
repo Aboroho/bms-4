@@ -52,7 +52,13 @@ export function FormField({
   const helpId = `${id}-help`;
   return (
     <div className={cn('space-y-1.5', className)} data-field={id} data-invalid={errorText ? 'true' : undefined}>
-      <div className="flex items-center gap-1">
+      {/*
+        Fixed minimum height: a label is `leading-none` (~14px) but the help
+        button is 20px, so without this a field WITH a tooltip sat 6px lower
+        than its neighbour in the same row and the inputs stopped aligning —
+        worst on phones, where these fields sit side by side.
+      */}
+      <div className="flex min-h-5 items-center gap-1">
         <Label htmlFor={id} className="flex items-center gap-1">
           {label}
           {required ? (

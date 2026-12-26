@@ -29,6 +29,7 @@ export function OrderProductPicker(props: OrderProductPickerProps) {
       title={title}
       description={description}
       hideMobileHeader={isMobile}
+      mobileHeaderOwnsClose
       className={isMobile ? 'overflow-hidden' : undefined}
     >
       {isMobile ? <OrderPickerMobileBody api={api} /> : <OrderPickerDesktopBody api={api} />}

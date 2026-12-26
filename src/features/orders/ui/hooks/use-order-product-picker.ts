@@ -189,8 +189,11 @@ export function useOrderProductPicker({
     void fetchScopes([...ids]);
   }, [storeId, open, fetchScopes]);
 
+  // 500ms after the LAST keystroke: fast typists neither hammer the catalogue
+  // search nor watch results flicker mid-word. The search effect below still
+  // ignores stale responses via its cancellation flag.
   React.useEffect(() => {
-    const handle = setTimeout(() => setDebounced(query.trim()), 220);
+    const handle = setTimeout(() => setDebounced(query.trim()), 500);
     return () => clearTimeout(handle);
   }, [query]);
 

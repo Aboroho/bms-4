@@ -85,11 +85,18 @@ export function OrderLineTable({
   onChange,
   inStore,
   storeName,
+  hideLineDiscounts = false,
 }: {
   lines: OrderDraftLine[];
   onChange: (lines: OrderDraftLine[]) => void;
   inStore: boolean;
   storeName: string;
+  /**
+   * Creation page only: line-discount inputs are not rendered there. The
+   * pricing engine, stored line discounts and every other surface (order
+   * edit, line editor, history) are untouched — this only hides the controls.
+   */
+  hideLineDiscounts?: boolean;
 }) {
   const update = (key: string, patch: Partial<OrderDraftLine>) => {
     onChange(lines.map((line) => (line.key === key ? { ...line, ...patch } : line)));
@@ -115,10 +122,10 @@ export function OrderLineTable({
               <div className="flex items-start gap-2">
                 {line.imageUrl ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
+                  <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="size-12 shrink-0 rounded border object-cover" />
                 ) : (
-                  <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                    <PackageSearch className="size-4" aria-hidden />
+                  <span className="flex size-12 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                    <PackageSearch className="size-5" aria-hidden />
                   </span>
                 )}
                 <div className="min-w-0 flex-1">
@@ -183,28 +190,30 @@ export function OrderLineTable({
                 <span className="tabular-nums">{formatMoney(line.unitPrice)}</span>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">Line discount</span>
-                <div className="flex items-center gap-1">
-                  <Select value={line.discountType} onValueChange={(value) => update(line.key, { discountType: value as 'FIXED' | 'PERCENT' })}>
-                    <SelectTrigger className="h-9 w-16" aria-label={`Discount type for ${line.sku}`}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="FIXED">৳</SelectItem>
-                      <SelectItem value="PERCENT">%</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Input
-                    value={line.discountValue}
-                    onChange={(event) => update(line.key, { discountValue: event.target.value.replace(/[^\d.]/g, '') })}
-                    inputMode="decimal"
-                    placeholder="0"
-                    className="h-9 w-24 text-right tabular-nums"
-                    aria-label={`Discount value for ${line.sku}`}
-                  />
+              {!hideLineDiscounts ? (
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-muted-foreground">Line discount</span>
+                  <div className="flex items-center gap-1">
+                    <Select value={line.discountType} onValueChange={(value) => update(line.key, { discountType: value as 'FIXED' | 'PERCENT' })}>
+                      <SelectTrigger className="h-9 w-16" aria-label={`Discount type for ${line.sku}`}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="FIXED">৳</SelectItem>
+                        <SelectItem value="PERCENT">%</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <Input
+                      value={line.discountValue}
+                      onChange={(event) => update(line.key, { discountValue: event.target.value.replace(/[^\d.]/g, '') })}
+                      inputMode="decimal"
+                      placeholder="0"
+                      className="h-9 w-24 text-right tabular-nums"
+                      aria-label={`Discount value for ${line.sku}`}
+                    />
+                  </div>
                 </div>
-              </div>
+              ) : null}
 
               <div className="flex items-center justify-between gap-2 border-t pt-2 text-sm font-medium">
                 <span>Line total</span>
@@ -222,7 +231,7 @@ export function OrderLineTable({
             <TableHead>Product</TableHead>
             <TableHead className="w-20 text-right">Qty</TableHead>
             <TableHead className="w-24 text-right">Unit price</TableHead>
-            <TableHead className="w-44">Line discount</TableHead>
+            {!hideLineDiscounts ? <TableHead className="w-44">Line discount</TableHead> : null}
             <TableHead className="w-28 text-right">Total</TableHead>
             <TableHead className="w-10" />
           </TableRow>
@@ -241,10 +250,10 @@ export function OrderLineTable({
                     */}
                     {line.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="mt-0.5 size-9 shrink-0 rounded border object-cover" />
+                      <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="mt-0.5 size-11 shrink-0 rounded border object-cover" />
                     ) : (
-                      <span className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                        <PackageSearch className="size-3.5" aria-hidden />
+                      <span className="mt-0.5 flex size-11 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                        <PackageSearch className="size-4" aria-hidden />
                       </span>
                     )}
                     <div className="min-w-0">
@@ -299,27 +308,29 @@ export function OrderLineTable({
                     <p className="text-xs text-muted-foreground">fixed price</p>
                   </div>
                 </TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-1">
-                    <Select value={line.discountType} onValueChange={(value) => update(line.key, { discountType: value as 'FIXED' | 'PERCENT' })}>
-                      <SelectTrigger className="h-8 w-[68px]" aria-label={`Discount type for ${line.sku}`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="FIXED">৳</SelectItem>
-                        <SelectItem value="PERCENT">%</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <Input
-                      value={line.discountValue}
-                      onChange={(event) => update(line.key, { discountValue: event.target.value.replace(/[^\d.]/g, '') })}
-                      inputMode="decimal"
-                      placeholder="0"
-                      className="h-8 w-20 text-right tabular-nums"
-                      aria-label={`Discount value for ${line.sku}`}
-                    />
-                  </div>
-                </TableCell>
+                {!hideLineDiscounts ? (
+                  <TableCell>
+                    <div className="flex items-center gap-1">
+                      <Select value={line.discountType} onValueChange={(value) => update(line.key, { discountType: value as 'FIXED' | 'PERCENT' })}>
+                        <SelectTrigger className="h-8 w-[68px]" aria-label={`Discount type for ${line.sku}`}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="FIXED">৳</SelectItem>
+                          <SelectItem value="PERCENT">%</SelectItem>
+                        </SelectContent>
+                      </Select>
+                      <Input
+                        value={line.discountValue}
+                        onChange={(event) => update(line.key, { discountValue: event.target.value.replace(/[^\d.]/g, '') })}
+                        inputMode="decimal"
+                        placeholder="0"
+                        className="h-8 w-20 text-right tabular-nums"
+                        aria-label={`Discount value for ${line.sku}`}
+                      />
+                    </div>
+                  </TableCell>
+                ) : null}
                 <TableCell className="text-right font-medium tabular-nums">{formatMoney(lineTotalOf(line))}</TableCell>
                 <TableCell>
                   <Button type="button" variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-destructive" onClick={() => onChange(lines.filter((candidate) => candidate.key !== line.key))} aria-label={`Remove ${line.sku}`}>

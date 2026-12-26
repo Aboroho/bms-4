@@ -576,13 +576,14 @@ function statusWideWhereForScope(
  * Independent status-wide candidate counts for the toolbar buttons — computed
  * from the resolved selected-store scope alone, never from the current list
  * filters or page totals. `confirmedBookable` counts Confirmed orders with
- * no consignment yet (the courier candidates); the dispatch sources are
- * counted separately so the button can show their combined total.
+ * no consignment yet (the courier candidates). The dispatch count covers
+ * Packaged orders only: "Mark all as dispatched" never touches
+ * Ready-to-dispatch orders (those dispatch individually through the normal
+ * status workflow, which confirms the rack-out warning first).
  */
 export async function statusWideCounts(user: SessionUser): Promise<{
   pending: number;
   confirmedBookable: number;
-  readyToDispatch: number;
   packaged: number;
 }> {
   const scope = await resolveStatusWideScope(user);
@@ -590,7 +591,7 @@ export async function statusWideCounts(user: SessionUser): Promise<{
   const [grouped, confirmedBookable] = await Promise.all([
     prisma.order.groupBy({
       by: ['status'],
-      where: scoped({ status: { in: ['PENDING', 'READY_TO_DISPATCH', 'PACKAGED'] } }),
+      where: scoped({ status: { in: ['PENDING', 'PACKAGED'] } }),
       _count: { _all: true },
     }),
     prisma.order.count({ where: scoped({ status: 'CONFIRMED', consignment: { is: null } }) }),
@@ -599,7 +600,6 @@ export async function statusWideCounts(user: SessionUser): Promise<{
   return {
     pending: byStatus.get('PENDING') ?? 0,
     confirmedBookable,
-    readyToDispatch: byStatus.get('READY_TO_DISPATCH') ?? 0,
     packaged: byStatus.get('PACKAGED') ?? 0,
   };
 }
@@ -701,8 +701,12 @@ export async function createStatusWideOperation(
       orderBy: { id: 'asc' },
     });
   } else if (type === 'DISPATCH_ALL') {
+    // Packaged only: the sweep must never dispatch a Ready-to-dispatch order,
+    // because doing so bypasses the Ready Parcel packaging step. Ready orders
+    // dispatch one by one via the normal status workflow (with its rack-out
+    // acknowledgement).
     candidates = await prisma.order.findMany({
-      where: statusWideWhereForScope(scope.storeIds, ['READY_TO_DISPATCH', 'PACKAGED']),
+      where: statusWideWhereForScope(scope.storeIds, ['PACKAGED']),
       select,
       orderBy: { id: 'asc' },
     });
@@ -885,7 +889,8 @@ async function settleCandidate(
 
 const TRANSITION_OPERATION_SOURCE: Record<'CONFIRM_ALL' | 'DISPATCH_ALL', OrderStatus[]> = {
   CONFIRM_ALL: ['PENDING'],
-  DISPATCH_ALL: ['READY_TO_DISPATCH', 'PACKAGED'],
+  // Packaged only — see the DISPATCH_ALL candidate query in createBulkOperation.
+  DISPATCH_ALL: ['PACKAGED'],
 };
 const TRANSITION_OPERATION_TARGET: Record<'CONFIRM_ALL' | 'DISPATCH_ALL', OrderStatus> = {
   CONFIRM_ALL: 'CONFIRMED',
@@ -956,16 +961,16 @@ export async function processStatusWideOperationChunk(
       }
       try {
         /*
-         * Dispatching a Ready-to-dispatch order creates pending rack-out work;
-         * the standard workflow insists a human acknowledged that warning.
-         * The sweep's confirmation dialog is that acknowledgement (its copy
-         * states exactly this), so the flag is passed here — every other
-         * dispatch validation still runs inside the workflow.
+         * Every candidate goes through the standard status workflow, which
+         * revalidates consignment, packaging batch linkage and inventory.
+         * DISPATCH_ALL only ever carries Packaged orders now, so no rack-out
+         * acknowledgement is involved: dispatching a Packaged order never
+         * creates duplicate rack-out work (dispatch-order.ts suppresses the
+         * pending update for batch-confirmed movements).
          */
         await changeOrderStatus(user, {
           orderId: candidate.orderId,
           status: target,
-          ...(target === 'DISPATCHED' ? { confirmRackOutWarning: true } : {}),
         });
         await settleCandidate(candidate.id, 'SUCCEEDED');
       } catch (error) {

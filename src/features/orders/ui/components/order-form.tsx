@@ -101,6 +101,8 @@ export function OrderForm(props: OrderFormProps) {
     importingCart,
     cartImportIssues,
     removeCartIssue,
+    draftRestored,
+    discardDraft,
   } = useOrderForm(props);
   return (
     /*
@@ -109,6 +111,22 @@ export function OrderForm(props: OrderFormProps) {
      * tapped.
      */
     <form onSubmit={onSubmit} className={`grid gap-5 lg:grid-cols-[1fr_360px] ${FORM_ACTION_BAR_SPACE}`} noValidate>
+      {draftRestored ? (
+        <div className="lg:col-span-2" role="status">
+          <FormBanner
+            tone="info"
+            title="Unsaved draft restored"
+            description={
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span>Your previous order details on this device were recovered. Stock availability has been re-checked.</span>
+                <Button type="button" size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={discardDraft}>
+                  Discard draft
+                </Button>
+              </span>
+            }
+          />
+        </div>
+      ) : null}
       {serverError ? (
         <div className="lg:col-span-2">
           {/*
@@ -192,7 +210,7 @@ export function OrderForm(props: OrderFormProps) {
                 id="holdUntil"
                 label="Hold until"
                 optionalLabel="optional"
-                description="Requested product receiving or delivery date. A date starts the order On hold unless you explicitly choose Pre-order. Leave blank for no requested date."
+                description="Requested delivery date. Starts On hold unless Pre-order is chosen; leave blank for none."
                 error={errors.holdUntil}
               >
                 <DateInput
@@ -402,6 +420,7 @@ export function OrderForm(props: OrderFormProps) {
                 onChange={applyLines}
                 inStore={inStore}
                 storeName={stores.find((store) => store.id === storeId)?.name ?? 'this store'}
+                hideLineDiscounts={!isEdit}
               />
             )}
             {inStore ? (
@@ -447,21 +466,24 @@ export function OrderForm(props: OrderFormProps) {
               <span className="text-muted-foreground">Items gross</span>
               <span className="tabular-nums">{formatMoney(totals.grossAmount)}</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">Line discounts</span>
-              <span className="tabular-nums">−{formatMoney(totals.lineDiscountTotal)}</span>
-            </div>
+            {isEdit ? (
+              <div className="flex justify-between">
+                <span className="text-muted-foreground">Line discounts</span>
+                <span className="tabular-nums">−{formatMoney(totals.lineDiscountTotal)}</span>
+              </div>
+            ) : null}
             {!inStore ? (
               <FormField
                 id="deliveryCharge"
                 label="Delivery charge (৳)"
-                description="Billed to the customer and added to their amount due. Courier delivery charges are tracked separately."
+                description="Billed to the customer. Courier charges are tracked separately."
               >
-                <div className="flex flex-col gap-2 sm:flex-row">
+                {/* Input and its Override/Restore button share one row at every width. */}
+                <div className="flex items-stretch gap-2">
                   <Input
                     id="deliveryCharge"
                     inputMode="decimal"
-                    className="text-right tabular-nums"
+                    className="min-w-0 flex-1 text-right tabular-nums"
                     readOnly={!canOverrideDeliveryCharge || !deliveryOverride}
                     aria-describedby="delivery-charge-source"
                     {...form.register('deliveryCharge')}
@@ -473,11 +495,25 @@ export function OrderForm(props: OrderFormProps) {
                   />
                   {canOverrideDeliveryCharge ? (
                     deliveryOverride ? (
-                      <Button type="button" variant="outline" onClick={restoreCalculatedDelivery}>
-                        Restore calculated amount
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="shrink-0 whitespace-nowrap px-2.5 text-xs sm:text-sm"
+                        aria-label="Restore calculated delivery charge"
+                        title="Restore calculated amount"
+                        onClick={restoreCalculatedDelivery}
+                      >
+                        Restore
                       </Button>
                     ) : (
-                      <Button type="button" variant="outline" onClick={() => setDeliveryOverride(true)}>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="shrink-0 whitespace-nowrap px-2.5 text-xs sm:text-sm"
+                        aria-label="Override delivery charge"
+                        title="Override calculated amount"
+                        onClick={() => setDeliveryOverride(true)}
+                      >
                         Override
                       </Button>
                     )

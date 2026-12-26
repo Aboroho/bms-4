@@ -62,16 +62,10 @@ export function buildOrderListCardData(
     orderDate: formatDate(row.orderDate),
     createdAtLabel: formatDateTime(row.createdAt),
     creatorName: row.createdByName || 'Not recorded',
-    // A dispatched order shows its dispatch date. A packaged order has no
-    // dispatch date yet, so the moment Ready Parcel actually packaged it
-    // (`packagedAt`, stamped at batch confirmation) is its primary date. The
-    // confirmation timestamp is only a fallback for legacy rows packaged
-    // before `packagedAt` was recorded.
-    dispatchedAtLabel: row.dispatchedAt
-      ? formatDate(row.dispatchedAt)
-      : row.status === 'PACKAGED' && (row.packagedAt ?? row.confirmedAt)
-        ? formatDate(row.packagedAt ?? row.confirmedAt)
-        : null,
+    // Dispatch date means dispatchedAt — never packagedAt or confirmedAt.
+    // An order that has not been dispatched (including every Packaged order
+    // still awaiting dispatch) shows no dispatch date at all.
+    dispatchedAtLabel: row.dispatchedAt ? formatDate(row.dispatchedAt) : null,
     holdUntil: row.holdUntil ? formatDate(row.holdUntil) : undefined,
     labels: row.labels.map((label) => ({
       id: label.id,

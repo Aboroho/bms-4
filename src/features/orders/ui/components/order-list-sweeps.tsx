@@ -11,8 +11,9 @@ import type { StatusWideResult, BulkOperationSummary } from '@/features/orders/a
 
 /**
  * Status-wide sweeps: "Mark all as confirmed" (every Pending order in the
- * caller's store scope) and "Mark all as dispatched" (every
- * Ready-to-dispatch and Packaged order in scope).
+ * caller's store scope) and "Mark all as dispatched" (every Packaged order
+ * in scope — never Ready-to-dispatch, which would bypass the Ready Parcel
+ * packaging step; those dispatch individually with the rack-out warning).
  *
  * The counts come from the server's independent status-wide totals, and the
  * dialogs send no candidate selection at all: the server re-resolves store
@@ -198,7 +199,7 @@ export function MarkAllConfirmed({ count }: { count: number }) {
   );
 }
 
-/** Status-wide sweep: dispatch every in-scope Ready-to-dispatch and Packaged order. */
+/** Status-wide sweep: dispatch every in-scope Packaged order (Packaged only — Ready orders keep the individual workflow). */
 export function MarkAllDispatched({ count }: { count: number }) {
   return (
     <StatusSweepButton
@@ -206,9 +207,9 @@ export function MarkAllDispatched({ count }: { count: number }) {
       target="DISPATCHED"
       buttonLabel="Mark all as dispatched"
       applyLabel={(n) => `Dispatch ${n} order${n === 1 ? '' : 's'}`}
-      intro="Ready-to-dispatch orders follow the normal dispatch and rack-out behaviour. Packaged orders already left their racks at Ready Parcel confirmation, so dispatching them here moves no rack stock again."
+      intro="Packaged orders already left their racks at Ready Parcel confirmation, so dispatching them here creates no duplicate rack-out work and moves no rack stock again. Ready-to-dispatch orders are not included — dispatch those one by one so the packaging step is never bypassed."
       bullets={[
-        'Applies to all Ready-to-dispatch and Packaged orders in your stores — not just this page, and regardless of the current search or other list filters.',
+        'Applies to all Packaged orders in your stores — not just this page, and regardless of the current search or other list filters.',
       ]}
       icon={<PackageCheck className="size-3.5 sm:size-4" />}
     />

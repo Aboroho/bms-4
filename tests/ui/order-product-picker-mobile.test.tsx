@@ -208,12 +208,18 @@ describe('order product picker responsive layout', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveClass('overflow-hidden');
     expect(dialog).not.toHaveClass('overflow-y-auto');
-    expect(dialog.querySelectorAll('.sticky')).toHaveLength(1);
+    // Two sticky bars only: the header (owning its aligned close button) and
+    // the footer actions. No frame-level close floats over scrolled content.
+    expect(dialog.querySelectorAll('.sticky')).toHaveLength(2);
     expect(screen.getByTestId('order-picker-mobile-actions')).toHaveClass('sticky', 'bottom-0');
+    const headerBar = title.closest('.sticky')!;
+    expect(headerBar).toContainElement(screen.getByRole('button', { name: 'Close product picker' }));
 
     const grid = screen.getByTestId('order-picker-mobile-grid');
-    // A fixed two-column grid: every card takes exactly one column.
-    expect(grid).toHaveClass('grid', 'grid-cols-2', 'items-start');
+    // Two independent CSS columns: every card takes exactly one column and
+    // flows only within it (never a grid, whose rows share height).
+    expect(grid).toHaveClass('columns-2', 'gap-3');
+    expect(grid).not.toHaveClass('grid');
     const card = within(grid).getByTestId('order-picker-mobile-card');
     // No per-card flex sizing is left, so a lone card cannot stretch wide.
     expect(card.getAttribute('style')).toBeNull();
@@ -335,13 +341,14 @@ describe('order product picker mobile card expansion', () => {
     render(<OrderProductPicker {...pickerProps()} />);
 
     const grid = await screen.findByTestId('order-picker-mobile-grid');
-    // Cards are aligned to the start and keep their natural height, so opening
-    // one cannot stretch the card beside it.
-    expect(grid).toHaveClass('grid', 'grid-cols-2', 'items-start');
+    // Independent columns: each card is an unbreakable block in its own
+    // column flow, so opening one cannot move the neighbouring column.
+    expect(grid).toHaveClass('columns-2', 'gap-3');
+    expect(grid).not.toHaveClass('grid');
     const cards = within(grid).getAllByTestId('order-picker-mobile-card');
     expect(cards).toHaveLength(2);
     for (const card of cards) {
-      expect(card).toHaveClass('self-start');
+      expect(card).toHaveClass('break-inside-avoid');
       expect(card).toHaveAttribute('data-expanded', 'false');
       expect(within(card).queryByTestId('order-picker-mobile-card-body')).not.toBeInTheDocument();
     }
@@ -506,11 +513,11 @@ describe('order product picker attribute options and images', () => {
     render(<OrderProductPicker {...pickerProps()} />);
 
     const grid = await screen.findByTestId('order-picker-mobile-grid');
-    expect(grid).toHaveClass('grid', 'grid-cols-2');
+    expect(grid).toHaveClass('columns-2');
     const cards = within(grid).getAllByTestId('order-picker-mobile-card');
     expect(cards).toHaveLength(3);
-    // Every card is a plain grid item: none carries a flex-grow rule that would
-    // let a lone final card fill the row.
+    // Every card is a plain column item: none carries a flex-grow rule that
+    // would let a lone final card fill the row.
     for (const card of cards) {
       expect(card.getAttribute('style')).toBeNull();
       expect(card.className).not.toContain('flex-grow');

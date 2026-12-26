@@ -174,9 +174,14 @@ async function main() {
 
   // Customers are found from the phone number itself now: there is no separate
   // "existing customer" field, only a fallback name search for phoneless walk-ins.
+  // The matched-by-phone sentence lives in the phone field's info tooltip
+  // (client-rendered), so it is proven in source; the search fallback is
+  // server-rendered and stays an HTML assertion.
+  const customerPanelSource = readFileSync('src/features/orders/ui/components/customer-panel.tsx', 'utf8');
   check(
     'order form finds the customer from the phone number',
-    orderForm.includes('A saved customer is found automatically') && orderForm.includes('Search by name'),
+    customerPanelSource.includes('Saved customers are matched automatically by phone number') &&
+      orderForm.includes('Search by name'),
   );
   check('order form keeps a search fallback for phoneless customers', orderForm.includes('Customer has no phone? Search by name'));
   /*
@@ -261,7 +266,6 @@ async function main() {
 
   console.log('\nNew-spec surfaces');
   const ordersList = await html('/orders', { jar: 'admin' });
-  const orderPageSource = readFileSync('src/app/(dashboard)/orders/page.tsx', 'utf8');
   const tableHeadSource = readFileSync('src/components/ui/table.tsx', 'utf8');
   const paginationSource = readFileSync('src/components/shared/pagination.tsx', 'utf8');
   const hasRenderedOrderRows = /href="\/orders\/[a-z0-9]{20,}"/.test(ordersList);
@@ -358,11 +362,14 @@ async function main() {
     check('order table headers are labelled in capitals', tableHeadSource.includes('uppercase'));
   } else if (ordersList.includes('No orders here')) {
     skip('rendered order-row controls and table headers', 'the clean seed has no orders to render');
+    const orderListCardSource = readFileSync('src/features/orders/ui/components/order-list-card.tsx', 'utf8');
+    const orderCardSectionSources = ['order-list-card-desktop-ui.tsx', 'order-list-card-mobile-ui.tsx']
+      .map((name) => readFileSync(`src/features/orders/ui/components/${name}`, 'utf8'))
+      .join('\n');
     check(
       'order rows wire copy and expandable details when populated',
-      orderPageSource.includes('CopyButton value={row.code} label="Order code"') &&
-        orderPageSource.includes('expandRow={{') &&
-        orderPageSource.includes('columns={columns}'),
+      orderListCardSource.includes('CopyButton value={row.code} label="Order code"') &&
+        orderCardSectionSources.includes('data-order-card-disclosure'),
     );
     check(
       'order table headers are bold and uppercase when populated',

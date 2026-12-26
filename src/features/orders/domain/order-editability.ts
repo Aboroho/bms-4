@@ -1,6 +1,20 @@
 import type { OrderStatus } from '@prisma/client';
 
 /**
+ * Machine-readable marker for "this line was removed by an order edit".
+ *
+ * Written in two places at removal time and recognised (in that order) when
+ * classifying lines later: the `OrderStatusHistory` row with
+ * `scope = 'LINE'` and this exact reason (present on every removal ever
+ * recorded, including legacy rows), and the `removedViaEdit` flag merged
+ * into the line's own `metadata`. Classification must never depend on the
+ * order's overall status — a line removed from a live order is inactive
+ * history, not a delivered/returned outcome.
+ */
+export const EDIT_REMOVED_LINE_REASON = 'Line removed during order edit';
+export const EDIT_REMOVED_LINE_METADATA_KEY = 'removedViaEdit';
+
+/**
  * Who may edit an order, and when.
  *
  * One place decides what makes an order "after dispatch" for editing purposes,

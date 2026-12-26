@@ -108,10 +108,10 @@ describe('order bulk bar', () => {
       override: true,
     }));
     expect(screen.getByPlaceholderText('Required — stored on every updated order')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Apply to 1 eligible order' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Apply to 1 order' })).toBeDisabled();
 
     await user.type(screen.getByLabelText('Reason *'), 'Correcting a historic status');
-    expect(screen.getByRole('button', { name: 'Apply to 1 eligible order' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Apply to 1 order' })).toBeEnabled();
   });
 
   it('collects a separate demo consignment ID for each selected confirmed order', async () => {
@@ -143,11 +143,22 @@ describe('order bulk bar', () => {
     await user.click(screen.getByRole('button', { name: 'Send to Courier (1)' }));
 
     const consignmentInput = await screen.findByRole('textbox', { name: 'Courier consignment ID for ORD-001' });
-    expect(screen.getByText('ORD-001')).toBeVisible();
+    // The order-by-order preview lists the order (code, Confirmed -> booked)
+    // with its own tick box; unticking takes it out of the booking entirely.
+    expect(screen.getByLabelText('Include ORD-001 in this courier booking')).toBeChecked();
+    expect(screen.getAllByText('ORD-001').length).toBeGreaterThan(0);
     const submit = screen.getByRole('button', { name: 'Send 1 to Courier' });
     expect(submit).toBeDisabled();
 
-    await user.type(consignmentInput, 'CN-ORD-001');
+    await user.click(screen.getByLabelText('Include ORD-001 in this courier booking'));
+    expect(screen.getByRole('button', { name: 'Send 0 to Courier' })).toBeDisabled();
+    await user.click(screen.getByLabelText('Include ORD-001 in this courier booking'));
+    expect(screen.getByRole('button', { name: 'Send 1 to Courier' })).toBeDisabled();
+
+    // Unticking unmounts the demo field entirely, so re-query it after retick.
+    const retickedInput = screen.getByRole('textbox', { name: 'Courier consignment ID for ORD-001' });
+    expect(retickedInput).not.toBe(consignmentInput);
+    await user.type(retickedInput, 'CN-ORD-001');
     expect(submit).toBeEnabled();
     await user.click(submit);
 

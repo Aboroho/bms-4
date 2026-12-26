@@ -96,6 +96,9 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  // The creation draft persists to localStorage: never let one test's typing
+  // become the next test's restored draft.
+  localStorage.clear();
   push.mockClear();
   refresh.mockClear();
   toastSuccess.mockClear();
@@ -154,7 +157,7 @@ describe('create order', () => {
     createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-42', code: 'ORD-000042' } });
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
-    expect(screen.getByText(/Billed to the customer and added to their amount due/)).toBeInTheDocument();
+    expect(screen.getByText(/Billed to the customer\. Courier charges are tracked separately/)).toBeInTheDocument();
     fireEvent.change(fieldControl('orderDate'), { target: { value: '2026-02-03' } });
 
     await fillCustomer(user);
@@ -483,7 +486,7 @@ describe('delivery charge calculation', () => {
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" deliveryRateCards={rateCards} canOverrideDeliveryCharge />);
 
-    await press(user, /^override$/i);
+    await press(user, /override delivery charge/i);
     const field = screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement;
     expect(field).not.toHaveAttribute('readonly');
     fireEvent.change(field, { target: { value: '5.00' } });
@@ -501,7 +504,7 @@ describe('delivery charge calculation', () => {
 
     await fillCustomer(user);
     await user.click(screen.getAllByText('stub-add-item')[0]);
-    await press(user, /^override$/i);
+    await press(user, /override delivery charge/i);
     const field = screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement;
     fireEvent.change(field, { target: { value: '15.00' } });
     await press(user, /^create order$/i);
@@ -514,7 +517,7 @@ describe('delivery charge calculation', () => {
     const user = userEvent.setup();
     render(<OrderForm stores={stores} activeStoreId="store-1" deliveryRateCards={rateCards} canOverrideDeliveryCharge={false} />);
 
-    expect(screen.queryByRole('button', { name: /^override$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /override delivery charge/i })).not.toBeInTheDocument();
     await fillCustomer(user);
     expect((screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement)).toHaveAttribute('readonly');
   });
@@ -524,10 +527,10 @@ describe('delivery charge calculation', () => {
     render(<OrderForm stores={stores} activeStoreId="store-1" deliveryRateCards={rateCards} canOverrideDeliveryCharge />);
 
     await fillCustomer(user);
-    await press(user, /^override$/i);
+    await press(user, /override delivery charge/i);
     const field = screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement;
     fireEvent.change(field, { target: { value: '5.00' } });
-    await press(user, /restore calculated amount/i);
+    await press(user, /restore calculated delivery charge/i);
     expect((screen.getAllByLabelText(/delivery charge/i)[0] as HTMLInputElement).value).toBe('40.00');
   });
 });

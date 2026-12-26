@@ -383,7 +383,12 @@ describe('responsive layout', () => {
     const desktopUi = read('src/features/orders/ui/components//order-list-card-desktop-ui.tsx');
     const expanded = read('src/features/orders/ui/components//order-expanded-row.tsx');
     const ui = `${mobileUi}\n${desktopUi}\n${expanded}`;
-    expect(grid).toContain('w-full min-w-0 space-y-3');
+    // Responsive list grid: 1 column on narrow phones, 2 from wider-mobile /
+    // tablet, up to 3 on desktop. The card variant switch stays at 768px.
+    expect(grid).toContain('grid-cols-1');
+    expect(grid).toContain('sm:grid-cols-2');
+    expect(grid).toContain('xl:grid-cols-3');
+    expect(grid).not.toContain('space-y-3');
     expect(grid).toContain("'(min-width: 768px)'");
     // Same grid through the shared selection surface (selection spans the bar).
     expect(page).toContain('<OrderListSelectionSurface');
@@ -392,12 +397,22 @@ describe('responsive layout', () => {
     expect(mobileUi).toContain('data-order-list-card-ui="mobile"');
     expect(desktopUi).toContain('data-order-list-card-ui="desktop"');
     // The phone summary keeps its divided rows and pairs compact facts in a
-    // two-column grid; the desktop card runs four full-width columns from `lg`.
+    // two-column grid. The desktop card's section grid follows the CARD width
+    // (container queries), never the viewport, so it cannot clip inside a
+    // narrower grid column: stacked, then paired, then four columns only on a
+    // genuinely wide card.
     expect(mobileUi).toContain('divide-y');
     expect(mobileUi).toContain('grid-cols-2');
-    expect(desktopUi).toContain('grid-cols-2');
-    expect(desktopUi).toContain('lg:grid-cols-4');
-    expect(desktopUi).not.toContain('xl:grid-cols-4');
+    expect(desktopUi).toContain('@container');
+    expect(desktopUi).toContain('@md:grid-cols-2');
+    expect(desktopUi).toContain('@5xl:grid-cols-4');
+    expect(desktopUi).not.toContain('lg:grid-cols-4');
+    expect(desktopUi).not.toContain(' xl:grid-cols-4');
+    expect(desktopUi).not.toContain('@xl:grid-cols-4');
+    // Selection checkbox placement: top-right of the desktop card; beside the
+    // View button in the mobile card's action row. Same controlled state both.
+    expect(desktopUi).toContain('absolute right-3 top-3');
+    expect(mobileUi).toContain('onSelectedChange(event.target.checked)');
     expect(expanded).toContain('xl:grid-cols-2');
     expect(ui).not.toMatch(/grid-cols-(?:3|5|6)/);
     expect(ui).not.toContain('overflow-x-auto');
@@ -421,6 +436,14 @@ describe('responsive layout', () => {
     expect(page).toContain('wideCounts.confirmedBookable > 0');
     expect(page).toContain('<SendAllToCourier count={wideCounts.confirmedBookable} />');
     expect(page).not.toContain('canSendAllVisibleConfirmed');
+    // Each sweep shows ONLY under exactly its single-status filter — no
+    // filter, several statuses, or any other status hides all three.
+    expect(page).toContain("isSoleStatusFilter('PENDING')");
+    expect(page).toContain("isSoleStatusFilter('PACKAGED')");
+    expect(page).toContain("isSoleStatusFilter('CONFIRMED')");
+    expect(page).not.toContain('statusFilterRelevant');
+    // "Mark all as dispatched" counts Packaged orders only.
+    expect(page).toContain('<MarkAllDispatched count={wideCounts.packaged} />');
   });
 
   it('preserves order outcome data, exchange navigation, and the compact payment presentation', () => {

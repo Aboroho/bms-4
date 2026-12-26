@@ -12,9 +12,20 @@ export function useLocalDraft<T>(
   key: string,
   value: T,
   restore: (draft: T | null) => void,
-  options: { enabled?: boolean; maxAgeMs?: number } = {},
+  options: {
+    enabled?: boolean;
+    maxAgeMs?: number;
+    /**
+     * When provided, only values for which this returns true are written.
+     * Lets a form persist "meaningful" states only, so a pristine (or just
+     * discarded-and-reset) form never resurrects a draft on the next visit.
+     */
+    shouldPersist?: (value: T) => boolean;
+  } = {},
 ) {
-  const { enabled = true, maxAgeMs = 1000 * 60 * 60 * 12 } = options;
+  const { enabled = true, maxAgeMs = 1000 * 60 * 60 * 12, shouldPersist } = options;
+  const shouldPersistRef = React.useRef(shouldPersist);
+  shouldPersistRef.current = shouldPersist;
   const [restored, setRestored] = React.useState(false);
   const [hasDraft, setHasDraft] = React.useState(false);
 
@@ -46,6 +57,7 @@ export function useLocalDraft<T>(
   // Persist on change (debounced by React's own batching).
   React.useEffect(() => {
     if (!enabled || !restored) return;
+    if (shouldPersistRef.current && !shouldPersistRef.current(value)) return;
     try {
       localStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data: value }));
     } catch {

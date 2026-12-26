@@ -74,7 +74,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
             <span className="min-w-0 break-words">{data.storeName}</span>
             {data.holdUntil ? <span className="text-warning-foreground">· Hold until {data.holdUntil}</span> : null}
             {data.dispatchedAtLabel ? (
-              <span className="tabular-nums">· {data.status === 'PACKAGED' ? 'Packaged' : 'Dispatched'} {data.dispatchedAtLabel}</span>
+              <span className="tabular-nums">· Dispatched {data.dispatchedAtLabel}</span>
             ) : null}
           </p>
 
@@ -125,11 +125,11 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
           <dl data-payment-summary className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1.5">
             <div className="min-w-0">
               <dt className="text-xs font-medium leading-tight text-muted-foreground">Collect (COD)</dt>
-              <dd className="whitespace-nowrap text-sm font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</dd>
+              <dd className="break-words text-sm font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</dd>
             </div>
             <div className="min-w-0">
               <dt className="text-xs font-medium leading-tight text-muted-foreground">Collected</dt>
-              <dd className="whitespace-nowrap text-sm font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</dd>
+              <dd className="break-words text-sm font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</dd>
             </div>
             <div className="min-w-0">
               <dt className="text-xs font-medium leading-tight text-muted-foreground">Courier</dt>
@@ -168,10 +168,11 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
           {/*
             The bulk toolbar renders at every width now, so phones get the same
             controlled per-order checkbox as desktop — selection state is shared,
-            and clearing it happens from the toolbar above.
+            and clearing it happens from the toolbar above. On mobile the
+            checkbox sits beside the View button in the same action row.
           */}
-          {data.canSelect ? (
-            <div className="mb-1.5 flex justify-end">
+          <div className="flex items-center gap-2">
+            {data.canSelect ? (
               <label className="flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border bg-background transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-ring" title={`Select ${data.code}`}>
                 <input
                   type="checkbox"
@@ -182,18 +183,20 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
                   className="size-4 rounded border-input accent-primary"
                 />
               </label>
+            ) : null}
+            <div className="min-w-0 flex-1">
+              <OrderRowActions
+                orderId={data.id}
+                code={data.code}
+                status={data.status}
+                total={data.actionTotal}
+                targets={data.targets}
+                warnings={data.warnings}
+                compact
+                align="between"
+              />
             </div>
-          ) : null}
-          <OrderRowActions
-            orderId={data.id}
-            code={data.code}
-            status={data.status}
-            total={data.actionTotal}
-            targets={data.targets}
-            warnings={data.warnings}
-            compact
-            align="between"
-          />
+          </div>
         </section>
       </div>
 
@@ -231,7 +234,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
             ) : null}
             {data.dispatchedAtLabel ? (
               <>
-                <dt className="text-muted-foreground">{data.status === 'PACKAGED' ? 'Packaged' : 'Dispatched'}</dt>
+                <dt className="text-muted-foreground">Dispatched</dt>
                 <dd className="min-w-0 break-words tabular-nums text-foreground">{data.dispatchedAtLabel}</dd>
               </>
             ) : null}

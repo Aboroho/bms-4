@@ -24,6 +24,91 @@ import { cn } from '@/lib/utils';
  * `FORM_ACTION_BAR_SPACE_ALWAYS` when the bar is also shown on desktop. The app
  * shell separately reserves space for the bottom navigation.
  */
+const KEYBOARD_CONTROL_SELECTOR = [
+  'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="image"]):not([type="range"]):not([type="color"]):not([type="hidden"])',
+  'textarea',
+  'select',
+  '[contenteditable="true"]',
+].join(', ');
+
+/** A virtual keyboard eats far more than this; a browser address bar does not. */
+const KEYBOARD_HEIGHT_THRESHOLD = 100;
+
+function isKeyboardControl(element: EventTarget | null): element is HTMLElement {
+  return element instanceof HTMLElement && element.matches(KEYBOARD_CONTROL_SELECTOR);
+}
+
+/**
+ * Whether the virtual keyboard is currently open.
+ *
+ * Detection compares the visual viewport against a baseline captured while a
+ * text-entry control gained focus with the keyboard closed. Ordinary resizes
+ * — the mobile address bar showing/hiding, scrolling chrome — move the
+ * viewport by much less than the 100px threshold and never trip it, and the
+ * baseline is only ever re-anchored while the keyboard is known closed, so
+ * hopping from field to field with the keyboard up cannot launder a shrunken
+ * viewport into a fresh baseline.
+ */
+export function useVirtualKeyboardVisible(): boolean {
+  const [visible, setVisible] = React.useState(false);
+  const baselineRef = React.useRef<number | null>(null);
+  const visibleRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+
+    const setKeyboardVisible = (next: boolean) => {
+      if (visibleRef.current === next) return;
+      visibleRef.current = next;
+      setVisible(next);
+    };
+
+    const evaluate = () => {
+      if (baselineRef.current === null) baselineRef.current = viewport.height;
+      if (!visibleRef.current) {
+        // Keyboard closed: keep the baseline at the tallest viewport seen, so
+        // address-bar resizes in either direction stay far from the threshold.
+        baselineRef.current = Math.max(baselineRef.current, viewport.height);
+      }
+      setKeyboardVisible(baselineRef.current - viewport.height > KEYBOARD_HEIGHT_THRESHOLD);
+    };
+
+    const onFocusIn = (event: FocusEvent) => {
+      if (!isKeyboardControl(event.target)) return;
+      // A fresh focus session with the keyboard down anchors a new baseline.
+      if (!visibleRef.current) baselineRef.current = viewport.height;
+      evaluate();
+    };
+
+    let blurTimer: number | null = null;
+    const onFocusOut = (event: FocusEvent) => {
+      // Moving straight into another text control keeps the session (and the
+      // baseline) alive; the keyboard never closed in between.
+      if (isKeyboardControl(event.relatedTarget)) return;
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+      blurTimer = window.setTimeout(() => {
+        blurTimer = null;
+        if (isKeyboardControl(document.activeElement)) return;
+        setKeyboardVisible(false);
+        baselineRef.current = viewport.height;
+      }, 300);
+    };
+
+    viewport.addEventListener('resize', evaluate);
+    document.addEventListener('focusin', onFocusIn);
+    document.addEventListener('focusout', onFocusOut);
+    return () => {
+      viewport.removeEventListener('resize', evaluate);
+      document.removeEventListener('focusin', onFocusIn);
+      document.removeEventListener('focusout', onFocusOut);
+      if (blurTimer !== null) window.clearTimeout(blurTimer);
+    };
+  }, []);
+
+  return visible;
+}
+
 export function MobileFormActions({
   children,
   className,
@@ -34,6 +119,11 @@ export function MobileFormActions({
   /** Keep the bar at every width instead of hiding it from `lg` upwards. */
   showOnDesktop?: boolean;
 }) {
+  // While the virtual keyboard is open the pinned bar would float over the
+  // keys (or, worse, be shoved above them and cover the field being typed
+  // into). Hide it outright for the duration; it returns when the keyboard
+  // closes. It is never repositioned above the keyboard.
+  const keyboardVisible = useVirtualKeyboardVisible();
   return (
     <div
       /*
@@ -45,6 +135,7 @@ export function MobileFormActions({
       data-testid="form-action-bar"
       className={cn(
         'fixed inset-x-0 z-40 border-t border-border/80 bg-card px-4 pt-2.5 shadow-[0_-8px_24px_-12px_rgba(15,23,42,0.22)]',
+        keyboardVisible && 'hidden',
         showOnDesktop ? undefined : 'lg:hidden',
         'bottom-[var(--mobile-bottom-nav-height)] md:bottom-0 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:pb-[max(0.625rem,env(safe-area-inset-bottom))]',
         className,

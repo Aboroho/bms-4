@@ -148,9 +148,13 @@ describe('order card grid', () => {
     const main = article.querySelector('[data-order-card-main]')!;
     expect(article).toHaveAttribute('data-order-list-card-ui', 'desktop');
     expect(article).toHaveClass('w-full', 'min-w-0');
-    // Two columns on tablet widths; four aligned flexible columns from `lg`
-    // (a practical desktop width) — not withheld until `xl`.
-    expect(main).toHaveClass('grid-cols-2', 'lg:grid-cols-4');
+    // The section grid follows the CARD's width (container queries), not the
+    // viewport: stacked when narrow, paired from 28rem, four columns only on
+    // a genuinely wide card — so a card in a 2- or 3-column list row can
+    // never clip its sections.
+    expect(article).toHaveClass('@container');
+    expect(main).toHaveClass('grid-cols-1', '@md:grid-cols-2', '@5xl:grid-cols-4');
+    expect(main).not.toHaveClass('lg:grid-cols-4');
     expect(main.children).toHaveLength(4);
     // Column 4 carries the payment summary together with the row actions.
     expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
@@ -207,5 +211,48 @@ describe('order card grid', () => {
     expect(screen.queryByText('First order details')).not.toBeInTheDocument();
     expect(screen.getByText('Second order details')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Show details for ORD-001' })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('places the selection checkbox at the top-right of the desktop card', async () => {
+    mockDesktopBreakpoint(true);
+    const onToggleSelect = vi.fn();
+    render(
+      <OrderCardGrid
+        items={[{ id: 'order-9', data: { ...cardData('order-9', 'ORD-009'), canSelect: true }, details: <p>Details</p> }]}
+        selectedIds={[]}
+        onToggleSelect={onToggleSelect}
+      />,
+    );
+
+    const checkbox = await screen.findByLabelText('Select ORD-009');
+    const label = checkbox.closest('label')!;
+    expect(label).toHaveClass('absolute', 'right-3', 'top-3');
+    // The shared controlled state drives it, exactly like the mobile card.
+    expect(checkbox).not.toBeChecked();
+    await userEvent.setup().click(label);
+    expect(onToggleSelect).toHaveBeenCalledWith('order-9', true);
+  });
+
+  it('places the selection checkbox beside the View button on the mobile card', async () => {
+    mockDesktopBreakpoint(false);
+    const onToggleSelect = vi.fn();
+    render(
+      <OrderCardGrid
+        items={[{ id: 'order-8', data: { ...cardData('order-8', 'ORD-008'), canSelect: true }, details: <p>Details</p> }]}
+        selectedIds={['order-8']}
+        onToggleSelect={onToggleSelect}
+      />,
+    );
+
+    const checkbox = await screen.findByLabelText('Select ORD-008');
+    expect(checkbox).toBeChecked();
+    // The checkbox and the View link live in the same action row, checkbox first.
+    const viewLink = screen.getByRole('link', { name: /view/i });
+    const row = checkbox.closest('label')!.parentElement!;
+    expect(row.contains(viewLink)).toBe(true);
+    expect(Array.from(row.children)[0]).toBe(checkbox.closest('label'));
+    // And it is no longer on its own row above the actions.
+    const actionsSection = checkbox.closest('[data-order-card-section="actions"]')!;
+    expect(actionsSection.querySelector(':scope > div')).toBe(row);
   });
 });

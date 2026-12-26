@@ -32,6 +32,7 @@ export function FullScreenDialog({
   children,
   className,
   hideMobileHeader = false,
+  mobileHeaderOwnsClose = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -42,12 +43,19 @@ export function FullScreenDialog({
   className?: string;
   /** Let a mobile scroll container include its own non-sticky title. */
   hideMobileHeader?: boolean;
+  /**
+   * The mobile body's own header renders its close button (aligned with its
+   * title, inside the sticky bar), so the frame-level floating close is
+   * suppressed on mobile instead of hovering over scrolled content.
+   */
+  mobileHeaderOwnsClose?: boolean;
 }) {
   const isMobile = useIsMobile();
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        showCloseButton={!(isMobile && hideMobileHeader && mobileHeaderOwnsClose)}
         closeButtonClassName={isMobile ? 'top-[max(1rem,env(safe-area-inset-top))] right-3' : undefined}
         className={cn(
           'flex flex-col gap-0 p-0',

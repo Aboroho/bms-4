@@ -20,18 +20,42 @@ type OrderListCardDesktopUIProps = {
   onSelectedChange: (checked: boolean) => void;
 };
 
-/** Four aligned information columns for wide order-list cards. */
+/**
+ * Information sections for wide order-list cards.
+ *
+ * The section grid is driven by the CARD's own width (container queries),
+ * not the viewport: the list grid puts one, two or three cards across a row
+ * depending on the screen, and a card must never clip or squeeze its
+ * sections just because it landed in a narrower column. Below 28rem the
+ * sections stack; from 28rem they pair up; only a genuinely wide card
+ * (≥64rem, e.g. a single-column list on a large screen) uses four columns.
+ */
 export function OrderListCardDesktopUI({ data, details, expanded, onToggle, selected, onSelectedChange }: OrderListCardDesktopUIProps) {
   const detailsId = `order-details-${data.id}`;
   const toggleId = `order-details-toggle-${data.id}`;
 
   return (
-    <article data-order-list-card-ui="desktop" className="w-full min-w-0 rounded-xl border bg-card shadow-sm shadow-foreground/[0.025]">
-      <div data-order-card-main className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-3 p-3 lg:grid-cols-4 lg:gap-x-4 lg:p-4">
+    <article data-order-list-card-ui="desktop" className="@container relative w-full min-w-0 rounded-xl border bg-card shadow-sm shadow-foreground/[0.025]">
+      {data.canSelect ? (
+        <label
+          className="absolute right-3 top-3 z-10 flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border bg-background transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-ring"
+          title={`Select ${data.code}`}
+        >
+          <input
+            type="checkbox"
+            value={data.id}
+            aria-label={`Select ${data.code}`}
+            checked={selected}
+            onChange={(event) => onSelectedChange(event.target.checked)}
+            className="size-4 rounded border-input accent-primary"
+          />
+        </label>
+      ) : null}
+      <div data-order-card-main className="grid min-w-0 grid-cols-1 gap-x-3 gap-y-3 p-3 pr-14 @md:grid-cols-2 @md:gap-x-4 @md:p-4 @md:pr-14 @5xl:grid-cols-4">
         <section
           data-order-card-section="order"
           aria-label={`Order information for ${data.code}`}
-          className="min-w-0 space-y-2 border-r border-border/70 pr-3 lg:pr-4"
+          className="min-w-0 space-y-2 border-border/70 @md:border-r @md:pr-4"
         >
           <p aria-label={`Created ${data.createdAtLabel}`} className="flex min-w-0 items-center gap-1.5 text-xs leading-snug text-muted-foreground">
             <CalendarDays className="size-3.5 shrink-0" aria-hidden="true" />
@@ -79,7 +103,7 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle, sele
         <section
           data-order-card-section="customer"
           aria-label={`Customer for ${data.code}`}
-          className="min-w-0 space-y-2 pl-3 lg:border-r lg:px-4"
+          className="min-w-0 space-y-2 border-t border-border/70 pt-3 @md:border-r @md:border-t-0 @md:pl-4 @md:pt-0 @5xl:pr-4"
         >
           <p className="flex min-w-0 items-start gap-1.5 text-sm font-semibold leading-snug text-foreground">
             <UserRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -103,7 +127,7 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle, sele
         <section
           data-order-card-section="courier"
           aria-label={`Courier for ${data.code}`}
-          className="min-w-0 space-y-2 border-r border-t border-border/70 pr-3 pt-3 lg:border-t-0 lg:px-4 lg:pt-0"
+          className="min-w-0 space-y-2 border-t border-border/70 pt-3 @md:border-r @md:pr-4 @5xl:border-t-0 @5xl:pl-4 @5xl:pt-0"
         >
           {data.courierProvider ? (
             <p className="flex min-w-0 items-start gap-1.5 text-xs leading-snug text-muted-foreground">
@@ -125,7 +149,7 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle, sele
           {data.dispatchedAtLabel ? (
             <p className="flex min-w-0 items-center gap-1.5 text-xs leading-snug text-muted-foreground">
               <Truck className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-words tabular-nums">{data.status === 'PACKAGED' ? 'Packaged' : 'Dispatched'} {data.dispatchedAtLabel}</span>
+              <span className="min-w-0 break-words tabular-nums">Dispatched {data.dispatchedAtLabel}</span>
             </p>
           ) : null}
 
@@ -144,33 +168,19 @@ export function OrderListCardDesktopUI({ data, details, expanded, onToggle, sele
         <section
           data-order-card-section="actions"
           aria-label={`Payment and actions for ${data.code}`}
-          className="min-w-0 space-y-2 border-t border-border/70 pl-3 pt-3 lg:border-t-0 lg:pl-4 lg:pt-0"
+          className="min-w-0 space-y-2 border-t border-border/70 pt-3 @md:pl-4 @5xl:border-t-0 @5xl:pt-0"
         >
           {/* Payment sits with the actions it informs, not in a column of its own. */}
           <div data-payment-summary className="grid min-w-0 grid-cols-2 gap-1.5">
             <div className="min-w-0 space-y-0.5">
               <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">COD</p>
-              <p className="whitespace-nowrap text-sm font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</p>
+              <p className="break-words text-sm font-bold leading-tight tabular-nums text-foreground">{data.collectableLabel}</p>
             </div>
             <div className="min-w-0 space-y-0.5">
               <p className="text-xs font-semibold tracking-wide text-muted-foreground">Collected</p>
-              <p className="whitespace-nowrap text-sm font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</p>
+              <p className="break-words text-sm font-semibold leading-tight tabular-nums text-foreground">{data.collectedLabel}</p>
             </div>
           </div>
-          {data.canSelect ? (
-            <div className="flex justify-end">
-              <label className="hidden size-9 shrink-0 cursor-pointer items-center justify-center rounded-lg border bg-background transition-colors hover:bg-accent focus-within:ring-2 focus-within:ring-ring md:flex" title={`Select ${data.code}`}>
-                <input
-                  type="checkbox"
-                  value={data.id}
-                  aria-label={`Select ${data.code}`}
-                  checked={selected}
-                  onChange={(event) => onSelectedChange(event.target.checked)}
-                  className="size-4 rounded border-input accent-primary"
-                />
-              </label>
-            </div>
-          ) : null}
           <OrderRowActions
             orderId={data.id}
             code={data.code}

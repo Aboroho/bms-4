@@ -383,8 +383,8 @@ export function OrderStatusActions({
 
           {target === 'DISPATCHED' && currentStatus === 'READY_TO_DISPATCH' ? (
             <div role="alert" className="space-y-2 rounded-md border border-warning/40 bg-warning/10 p-3 text-sm">
-              <p className="font-semibold">This order is not packaged.</p>
-              <p className="text-xs text-muted-foreground">Dispatch creates pending rack-out work and does not deduct rack quantities. Remove the units separately from Pending Rack Assign → Rack out.</p>
+              <p className="font-semibold">This bypasses the Ready Parcel packaging step.</p>
+              <p className="text-xs text-muted-foreground">This order is not packaged. Dispatch creates pending rack-out work and does not deduct rack quantities — remove the units separately from Pending Rack Assign → Rack out. (Dispatching a Packaged order creates no such work.)</p>
               <label className="flex min-h-10 cursor-pointer items-center gap-2 text-xs font-medium">
                 <input
                   type="checkbox"
@@ -392,7 +392,7 @@ export function OrderStatusActions({
                   onChange={(event) => setRackOutConfirmed(event.target.checked)}
                   className="size-4 accent-primary"
                 />
-                I understand and want to dispatch this Ready-to-dispatch order.
+                I understand this bypasses packaging and creates pending rack-out work — dispatch anyway.
               </label>
             </div>
           ) : null}

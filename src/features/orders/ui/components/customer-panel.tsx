@@ -183,7 +183,8 @@ export function CustomerPanel({
           required={!detailsOptional}
           optionalLabel={detailsOptional ? '(optional)' : undefined}
           error={errors.customerPhone}
-          hint={looking ? 'Looking for this number…' : 'A saved customer is found automatically.'}
+          description="Saved customers are matched automatically by phone number."
+          hint={looking ? 'Looking for this number…' : undefined}
         >
           <div className="relative">
             <Input
@@ -369,7 +370,7 @@ export function CustomerPanel({
           required={!detailsOptional}
           optionalLabel={detailsOptional ? '(optional)' : undefined}
           error={errors.deliveryAddress}
-          hint={addressChoices.length > 0 ? 'Pick a saved address above, or type a new one.' : 'House, road, area.'}
+          hint={addressChoices.length > 0 ? 'Pick a saved address above, or type a new one.' : undefined}
         >
           <Textarea
             id="deliveryAddress"
@@ -386,12 +387,11 @@ export function CustomerPanel({
           required={!detailsOptional}
           optionalLabel={detailsOptional ? '(optional)' : undefined}
           error={errors.deliveryDistrict}
+          description="Searchable — type to narrow the 64 districts."
           hint={
-            errors.deliveryDistrict
+            errors.deliveryDistrict || !district
               ? undefined
-              : district
-                ? `${upazilaOptions} upazilas in ${findDistrict(district)?.division ?? ''}`.trim()
-                : 'Searchable — type to narrow the 64 districts.'
+              : `${upazilaOptions} upazilas in ${findDistrict(district)?.division ?? ''}`.trim()
           }
         >
           <DistrictSelect

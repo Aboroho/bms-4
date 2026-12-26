@@ -263,12 +263,14 @@ export function OrderLineEditor({
                     </span>
                   )}
                   <div className="min-w-0 flex-1">
-                    <p className="break-words text-sm font-medium">
-                      {line.productTitle}
-                      {line.variantLabel ? <span className="text-muted-foreground"> · {line.variantLabel}</span> : null}
-                    </p>
+                    {/* The SKU is the line's primary identifier here; the
+                        product title is not shown. Variant details (label and
+                        attribute chips) stay as secondary identification. */}
+                    <p className="break-all font-mono text-sm font-semibold leading-snug">{line.sku}</p>
                     <p className="flex flex-wrap items-center gap-1">
-                      <span className="font-mono text-xs text-muted-foreground">{line.sku}</span>
+                      {line.variantLabel ? (
+                        <span className="break-words text-xs text-muted-foreground">{line.variantLabel}</span>
+                      ) : null}
                       {line.chips.map((chip) => (
                         <Badge key={chip} variant="secondary" className="text-xs">
                           {chip}
@@ -337,7 +339,6 @@ export function OrderLineEditor({
             {!inStore ? (
               <label className="space-y-1 text-xs">
                 <span className="font-medium">Delivery charge (৳)</span>
-                <span className="block text-xs text-muted-foreground">Billed to the customer; courier charges are recorded separately.</span>
                 <Input
                   value={delivery}
                   inputMode="decimal"

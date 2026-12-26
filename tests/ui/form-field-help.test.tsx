@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { FormField } from '@/components/shared/form-field';
@@ -132,14 +132,36 @@ describe('DateInput', () => {
     render(<DateInput id="orderDate" aria-label="Order date" />);
     const input = document.querySelector('#orderDate')!;
     expect(input).toHaveAttribute('type', 'date');
-    // The icon is rendered inside the same wrapper, before the input.
+    // A real button sits inside the same wrapper, before the input, carrying
+    // the icon — visible, positioned, and separately labelled.
     const wrapper = input.parentElement!;
+    const button = wrapper.querySelector('button');
     const icon = wrapper.querySelector('svg');
     expect(icon).not.toBeNull();
-    expect(wrapper.firstElementChild).toBe(icon);
-    expect(icon).toHaveClass('absolute', 'left-2.5');
-    // The value text is padded clear of the icon.
-    expect(input).toHaveClass('pl-9', 'date-input');
+    expect(wrapper.firstElementChild).toBe(button);
+    expect(button).toHaveAttribute('aria-label', 'Open calendar');
+    expect(button).toHaveClass('absolute', 'left-1');
+    expect(button).toContainElement(icon!);
+    // The value text is padded clear of the button.
+    expect(input).toHaveClass('pl-10', 'date-input');
+  });
+
+  it('opens the native picker from the calendar button via showPicker()', () => {
+    render(<DateInput id="orderDate" aria-label="Order date" />);
+    const input = document.querySelector('#orderDate') as HTMLInputElement;
+    const showPicker = vi.fn();
+    Object.defineProperty(input, 'showPicker', { value: showPicker, configurable: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
+    expect(showPicker).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to focusing the input when showPicker() is unavailable', () => {
+    render(<DateInput id="orderDate" aria-label="Order date" />);
+    const input = document.querySelector('#orderDate') as HTMLInputElement;
+    // jsdom has no showPicker; the button must still land the user in the
+    // native editor instead of doing nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Open calendar' }));
+    expect(document.activeElement).toBe(input);
   });
 
   it('keeps the native date input interaction accessible and usable', () => {

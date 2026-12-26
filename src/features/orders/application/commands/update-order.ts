@@ -17,7 +17,11 @@ import { recalculateOrderFinancials, syncOrderCollectable } from '@/features/fin
 
 import type { UpdateOrderInput, UpdateOrderLinesInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
-import { orderEditRestrictions } from '@/features/orders/domain/order-editability';
+import {
+  EDIT_REMOVED_LINE_METADATA_KEY,
+  EDIT_REMOVED_LINE_REASON,
+  orderEditRestrictions,
+} from '@/features/orders/domain/order-editability';
 import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 import { changeOrderStatus } from './change-order-status';
@@ -128,11 +132,17 @@ export async function updateOrder(
             id: true, stockItemId: true, quantity: true, status: true, productTitle: true, variantLabel: true,
             sku: true, imageUrl: true, productType: true, listPrice: true, unitPrice: true, isPriceOverridden: true,
             discountType: true, discountValue: true, lineDiscount: true, lineTotal: true, productCostSnapshot: true, costSnapshotAt: true,
-            returnedQuantity: true, exchangedQuantity: true,
-            returnEntries: { select: { id: true } }, exchangeLinks: { select: { id: true } }, refunds: { select: { id: true } },
+            returnedQuantity: true, exchangedQuantity: true, metadata: true,
+            returnEntries: { select: { id: true, quantity: true, status: true } },
+            exchangeLinks: { select: { id: true, quantity: true, status: true } },
           },
         },
         consignment: { select: { id: true } },
+        // Line-scoped history rows only: the edit-removal marker lookup.
+        statusHistory: {
+          where: { scope: 'LINE', reason: EDIT_REMOVED_LINE_REASON },
+          select: { orderLineId: true },
+        },
       },
     });
     if (!order) throw new NotFoundError('Order');
@@ -219,25 +229,65 @@ export async function updateOrder(
     });
     if (items.length !== requestedIds.length) throw new ValidationError('One or more items are no longer available.');
 
-    const isEditableCancelledLine = (line: (typeof order.lines)[number]) =>
-      order.status === 'CANCELLED' &&
-      line.status === 'CANCELLED' &&
-      line.returnedQuantity === 0 &&
-      line.exchangedQuantity === 0 &&
-      line.returnEntries.length === 0 &&
-      line.exchangeLinks.length === 0 &&
-      line.refunds.length === 0;
-    const historyLines = order.lines.filter((line) =>
-      !isEditableCancelledLine(line) && (
-        !PRE_DISPATCH_LINE.includes(line.status) ||
-        line.returnEntries.length > 0 ||
-        line.exchangeLinks.length > 0 ||
-        line.refunds.length > 0
-      ),
+    /*
+     * Line-level outcome classification. Whether a line may still be edited
+     * is decided by what physically happened to ITS units — never by the
+     * order's overall status:
+     *
+     * - `physicalOutcomeQuantity` counts units that were delivered, are in
+     *   flight, are in return/exchange processing, or were returned or
+     *   exchanged. These are split rows (one status per quantity), so for
+     *   outcome statuses the row quantity IS the outcome quantity; the
+     *   cumulative counters and entry quantities cover lines whose outcome
+     *   is recorded alongside an active remainder. A refund record alone
+     *   contributes nothing: money moving is not proof that any unit
+     *   physically moved.
+     * - A line cancelled by an earlier edit (the `scope = 'LINE'` history
+     *   marker above, or the `removedViaEdit` metadata flag) with no
+     *   physical outcome is inactive history: it must not block later edits,
+     *   and re-adding the same item creates a fresh active line while the
+     *   removed row, its movements and its history stay untouched.
+     */
+    const editRemovedLineIds = new Set(
+      order.statusHistory
+        .map((row) => row.orderLineId)
+        .filter((id): id is string => Boolean(id)),
     );
+    const FULL_OUTCOME_LINE_STATUSES: ReadonlySet<OrderLineStatus> = new Set([
+      'DELIVERED', 'DISPATCHED', 'RETURN_PROCESSING', 'RETURNED',
+      'DAMAGED', 'LOST', 'EXCHANGE_PROCESSING', 'EXCHANGED',
+    ]);
+    const physicalOutcomeQuantity = (line: (typeof order.lines)[number]): number => {
+      let outcome = FULL_OUTCOME_LINE_STATUSES.has(line.status) ? line.quantity : 0;
+      outcome = Math.max(outcome, line.returnedQuantity, line.exchangedQuantity);
+      const returned = line.returnEntries
+        .filter((entry) => entry.status !== 'CANCELLED')
+        .reduce((sum, entry) => sum + entry.quantity, 0);
+      const exchanged = line.exchangeLinks
+        .filter((link) => link.status !== 'CANCELLED')
+        .reduce((sum, link) => sum + link.quantity, 0);
+      return Math.max(outcome, returned, exchanged);
+    };
+    const metadataRecord = (value: unknown): Record<string, unknown> =>
+      typeof value === 'object' && value !== null && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : {};
+    const isEditRemovedLine = (line: (typeof order.lines)[number]) =>
+      editRemovedLineIds.has(line.id) ||
+      metadataRecord(line.metadata)[EDIT_REMOVED_LINE_METADATA_KEY] === true;
+    const isInactiveCancelledLine = (line: (typeof order.lines)[number]) =>
+      line.status === 'CANCELLED' && physicalOutcomeQuantity(line) === 0;
+    /*
+     * Only units with a genuine physical outcome lock the quantity, and only
+     * to that many units. An edit-removed line has no physical outcome, so
+     * it contributes nothing here; if a marker ever coexisted with a real
+     * outcome the outcome still wins and the quantity stays protected.
+     */
+    const historyLines = order.lines.filter((line) => physicalOutcomeQuantity(line) > 0);
     const historyQuantityByStock = new Map<string, number>();
     for (const line of historyLines) {
-      historyQuantityByStock.set(line.stockItemId, (historyQuantityByStock.get(line.stockItemId) ?? 0) + line.quantity);
+      const outcome = physicalOutcomeQuantity(line);
+      historyQuantityByStock.set(line.stockItemId, (historyQuantityByStock.get(line.stockItemId) ?? 0) + outcome);
     }
     const requestedByStock = new Map(input.lines.map((line) => [line.stockItemId, line]));
     for (const [stockItemId, historyQuantity] of historyQuantityByStock) {
@@ -269,8 +319,18 @@ export async function updateOrder(
       const item = items.find((candidate) => candidate.id === lineInput.stockItemId)!;
       const referencePrice = item.discountPrice ?? item.sellingPrice;
       const priced = totals.lines[index];
+      /*
+       * Retain an active pre-dispatch line for this item when there is one.
+       * On a cancelled order an inactive cancelled line is retained as-is
+       * (the order stays cancelled) — but a line removed by an earlier edit
+       * is never retained or rewritten: re-adding the item creates a fresh
+       * line (active on a live order, cancelled on a cancelled one) and the
+       * removed row and its history stay untouched.
+       */
       const existing = order.lines.find((line) =>
-        line.stockItemId === lineInput.stockItemId && (PRE_DISPATCH_LINE.includes(line.status) || isEditableCancelledLine(line)),
+        line.stockItemId === lineInput.stockItemId &&
+        (PRE_DISPATCH_LINE.includes(line.status) ||
+          (order.status === 'CANCELLED' && isInactiveCancelledLine(line) && !isEditRemovedLine(line))),
       );
       const targetLineStatus = existing?.status ?? defaultLineStatus;
       targetLineStatusByStock.set(lineInput.stockItemId, targetLineStatus);
@@ -392,13 +452,31 @@ export async function updateOrder(
 
     for (const line of order.lines) {
       if (keepLineIds.includes(line.id)) continue;
-      if (isEditableCancelledLine(line)) continue;
-      if (!PRE_DISPATCH_LINE.includes(line.status) || line.returnEntries.length > 0 || line.exchangeLinks.length > 0 || line.refunds.length > 0) {
-        throw new DomainError('An order line with dispatch, return, exchange or refund history cannot be removed.', 'LINE_LOCKED');
+      /*
+       * Already inactive — removed by an earlier edit, or cancelled with the
+       * order. There is nothing left to remove, and the row must not block
+       * this edit: it stays exactly as it is, history and all. (An
+       * edit-removed line always lands here; the marker is what tells the
+       * UI why it is cancelled.)
+       */
+      if (isInactiveCancelledLine(line)) continue;
+      if (physicalOutcomeQuantity(line) > 0 || !PRE_DISPATCH_LINE.includes(line.status)) {
+        throw new DomainError('An order line with dispatch, delivery, return or exchange history cannot be removed.', 'LINE_LOCKED');
       }
       // Retain the row: posted movements are foreign-keyed to their document
-      // line and neither the line nor its ledger history may be deleted.
-      await tx.orderLine.update({ where: { id: line.id }, data: { status: 'CANCELLED' } });
+      // line and neither the line nor its ledger history may be deleted. The
+      // history row plus the metadata flag are the machine-readable record
+      // that this line was removed by an edit (see the classification above).
+      await tx.orderLine.update({
+        where: { id: line.id },
+        data: {
+          status: 'CANCELLED',
+          metadata: {
+            ...metadataRecord(line.metadata),
+            [EDIT_REMOVED_LINE_METADATA_KEY]: true,
+          },
+        },
+      });
       await tx.orderStatusHistory.create({
         data: {
           orderId: order.id,
@@ -407,7 +485,7 @@ export async function updateOrder(
           scope: 'LINE',
           orderLineId: line.id,
           quantity: line.quantity,
-          reason: 'Line removed during order edit',
+          reason: EDIT_REMOVED_LINE_REASON,
           actorId: user.id,
           actorName: user.name,
         },

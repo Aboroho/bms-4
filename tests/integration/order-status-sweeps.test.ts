@@ -80,7 +80,7 @@ const baseOrder = (store = storeId, quantity = 2, district = 'Bogura') => ({
 });
 
 /** Confirm + book, then package through a full Ready Parcel batch. Returns the rack id. */
-async function packageOrder(orderId: string): Promise<string> {
+async function packageOrder(orderId: string, rackNumber = 1): Promise<string> {
   await changeOrderStatus(clerk, { orderId, status: 'CONFIRMED' });
   await bookConsignment(clerk, {
     orderId,
@@ -91,13 +91,15 @@ async function packageOrder(orderId: string): Promise<string> {
     note: null,
     consignmentId: unique('DEMO-SWP'),
   });
-  const rack = await createRack(admin, { storeId, number: 1, idempotencyKey: unique('sweep-rack') });
+  const rack = await createRack(admin, { storeId, number: rackNumber, idempotencyKey: unique('sweep-rack') });
   const pending = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId } } });
   await applyRackTask(admin, {
     rackId: rack.id,
     stockItemId,
     task: 'IN',
-    quantity: 10,
+    // Only what is actually pending for this order — a second packageOrder
+    // call in the same test has just its own 2 units waiting.
+    quantity: pending.pendingIn,
     expectedStockVersion: 0,
     expectedPendingVersion: pending.version,
     idempotencyKey: unique('sweep-rack-in'),
@@ -197,24 +199,26 @@ describe('status-wide actions', () => {
     expect(new Set(result.updated.map((row) => row.orderId))).toEqual(new Set(ids));
   }, 180_000);
 
-  it('dispatches Ready to dispatch and Packaged orders together; Packaged racks out nothing twice', async () => {
+  it('dispatches Packaged orders only; Ready to dispatch orders are never swept', async () => {
     const packagedId = (await createOrder(clerk, baseOrder())).id;
     const rackId = await packageOrder(packagedId);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: packagedId } })).status).toBe('PACKAGED');
     expect((await prisma.rackStock.findUniqueOrThrow({ where: { rackId_stockItemId: { rackId, stockItemId } } })).quantity).toBe(8);
+    // A Ready to dispatch order deliberately sits in scope: its packaging
+    // step has not happened, so the sweep must not touch it — it is
+    // dispatched one order at a time (which warns that packaging is bypassed).
     const readyId = await readyOrder();
 
     const result = await bulkMarkAllDispatched(clerk);
     expect(result.failed).toEqual([]);
-    expect(result.updated.map((row) => row.orderId).sort()).toEqual([packagedId, readyId].sort());
+    expect(result.updated.map((row) => row.orderId).sort()).toEqual([packagedId]);
     expect((await prisma.order.findUniqueOrThrow({ where: { id: packagedId } })).status).toBe('DISPATCHED');
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: readyId } })).status).toBe('DISPATCHED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: readyId } })).status).toBe('READY_TO_DISPATCH');
     // The Packaged order already racked out at Ready Parcel: dispatching it
     // must not pull the rack again or create a second pending rack-out.
     expect((await prisma.rackStock.findUniqueOrThrow({ where: { rackId_stockItemId: { rackId, stockItemId } } })).quantity).toBe(8);
     const pending = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId } } });
-    // Only the Ready order's normal dispatch rack-out task (2 units) exists.
-    expect(pending.pendingOut).toBe(2);
+    expect(pending.pendingOut).toBe(0);
   });
 
   it('continues past an undispatchable Packaged order and reports it', async () => {
@@ -226,7 +230,12 @@ describe('status-wide actions', () => {
       where: { orderId: blockedId },
       data: { cancelledAt: new Date(), status: 'cancelled' },
     });
-    const goodId = await readyOrder();
+    // A second, dispatchable Packaged order: the sweep continues past the
+    // blocked one and dispatches only this one. Packaging it needs its own
+    // pending rack-in stock (the seeded 10 units already went into rack 1).
+    await stockIn(10);
+    const goodId = (await createOrder(clerk, baseOrder())).id;
+    await packageOrder(goodId, 2);
 
     const result = await bulkMarkAllDispatched(clerk);
     expect(result.updated.map((row) => row.orderId)).toEqual([goodId]);
@@ -245,10 +254,11 @@ describe('status-wide actions', () => {
     await readyOrder();
     await createOrder(admin, baseOrder(otherStoreId));
 
+    // No readyToDispatch key exists any more: Ready orders are counted only
+    // alongside their own status, and the dispatch sweep is Packaged-only.
     expect(await statusWideCounts(clerk)).toEqual({
       pending: 2,
       confirmedBookable: 1,
-      readyToDispatch: 1,
       packaged: 0,
     });
     // A super admin's scope is every store.
@@ -418,7 +428,10 @@ describe('durable status-wide operations', () => {
   });
 
   it('retries only definitively failed candidates after the cause is fixed', async () => {
-    const readyId = await readyOrder();
+    // A Packaged order (the only status the dispatch sweep processes) whose
+    // booking is cancelled under it, so its first dispatch attempt fails.
+    const readyId = (await createOrder(clerk, baseOrder())).id;
+    await packageOrder(readyId);
     await prisma.courierConsignment.update({
       where: { orderId: readyId },
       data: { cancelledAt: new Date(), status: 'cancelled' },
@@ -426,7 +439,7 @@ describe('durable status-wide operations', () => {
     const operation = await createStatusWideOperation(clerk, 'DISPATCH_ALL');
     const first = await processStatusWideOperationChunk(clerk, operation.id, 10);
     expect(first.failureCount).toBe(1);
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: readyId } })).status).toBe('READY_TO_DISPATCH');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: readyId } })).status).toBe('PACKAGED');
 
     await prisma.courierConsignment.update({ where: { orderId: readyId }, data: { cancelledAt: null, status: 'booked' } });
     await retryFailedStatusWideOperation(clerk, operation.id);

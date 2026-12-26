@@ -1,12 +1,12 @@
 'use client';
 import { StockHint, StockScopeNote } from './order-picker-stock-hint';
 
-import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Loader2, PackageSearch, Plus, Search } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown, Loader2, PackageSearch, Plus, Search, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { DialogClose, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { EmptyState } from '@/components/ui/empty-state';
 import type { PickerProductSummary } from '@/features/orders/application/queries/picker';
 import { formatMoney } from '@/lib/money';
@@ -26,9 +26,9 @@ import {
  *
  * Collapsed, the card is just its picture, base SKU and price — the same
  * identity the desktop list shows. Expanding it reveals the attribute values,
- * the variant selection and the Add action. Each card expands independently and
- * keeps its own natural height: the grid aligns its cards to the start, so
- * opening one never stretches the card beside it.
+ * the variant selection and the Add action. Each card expands independently
+ * within its own column of the two-column layout, so opening one never moves
+ * the neighbouring column.
  */
 export function renderMobileProductCard(api: OrderProductPickerApi, product: PickerProductSummary) {
   const {
@@ -82,13 +82,12 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
       data-testid="order-picker-mobile-card"
       data-expanded={isOpen ? 'true' : 'false'}
       /*
-       * `self-start` keeps this card at its natural height inside its grid
-       * cell, so expanding it cannot stretch the card in the neighbouring
-       * column. The grid gives every card exactly one of the two columns, so
-       * the last card of an odd count stays one column wide instead of
-       * stretching across the whole row.
+       * The list is two independent CSS columns (see the grid below), so this
+       * card is an unbreakable block in its own column flow: expanding it makes
+       * ITS column taller and pushes only the cards below it in the same
+       * column — the neighbouring column keeps its height and positions.
        */
-      className="flex min-w-0 flex-col self-start rounded-xl border border-border/80 bg-card shadow-sm shadow-foreground/[0.02]"
+      className="mb-3 flex min-w-0 flex-col break-inside-avoid rounded-xl border border-border/80 bg-card shadow-sm shadow-foreground/[0.02]"
     >
       <div className="aspect-[4/3] w-full overflow-hidden rounded-t-xl bg-muted">
         <PickerProductImage
@@ -267,8 +266,20 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <div data-testid="order-picker-mobile-scroll" className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
-        <DialogHeader className="border-b px-4 pb-3 pr-12 pt-[max(0.75rem,env(safe-area-inset-top))] text-left">
+        {/*
+          Sticky header bar owning its close button: title and × sit side by
+          side in one aligned row that stays pinned while the list scrolls
+          beneath it. (The frame-level close is suppressed for this picker —
+          floating over scrolled content is what looked broken before.)
+        */}
+        <DialogHeader className="sticky top-0 z-20 flex flex-row items-center justify-between gap-3 border-b bg-card px-4 pb-3 pt-[max(0.75rem,env(safe-area-inset-top))] text-left">
           <DialogTitle>Add Product</DialogTitle>
+          <DialogClose
+            aria-label="Close product picker"
+            className="inline-flex size-9 shrink-0 items-center justify-center rounded-md opacity-70 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <X className="size-4" aria-hidden />
+          </DialogClose>
         </DialogHeader>
 
         <div className="border-b bg-muted/20">
@@ -338,9 +349,9 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
             </div>
           ) : null}
           {loading ? (
-            <ul aria-label="Loading products" className="grid grid-cols-2 items-start gap-3">
+            <ul aria-label="Loading products" className="columns-2 gap-3">
               {Array.from({ length: 6 }).map((_, index) => (
-                <li key={index} className="overflow-hidden rounded-xl border">
+                <li key={index} className="mb-3 break-inside-avoid overflow-hidden rounded-xl border">
                   <Skeleton className="aspect-[4/3] w-full" />
                   <div className="space-y-2 p-3">
                     <Skeleton className="h-4 w-2/3" />
@@ -356,13 +367,17 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
             <EmptyState icon={PackageSearch} title="No products match" description="Try a different search." />
           ) : (
             /*
-             * A fixed two-column grid: every card occupies exactly one column,
-             * so with an odd number of products the final card stays one column
-             * wide rather than expanding across the whole row. `items-start`
-             * keeps an expanded card from stretching the card beside it — each
-             * card is only as tall as its own content.
+             * Two INDEPENDENT vertical columns via CSS multi-column layout —
+             * deliberately not a grid: grid rows share their height, so
+             * expanding one card used to push the neighbouring column's next
+             * row down with it. Here each card flows only within its column
+             * (`break-inside-avoid`), so expanding a card affects only the
+             * cards below it in that same column. DOM order is unchanged
+             * (down column one, then column two), keeping reading and keyboard
+             * order stable, and every card occupies exactly one column, so an
+             * odd final card stays one column wide.
              */
-            <ul data-testid="order-picker-mobile-grid" aria-label="Products" className="grid grid-cols-2 items-start gap-3">
+            <ul data-testid="order-picker-mobile-grid" aria-label="Products" className="columns-2 gap-3">
               {rows.map((product) => renderMobileProductCard(api, product))}
             </ul>
           )}

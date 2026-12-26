@@ -6,13 +6,40 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import type { FormStage } from '@/components/shared/form-stages';
 import { useCart } from '@/features/cart/ui/cart-provider';
-import { hydrateOrderCartItemsAction, orderCatalogueFilterOptionsAction } from '@/features/orders/server/picker.actions';
+import {
+  hydrateOrderCartItemsAction,
+  orderCatalogueFilterOptionsAction,
+  orderPickerStockScopesAction,
+} from '@/features/orders/server/picker.actions';
+import type { CustomerMatch } from '@/features/customers/server';
+import type { OrderDraftLine } from '@/features/orders/ui/components/order-line-table';
+import type { PickedOrderLine } from '@/features/orders/ui/components/order-product-picker';
+import { useLocalDraft } from '@/lib/use-local-draft';
 import type { CartImportIssue } from '@/features/orders/ui/forms/cart-import';
 import { formatMoney, dec } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { priceOrder } from '@/features/orders/domain/pricing';
 import { calculateStoreDeliveryCharge } from '@/features/store-delivery/shared';
+import type { CustomerDraft } from './use-order-customer';
 import { useOrderCustomer } from './use-order-customer';
+
+/**
+ * The one browser-side creation draft for a brand-new order. Everything the
+ * operator typed to get the order ready: form values, the customer draft and
+ * any picked customer, the basket (both views), the delivery-charge override
+ * and the creation settings. Transient UI (dialogs, loading, validation
+ * errors) and stock figures are deliberately absent — availability is
+ * re-fetched from the server after a restore, never trusted from storage.
+ */
+type OrderFormDraft = {
+  values: FormValues;
+  customer: CustomerDraft;
+  selectedCustomer: CustomerMatch | null;
+  lines: OrderDraftLine[];
+  picked: PickedOrderLine[];
+  deliveryOverride: boolean;
+  initialStatus: 'PENDING' | 'PRE_ORDER' | 'ON_HOLD';
+};
 import { useOrderLineSelection } from './use-order-line-selection';
 import { useOrderSubmission } from './use-order-submission';
 import {
@@ -126,6 +153,19 @@ export function useOrderForm({
    * the calculated amount.
    */
   const [deliveryOverride, setDeliveryOverride] = React.useState(false);
+
+  /*
+   * Refs bridging the creation draft (wired below, before the delivery-charge
+   * effects) and the submission hook (which owns `initialStatus` and reports
+   * a saved order). The draft restores earlier than the submission hook runs,
+   * so it reaches that state through these mirrors, assigned after the
+   * submission hook below executes.
+   */
+  const draftClearRef = React.useRef<(() => void) | null>(null);
+  const initialStatusRef = React.useRef<'PENDING' | 'PRE_ORDER' | 'ON_HOLD'>('PENDING');
+  const setInitialStatusRef = React.useRef<((value: 'PENDING' | 'PRE_ORDER' | 'ON_HOLD') => void) | null>(null);
+  /** Set by the draft restore when it actually applies a saved draft. */
+  const draftRestoredRef = React.useRef(false);
 
   const {
     pendingOrders,
@@ -269,6 +309,92 @@ export function useOrderForm({
   const lastDeliveryLocationKey = React.useRef(deliveryLocationKey);
 
   /*
+   * The browser-side creation draft (creation only — edits and exchanges have
+   * their own server truth and never read or write it). `useLocalDraft`
+   * restores before it persists, so the initial empty form can never
+   * overwrite a saved draft; persistence additionally requires a *meaningful*
+   * change (anything beyond the pristine first-render state), which also
+   * keeps a just-discarded form from resurrecting a draft. Stock figures are
+   * stripped before saving and re-fetched from the server after a restore.
+   */
+  const draftEnabled = !isEdit && !exchange;
+  const watchedFormValues = form.watch();
+  const buildDraft = (): OrderFormDraft => ({
+    values: watchedFormValues,
+    customer,
+    selectedCustomer,
+    lines: lines.map((line) => ({ ...line, available: undefined })),
+    picked,
+    deliveryOverride,
+    initialStatus: initialStatusRef.current,
+  });
+  const pristineDraftRef = React.useRef<{ json: string; draft: OrderFormDraft } | null>(null);
+  if (pristineDraftRef.current === null) {
+    const pristine = buildDraft();
+    pristineDraftRef.current = { json: JSON.stringify(pristine), draft: pristine };
+  }
+
+  const restoreDraft = (draft: OrderFormDraft | null) => {
+    if (!draft?.values || !Array.isArray(draft.lines) || !Array.isArray(draft.picked)) return;
+    const restoredStoreId = stores.some((store) => store.id === draft.values.storeId)
+      ? draft.values.storeId
+      : activeStoreId || stores[0]?.id || draft.values.storeId;
+    const values = { ...draft.values, storeId: restoredStoreId };
+    form.reset(values);
+    if (draft.customer) setCustomer(draft.customer);
+    setSelectedCustomer(draft.selectedCustomer ?? null);
+    setLines(draft.lines);
+    setPicked(draft.picked);
+    setDeliveryOverride(Boolean(draft.deliveryOverride));
+    draftRestoredRef.current = true;
+    if (draft.initialStatus) {
+      initialStatusRef.current = draft.initialStatus;
+      setInitialStatusRef.current?.(draft.initialStatus);
+    }
+    // The delivery-charge effect keys off store/channel/district: point it at
+    // the restored combination so it does not "helpfully" recalculate (and
+    // clear the override) the values that were just restored.
+    lastDeliveryLocationKey.current = `${values.channel}|${restoredStoreId}|${draft.customer?.district ?? ''}`;
+    // Revalidate stock against the server — restored lines arrive with no
+    // figures, and the picker/table must never act on stored snapshots.
+    const stockItemIds = [...new Set(draft.picked.map((line) => line.stockItemId))];
+    if (stockItemIds.length > 0) {
+      void (async () => {
+        const result = await orderPickerStockScopesAction({ stockItemIds, storeId: restoredStoreId });
+        if (result.ok) applyScopes(result.data);
+      })();
+    }
+  };
+
+  const { hasDraft: draftRestored, clear: clearDraft } = useLocalDraft<OrderFormDraft>(
+    'bms-order-creation-draft',
+    buildDraft(),
+    restoreDraft,
+    {
+      enabled: draftEnabled,
+      shouldPersist: (draft) => JSON.stringify(draft) !== pristineDraftRef.current?.json,
+    },
+  );
+  draftClearRef.current = clearDraft;
+
+  /** Discard immediately: storage cleared and the form back to a fresh order. */
+  const discardDraft = () => {
+    clearDraft();
+    const pristine = pristineDraftRef.current?.draft;
+    form.reset(pristine ? { ...pristine.values, orderDate: toDateInputValue(new Date()) } : undefined);
+    resetCustomer();
+    setLines([]);
+    setPicked([]);
+    setAvailable({});
+    setDeliveryOverride(false);
+    draftRestoredRef.current = false;
+    initialStatusRef.current = 'PENDING';
+    setInitialStatusRef.current?.('PENDING');
+    setErrors({});
+  };
+
+
+  /*
    * First paint: a new order starts at the store's calculated amount. An edit
    * keeps the amount it was saved with, and shows it as an override when the
    * store's current rules would price it differently.
@@ -279,6 +405,9 @@ export function useOrderForm({
       setDeliveryOverride(Boolean(initial.deliveryCharge) && initial.deliveryCharge !== calculatedDeliveryCharge);
       return;
     }
+    // A restored draft's charge (and override flag) is the operator's saved
+    // work for the same store/district — leave it exactly as restored.
+    if (draftRestoredRef.current) return;
     form.setValue('deliveryCharge', calculatedDeliveryCharge);
     // Runs once per mounted form, not on every rate-card refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -348,6 +477,9 @@ export function useOrderForm({
     // Consume ONLY after the server confirmed the new order: subtract exactly
     // the ordered quantities, preserving remainders and items added later.
     onOrderCreated: (ordered) => cart.consume(ordered),
+    // Clears the creation draft once the server has saved the order (wired to
+    // the draft hook below via a ref, since the hooks feed each other).
+    onDraftConsumed: () => draftClearRef.current?.(),
     resetLines,
     customer,
     resetCustomer,
@@ -368,6 +500,10 @@ export function useOrderForm({
     requiresEditReason,
     deliveryChargeOverride: deliveryOverride,
   });
+
+  // Mirror the submission-owned initial-status state for the draft (above).
+  initialStatusRef.current = initialStatus;
+  setInitialStatusRef.current = setInitialStatus;
 
   // Spec 7.4 A: switching to In-store changes what is being promised, so the
   // consequences are spelled out and delivery fields stop applying.
@@ -530,5 +666,8 @@ export function useOrderForm({
     importingCart,
     cartImportIssues,
     removeCartIssue,
+    /** True when this mount restored a saved creation draft. */
+    draftRestored,
+    discardDraft,
   };
 }

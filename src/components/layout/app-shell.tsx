@@ -199,7 +199,7 @@ export function AppShell({
         </div>
       </div>
       <MobileBottomNav groups={groups} pathname={pathname} onMenuClick={() => setMobileOpen((open) => !open)} menuOpen={mobileOpen} cartEnabled={cartEnabled} />
-      <CartDrawer />
+      <CartDrawer storeId={activeStoreId === "all" ? null : activeStoreId} />
     </CartProvider>
   );
 }

@@ -3,10 +3,10 @@ import type { OrderListCardRow } from '@/features/orders/application/queries/ord
 import { buildOrderListCardData } from '@/features/orders/ui/view-models/order-list-card-data';
 
 /**
- * §12: a Packaged order's primary card date is the Ready Parcel packaging
- * moment (`packagedAt`), with `confirmedAt` retained only as the legacy
- * fallback for rows packaged before `packagedAt` was recorded. An actual
- * dispatch timestamp always wins over both.
+ * Card date labels: `CR` is always the creation timestamp (`createdAt`) and
+ * `DSP` is the DISPATCH timestamp (`dispatchedAt`) — never `packagedAt` or
+ * `confirmedAt`. A Packaged order that has not been dispatched yet shows no
+ * dispatch date at all, however it was packaged or confirmed.
  */
 
 function row(overrides: Partial<OrderListCardRow> = {}): OrderListCardRow {
@@ -47,18 +47,18 @@ function row(overrides: Partial<OrderListCardRow> = {}): OrderListCardRow {
   } as unknown as OrderListCardRow;
 }
 
-describe('order list card primary date (§12)', () => {
-  it('uses packagedAt for a Packaged order instead of confirmedAt', () => {
+describe('order list card dates (CR / DSP)', () => {
+  it('shows no dispatch date for a Packaged order that has not dispatched, despite packagedAt/confirmedAt', () => {
     const data = buildOrderListCardData(row(), true, []);
-    expect(data.dispatchedAtLabel).toBe('18 Dec 2026');
+    expect(data.dispatchedAtLabel).toBeNull();
   });
 
-  it('falls back to confirmedAt only for a legacy Packaged row without packagedAt', () => {
+  it('shows no dispatch date for a legacy Packaged row without packagedAt either', () => {
     const data = buildOrderListCardData(row({ packagedAt: null }), true, []);
-    expect(data.dispatchedAtLabel).toBe('11 Dec 2026');
+    expect(data.dispatchedAtLabel).toBeNull();
   });
 
-  it('prefers an actual dispatchedAt over packagedAt', () => {
+  it('shows dispatchedAt — and only dispatchedAt — once the order has dispatched', () => {
     const data = buildOrderListCardData(
       row({ dispatchedAt: new Date('2026-12-19T06:00:00.000Z') }),
       true,
@@ -67,8 +67,17 @@ describe('order list card primary date (§12)', () => {
     expect(data.dispatchedAtLabel).toBe('19 Dec 2026');
   });
 
-  it('shows no primary dispatch/packaged date for other undispatched statuses', () => {
+  it('shows no dispatch date for other undispatched statuses', () => {
     const data = buildOrderListCardData(row({ status: 'READY_TO_DISPATCH' }), true, []);
     expect(data.dispatchedAtLabel).toBeNull();
+  });
+
+  it('labels CR from createdAt, never from the order (business) date', () => {
+    const data = buildOrderListCardData(row(), true, []);
+    // createdAt 2026-12-10T06:00Z; orderDate is the same fixture day here, so
+    // move createdAt and prove the label follows it.
+    const moved = buildOrderListCardData(row({ createdAt: new Date('2026-12-09T06:00:00.000Z') }), true, []);
+    expect(moved.createdAtLabel).not.toBe(data.createdAtLabel);
+    expect(data.createdAtLabel).toContain('2026');
   });
 });

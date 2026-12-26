@@ -52,7 +52,16 @@ export function OrderCardGrid({
   }, []);
 
   return (
-    <section aria-label={label} className={cn('w-full min-w-0 space-y-3', className)}>
+    <section
+      aria-label={label}
+      className={cn(
+        // One column on narrow phones, two from wider-mobile/tablet up, and
+        // up to three on desktop. Card internals use container queries (see
+        // the desktop card UI) so a card never clips at any width it lands in.
+        'grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3',
+        className,
+      )}
+    >
       {items.map((item) => {
         const expanded = expandedId === item.id;
         const onToggle = () => setExpandedId((current) => (current === item.id ? null : item.id));
