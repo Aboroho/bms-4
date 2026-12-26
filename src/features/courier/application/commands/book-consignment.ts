@@ -571,7 +571,7 @@ export async function reconcileCourierBooking(
     return { outcome: 'NOT_FOUND', reason: 'No unresolved booking attempt exists for this order; it can be booked normally.' };
   }
 
-  const prepared = await prepareCourierBooking(user, { orderId }).catch(() => null);
+  const prepared = await prepareCourierBooking(user, { orderId, provider: attempt.provider }).catch(() => null);
 
   if (attempt.state === 'SUCCEEDED') {
     const booking = bookingFromAttemptPayload(attempt.responsePayload, order.code);

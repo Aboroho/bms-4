@@ -131,6 +131,11 @@ test.describe('@responsive layout geometry', () => {
         if (!label || /skip to content/i.test(label)) continue;
         // Screen-reader-only affordances have no visual box to aim at.
         if (el.classList.contains('sr-only') || el.querySelector('.sr-only')) continue;
+        // Deliberate product exemption (globals.css): the two action-dense
+        // order screens opt out of touch inflation via [data-compact-controls]
+        // so their toolbars keep desktop geometry on phones. The exemption
+        // covers buttons/[role=button] only — links are still measured.
+        if ((el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && el.closest('[data-compact-controls]')) continue;
         const style = getComputedStyle(el);
         if (style.display === 'none' || style.visibility === 'hidden') continue;
         const rect = el.getBoundingClientRect();

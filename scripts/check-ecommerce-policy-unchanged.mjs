@@ -21,7 +21,13 @@ const protectedFiles = new Map([
   // 2026-12 money model: order P/L is no longer snapshotted on the row; the hook
   // delegates to recalculateOrderFinancials (settlement + stale batch flags).
   // Line transition matrix, splitting, movement posting and history are unchanged.
-  ['src/features/orders/application/commands/order-lines.ts', 'ba2cab1aa0f4a276407f3763267287c1aefb1c68ba6be83cdc37a9d9122100dc'],
+  // 2026-12 order-detail rework (1355f4c): rederiveOrderStatus no longer writes a
+  // second ORDER history row when the same transition was already recorded in
+  // the SAME transaction (matched via xmin), and a user-driven derivation is
+  // attributed to that user instead of always to System. Derived-status rules,
+  // the line transition matrix, splitting and movement posting are untouched;
+  // baseline refreshed after diff review.
+  ['src/features/orders/application/commands/order-lines.ts', 'c725fd10998aee2068c48815fa8c4de30afab15b48a86a47ce4fc7dea7543820'],
   ['src/features/orders/domain/pricing.ts', '36ec9f1de18080052169f518a47053f9da09aae3d99150929dce38691602cf14'],
   // Pinned inventory policy includes the reviewed PostgreSQL implementation
   // and Ready Parcel's no-duplicate-pending-rack-out dispatch exception.
@@ -29,7 +35,14 @@ const protectedFiles = new Map([
   // 2026-12 performance: getAvailabilityForStores adds a batched multi-store read;
   // getAvailability now delegates to it. Same buckets, same on-hand derivation,
   // and writes still revalidate inside their own transaction.
-  ['src/features/inventory/application/movement.service.ts', '3447fc5ad0f163f7901b71ed6871859925501db44a46b894803425eacc6ae61e'],
+  // 2026-12 movement batching (§9 + RackPending follow-up): balance locking,
+  // balance writes, ledger inserts and RackPending updates are set-based in
+  // deterministic lock order. Quantities, per-bucket version increments
+  // (touch-counted, incl. net-zero batches), ledger rows and RackPending
+  // projections are identical to sequential application — pinned by
+  // tests/integration/movement-batching.test.ts equivalence tests. No bucket,
+  // validation or movement-semantics change; baseline refreshed after review.
+  ['src/features/inventory/application/movement.service.ts', '2af4fe54e3e8b7be557718aaa09a0c2c9353892bd99f8a352dbd45939be55fd9'],
   ['src/features/inventory/domain/availability.ts', 'cb9e314317af54ea8a45a6748039afad2465e579a92615ebe68e68e341f13e4a'],
 ]);
 

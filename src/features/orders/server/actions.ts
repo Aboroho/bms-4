@@ -496,20 +496,27 @@ export const bulkCourierBookingAction = storeAction({
  * without a consignment in the caller's store scope, booked through the
  * provider bulk endpoint. List filters never narrow the candidate set.
  */
+/*
+ * The refined schemas live outside the action exports: the server-actions
+ * transform rejects an exported wrapper whose configuration contains a
+ * nested non-async callback ("Server Actions must be async functions").
+ */
+const bulkBookAllConfirmedInput = z.object({
+  // Explicit mode: status-wide intent is never inferred from a missing
+  // or empty orderIds list. SELECTED requires a non-empty list.
+  mode: z.enum(['SELECTED', 'ALL_CONFIRMED']),
+  provider: z.string().trim().max(40).optional(),
+  orderIds: z.array(z.string().min(1)).max(200).optional(),
+  consignmentIds: bulkConsignmentIds,
+}).superRefine((input, ctx) => {
+  if (input.mode === 'SELECTED' && (!input.orderIds || input.orderIds.length === 0)) {
+    ctx.addIssue({ code: 'custom', path: ['orderIds'], message: 'Select at least one order for selected courier booking.' });
+  }
+});
+
 export const bulkBookAllConfirmedAction = storeAction({
     permissions: ['courier.booking.create'],
-    schema: z.object({
-      // Explicit mode: status-wide intent is never inferred from a missing
-      // or empty orderIds list. SELECTED requires a non-empty list.
-      mode: z.enum(['SELECTED', 'ALL_CONFIRMED']),
-      provider: z.string().trim().max(40).optional(),
-      orderIds: z.array(z.string().min(1)).max(200).optional(),
-      consignmentIds: bulkConsignmentIds,
-    }).superRefine((input, ctx) => {
-      if (input.mode === 'SELECTED' && (!input.orderIds || input.orderIds.length === 0)) {
-        ctx.addIssue({ code: 'custom', path: ['orderIds'], message: 'Select at least one order for selected courier booking.' });
-      }
-    }),
+    schema: bulkBookAllConfirmedInput,
     module: 'orders',
     action: 'BULK_COURIER_ALL',
     entityType: 'Order',
@@ -536,18 +543,20 @@ export const bulkBookAllConfirmedAction = storeAction({
  */
 const bulkOperationInput = z.object({ operationId: z.string().min(1) });
 
+const createBulkOperationInput = z.object({
+  type: z.enum(['CONFIRM_ALL', 'DISPATCH_ALL', 'COURIER_ALL']),
+  provider: z.string().trim().max(40).optional(),
+  orderIds: z.array(z.string().min(1)).max(200).optional(),
+  consignmentIds: bulkConsignmentIds,
+}).superRefine((input, ctx) => {
+  if (input.type === 'COURIER_ALL' && input.orderIds !== undefined && input.orderIds.length === 0) {
+    ctx.addIssue({ code: 'custom', path: ['orderIds'], message: 'Select at least one order for selected courier booking.' });
+  }
+});
+
 export const createBulkOperationAction = storeAction({
     permissions: ['orders.view'],
-    schema: z.object({
-      type: z.enum(['CONFIRM_ALL', 'DISPATCH_ALL', 'COURIER_ALL']),
-      provider: z.string().trim().max(40).optional(),
-      orderIds: z.array(z.string().min(1)).max(200).optional(),
-      consignmentIds: bulkConsignmentIds,
-    }).superRefine((input, ctx) => {
-      if (input.type === 'COURIER_ALL' && input.orderIds !== undefined && input.orderIds.length === 0) {
-        ctx.addIssue({ code: 'custom', path: ['orderIds'], message: 'Select at least one order for selected courier booking.' });
-      }
-    }),
+    schema: createBulkOperationInput,
     module: 'orders',
     action: 'BULK_OPERATION_CREATE',
     entityType: 'Order',

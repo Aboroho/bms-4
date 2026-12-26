@@ -12,7 +12,6 @@
  *   - Available is the only sellable bucket; Booked holds reservations, and every other bucket is inert to order creation.
  */
 import type { CourierStatus, OrderLineStatus, OrderStatus, SettlementStatus } from '@prisma/client';
-import { can } from '@/lib/auth/authorize';
 
 /** Display order of order statuses: the lifecycle, start to finish. */
 export const STATUS_ORDER: OrderStatus[] = [

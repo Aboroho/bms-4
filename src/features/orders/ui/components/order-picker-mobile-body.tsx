@@ -61,6 +61,11 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
   // Complete selection -> that variant's effective image; a partial selection
   // previews the chosen attribute value's own image; otherwise the product's own.
   const selectedVariant = current ? (singleVariant ?? resolveVariant(current, picked)) : null;
+  // undefined while the stock-scopes fetch is in flight (or failed): addVariant
+  // refuses unknown figures, so the Add button must not look clickable then.
+  // The scopes action always reports a figure per id, so this is transient.
+  const selectedAvailable =
+    selectedVariant?.stockItemId ? available[selectedVariant.stockItemId] : undefined;
   const previewImage = current ? pickerPreviewImage(current, picked, selectedVariant) : product.imageUrl;
   const priceRange = current ? current.priceRange : product.priceRange;
   const priceText = priceRange
@@ -203,7 +208,7 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
                 type="button"
                 size="sm"
                 className="min-h-9 w-full"
-                disabled={!selectedVariant}
+                disabled={!selectedVariant || selectedAvailable === undefined}
                 onClick={() => {
                   if (!selectedVariant) return;
                   ensureDetail(product);

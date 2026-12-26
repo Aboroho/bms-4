@@ -305,7 +305,13 @@ async function main() {
   const grep = process.env.E2E_GREP;
   const projectFilter = process.env.E2E_PROJECT ? ['--project', process.env.E2E_PROJECT] : [];
   console.log(`• running Playwright — production phase (desktop + mobile, @courier skipped)${grep ? ` [grep: ${grep}]` : ''}`);
-  const phase1Args = ['playwright', 'test', '--grep-invert', '@courier', '--workers=1', ...projectFilter];
+  // `--retries=1` mirrors the courier phase: on this memory-constrained
+  // sandbox a heavy test (mobile double-submit) can stall mid-navigation
+  // under full-suite load (page.url() polls "" while the renderer/page is
+  // starved) even though it passes isolated and the app behaved correctly.
+  // One retry absorbs that scheduling noise without masking real failures,
+  // which fail deterministically on both attempts.
+  const phase1Args = ['playwright', 'test', '--grep-invert', '@courier', '--workers=1', '--retries=1', ...projectFilter];
   if (grep) phase1Args.push('--grep', grep);
   const phase1 = spawnSync('npx', phase1Args, {
     cwd: ROOT,

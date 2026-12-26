@@ -134,7 +134,11 @@ describe('ecommerce layout', () => {
 
   it('shows the title, base SKU, price, summary and the detail sections once', () => {
     renderOverview();
-    expect(screen.getByRole('heading', { name: 'Leather tote' })).toBeInTheDocument();
+    // The visible title is rendered once, but it is NOT a heading: on the real
+    // page the PageHeader carries the product title as its h1, so exposing a
+    // second heading here duplicated the accessible name.
+    expect(screen.getByText('Leather tote')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Leather tote' })).not.toBeInTheDocument();
     expect(screen.getByText('Base SKU TOTE-001')).toBeInTheDocument();
     expect(screen.getByText('৳1,500.00')).toBeInTheDocument();
     expect(screen.getByText('A sturdy everyday tote.')).toBeInTheDocument();

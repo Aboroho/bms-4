@@ -24,12 +24,15 @@ export interface ShippingOrderInput {
 }
 
 export async function fillShippingCustomer(page: Page, input: ShippingOrderInput): Promise<void> {
-  await page.locator('#customerPhone').fill(input.phone ?? '01712345678');
-  await page.locator('#customerName').fill(input.customerName ?? 'E2E Buyer');
-  await page.locator('#deliveryAddress').fill('12 Test Road, Bogura');
+  // `:visible` scoping: during streaming SSR the form briefly exists twice
+  // (revealed tree + hidden segment divs); unscoped #id locators polling in
+  // that window trip strict mode. Same pattern as the quantity fields below.
+  await page.locator('#customerPhone:visible').fill(input.phone ?? '01712345678');
+  await page.locator('#customerName:visible').fill(input.customerName ?? 'E2E Buyer');
+  await page.locator('#deliveryAddress:visible').fill('12 Test Road, Bogura');
   // The fixed mobile action bar can sit over the field; the flow, not
   // hit-testing, is what these helpers assert.
-  const district = page.locator('#deliveryDistrict');
+  const district = page.locator('#deliveryDistrict:visible');
   await district.click({ force: true });
   // Radix needs a frame to mount the listbox portal (rapid select→select
   // switching can drop the first open).
@@ -51,7 +54,7 @@ export async function fillShippingCustomer(page: Page, input: ShippingOrderInput
 }
 
 export async function selectStore(page: Page, storeName: string): Promise<void> {
-  const trigger = page.locator('#storeId');
+  const trigger = page.locator('#storeId:visible');
   const option = page.getByRole('option', { name: storeName, exact: true }).first();
   // Same hydration race as the district picker: on a cold dev server the first
   // forced click can land before React has attached Radix, so the trigger looks
@@ -102,10 +105,25 @@ export async function addProductViaPicker(page: Page, search: string): Promise<v
   const skuPattern = new RegExp(escapeRegExp(search), 'i');
   const card = dialog.locator('li', { hasText: skuPattern }).first();
   await expect(card, `picker card for "${search}"`).toBeVisible({ timeout: 25_000 });
-  // Desktop: the card header is a toggle that expands the variant row.
+  /*
+   * The card header is a toggle that expands the variant row and fires the
+   * async detail load the Add button depends on. A single isVisible() probe
+   * races the search-results re-render (and, on a cold dev server, route
+   * compiles): miss the probe and the card never expands, so no Add button
+   * ever renders. Retry the expand — guarded by aria-expanded so an
+   * already-expanded card is never toggled shut — until Add appears; the
+   * bounded expect below stays the real assertion.
+   */
   const toggle = card.getByRole('button', { name: skuPattern }).first();
-  if (await toggle.isVisible().catch(() => false)) await toggle.click();
   const addButton = card.getByRole('button', { name: /^add$/i }).first();
+  for (let attempt = 0; attempt < 8; attempt++) {
+    if (await addButton.isVisible().catch(() => false)) break;
+    if (await toggle.isVisible().catch(() => false)) {
+      const expanded = await toggle.getAttribute('aria-expanded').catch(() => null);
+      if (expanded !== 'true') await toggle.click().catch(() => undefined);
+    }
+    await page.waitForTimeout(500);
+  }
   await expect(addButton, `picker Add button for "${search}"`).toBeVisible({ timeout: 25_000 });
   await addButton.click();
 

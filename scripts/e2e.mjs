@@ -294,11 +294,14 @@ async function main() {
   const inventoryProducts = await html('/inventory?tab=products', { jar: 'admin' });
   // The Products tab renders the INVENTORY list: every bucket (Incoming and
   // Outgoing transit side by side), status and — with cost permission — unit
-  // cost and stock value, with the shared row actions.
+  // cost and stock value, with the shared row actions. The desktop list
+  // hydrates client-side, so this HTTP smoke check anchors on the SSR-rendered
+  // card list ('Variants' heading + row actions) plus the bucket labels; the
+  // browser E2E covers the hydrated desktop list.
   check(
     'inventory products tab shows the inventory list with all buckets',
     inventoryProducts.includes('Quick view') &&
-      inventoryProducts.includes('aria-label="Variants"') &&
+      inventoryProducts.includes('Variants') &&
       inventoryProducts.includes('Incoming transit') &&
       inventoryProducts.includes('Outgoing transit') &&
       inventoryProducts.includes('On hand'),

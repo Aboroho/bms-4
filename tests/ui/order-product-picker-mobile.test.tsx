@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 const mocks = vi.hoisted(() => ({
@@ -541,5 +541,76 @@ describe('order product picker quantity controls', () => {
       expect(button.className).toContain('min-h-8');
       expect(button.className).toContain('min-w-8');
     }
+  });
+});
+
+/*
+ * §9 stale-state safety: availability figures are dropped the moment a
+ * refresh starts (unknown while pending, never stale-as-current), Add is
+ * blocked until a figure is KNOWN, switching store invalidates in-flight
+ * responses, and a slow older response can never overwrite a newer one
+ * for the same item.
+ */
+describe('order product picker availability freshness (§9)', () => {
+  it('shows unknown while pending, blocks Add, and discards a late stale response after a store switch', async () => {
+    const user = userEvent.setup();
+    const onLinesChange = vi.fn();
+    type PendingScopesCall = {
+      input: { stockItemIds: string[]; storeId?: string };
+      resolve: (value: unknown) => void;
+    };
+    const pending: PendingScopesCall[] = [];
+    mocks.availability.mockImplementation(
+      (input: PendingScopesCall['input']) =>
+        new Promise((resolve) => {
+          pending.push({ input, resolve });
+        }),
+    );
+    const answer = (call: PendingScopesCall, figure: number) =>
+      call.resolve({
+        ok: true,
+        data: Object.fromEntries((call.input.stockItemIds ?? []).map((id) => [id, { store: figure, visible: figure }])),
+      });
+
+    const props = pickerProps(onLinesChange);
+    const view = render(<OrderProductPicker {...props} />);
+
+    const card = await screen.findByTestId('order-picker-mobile-card');
+    await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
+    await user.click(await screen.findByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
+
+    // First scopes fetch (store-1) is in flight: unknown, "Checking…".
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    expect(await screen.findByText(/Checking/)).toBeInTheDocument();
+
+    // Switch store before the first response lands. Figures must drop to
+    // unknown immediately and Add must stay blocked while pending.
+    view.rerender(<OrderProductPicker {...props} storeId="store-2" />);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(2));
+    expect(await screen.findByText(/Checking/)).toBeInTheDocument();
+    // The store switch refetches the list, so re-query the live card node.
+    // Add is blocked at the button while the figure is unknown — the disabled
+    // state IS the block (the hook's toast guard stays as defense in depth).
+    const liveCard = screen.getByTestId('order-picker-mobile-card');
+    expect(within(liveCard).getByRole('button', { name: /Add/ })).toBeDisabled();
+    expect(onLinesChange).not.toHaveBeenCalled();
+
+    // The newer (store-2) response lands first with 7 available.
+    const newer = pending[pending.length - 1]!;
+    await act(async () => answer(newer, 7));
+    expect(await screen.findByText(/In stock 7 \(7\)/)).toBeInTheDocument();
+
+    // The stale store-1 response arrives late claiming 99 — it must never
+    // overwrite the current store's figure.
+    await act(async () => answer(pending[0]!, 99));
+    await waitFor(() => expect(screen.getByText(/In stock 7 \(7\)/)).toBeInTheDocument());
+    expect(screen.queryByText(/99/)).not.toBeInTheDocument();
+
+    // With a known figure, Add works again.
+    await user.click(within(screen.getByTestId('order-picker-mobile-card')).getByRole('button', { name: /Add/ }));
+    expect(onLinesChange).toHaveBeenCalledWith([
+      expect.objectContaining({ stockItemId: 'stock-1', quantity: 1 }),
+    ]);
   });
 });

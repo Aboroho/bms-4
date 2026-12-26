@@ -114,7 +114,7 @@ export function Pagination({
             className="h-8 w-14 rounded-md border bg-transparent px-2 text-center text-xs tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none"
             aria-label={`Jump to page, 1 to ${pages}`}
           />
-          <Button type="submit" variant="secondary" size="sm" className="min-h-11 px-3 text-xs sm:h-8 sm:min-h-0 sm:px-2">
+          <Button type="submit" variant="secondary" size="sm" className="h-11 px-3 text-xs sm:h-8 sm:px-2">
             Go
           </Button>
         </form>

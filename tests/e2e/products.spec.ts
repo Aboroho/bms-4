@@ -9,13 +9,16 @@ test.describe('product create/edit', () => {
   test('creates a product and edits it back', async ({ page }) => {
     const title = `E2E Runner ${Date.now()}`;
     await page.goto('/products/new');
-    await expect(page.locator('#title')).toBeVisible();
+    // Scoped to visible: during streaming SSR the page briefly exists twice —
+    // once revealed, once in React's hidden segment divs — and an unscoped
+    // #id locator polling in that window trips strict mode.
+    await expect(page.locator('#title:visible')).toBeVisible();
 
-    await page.locator('#title').fill(title);
-    await page.locator('#slug').fill(`e2e-runner-${Date.now()}`);
-    await page.locator('#baseSku').fill(`E2E-${Date.now()}`);
-    await page.locator('#sellingPrice').fill('1999');
-    await page.locator('#categoryId').click();
+    await page.locator('#title:visible').fill(title);
+    await page.locator('#slug:visible').fill(`e2e-runner-${Date.now()}`);
+    await page.locator('#baseSku:visible').fill(`E2E-${Date.now()}`);
+    await page.locator('#sellingPrice:visible').fill('1999');
+    await page.locator('#categoryId:visible').click();
     await page.getByRole('option', { name: 'Footwear', exact: true }).click();
 
     await page.getByRole('button', { name: 'Create product' }).first().click();
@@ -23,10 +26,12 @@ test.describe('product create/edit', () => {
     await page.waitForURL(/\/products\/(?!new\b)[a-z0-9]+/i, { timeout: 30_000 });
     await expect(page.getByRole('heading', { name: title })).toBeVisible();
 
-    await page.getByRole('link', { name: /edit/i }).first().click();
+    // Editing lives in the header "Actions for …" menu as a menuitem link.
+    await page.getByRole('button', { name: /Actions for/i }).click();
+    await page.getByRole('menuitem', { name: /edit product/i }).click();
     await page.waitForURL(/\/edit/, { timeout: 15_000 });
     const renamed = `${title} v2`;
-    await page.locator('#title').fill(renamed);
+    await page.locator('#title:visible').fill(renamed);
     await page.getByRole('button', { name: 'Save changes' }).first().click();
     await page.waitForURL(/\/products\/(?!new\b)[a-z0-9]+/i, { timeout: 30_000 });
     await expect(page.getByRole('heading', { name: renamed })).toBeVisible();

@@ -4,7 +4,7 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
 import { bookConsignment } from '@/features/courier/server';
-import { changeOrderStatus, createOrder, listOrders } from '@/features/orders/server';
+import { changeOrderStatus, createOrder, listOrders, orderStatusCountsFor } from '@/features/orders/server';
 
 /**
  * Order search semantics (§5): exact matches for order code, canonical
@@ -313,4 +313,32 @@ describe('pre-order availability filter', () => {
     const unscoped = await listOrders({ preorderAvailability: 'AVAILABLE', status: 'PRE_ORDER', page: 1, pageSize: 25 });
     expect(unscoped.rows.map((row) => row.id).sort()).toEqual([mine.id, foreign.id].sort());
   });
+  it('single-query page/total parity with the id-set fallback path (incl. pagination)', async () => {
+    await preorderStockIn(10, storeId);
+    const ids: string[] = [];
+    for (let index = 0; index < 3; index += 1) {
+      ids.push((await seedPreOrder(storeId, 2, 'PRE_ORDER', preorderItemId)).id);
+    }
+    const short = await seedPreOrder(storeId, 999, 'PRE_ORDER', preorderItemId);
+
+    for (const availability of ['AVAILABLE', 'UNAVAILABLE'] as const) {
+      // Simple params take the single-query CTE path; adding a product filter
+      // forces the established id-set fallback. Both must agree on ids+total.
+      const rawPage1 = await listOrders({ preorderAvailability: availability, status: 'PRE_ORDER', page: 1, pageSize: 2 });
+      const fbPage1 = await listOrders({ preorderAvailability: availability, status: 'PRE_ORDER', product: 'Preorder', page: 1, pageSize: 2 });
+      const rawPage2 = await listOrders({ preorderAvailability: availability, status: 'PRE_ORDER', page: 2, pageSize: 2 });
+      const fbPage2 = await listOrders({ preorderAvailability: availability, status: 'PRE_ORDER', product: 'Preorder', page: 2, pageSize: 2 });
+      expect(fbPage1.total).toBe(rawPage1.total);
+      expect(fbPage1.rows.map((row) => row.id)).toEqual(rawPage1.rows.map((row) => row.id));
+      expect(fbPage2.rows.map((row) => row.id)).toEqual(rawPage2.rows.map((row) => row.id));
+      const rawCounts = await orderStatusCountsFor({ preorderAvailability: availability });
+      const fbCounts = await orderStatusCountsFor({ preorderAvailability: availability, product: 'Preorder' });
+      expect(fbCounts).toEqual(rawCounts);
+    }
+    const available = await listOrders({ preorderAvailability: 'AVAILABLE', status: 'PRE_ORDER', page: 1, pageSize: 25 });
+    expect(available.rows.map((row) => row.id).sort()).toEqual(ids.sort());
+    const unavailable = await listOrders({ preorderAvailability: 'UNAVAILABLE', status: 'PRE_ORDER', page: 1, pageSize: 25 });
+    expect(unavailable.rows.map((row) => row.id)).toEqual([short.id]);
+  });
+
 });

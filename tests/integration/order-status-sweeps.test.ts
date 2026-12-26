@@ -8,10 +8,15 @@ import { confirmReadyParcelBatch, setReadyParcelDecision, startReadyParcelBatch 
 import { bookConsignment } from '@/features/courier/server';
 import {
   bulkBookAllConfirmed,
+  bulkChangeStatus,
   bulkMarkAllConfirmed,
   bulkMarkAllDispatched,
   changeOrderStatus,
   createOrder,
+  createStatusWideOperation,
+  getStatusWideOperation,
+  processStatusWideOperationChunk,
+  retryFailedStatusWideOperation,
   statusWideCounts,
 } from '@/features/orders/server';
 
@@ -289,3 +294,179 @@ describe('status-wide courier sending', () => {
     expect((await prisma.order.findUniqueOrThrow({ where: { id: confirmed.id } })).status).toBe('CONFIRMED');
   });
 });
+
+describe('status-wide store scope (selected store, not every assigned store)', () => {
+  it('pins a multi-store regular user to their ONE selected store for counts and processing', async () => {
+    const multi = await createUserContext(prisma, {
+      permissions: ['orders.view', 'orders.create', 'orders.confirm', 'orders.mark_dispatched', 'courier.booking.create'],
+      storeIds: [storeId, otherStoreId],
+    });
+    const home = await createOrder(multi, baseOrder(storeId));
+    const away = await createOrder(multi, baseOrder(otherStoreId));
+
+    // activeStoreId defaults to the first assigned store in the factory.
+    expect((await statusWideCounts(multi)).pending).toBe(1);
+    const result = await bulkMarkAllConfirmed(multi);
+    expect(result.updated.map((row) => row.orderId)).toEqual([home.id]);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: away.id } })).status).toBe('PENDING');
+
+    // Switching the selected store (server-side context) switches the sweep scope.
+    const switched = { ...multi, activeStoreId: otherStoreId };
+    expect((await statusWideCounts(switched)).pending).toBe(1);
+    const second = await bulkMarkAllConfirmed(switched);
+    expect(second.updated.map((row) => row.orderId)).toEqual([away.id]);
+  });
+
+  it('confines a SuperAdmin to the selected store, and aggregates only on explicit All Stores', async () => {
+    await createOrder(admin, baseOrder(storeId));
+    await createOrder(admin, baseOrder(otherStoreId));
+
+    const selected = { ...admin, activeStoreId: storeId };
+    expect((await statusWideCounts(selected)).pending).toBe(1);
+    const run = await bulkMarkAllConfirmed(selected);
+    expect(run.updated).toHaveLength(1);
+
+    const all = { ...admin, activeStoreId: 'all' };
+    expect((await statusWideCounts(all)).pending).toBe(1);
+  });
+
+  it('excludes inactive and deleted stores from every scope', async () => {
+    const thirdStoreId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
+    await stockIn(5, stockItemId, thirdStoreId);
+    await createOrder(admin, baseOrder(thirdStoreId));
+
+    await prisma.store.update({ where: { id: thirdStoreId }, data: { isActive: false } });
+    const all = { ...admin, activeStoreId: 'all' };
+    expect((await statusWideCounts(all)).pending).toBe(0);
+
+    // Hand-edited deleted-but-active rows are excluded by the deletion marker too.
+    await prisma.store.update({ where: { id: thirdStoreId }, data: { isActive: true, deletedAt: new Date() } });
+    expect((await statusWideCounts(all)).pending).toBe(0);
+    const selected = { ...admin, activeStoreId: thirdStoreId };
+    expect((await statusWideCounts(selected)).pending).toBe(0);
+  });
+});
+
+describe('durable status-wide operations', () => {
+  it('freezes the candidate snapshot, resumes across chunks, and paginates progress', async () => {
+    const a = await createOrder(clerk, baseOrder());
+    const b = await createOrder(clerk, baseOrder());
+    const c = await createOrder(clerk, baseOrder());
+
+    const operation = await createStatusWideOperation(clerk, 'CONFIRM_ALL');
+    expect(operation.candidateCount).toBe(3);
+    expect(operation.remainingCount).toBe(3);
+
+    // A new Pending order created AFTER the snapshot must not join this operation.
+    const late = await createOrder(clerk, baseOrder());
+
+    const first = await processStatusWideOperationChunk(clerk, operation.id, 2);
+    expect(first.successCount).toBe(2);
+    expect(first.remainingCount).toBe(1);
+    expect(first.status).toBe('PROCESSING');
+
+    const page = await getStatusWideOperation(clerk, operation.id, 2, 2);
+    expect(page.total).toBe(3);
+    expect(page.pageCount).toBe(2);
+    expect(page.candidates).toHaveLength(1);
+
+    const done = await processStatusWideOperationChunk(clerk, operation.id, 2);
+    expect(done.status).toBe('COMPLETED');
+    expect(done.successCount).toBe(3);
+    expect(done.remainingCount).toBe(0);
+    for (const order of [a, b, c]) {
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('CONFIRMED');
+    }
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: late.id } })).status).toBe('PENDING');
+  });
+
+  it('never processes one candidate twice under concurrent chunk workers', async () => {
+    await createOrder(clerk, baseOrder());
+    await createOrder(clerk, baseOrder());
+    await createOrder(clerk, baseOrder());
+    const operation = await createStatusWideOperation(clerk, 'CONFIRM_ALL');
+
+    const [one, two] = await Promise.all([
+      processStatusWideOperationChunk(clerk, operation.id, 2),
+      processStatusWideOperationChunk(clerk, operation.id, 2),
+    ]);
+    // Each worker returns a recount taken when its own chunk settles; a
+    // worker that loses every claim returns before the other's settlements
+    // land. The safety invariant is the drained end state below: every
+    // candidate claimed and settled exactly once.
+    expect(one.candidateCount).toBe(3);
+    expect(two.candidateCount).toBe(3);
+    const final = await processStatusWideOperationChunk(clerk, operation.id, 10);
+    expect(final.successCount).toBe(3);
+    expect(final.failureCount).toBe(0);
+    const candidates = await prisma.bulkOperationCandidate.findMany({ where: { operationId: operation.id } });
+    expect(candidates.map((row) => row.attempts)).toEqual([1, 1, 1]);
+    expect(candidates.every((row) => row.state === 'SUCCEEDED')).toBe(true);
+  });
+
+  it('skips candidates whose store left the frozen scope mid-operation', async () => {
+    const order = await createOrder(clerk, baseOrder());
+    const operation = await createStatusWideOperation(clerk, 'CONFIRM_ALL');
+    await prisma.store.update({ where: { id: storeId }, data: { isActive: false } });
+
+    const summary = await processStatusWideOperationChunk(clerk, operation.id, 10);
+    expect(summary.skippedCount).toBe(1);
+    expect(summary.successCount).toBe(0);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING');
+    const progress = await getStatusWideOperation(clerk, operation.id);
+    expect(progress.candidates[0]?.reason).toMatch(/outside the operation/);
+  });
+
+  it('retries only definitively failed candidates after the cause is fixed', async () => {
+    const readyId = await readyOrder();
+    await prisma.courierConsignment.update({
+      where: { orderId: readyId },
+      data: { cancelledAt: new Date(), status: 'cancelled' },
+    });
+    const operation = await createStatusWideOperation(clerk, 'DISPATCH_ALL');
+    const first = await processStatusWideOperationChunk(clerk, operation.id, 10);
+    expect(first.failureCount).toBe(1);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: readyId } })).status).toBe('READY_TO_DISPATCH');
+
+    await prisma.courierConsignment.update({ where: { orderId: readyId }, data: { cancelledAt: null, status: 'booked' } });
+    await retryFailedStatusWideOperation(clerk, operation.id);
+    const second = await processStatusWideOperationChunk(clerk, operation.id, 10);
+    expect(second.successCount).toBe(1);
+    expect(second.failureCount).toBe(0);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: readyId } })).status).toBe('DISPATCHED');
+  });
+});
+
+describe('selected-order bulk status atomicity', () => {
+  it('rolls back the whole selected set when a later order fails inside the transaction', async () => {
+    const itemId = await makeProduct(unique('Atomic item'));
+    const payload = () => ({
+      ...baseOrder(storeId, 1),
+      lines: [{ stockItemId: itemId, quantity: 1, unitPrice: '1000.00', discountType: null as null, discountValue: null as null }],
+    });
+    const first = await createOrder(clerk, payload());
+    const second = await createOrder(clerk, payload());
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: first.id } })).status).toBe('PRE_ORDER');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: second.id } })).status).toBe('PRE_ORDER');
+
+    // Exactly one unit exists: each order passes the preview on its own, but
+    // confirming the first consumes the unit the second needs.
+    await stockIn(1, itemId, storeId);
+    await expect(bulkChangeStatus(clerk, { orderIds: [first.id, second.id], target: 'CONFIRMED' })).rejects.toThrow();
+
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: first.id } })).status).toBe('PRE_ORDER');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: second.id } })).status).toBe('PRE_ORDER');
+    expect((await getAvailability(storeId, [itemId])).get(itemId)?.available).toBe(1);
+  });
+
+  it('applies a fully eligible selected set and reports every order', async () => {
+    const a = await createOrder(clerk, baseOrder());
+    const b = await createOrder(clerk, baseOrder());
+    const result = await bulkChangeStatus(clerk, { orderIds: [a.id, b.id], target: 'CONFIRMED' });
+    expect(result.failed).toEqual([]);
+    expect(result.updated.map((row) => row.orderId).sort()).toEqual([a.id, b.id].sort());
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('CONFIRMED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: b.id } })).status).toBe('CONFIRMED');
+  });
+});
+

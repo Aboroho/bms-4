@@ -1724,9 +1724,15 @@ describe('bulk order guardrails (spec 3 / 11)', () => {
     await bulkBookCourier(clerk, { orderIds: [order.id], consignmentIds: { [order.id]: unique('DEMO-C') } });
     expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
 
-    await expect(
-      bulkBookCourier(clerk, { orderIds: [order.id], consignmentIds: { [order.id]: unique('DEMO-C') } }),
-    ).rejects.toMatchObject({ code: 'BULK_COURIER_INELIGIBLE' });
+    // An order that already carries a parcel is a reconciliation case (§4):
+    // it is reported in `unknown` with the already-booked reason, never
+    // re-booked, and no second consignment is created.
+    const duplicate = await bulkBookCourier(clerk, { orderIds: [order.id], consignmentIds: { [order.id]: unique('DEMO-C') } });
+    expect(duplicate.updated).toEqual([]);
+    expect(duplicate.failed).toEqual([]);
+    expect(duplicate.unknown).toHaveLength(1);
+    expect(duplicate.unknown?.[0]).toMatchObject({ orderId: order.id });
+    expect(duplicate.unknown?.[0]?.reason).toMatch(/already has a courier booking/);
     expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
   });
 

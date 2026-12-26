@@ -90,7 +90,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
               {data.customerPhone ? (
                 <a
                   href={`tel:${data.customerPhone}`}
-                  className="inline-flex min-w-0 items-center gap-1.5 rounded py-1 text-sm tabular-nums text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex min-h-10 min-w-0 items-center gap-1.5 rounded py-1 text-sm tabular-nums text-foreground underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   aria-label={`Call ${data.customerName} on ${data.customerPhoneLabel}`}
                 >
                   <Phone className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />

@@ -1,6 +1,5 @@
 import type { Prisma } from '@prisma/client';
 import { dec, discountAmount, lineAmount, money, sum, type DecimalValue } from '@/lib/money';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Order pricing.

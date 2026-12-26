@@ -52,6 +52,8 @@ import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
 import { bulkBookAllConfirmed, bulkBookCourier, changeOrderStatus, createOrder } from '@/features/orders/server';
+import { reconcileCourierBooking } from '@/features/courier/server';
+import { CourierIntegrationError } from '@/integrations/courier/types';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -198,4 +200,219 @@ describe('status-wide courier bulk booking', () => {
     expect(stubs.single.book).toHaveBeenCalledTimes(1);
     expect(await prisma.courierConsignment.count({ where: { orderId: a.id } })).toBe(1);
   });
+  it('fails every parcel definitively when the provider rejects each one, and a retry then succeeds', async () => {
+    const a = await makeConfirmedOrder();
+    const b = await makeConfirmedOrder();
+    stubs.bulk.bookBulk.mockImplementation(async (_credentials: unknown, requests: CourierBookingRequest[]) =>
+      requests.map((request) => ({ invoice: request.orderCode, success: false, message: 'Recipient phone invalid', responsePayload: {} })));
+
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(result.updated).toEqual([]);
+    expect(result.unknown).toEqual([]);
+    expect(result.failed.map((entry) => entry.orderId).sort()).toEqual([a.id, b.id].sort());
+    for (const order of [a, b]) {
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('CONFIRMED');
+      expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(0);
+      const attempts = await prisma.courierBookingAttempt.findMany({ where: { orderId: order.id } });
+      expect(attempts).toHaveLength(1);
+      expect(attempts[0]?.state).toBe('FAILED');
+    }
+
+    // Definitive failure is safe to retry: a fresh attempt books both.
+    stubs.bulk.bookBulk.mockImplementation(async (_credentials: unknown, requests: CourierBookingRequest[]) =>
+      requests.map((request) => ({ invoice: request.orderCode, success: true, booking: stubs.booking(request.orderCode), responsePayload: {} })));
+    const retry = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(retry.updated.map((entry) => entry.orderId).sort()).toEqual([a.id, b.id].sort());
+    expect(retry.failed).toEqual([]);
+    for (const order of [a, b]) {
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('READY_TO_DISPATCH');
+      expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+    }
+  });
+
+  it('books a one-order status-wide batch through the bulk endpoint (never the individual one)', async () => {
+    const a = await makeConfirmedOrder();
+    stubs.bulk.bookBulk.mockImplementation(async (_credentials: unknown, requests: CourierBookingRequest[]) =>
+      requests.map((request) => ({ invoice: request.orderCode, success: true, booking: stubs.booking(request.orderCode), responsePayload: {} })));
+
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(result.updated.map((entry) => entry.orderId)).toEqual([a.id]);
+    expect(stubs.bulk.bookBulk).toHaveBeenCalledTimes(1);
+    expect(stubs.bulk.bookBulk.mock.calls[0]?.[1]).toHaveLength(1);
+    expect(stubs.bulk.book).not.toHaveBeenCalled();
+  });
+
+  it('marks a parcel UNKNOWN when the provider returns no result for its invoice, and blocks blind retries', async () => {
+    const a = await makeConfirmedOrder();
+    stubs.bulk.bookBulk.mockImplementation(async () => []);
+
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(result.updated).toEqual([]);
+    expect(result.failed).toEqual([]);
+    expect(result.unknown.map((entry) => entry.orderId)).toEqual([a.id]);
+    expect(result.unknown[0]?.reason).toMatch(/no result for invoice/);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('CONFIRMED');
+    expect(await prisma.courierBookingAttempt.findFirstOrThrow({ where: { orderId: a.id } }).then((row) => row.state)).toBe('UNKNOWN');
+
+    // A second sweep must NOT submit again: the attempt is ambiguous.
+    const retry = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(stubs.bulk.bookBulk).toHaveBeenCalledTimes(1);
+    expect(retry.unknown.map((entry) => entry.orderId)).toEqual([a.id]);
+    expect(await prisma.courierConsignment.count({ where: { orderId: a.id } })).toBe(0);
+  });
+
+  it('marks a parcel UNKNOWN when the provider reports success without any booking identifier', async () => {
+    const a = await makeConfirmedOrder();
+    stubs.bulk.bookBulk.mockImplementation(async (_credentials: unknown, requests: CourierBookingRequest[]) =>
+      requests.map((request) => ({
+        invoice: request.orderCode,
+        success: true,
+        booking: { ...stubs.booking(request.orderCode), consignmentId: null, trackingCode: null },
+        responsePayload: {},
+      })));
+
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(result.updated).toEqual([]);
+    expect(result.unknown.map((entry) => entry.orderId)).toEqual([a.id]);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('CONFIRMED');
+    expect(await prisma.courierConsignment.count({ where: { orderId: a.id } })).toBe(0);
+  });
+
+  it('marks a parcel UNKNOWN when the provider returns duplicate results for its invoice', async () => {
+    const a = await makeConfirmedOrder();
+    stubs.bulk.bookBulk.mockImplementation(async (_credentials: unknown, requests: CourierBookingRequest[]) =>
+      requests.flatMap((request) => [
+        { invoice: request.orderCode, success: true, booking: stubs.booking(request.orderCode), responsePayload: {} },
+        { invoice: request.orderCode, success: true, booking: stubs.booking(request.orderCode), responsePayload: {} },
+      ]));
+
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(result.unknown.map((entry) => entry.orderId)).toEqual([a.id]);
+    expect(result.unknown[0]?.reason).toMatch(/duplicate results/);
+    expect(await prisma.courierConsignment.count({ where: { orderId: a.id } })).toBe(0);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('CONFIRMED');
+  });
+
+  it('treats a provider timeout as UNKNOWN for every submitted parcel (may have been processed)', async () => {
+    const a = await makeConfirmedOrder();
+    const b = await makeConfirmedOrder();
+    stubs.bulk.bookBulk.mockImplementation(async () => {
+      throw new CourierIntegrationError('stubbulk', 'Could not reach the courier.', null, null, { retryable: true });
+    });
+
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(result.updated).toEqual([]);
+    expect(result.failed).toEqual([]);
+    expect(result.unknown.map((entry) => entry.orderId).sort()).toEqual([a.id, b.id].sort());
+    for (const order of [a, b]) {
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('CONFIRMED');
+      expect(await prisma.courierBookingAttempt.findFirstOrThrow({ where: { orderId: order.id } }).then((row) => row.state)).toBe('UNKNOWN');
+    }
+  });
+
+  it('treats a definitive overall provider rejection (422) as FAILED, retryable', async () => {
+    const a = await makeConfirmedOrder();
+    stubs.bulk.bookBulk.mockImplementation(async () => {
+      throw new CourierIntegrationError('stubbulk', 'Steadfast returned HTTP 422.', 422, {});
+    });
+
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(result.unknown).toEqual([]);
+    expect(result.failed.map((entry) => entry.orderId)).toEqual([a.id]);
+    expect(await prisma.courierBookingAttempt.findFirstOrThrow({ where: { orderId: a.id } }).then((row) => row.state)).toBe('FAILED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('CONFIRMED');
+  });
+
+  it('books each order exactly once under concurrent status-wide runs', async () => {
+    const a = await makeConfirmedOrder();
+    const b = await makeConfirmedOrder();
+    const submittedInvoices: string[] = [];
+    stubs.bulk.bookBulk.mockImplementation(async (_credentials: unknown, requests: CourierBookingRequest[]) => {
+      for (const request of requests) submittedInvoices.push(request.orderCode);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      return requests.map((request) => ({ invoice: request.orderCode, success: true, booking: stubs.booking(request.orderCode), responsePayload: {} }));
+    });
+
+    const [first, second] = await Promise.all([
+      bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' }),
+      bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' }),
+    ]);
+    const bookedIds = [...first.updated, ...second.updated].map((entry) => entry.orderId).sort();
+    expect(bookedIds).toEqual([a.id, b.id].sort());
+    expect(new Set(submittedInvoices).size).toBe(2);
+    expect(submittedInvoices).toHaveLength(2);
+    for (const order of [a, b]) {
+      expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+      expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('READY_TO_DISPATCH');
+      const history = await prisma.orderStatusHistory.count({
+        where: { orderId: order.id, toStatus: 'READY_TO_DISPATCH', scope: 'ORDER' },
+      });
+      expect(history).toBe(1);
+    }
+  });
+
+  it('replays a stored successful attempt locally without submitting again (crash window)', async () => {
+    const a = await makeConfirmedOrder();
+    // Simulate a crash after provider success but before the local persist:
+    // a SUCCEEDED attempt holding the full provider result, no consignment yet.
+    await prisma.courierBookingAttempt.create({
+      data: {
+        orderId: a.id,
+        provider: 'stubbulk',
+        invoice: a.code,
+        state: 'SUCCEEDED',
+        consignmentId: `STUB-C-${a.code}`,
+        trackingCode: `TRK-${a.code}`,
+        responsePayload: stubs.booking(a.code) as never,
+      },
+    });
+
+    const reconciled = await reconcileCourierBooking(clerk, a.id);
+    expect(reconciled.outcome).toBe('BOOKED');
+    expect(stubs.bulk.bookBulk).not.toHaveBeenCalled();
+    expect(stubs.bulk.book).not.toHaveBeenCalled();
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('READY_TO_DISPATCH');
+    expect(await prisma.courierConsignment.count({ where: { orderId: a.id } })).toBe(1);
+  });
+
+  it('surfaces a Confirmed order that already has a consignment as UNKNOWN instead of rebooking it', async () => {
+    const a = await makeConfirmedOrder();
+    await prisma.courierConsignment.create({
+      data: {
+        orderId: a.id,
+        provider: 'stubbulk',
+        consignmentId: 'PRE-EXISTING',
+        trackingCode: 'TRK-PRE',
+        status: 'booked',
+        recipientName: 'Test Receiver',
+        recipientPhone: '01712345678',
+        recipientAddress: '12 Test Road, Bogura',
+        codAmount: '1060.00',
+      },
+    });
+    stubs.bulk.bookBulk.mockImplementation(async (_credentials: unknown, requests: CourierBookingRequest[]) =>
+      requests.map((request) => ({ invoice: request.orderCode, success: true, booking: stubs.booking(request.orderCode), responsePayload: {} })));
+
+    const result = await bulkBookAllConfirmed(clerk, { mode: 'ALL_CONFIRMED', provider: 'stubbulk' });
+    expect(result.updated).toEqual([]);
+    expect(result.unknown.map((entry) => entry.orderId)).toEqual([a.id]);
+    expect(result.unknown[0]?.reason).toMatch(/already has a courier consignment/);
+    expect(stubs.bulk.bookBulk).not.toHaveBeenCalled();
+    expect(await prisma.courierConsignment.count({ where: { orderId: a.id } })).toBe(1);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('CONFIRMED');
+  });
+
+  it('rejects SELECTED courier booking with an empty selection instead of booking everything', async () => {
+    const a = await makeConfirmedOrder();
+    await expect(bulkBookAllConfirmed(clerk, { mode: 'SELECTED', orderIds: [], provider: 'stubbulk' })).rejects.toMatchObject({
+      name: 'ValidationError',
+    });
+    await expect(bulkBookAllConfirmed(clerk, { mode: 'SELECTED', provider: 'stubbulk' })).rejects.toMatchObject({
+      name: 'ValidationError',
+    });
+    expect(stubs.bulk.bookBulk).not.toHaveBeenCalled();
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a.id } })).status).toBe('CONFIRMED');
+    expect(await prisma.courierConsignment.count({ where: { orderId: a.id } })).toBe(0);
+  });
+
 });

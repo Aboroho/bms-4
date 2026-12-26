@@ -20,14 +20,16 @@ test.describe('orders', () => {
 
   test('fills the customer panel for a shipping order', async ({ page }) => {
     await page.goto('/orders/new');
-    await page.locator('#customerPhone').fill('01712345678');
-    await page.locator('#customerName').fill('E2E Customer');
-    await page.locator('#deliveryAddress').fill('12 Test Road, Bogura');
+    // `:visible` scoping: streaming SSR briefly duplicates the form in hidden
+    // segment divs; unscoped #id locators trip strict mode in that window.
+    await page.locator('#customerPhone:visible').fill('01712345678');
+    await page.locator('#customerName:visible').fill('E2E Customer');
+    await page.locator('#deliveryAddress:visible').fill('12 Test Road, Bogura');
     // The fixed mobile action bar can sit over the field; the flow, not
     // hit-testing, is what this test asserts.
-    await page.locator('#deliveryDistrict').click({ force: true });
+    await page.locator('#deliveryDistrict:visible').click({ force: true });
     await page.getByRole('option', { name: 'Bogura' }).first().click();
-    await expect(page.locator('#customerName')).toHaveValue('E2E Customer');
+    await expect(page.locator('#customerName:visible')).toHaveValue('E2E Customer');
     // The stage rail must reflect the completed customer stage.
     await expect(page.getByText('Still needed:')).toBeVisible();
   });

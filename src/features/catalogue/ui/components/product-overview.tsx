@@ -71,7 +71,11 @@ export function ProductOverviewLayout({
         {/* Information, attribute selection and cart controls. */}
         <div className="min-w-0 space-y-4">
           <div className="min-w-0 space-y-2">
-            <h1 className="break-words text-xl font-semibold leading-tight sm:text-2xl">{product.title}</h1>
+            {/* Not a heading: the page header already carries the product title
+                as its h1, so a second heading here duplicates the accessible
+                name and breaks heading navigation. The visible title stays a
+                styled paragraph. */}
+            <p className="break-words text-xl font-semibold leading-tight sm:text-2xl" aria-hidden="true">{product.title}</p>
             <div className="flex flex-wrap items-center gap-1.5">{badges}</div>
             {summary ? <div className="min-w-0 text-muted-foreground">{summary}</div> : null}
           </div>

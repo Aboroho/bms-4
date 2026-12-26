@@ -172,4 +172,47 @@ describe('batched applyMovements', () => {
     expect(after.quantity).toBe(before.quantity);
     expect(after.version).toBe(before.version + 2);
   });
+  it('aggregates RackPending deltas set-based with identical quantities and one version bump per row', async () => {
+    const otherStoreId = (await createStore(prisma)).id;
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [
+        // Receipts queue put-away work (pendingIn) per item.
+        move({ stockItemId: itemA, quantity: 10 }),
+        move({ stockItemId: itemA, quantity: 5 }),
+        move({ stockItemId: itemB, quantity: 7 }),
+        // Same-store AVAILABLE<->BOOKED moves stay on hand: no rack work.
+        move({ stockItemId: itemA, sourceBucket: 'AVAILABLE', destinationBucket: 'BOOKED', sourceStoreId: storeId, quantity: 3, type: 'ORDER_STATUS' }),
+        // Leaving on-hand at this store queues a pull-out (pendingOut); a
+        // receipt at the other store queues its put-away (pendingIn) there.
+        move({ stockItemId: itemA, sourceBucket: 'AVAILABLE', destinationBucket: 'OUTGOING_TRANSIT', sourceStoreId: storeId, quantity: 4, type: 'ORDER_STATUS' }),
+        move({ stockItemId: itemA, quantity: 4, destinationStoreId: otherStoreId }),
+      ], context);
+    });
+
+    const pendingA = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId: itemA } } });
+    expect(pendingA.pendingIn).toBe(15); // 10 + 5 receipts; booking 3 is same-store, no rack work
+    expect(pendingA.pendingOut).toBe(4); // transfer pull-out
+    expect(pendingA.version).toBe(1); // one aggregated write per row, not one per movement
+
+    const pendingB = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId: itemB } } });
+    expect(pendingB.pendingIn).toBe(7);
+    expect(pendingB.pendingOut).toBe(0);
+    expect(pendingB.version).toBe(1);
+
+    const pendingOther = await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId: otherStoreId, stockItemId: itemA } } });
+    expect(pendingOther.pendingIn).toBe(4);
+    expect(pendingOther.pendingOut).toBe(0);
+    expect(pendingOther.version).toBe(1);
+
+    // A second batch touching the same rows bumps each version exactly once more.
+    await withTransaction(async (tx) => {
+      await applyMovements(tx, [
+        move({ stockItemId: itemA, quantity: 2 }),
+        move({ stockItemId: itemB, quantity: 1 }),
+      ], context);
+    });
+    expect((await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId: itemA } } })).version).toBe(2);
+    expect((await prisma.rackPending.findUniqueOrThrow({ where: { storeId_stockItemId: { storeId, stockItemId: itemB } } })).pendingIn).toBe(8);
+  });
+
 });

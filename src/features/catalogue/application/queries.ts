@@ -160,7 +160,18 @@ export async function getCatalogueOptions() {
 }
 
 /** Flat search over sellable SKUs used by order/purchase pickers. */
-export async function searchStockItems(query: string, storeId: string | null, limit = 20) {
+export async function searchStockItems(
+  query: string,
+  storeId: string | null,
+  limit = 20,
+  /*
+   * Server-resolved scope for the no-store-selected case. The picker action
+   * always passes the caller's visible stores here, so omitting the store
+   * can never widen the read to every store in the company. Direct internal
+   * callers that pass neither keep the historical company-wide sum.
+   */
+  scopeStoreIds?: string[],
+) {
   const items = await prisma.stockItem.findMany({
     where: {
       isActive: true,
@@ -209,7 +220,10 @@ export async function searchStockItems(query: string, storeId: string | null, li
         },
       },
       balances: {
-        where: { bucket: 'AVAILABLE', ...(storeId ? { storeId } : {}) },
+        where: {
+          bucket: 'AVAILABLE',
+          ...(storeId ? { storeId } : scopeStoreIds ? { storeId: { in: scopeStoreIds } } : {}),
+        },
         select: { bucket: true, quantity: true },
       },
     },

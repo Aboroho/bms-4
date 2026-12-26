@@ -283,7 +283,17 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                   requested={(lines.find((line) => line.variantId === singleVariant.id)?.quantity ?? 0) + 1}
                                 />
                               </div>
-                              <Button type="button" size="sm" onClick={() => addVariant(loaded, singleVariant)}>
+                              <Button
+                                type="button"
+                                size="sm"
+                                // Disabled while availability is unresolved (or the
+                                // variant has no stock item): addVariant refuses
+                                // both, so an enabled-looking button would only
+                                // toast. The scopes fetch always reports a figure
+                                // per id, so "unknown" is strictly transient.
+                                disabled={available[singleVariant.stockItemId ?? ''] === undefined}
+                                onClick={() => addVariant(loaded, singleVariant)}
+                              >
                                 <Plus className="size-4" /> Add
                               </Button>
                             </div>
@@ -369,7 +379,10 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                               <Button
                                 type="button"
                                 size="sm"
-                                disabled={!resolved}
+                                // Also disabled while the resolved variant's
+                                // availability is unresolved: addVariant refuses
+                                // unknown figures outright (see single-variant Add).
+                                disabled={!resolved || resolvedAvailable === undefined}
                                 onClick={() => resolved && addVariant(loaded, resolved)}
                               >
                                 <Plus className="size-4" /> Add

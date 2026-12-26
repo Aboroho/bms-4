@@ -24,8 +24,8 @@ import {
 } from '@/features/admin/ui/components/role-permission-selection';
 import { can, canInStore, canGlobal, type PermissionSubject } from '@/lib/auth/authorize';
 
-const STORE: 'STORE' = 'STORE';
-const GLOBAL: 'GLOBAL' = 'GLOBAL';
+const STORE = 'STORE' as const;
+const GLOBAL = 'GLOBAL' as const;
 
 // ---------------------------------------------------------------------------
 // 1. Catalogue shape for the granular exchange and line-item permissions
