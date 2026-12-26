@@ -238,7 +238,8 @@ describe('inventory adjustments', () => {
     }));
     expect(await balance(storeA)).toMatchObject({ onHand: 10, damaged: 0 });
 
-    const movements = await prisma.inventoryMovement.findMany({ where: { movementType: 'INVENTORY_ADJUSTMENT' }, orderBy: { id: 'asc' } });
+    // orderBy createdAt (ids are random, not chronological): damage first, recovery second.
+    const movements = await prisma.inventoryMovement.findMany({ where: { movementType: 'INVENTORY_ADJUSTMENT' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
     expect(movements).toHaveLength(2);
     expect(movements[0]).toMatchObject({ sourceBucket: 'AVAILABLE', destinationBucket: 'DAMAGED', quantity: 4 });
     // A recover is a move between buckets, never a quantity change (§6).

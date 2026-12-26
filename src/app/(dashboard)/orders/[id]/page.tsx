@@ -14,6 +14,7 @@ import { getOrderTitle, loadOrderDetailPage } from '@/features/orders/server';
 import { orderHasCommunicationHistory } from '@/features/communications/server';
 import { OrderCommunicationHistoryTab } from '@/features/communications/ui/components/order-communication-history-tab';
 import { OrderDetailTabs } from '@/features/orders/ui/components/order-detail-tabs';
+import { ChangeOrderCodeButton } from '@/features/orders/ui/components/change-order-code-button';
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -108,9 +109,13 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
            * The order code sits beside its own copy button: staff read it down the
            * phone, and it is the key everything else on this page is about.
            */
-          <span className="flex min-w-0 max-w-full items-center gap-2">
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
             <span className="min-w-0 break-all">{order.code}</span>
             <CopyButton value={order.code} label="Order code" srLabel={`Copy order code ${order.code}`} className="shrink-0" />
+            {/* Dedicated permission, pre-dispatch only; the server re-checks both. */}
+            {can('orders.change_code') && PRE_DISPATCH_STATUSES.includes(order.status) && !order.dispatchedAt ? (
+              <ChangeOrderCodeButton orderId={order.id} code={order.code} version={order.version} />
+            ) : null}
           </span>
         }
         description={

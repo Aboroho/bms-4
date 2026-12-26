@@ -25,13 +25,14 @@ import { addManualOrderLabel, removeManualOrderLabel, removeStoreTransferRequest
 import { assertOrderEditable, updateOrder, updateOrderLines } from '@/features/orders/application/commands/update-order';
 import { updateOrderNote } from '@/features/orders/application/commands/update-order-note';
 import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
+import { changeOrderCode } from '@/features/orders/application/commands/change-order-code';
 import { createOrder } from '@/features/orders/application/commands/create-order';
 import { markOrderDispatched } from '@/features/orders/application/commands/dispatch-order';
 import { deleteCancelledOrder } from '@/features/orders/application/commands/cancel-order';
 import { recordCollectedAmount } from '@/features/orders/application/commands/order-payments';
 import { resolveDeliveryAttention } from '@/features/orders/application/commands/order-delivery-outcomes';
 import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
-import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, bulkMarkAllConfirmed, bulkMarkAllDispatched, createStatusWideOperation, getStatusWideOperation, overridePreview, previewBulkStatus, processStatusWideOperationChunk, retryFailedStatusWideOperation } from '@/features/orders/application/commands/order-bulk';
+import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, bulkMarkAllConfirmed, bulkMarkAllDispatched, createStatusWideOperation, getStatusWideOperation, overridePreview, previewBulkStatus, processStatusWideOperationChunk, retryFailedStatusWideOperation, statusWideCandidates } from '@/features/orders/application/commands/order-bulk';
 import { recordReturnAwareLineChanges } from '@/features/returns/server';
 import { isWorkflowOnlyLineStatus, permissionForLineTransition, permissionForTransition } from '@/features/orders/domain/status';
 import { prisma } from '@/lib/db';
@@ -223,6 +224,30 @@ export const changeOrderStatusAction = storeAction({ permissions: ['orders.view'
     return result;
   },
 );
+
+/**
+ * Rename an order code before dispatch. The dedicated
+ * `orders.change_code` permission is enforced in the command against the
+ * store that owns the order; the existing courier booking invoice and all
+ * audit history stay untouched.
+ */
+export const changeOrderCodeAction = storeAction({
+  permissions: ['orders.view'],
+  schema: z.object({
+    orderId: z.string().min(1),
+    newCode: z.string().trim().min(3).max(30).regex(/^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*$/, 'Letters, digits, "-" and "_" only'),
+    expectedVersion: z.number().int().min(0),
+  }),
+  module: 'orders',
+  action: 'ORDER_CODE_CHANGED',
+  entityType: 'Order',
+}, async ({ input, user }) => {
+  const result = await changeOrderCode(user, input);
+  revalidatePath('/orders');
+  revalidatePath(`/orders/${input.orderId}`);
+  revalidatePath('/overview');
+  return result;
+});
 
 export const cancelOrderAction = storeAction({ permissions: ['orders.cancel'], schema: cancelOrderSchema, module: 'orders', action: 'CANCEL', entityType: 'Order' },
   async ({ input, user }) => {
@@ -546,11 +571,22 @@ const bulkOperationInput = z.object({ operationId: z.string().min(1) });
 const createBulkOperationInput = z.object({
   type: z.enum(['CONFIRM_ALL', 'DISPATCH_ALL', 'COURIER_ALL']),
   provider: z.string().trim().max(40).optional(),
-  orderIds: z.array(z.string().min(1)).max(200).optional(),
+  // Explicit selection (preview dialogs / selected-order flows). The cap is a
+  // payload sanity bound only — large sweeps use deselectedOrderIds instead.
+  orderIds: z.array(z.string().min(1)).max(2000).optional(),
+  // "All eligible minus these" — the preview dialogs' default representation.
+  deselectedOrderIds: z.array(z.string().min(1)).max(2000).optional(),
   consignmentIds: bulkConsignmentIds,
 }).superRefine((input, ctx) => {
-  if (input.type === 'COURIER_ALL' && input.orderIds !== undefined && input.orderIds.length === 0) {
-    ctx.addIssue({ code: 'custom', path: ['orderIds'], message: 'Select at least one order for selected courier booking.' });
+  if (input.orderIds !== undefined && input.orderIds.length === 0) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['orderIds'],
+      message: input.type === 'COURIER_ALL' ? 'Select at least one order for selected courier booking.' : 'Select at least one order to continue.',
+    });
+  }
+  if (input.orderIds !== undefined && input.deselectedOrderIds !== undefined) {
+    ctx.addIssue({ code: 'custom', path: ['deselectedOrderIds'], message: 'Provide either an explicit selection or a deselected set, not both.' });
   }
 });
 
@@ -568,8 +604,25 @@ export const createBulkOperationAction = storeAction({
     return createStatusWideOperation(user, input.type, {
       provider: input.provider,
       orderIds: input.orderIds,
+      deselectedOrderIds: input.deselectedOrderIds,
       consignmentIds: input.consignmentIds,
     });
+  },
+);
+
+/** The server-authorized candidate list (id/code/status only) for a bulk preview dialog. */
+export const getStatusWideCandidatesAction = storeAction({
+    permissions: ['orders.view'],
+    schema: z.object({ type: z.enum(['CONFIRM_ALL', 'DISPATCH_ALL', 'COURIER_ALL']) }),
+    module: 'orders',
+    action: 'BULK_OPERATION_CANDIDATES',
+    entityType: 'Order',
+  },
+  async ({ input, user }) => {
+    if (input.type === 'CONFIRM_ALL') await requirePermission(permissionForTransition('CONFIRMED'));
+    if (input.type === 'DISPATCH_ALL') await requirePermission(permissionForTransition('DISPATCHED'));
+    if (input.type === 'COURIER_ALL') await requirePermission('courier.booking.create');
+    return statusWideCandidates(user, input.type);
   },
 );
 

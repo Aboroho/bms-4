@@ -12,6 +12,10 @@ import {
   courierLabelGeometry,
   courierLabelItemCells,
   courierLabelItemsAreaHeightMm,
+  courierLabelLogoBlockMm,
+  courierLabelMaxRows,
+  courierLabelPrintedFooterMm,
+  courierLabelTableBorderExtraMm,
   formatWholeAmount,
   formatWholeTaka,
   layoutCourierLabelItems,
@@ -86,9 +90,9 @@ describe('courier label money formatting', () => {
   it('builds item cells with the historical stored prices as whole integers', () => {
     expect(courierLabelItemCells({ sku: 'SHOE-RED-42', quantity: 3, unitPrice: '900.00', lineTotal: '2700.00' })).toEqual({
       sku: 'SHOE-RED-42',
-      price: '900',
+      price: '৳ 900',
       quantity: '3',
-      total: '2,700',
+      total: '৳ 2,700',
     });
   });
 
@@ -218,7 +222,9 @@ describe('courier label item flow', () => {
   });
 
   it('reduces the item font toward the readable minimum only when necessary to fit one page', () => {
-    const items: CourierLabelItem[] = Array.from({ length: 4 }, (_, index) => item(`SKU-${String(index + 1).padStart(3, '0')}-ABC`, index + 1));
+    // 3 items still step down from 12 pt to fit one page with the printed-on
+    // footer reserved; a 4th row now correctly continues to a second page.
+    const items: CourierLabelItem[] = Array.from({ length: 3 }, (_, index) => item(`SKU-${String(index + 1).padStart(3, '0')}-ABC`, index + 1));
     const layout = layoutCourierLabelItems(items, { ...base, itemsFontSizePt: 12 }, measure);
     expect(layout.pages).toHaveLength(1);
     expect(layout.fontSizePt).toBeLessThan(12);
@@ -285,5 +291,51 @@ describe('courier label item flow', () => {
     layoutCourierLabelItems([item('A'), item('B')], { ...base, itemsFontSizePt: 8 }, spy);
     expect(calls.length).toBeGreaterThan(0);
     expect(calls.every((call) => Number(call) > 0)).toBe(true);
+  });
+});
+
+describe('courier label printed-on footer, brand image and table borders (geometry)', () => {
+  it('reserves the printed-on footer in the physical geometry and items area', () => {
+    const withFooter = courierLabelGeometry(base);
+    expect(withFooter.printedOnFooterMm).toBeGreaterThan(0);
+    expect(courierLabelPrintedFooterMm(base)).toBe(withFooter.printedOnFooterMm);
+    expect(courierLabelPrintedFooterMm({ ...base, showPrintedOn: false })).toBe(0);
+
+    const headerMm = withFooter.headerHeightMm;
+    const areaWith = courierLabelItemsAreaHeightMm(base, headerMm);
+    const areaWithout = courierLabelItemsAreaHeightMm({ ...base, showPrintedOn: false }, headerMm);
+    // The footer is subtracted, so pagination can never push items into it.
+    expect(areaWithout - areaWith).toBeCloseTo(withFooter.printedOnFooterMm, 5);
+  });
+
+  it('reserves the configured brand image height only when an image is shown', () => {
+    expect(courierLabelLogoBlockMm(base)).toBe(0);
+    const shown = { ...base, showLogo: true, logoUrl: 'https://example.test/logo.png', logoHeightMm: 12 };
+    expect(courierLabelLogoBlockMm(shown)).toBe(12);
+    expect(courierLabelLogoBlockMm({ ...shown, logoUrl: '  ' })).toBe(0);
+    const withoutLogo = measureCourierLabelHeader(order, base, measure, printedAt);
+    const withLogo = measureCourierLabelHeader(order, shown, measure, printedAt);
+    expect(withLogo.recipientMm).toBeGreaterThan(withoutLogo.recipientMm);
+  });
+
+  it('counts horizontal/full table border thickness per row and honours configured column weights', () => {
+    expect(courierLabelTableBorderExtraMm({ ...base, tableBorderStyle: 'none' })).toBe(0);
+    expect(courierLabelTableBorderExtraMm(base)).toBe(base.tableBorderWidthMm);
+    const area = courierLabelItemsAreaHeightMm(base, courierLabelGeometry(base).headerHeightMm);
+    const bordered = courierLabelMaxRows(area, 7, base.lineHeight, courierLabelTableBorderExtraMm(base));
+    const borderless = courierLabelMaxRows(area, 7, base.lineHeight, 0);
+    expect(bordered).toBeLessThanOrEqual(borderless);
+
+    const widths = courierLabelColumnWidths(300, 10, { sku: 3, price: 0.2, quantity: 0.1, total: 0.26 });
+    expect(widths.sku).toBeGreaterThan(widths.price * 10);
+  });
+
+  it('measures the booked-at line only when visible, and never the printed-on date in the header', () => {
+    const withBooked = measureCourierLabelHeader(order, base, measure, printedAt);
+    const bookedHidden = measureCourierLabelHeader(order, { ...base, showBookedAt: false }, measure, printedAt);
+    expect(withBooked.recipientMm).toBeGreaterThan(bookedHidden.recipientMm);
+    // Hiding the footer does not change the header: the footer is its own block.
+    const footerHidden = measureCourierLabelHeader(order, { ...base, showPrintedOn: false }, measure, printedAt);
+    expect(footerHidden.recipientMm).toBeCloseTo(withBooked.recipientMm, 5);
   });
 });

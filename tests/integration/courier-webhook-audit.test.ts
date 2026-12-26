@@ -484,6 +484,28 @@ describe('steadfast notification handling', () => {
     expect(attempt.outcome).toBe('CONFLICT');
   });
 
+  it('still matches a parcel by its original invoice after a pre-dispatch order-code rename', async () => {
+    const order = await makeOrder();
+    const parcel = await steadfastParcel(order);
+    const originalInvoice = order.code;
+    // Simulate the rename's durable state: the order carries a new code, the
+    // consignment pins the invoice the parcel was actually booked under.
+    await prisma.courierConsignment.update({
+      where: { orderId: order.id },
+      data: { metadata: { bookingInvoice: originalInvoice } },
+    });
+    await prisma.order.update({ where: { id: order.id }, data: { code: 'ORD-RENAMED-1' } });
+
+    // The provider keeps reporting the ORIGINAL invoice on this parcel.
+    const body = deliveryStatusBody({ consignmentId: parcel.consignmentId, invoice: originalInvoice, eventId: 'evt-renamed-1' });
+    const response = await deliver('steadfast', body, steadfastHeaders(body));
+    expect(response.statusCode).toBe(200);
+
+    const event = await prisma.courierEvent.findFirstOrThrow({ where: { providerEventId: 'evt-renamed-1' } });
+    expect(event.processed).toBe(true);
+    expect(event.processingResult ?? '').not.toMatch(/^Mismatch:/);
+  });
+
   it('requires the provider consignment ID to match a parcel', async () => {
     const order = await makeOrder();
     const parcel = await steadfastParcel(order);

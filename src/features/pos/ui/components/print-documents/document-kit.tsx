@@ -142,11 +142,14 @@ export function PrintLogo({
   widthMm,
   heightMm,
   align,
+  grayscale = false,
 }: {
   url: string;
   widthMm: number;
   heightMm: number;
   align: 'left' | 'center' | 'right';
+  /** Renders the artwork in grayscale in BOTH preview and print. */
+  grayscale?: boolean;
 }) {
   if (!url.trim()) return null;
   return (
@@ -160,6 +163,7 @@ export function PrintLogo({
         width: `${widthMm}mm`,
         height: `${heightMm}mm`,
         objectFit: 'contain',
+        filter: grayscale ? 'grayscale(1)' : undefined,
         marginLeft: align === 'right' ? 'auto' : undefined,
         marginRight: align === 'left' ? 'auto' : undefined,
         marginInline: align === 'center' ? 'auto' : undefined,

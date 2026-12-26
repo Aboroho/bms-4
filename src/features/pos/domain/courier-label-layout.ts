@@ -78,18 +78,40 @@ const COLUMN_WEIGHT_SUM =
   COURIER_LABEL_COLUMN_WEIGHTS.quantity +
   COURIER_LABEL_COLUMN_WEIGHTS.total;
 
+export type CourierLabelColumnWeights = { sku: number; price: number; quantity: number; total: number };
+
+/** The configured column weights as the shared weights shape. */
+export function courierLabelSettingsColumnWeights(
+  settings: Pick<CourierLabelSettings, 'skuColumnWeight' | 'priceColumnWeight' | 'quantityColumnWeight' | 'totalColumnWeight'>,
+): CourierLabelColumnWeights {
+  return {
+    sku: settings.skuColumnWeight,
+    price: settings.priceColumnWeight,
+    quantity: settings.quantityColumnWeight,
+    total: settings.totalColumnWeight,
+  };
+}
+
 /**
  * Column widths in px for a given table width — shared with the renderer.
  * `widthPx` is the full table width; the three inter-column gaps are removed
- * before the fr weights are applied, exactly like the renderer's grid.
+ * before the fr weights are applied, exactly like the renderer's grid. The
+ * weights default to the historical constants when not configured.
  */
-export function courierLabelColumnWidths(widthPx: number, columnGapPx = 0): { sku: number; price: number; quantity: number; total: number } {
+export function courierLabelColumnWidths(
+  widthPx: number,
+  columnGapPx = 0,
+  weights: CourierLabelColumnWeights = COURIER_LABEL_COLUMN_WEIGHTS,
+): { sku: number; price: number; quantity: number; total: number } {
   const available = Math.max(1, widthPx - 3 * columnGapPx);
+  const sum = weights.sku + weights.price + weights.quantity + weights.total;
+  const safeSum = sum > 0 ? sum : COLUMN_WEIGHT_SUM;
+  const effective = sum > 0 ? weights : COURIER_LABEL_COLUMN_WEIGHTS;
   return {
-    sku: (available * COURIER_LABEL_COLUMN_WEIGHTS.sku) / COLUMN_WEIGHT_SUM,
-    price: (available * COURIER_LABEL_COLUMN_WEIGHTS.price) / COLUMN_WEIGHT_SUM,
-    quantity: (available * COURIER_LABEL_COLUMN_WEIGHTS.quantity) / COLUMN_WEIGHT_SUM,
-    total: (available * COURIER_LABEL_COLUMN_WEIGHTS.total) / COLUMN_WEIGHT_SUM,
+    sku: (available * effective.sku) / safeSum,
+    price: (available * effective.price) / safeSum,
+    quantity: (available * effective.quantity) / safeSum,
+    total: (available * effective.total) / safeSum,
   };
 }
 
@@ -110,13 +132,17 @@ export function formatWholeTaka(value: string | number | { toString(): string } 
   return `৳ ${formatWholeAmount(value)}`;
 }
 
-/** One item's printed cells, in column order: SKU, PRICE, QTY, TOTAL PRICE. */
+/**
+ * One item's printed cells, in column order: SKU, PRICE, QTY, TOTAL PRICE.
+ * Monetary cells carry the ৳ sign like the COD amount does; the amounts
+ * themselves stay the stored historical values, whole-rounded for print.
+ */
 export function courierLabelItemCells(item: CourierLabelItem): { sku: string; price: string; quantity: string; total: string } {
   return {
     sku: item.sku,
-    price: formatWholeAmount(item.unitPrice),
+    price: formatWholeTaka(item.unitPrice),
     quantity: String(item.quantity),
-    total: formatWholeAmount(item.lineTotal),
+    total: formatWholeTaka(item.lineTotal),
   };
 }
 
@@ -131,7 +157,42 @@ export type CourierLabelGeometrySettings = Pick<
   | 'headerRatioPercent' | 'sectionSpacingMm' | 'lineHeight' | 'fontSizePt'
   | 'showBarcode' | 'barcodePosition' | 'barcodeHeightMm' | 'barcodeMarginMm' | 'barcodeShowValue'
   | 'barcodeQuietZoneMm' | 'consignmentFontSizePt' | 'showItems' | 'itemsHeadingFontSizePt'
+  | 'itemsTopGapMm' | 'itemsHeadingGapMm' | 'itemsHeadingLineHeight'
+  | 'showPrintedOn' | 'printedOnFontSizePt' | 'printedOnLineHeight'
+  | 'showLogo' | 'logoUrl' | 'logoWidthMm' | 'logoHeightMm'
+  | 'skuColumnWeight' | 'priceColumnWeight' | 'quantityColumnWeight' | 'totalColumnWeight'
+  | 'tableBorderStyle' | 'tableBorderWidthMm'
 >;
+
+/** Top gap reserved above the printed-on footer line (mm). */
+export const COURIER_LABEL_PRINTED_FOOTER_GAP_MM = 0.8;
+
+/**
+ * Height of the printed-on footer block at the physical bottom of the label
+ * (top gap + one text line). Zero when the footer is hidden. Every fitting
+ * calculation subtracts this, so the footer can never push items off-page.
+ */
+export function courierLabelPrintedFooterMm(
+  settings: Pick<CourierLabelGeometrySettings, 'showPrintedOn' | 'printedOnFontSizePt' | 'printedOnLineHeight'>,
+): number {
+  if (!settings.showPrintedOn) return 0;
+  return COURIER_LABEL_PRINTED_FOOTER_GAP_MM + courierLabelItemLineHeightMm(settings.printedOnFontSizePt, settings.printedOnLineHeight);
+}
+
+/** Height the brand image block occupies (0 when hidden or no URL). */
+export function courierLabelLogoBlockMm(
+  settings: Pick<CourierLabelGeometrySettings, 'showLogo' | 'logoUrl' | 'logoHeightMm'>,
+): number {
+  if (!settings.showLogo || !settings.logoUrl.trim()) return 0;
+  return settings.logoHeightMm;
+}
+
+/** Extra per-row height the horizontal/full table borders add (mm). */
+export function courierLabelTableBorderExtraMm(
+  settings: Pick<CourierLabelGeometrySettings, 'tableBorderStyle' | 'tableBorderWidthMm'>,
+): number {
+  return settings.tableBorderStyle === 'none' ? 0 : settings.tableBorderWidthMm;
+}
 
 export type CourierLabelGeometry = {
   /** Content box inside the safe margins AND the border (border-box). */
@@ -155,6 +216,10 @@ export type CourierLabelGeometry = {
   itemsHeadingBlockMm: number;
   /** Printable width for the barcode bars, excluding both quiet zones. */
   barcodeAreaWidthMm: number;
+  /** Height reserved for the printed-on footer at the physical bottom. */
+  printedOnFooterMm: number;
+  /** Height the brand image block occupies in the recipient column. */
+  logoBlockMm: number;
 };
 
 /** Height of the optional value line under a bottom barcode (mm). */
@@ -172,13 +237,18 @@ export function courierLabelBottomBarcodeBlockMm(
   return settings.barcodeMarginMm + settings.barcodeHeightMm + courierLabelBarcodeValueLineMm(settings);
 }
 
-/** Height of the ITEMS heading block, including the section gap above it. */
+/**
+ * Height of the ITEMS heading block: the configured gap after the header,
+ * the heading line at its configured line height, and the configured gap
+ * before the first row. The item table follows the header immediately —
+ * this block is the only space between them.
+ */
 export function courierLabelItemsHeadingBlockMm(
-  settings: Pick<CourierLabelGeometrySettings, 'showItems' | 'itemsHeadingFontSizePt' | 'sectionSpacingMm'>,
+  settings: Pick<CourierLabelGeometrySettings, 'showItems' | 'itemsHeadingFontSizePt' | 'itemsTopGapMm' | 'itemsHeadingGapMm' | 'itemsHeadingLineHeight'>,
 ): number {
   if (!settings.showItems) return 0;
-  const headingLineMm = (settings.itemsHeadingFontSizePt * COURIER_LABEL_ITEMS_HEADING_LINE_HEIGHT * 25.4) / 72;
-  return settings.sectionSpacingMm + headingLineMm + COURIER_LABEL_ITEMS_HEADING_GAP_MM;
+  const headingLineMm = (settings.itemsHeadingFontSizePt * settings.itemsHeadingLineHeight * 25.4) / 72;
+  return settings.itemsTopGapMm + headingLineMm + settings.itemsHeadingGapMm;
 }
 
 /**
@@ -205,15 +275,18 @@ export function courierLabelGeometry(settings: CourierLabelGeometrySettings): Co
       1,
       (twoColumnHeader ? halfWidth : contentWidthMm) - settings.barcodeQuietZoneMm * 2,
     ),
+    printedOnFooterMm: courierLabelPrintedFooterMm(settings),
+    logoBlockMm: courierLabelLogoBlockMm(settings),
   };
 }
 
 /**
  * Height actually available to the item table's rows, given the header height
  * in effect. Every reserved block — safe margins, border, header, bottom
- * barcode (bars + margin + value line), items heading and its gaps — is
- * subtracted, so a row count derived from this can never be clipped by the
- * renderer. Returns 0 when the item list is hidden.
+ * barcode (bars + margin + value line), items heading and its gaps, and the
+ * printed-on footer at the physical bottom — is subtracted, so a row count
+ * derived from this can never be clipped by the renderer. Returns 0 when the
+ * item list is hidden.
  */
 export function courierLabelItemsAreaHeightMm(
   settings: CourierLabelGeometrySettings,
@@ -221,7 +294,10 @@ export function courierLabelItemsAreaHeightMm(
 ): number {
   if (!settings.showItems) return 0;
   const geometry = courierLabelGeometry(settings);
-  return Math.max(0, geometry.contentHeightMm - effectiveHeaderHeightMm - geometry.bottomBarcodeBlockMm - geometry.itemsHeadingBlockMm);
+  return Math.max(
+    0,
+    geometry.contentHeightMm - effectiveHeaderHeightMm - geometry.bottomBarcodeBlockMm - geometry.itemsHeadingBlockMm - geometry.printedOnFooterMm,
+  );
 }
 
 /** Line height of one item-table row at a given font size (mm). */
@@ -229,12 +305,17 @@ export function courierLabelItemLineHeightMm(fontSizePt: number, lineHeight: num
   return (fontSizePt * 25.4) / 72 * lineHeight;
 }
 
-/** How many table rows fit a vertical space at a given font size. */
-export function courierLabelMaxRows(areaHeightMm: number, fontSizePt: number, lineHeight: number): number {
+/**
+ * How many table rows fit a vertical space at a given font size.
+ * `extraPerRowMm` carries the horizontal table-border thickness when borders
+ * are enabled, so bordered rows measure exactly what the renderer draws.
+ */
+export function courierLabelMaxRows(areaHeightMm: number, fontSizePt: number, lineHeight: number, extraPerRowMm = 0): number {
   const lineMm = courierLabelItemLineHeightMm(fontSizePt, lineHeight);
   if (lineMm <= 0) return 0;
-  // rows × line + (rows − 1) × gap ≤ area  →  rows ≤ (area + gap) / (line + gap)
-  return Math.max(0, Math.floor((areaHeightMm + COURIER_LABEL_ROW_GAP_MM) / (lineMm + COURIER_LABEL_ROW_GAP_MM)));
+  const stepMm = lineMm + COURIER_LABEL_ROW_GAP_MM + extraPerRowMm;
+  // rows × line + (rows − 1) × (gap + border) ≤ area  →  rows ≤ (area + gap + border) / step
+  return Math.max(0, Math.floor((areaHeightMm + COURIER_LABEL_ROW_GAP_MM + extraPerRowMm) / stepMm));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -324,11 +405,13 @@ export function formatCourierLabelDate(value: string | Date): string {
   return formatDate(value instanceof Date ? value.toISOString() : value);
 }
 
-/** The combined dates line as plain text — used for fit estimation and tests. */
-export function courierLabelDatesText(order: Pick<CourierLabelRecipientOrder, 'bookedAt'>, printedAt: Date): string {
-  const booked = order.bookedAt ? `Booked ${formatCourierLabelDate(order.bookedAt)}` : null;
-  const printed = `Printed ${formatCourierLabelDate(printedAt)}`;
-  return booked ? `${booked} · ${printed}` : printed;
+/**
+ * The booked-at line as plain text — used for fit estimation and tests. The
+ * printed-on date is NOT part of this line anymore: it lives in the
+ * bottom-right footer with its own reserved geometry.
+ */
+export function courierLabelDatesText(order: Pick<CourierLabelRecipientOrder, 'bookedAt'>, bookedLabel = 'Booked'): string {
+  return order.bookedAt ? `${bookedLabel} ${formatCourierLabelDate(order.bookedAt)}` : '';
 }
 
 type MeasureText = (value: string, fontSizePt: number) => number;
@@ -373,32 +456,42 @@ export function measureCourierLabelHeader(
   order: CourierLabelRecipientOrder,
   settings: CourierLabelSettings,
   measure: MeasureText,
+  // Kept for signature compatibility: the printed-on footer's height is
+  // font-derived (a single fixed-format line), so the date value is not
+  // needed for measurement anymore.
   printedAt: Date,
 ): CourierLabelHeaderFit {
+  void printedAt;
+  const measureText: MeasureText = measure;
   const geometry = courierLabelGeometry(settings);
   const gap = settings.sectionSpacingMm;
   const lineHeight = settings.lineHeight;
 
   // Recipient column: exactly the fields that are visible, with the renderer's
-  // own font sizes, line heights, gaps and the customer-name top spacing.
+  // own font sizes, configured line heights, gaps and the customer top spacing.
   const recipientParts: number[] = [];
+  if (geometry.logoBlockMm > 0) {
+    recipientParts.push(geometry.logoBlockMm);
+  }
   if (settings.showBrand) {
-    recipientParts.push(textBlockMm(settings.brandName || order.brandName || order.storeName, settings.brandFontSizePt, geometry.recipientColumnWidthMm, 1.05, measure));
+    recipientParts.push(textBlockMm(settings.brandName || order.brandName || order.storeName, settings.brandFontSizePt, geometry.recipientColumnWidthMm, settings.brandLineHeight, measureText));
   }
   if (settings.showOrderCode) {
-    recipientParts.push(textBlockMm(order.code, settings.orderFontSizePt, geometry.recipientColumnWidthMm, 1.1, measure));
+    recipientParts.push(textBlockMm(order.code, settings.orderFontSizePt, geometry.recipientColumnWidthMm, settings.orderLineHeight, measureText));
   }
-  // Dates line: one compact line (wraps as a unit on narrow labels).
-  const datesPt = Math.max(COURIER_LABEL_SMALL_TEXT_MIN_PT, settings.fontSizePt - 1);
-  recipientParts.push(textBlockMm(courierLabelDatesText(order, printedAt), datesPt, geometry.recipientColumnWidthMm, 1.15, measure));
+  // Booked-at line under the order code. The printed-on date lives in the
+  // bottom-right footer (its own reserved block), never in this column.
+  if (settings.showBookedAt && order.bookedAt) {
+    recipientParts.push(textBlockMm(courierLabelDatesText(order, settings.bookedLabel), settings.bookedFontSizePt, geometry.recipientColumnWidthMm, settings.datesLineHeight, measureText));
+  }
   if (settings.showCustomerName) {
-    recipientParts.push(COURIER_LABEL_CUSTOMER_GAP_MM + textBlockMm(order.customerName, settings.customerFontSizePt, geometry.recipientColumnWidthMm, lineHeight, measure));
+    recipientParts.push(settings.customerTopGapMm + textBlockMm(order.customerName, settings.customerFontSizePt, geometry.recipientColumnWidthMm, lineHeight, measureText));
   }
   if (settings.showPhone) {
-    recipientParts.push(textBlockMm(order.customerPhone || 'Phone not provided', settings.phoneFontSizePt, geometry.recipientColumnWidthMm, lineHeight, measure));
+    recipientParts.push(textBlockMm(order.customerPhone || 'Phone not provided', settings.phoneFontSizePt, geometry.recipientColumnWidthMm, lineHeight, measureText));
   }
   if (settings.showAddress) {
-    recipientParts.push(textBlockMm(order.customerAddress || 'Delivery address not provided', settings.addressFontSizePt, geometry.recipientColumnWidthMm, 1.08, measure));
+    recipientParts.push(textBlockMm(order.customerAddress || 'Delivery address not provided', settings.addressFontSizePt, geometry.recipientColumnWidthMm, settings.addressLineHeight, measureText));
   }
   const recipientMm = recipientParts.reduce((total, part) => total + part, 0) + Math.max(0, recipientParts.length - 1) * gap;
 
@@ -413,7 +506,7 @@ export function measureCourierLabelHeader(
     courierParts.push(Math.max(nameMm, indicatorMm));
   }
   if (settings.showConsignment) {
-    courierParts.push(textBlockMm(order.consignmentId, settings.consignmentFontSizePt, courierWidthMm, 1.05, measure));
+    courierParts.push(textBlockMm(order.consignmentId, settings.consignmentFontSizePt, courierWidthMm, settings.consignmentLineHeight, measure));
   }
   if (geometry.twoColumnHeader) {
     // The barcode occupies its configured bar height inside this column.
@@ -436,14 +529,14 @@ export function measureCourierLabelHeader(
     : recipientMm + gap + courierMm + 1;
 
   // The header may grow beyond its configured share, but never so far that
-  // the items area cannot hold the table header plus one readable item row.
+  // the items area cannot hold the table header plus one readable item row —
+  // and never into the printed-on footer's reserved block at the bottom.
   const itemsReserveMm = settings.showItems
     ? geometry.itemsHeadingBlockMm +
-      2 * courierLabelItemLineHeightMm(COURIER_LABEL_MIN_FONT_PT, lineHeight) +
-      COURIER_LABEL_ROW_GAP_MM
+      2 * (courierLabelItemLineHeightMm(COURIER_LABEL_MIN_FONT_PT, lineHeight) + COURIER_LABEL_ROW_GAP_MM + courierLabelTableBorderExtraMm(settings))
     : 0;
   const configuredMm = geometry.headerHeightMm;
-  const maxMm = Math.max(configuredMm, geometry.contentHeightMm - geometry.bottomBarcodeBlockMm - itemsReserveMm);
+  const maxMm = Math.max(configuredMm, geometry.contentHeightMm - geometry.bottomBarcodeBlockMm - geometry.printedOnFooterMm - itemsReserveMm);
   const effectiveMm = Math.min(Math.max(configuredMm, neededMm), maxMm);
 
   return {
@@ -466,8 +559,13 @@ export function measureCourierLabelHeader(
  * however many lines its SKU wraps to (numeric columns never wrap — their
  * amounts are bounded digits).
  */
-function tableRows(items: CourierLabelItem[], widthPx: number, measureText: (value: string) => number): number {
-  const widths = courierLabelColumnWidths(widthPx, (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96);
+function tableRows(
+  items: CourierLabelItem[],
+  widthPx: number,
+  measureText: (value: string) => number,
+  weights: CourierLabelColumnWeights = COURIER_LABEL_COLUMN_WEIGHTS,
+): number {
+  const widths = courierLabelColumnWidths(widthPx, (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96, weights);
   let rows = 1; // SKU | PRICE | QTY | TOTAL PRICE header
   for (const item of items) {
     rows += Math.max(1, wrappedCourierTextLines(item.sku, widths.sku, measureText));
@@ -475,8 +573,14 @@ function tableRows(items: CourierLabelItem[], widthPx: number, measureText: (val
   return rows;
 }
 
-function fits(items: CourierLabelItem[], widthPx: number, maxRows: number, measureText: (value: string) => number): boolean {
-  return tableRows(items, widthPx, measureText) <= maxRows;
+function fits(
+  items: CourierLabelItem[],
+  widthPx: number,
+  maxRows: number,
+  measureText: (value: string) => number,
+  weights: CourierLabelColumnWeights = COURIER_LABEL_COLUMN_WEIGHTS,
+): boolean {
+  return tableRows(items, widthPx, measureText, weights) <= maxRows;
 }
 
 /**
@@ -510,6 +614,8 @@ export function layoutCourierLabelItems(
   const headerMm = effectiveHeaderHeightMm ?? geometry.headerHeightMm;
   const areaHeightMm = courierLabelItemsAreaHeightMm(settings, headerMm);
   const widthPx = (geometry.contentWidthMm / 25.4) * 96;
+  const weights = courierLabelSettingsColumnWeights(settings);
+  const borderExtraMm = courierLabelTableBorderExtraMm(settings);
   const measureAt = (fontSizePt: number) => (value: string) => measureText(value, fontSizePt);
 
   // Candidate sizes: the configured size first, stepping down to the
@@ -522,15 +628,15 @@ export function layoutCourierLabelItems(
   if (sizes[sizes.length - 1] !== COURIER_LABEL_MIN_FONT_PT) sizes.push(COURIER_LABEL_MIN_FONT_PT);
 
   for (const fontSizePt of sizes) {
-    const maxRows = courierLabelMaxRows(areaHeightMm, fontSizePt, settings.lineHeight);
-    if (fits(items, widthPx, maxRows, measureAt(fontSizePt))) {
+    const maxRows = courierLabelMaxRows(areaHeightMm, fontSizePt, settings.lineHeight, borderExtraMm);
+    if (fits(items, widthPx, maxRows, measureAt(fontSizePt), weights)) {
       return { pages: [items], fontSizePt, maxLines: maxRows, itemOverflow: false };
     }
   }
 
   // Continuation pages at the readable minimum — compact, never clipped.
   const fontSizePt = COURIER_LABEL_MIN_FONT_PT;
-  const maxRows = Math.max(1, courierLabelMaxRows(areaHeightMm, fontSizePt, settings.lineHeight));
+  const maxRows = Math.max(1, courierLabelMaxRows(areaHeightMm, fontSizePt, settings.lineHeight, borderExtraMm));
   const measure = measureAt(fontSizePt);
   const pages: CourierLabelItem[][] = [];
   let current: CourierLabelItem[] = [];
@@ -539,9 +645,9 @@ export function layoutCourierLabelItems(
   for (const item of items) {
     // An item that cannot fit even on an empty page is placed alone and the
     // overflow is reported — never silently dropped.
-    if (!fits([item], widthPx, Math.max(1, maxRows - 1), measure)) itemOverflow = true;
+    if (!fits([item], widthPx, Math.max(1, maxRows - 1), measure, weights)) itemOverflow = true;
     const candidate = [...current, item];
-    if (current.length > 0 && !fits(candidate, widthPx, maxRows, measure)) {
+    if (current.length > 0 && !fits(candidate, widthPx, maxRows, measure, weights)) {
       pages.push(current);
       current = [item];
     } else {

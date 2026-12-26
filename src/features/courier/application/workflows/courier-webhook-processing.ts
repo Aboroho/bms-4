@@ -12,6 +12,7 @@ import type { CourierProvider, CourierWebhookEvent } from '@/integrations/courie
 
 import { recordWebhookCourierDeliveryCharge } from '@/features/financials/server';
 import { eventMetadata, webhookTimestamp } from '../commands/courier-status-sync';
+import { consignmentBookingInvoice } from '../commands/book-consignment';
 import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 import {
@@ -98,7 +99,17 @@ export async function findWebhookConsignment(
   };
   const conflicts: string[] = [];
   const invoice = event.invoice?.trim();
-  if (invoice && row.order.code && invoice.toLowerCase() !== row.order.code.trim().toLowerCase()) {
+  // The parcel was booked under the invoice of its time. After a pre-dispatch
+  // order-code rename the provider still reports that ORIGINAL invoice, which
+  // rename pinned into consignment metadata — accept either the current code
+  // (parcels booked under it) or the pinned booking invoice.
+  const bookingInvoice = consignmentBookingInvoice(row.metadata, row.order.code);
+  if (
+    invoice &&
+    row.order.code &&
+    invoice.toLowerCase() !== row.order.code.trim().toLowerCase() &&
+    invoice.toLowerCase() !== bookingInvoice.trim().toLowerCase()
+  ) {
     conflicts.push(`invoice "${invoice}" does not match order ${row.order.code}`);
   }
   const trackingCode = event.trackingCode?.trim();
@@ -369,7 +380,10 @@ async function applyDeliveryStatus(
       }
     : {
         ...metadata,
-        invoice: input.event.invoice ?? metadata.invoice ?? input.order.code,
+        // Prefer the provider-reported invoice, then the invoice pinned at
+        // booking/rename time — the order's CURRENT code only as a last resort
+        // (it may have been renamed pre-dispatch after this parcel was booked).
+        invoice: input.event.invoice ?? metadata.bookingInvoice ?? metadata.invoice ?? input.order.code,
         rawStatus: input.event.status,
         normalizedStatus: input.event.normalizedStatus ?? 'unknown',
         latestDeliveryStatusAt: input.event.occurredAt,

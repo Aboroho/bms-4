@@ -10,6 +10,15 @@ import type { BulkOperationSummary } from '@/features/orders/application/command
 
 export type BulkOperationType = 'CONFIRM_ALL' | 'DISPATCH_ALL' | 'COURIER_ALL';
 
+/**
+ * The preview dialogs' selection, in exactly the server's two explicit
+ * representations: an explicit id set, or all eligible minus a deselected
+ * set. Absent entirely means the classic whole-scope sweep.
+ */
+export type BulkSelection =
+  | { mode: 'explicit'; orderIds: string[] }
+  | { mode: 'all'; deselectedOrderIds: string[] };
+
 const storageKey = (type: BulkOperationType) => `bms-bulk-operation:${type}`;
 
 /** The unfinished operation id left behind by a refresh/interruption, if any. */
@@ -76,8 +85,13 @@ async function driveOperation(
 export async function runBulkOperation(
   type: BulkOperationType,
   onProgress?: (summary: BulkOperationSummary) => void,
+  selection?: BulkSelection,
 ): Promise<StatusWideResult & { operationId: string }> {
-  const created = await createBulkOperationAction({ type });
+  const created = await createBulkOperationAction({
+    type,
+    ...(selection?.mode === 'explicit' ? { orderIds: selection.orderIds } : null),
+    ...(selection?.mode === 'all' ? { deselectedOrderIds: selection.deselectedOrderIds } : null),
+  });
   if (!created.ok) throw new Error(created.error);
   rememberBulkOperation(type, created.data.id);
   onProgress?.(created.data);

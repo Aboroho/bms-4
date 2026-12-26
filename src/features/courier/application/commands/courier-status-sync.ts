@@ -13,7 +13,7 @@ import { trackWithCourier } from '@/integrations/courier/service';
 import { type CourierProviderStatus } from '@/integrations/courier/types';
 import { toCourierStatus } from '@/integrations/courier/status-map';
 
-import { jsonInput, requireCourierPermission } from './book-consignment';
+import { consignmentBookingInvoice, jsonInput, requireCourierPermission } from './book-consignment';
 import { hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 import { can } from '@/lib/auth/authorize';
@@ -79,7 +79,9 @@ export async function syncCourierStatus(
   const snapshot = await trackWithCourier(resolved.provider, resolved.credentials, {
     consignmentId: order.consignment.consignmentId,
     trackingCode: order.consignment.trackingCode,
-    invoice: order.code,
+    // The parcel was booked under the code it carried THEN; after a
+    // pre-dispatch rename the original invoice stays pinned in metadata.
+    invoice: consignmentBookingInvoice(order.consignment?.metadata, order.code),
     bookedAt: order.consignment.submittedAt.toISOString(),
   });
   const rawStatus = snapshot.rawStatus || 'unknown';

@@ -132,7 +132,7 @@ describe('order card grid', () => {
     expect(article.lastElementChild).toBe(details);
   });
 
-  it('uses two columns on a tablet and four aligned columns when wide', async () => {
+  it('uses one full-width row per order with sections side by side when wide', async () => {
     mockDesktopBreakpoint(true);
     render(
       <OrderCardGrid
@@ -148,16 +148,22 @@ describe('order card grid', () => {
     const main = article.querySelector('[data-order-card-main]')!;
     expect(article).toHaveAttribute('data-order-list-card-ui', 'desktop');
     expect(article).toHaveClass('w-full', 'min-w-0');
-    // The section grid follows the CARD's width (container queries), not the
-    // viewport: stacked when narrow, paired from 28rem, four columns only on
-    // a genuinely wide card — so a card in a 2- or 3-column list row can
-    // never clip its sections.
+    // One order per row at EVERY viewport: the outer grid never multi-columns,
+    // so neighbouring orders never share a line.
+    const list = article.parentElement!;
+    expect(list).toHaveClass('grid-cols-1');
+    expect(list).not.toHaveClass('sm:grid-cols-2', 'xl:grid-cols-3');
+    // Inside the row, the section grid follows the CARD's width (container
+    // queries): stacked when narrow, paired from 28rem, and one horizontal
+    // four-section line only on a genuinely wide card.
     expect(article).toHaveClass('@container');
-    expect(main).toHaveClass('grid-cols-1', '@md:grid-cols-2', '@5xl:grid-cols-4');
-    expect(main).not.toHaveClass('lg:grid-cols-4');
-    expect(main.children).toHaveLength(4);
+    const grid = article.querySelector('[data-order-card-section="order"]')!.parentElement!;
+    expect(grid).toHaveClass('grid-cols-1', '@md:grid-cols-2');
+    expect(grid.className).toContain('@5xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,0.95fr)]');
+    expect(grid).not.toHaveClass('lg:grid-cols-4');
+    expect(grid.children).toHaveLength(4);
     // Column 4 carries the payment summary together with the row actions.
-    expect(Array.from(main.children).map((child) => child.getAttribute('data-order-card-section')))
+    expect(Array.from(grid.children).map((child) => child.getAttribute('data-order-card-section')))
       .toEqual(['order', 'customer', 'courier', 'actions']);
     expect(main.querySelector('[data-order-card-section="actions"] [data-payment-summary]')).not.toBeNull();
     expect(article.children[1]).toBe(screen.getByRole('button', { name: 'Show details for ORD-002' }));
@@ -213,7 +219,7 @@ describe('order card grid', () => {
     expect(screen.getByRole('button', { name: 'Show details for ORD-001' })).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('places the selection checkbox at the top-right of the desktop card', async () => {
+  it('places the selection checkbox inline at the start of the desktop row', async () => {
     mockDesktopBreakpoint(true);
     const onToggleSelect = vi.fn();
     render(
@@ -226,7 +232,11 @@ describe('order card grid', () => {
 
     const checkbox = await screen.findByLabelText('Select ORD-009');
     const label = checkbox.closest('label')!;
-    expect(label).toHaveClass('absolute', 'right-3', 'top-3');
+    // In the one-row layout the checkbox is a normal flex item at the row's
+    // start — never absolutely positioned over the order information.
+    expect(label).not.toHaveClass('absolute');
+    const main = label.closest('[data-order-card-main]')!;
+    expect(main.firstElementChild).toBe(label);
     // The shared controlled state drives it, exactly like the mobile card.
     expect(checkbox).not.toBeChecked();
     await userEvent.setup().click(label);

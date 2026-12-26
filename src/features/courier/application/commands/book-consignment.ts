@@ -917,13 +917,47 @@ export async function loadBookingOrder(orderId: string) {
       lines: {
         where: { status: { not: 'CANCELLED' } },
         orderBy: { position: 'asc' },
-        select: { productTitle: true, variantLabel: true, quantity: true, status: true },
+        select: { productTitle: true, variantLabel: true, sku: true, quantity: true, status: true },
       },
       consignment: { select: { id: true, cancelledAt: true } },
       version: true,
     },
   });
 }
+
+/**
+ * The booking note sent to the courier: one SKU entry PER UNIT (a ×3 line
+ * contributes its SKU three times, space-joined, line order preserved)
+ * prepended to the order's own note. Lines arrive already restricted to
+ * active, non-cancelled lines by `loadBookingOrder`. With no lines or no
+ * SKUs the existing note is returned unchanged; with no existing note the
+ * SKU list alone is the note. Never truncates — length is validated by the
+ * caller against the provider limit before any network call.
+ */
+export function courierBookingNoteWithSkus(
+  lines: Array<{ sku: string; quantity: number }>,
+  existingNote: string | null | undefined,
+): string | null {
+  const base = existingNote?.trim() ? existingNote.trim() : null;
+  const skuList = lines.flatMap((line) => {
+    const sku = line.sku.trim();
+    if (!sku) return [];
+    const units = Math.max(0, Math.floor(line.quantity) || 0);
+    return Array.from({ length: units }, () => sku);
+  });
+  if (skuList.length === 0) return base;
+  const prefix = skuList.join(' ');
+  return base ? `${prefix} ${base}` : prefix;
+}
+
+/**
+ * Provider booking-note length limits enforced pre-flight on the COMPLETE
+ * generated note. Providers not listed fall back to the persisted
+ * courier-note column limit, so a generated note can never overflow storage
+ * either. Over-limit notes are rejected with a clear error — never truncated.
+ */
+const BOOKING_NOTE_LIMITS: Record<string, number> = { steadfast: 480 };
+const BOOKING_NOTE_FALLBACK_LIMIT = 500;
 
 function descriptionForOrder(lines: BookingOrder['lines']): string {
   const parts = lines.map((line) => `${line.productTitle}${line.variantLabel ? ` (${line.variantLabel})` : ''} × ${line.quantity}`);
@@ -1000,7 +1034,17 @@ async function prepareCourierBooking(
   const recipientName = (input.recipientName?.trim() || order.customerName).trim();
   const recipientPhone = normalizePhone(input.recipientPhone?.trim() || order.customerPhone) ?? (input.recipientPhone?.trim() || order.customerPhone || '');
   const recipientAddress = (input.recipientAddress?.trim() || [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ')).trim();
-  const note = input.note?.trim() || order.courierNote || order.deliveryNote || null;
+  const baseNote = input.note?.trim() || order.courierNote || order.deliveryNote || null;
+  const note = courierBookingNoteWithSkus(order.lines, baseNote);
+  if (note) {
+    const noteLimit = BOOKING_NOTE_LIMITS[provider.info.id] ?? BOOKING_NOTE_FALLBACK_LIMIT;
+    if (note.length > noteLimit) {
+      throw new ValidationError(
+        `The generated booking note (item SKUs plus the order note) is ${note.length} characters, which exceeds ${provider.info.name}'s permitted length of ${noteLimit}. Shorten the order note and try again — nothing was sent and nothing was truncated.`,
+        { note: [`Exceeds the ${noteLimit}-character courier limit`] },
+      );
+    }
+  }
   const codAmount = outstandingAfterCollections(order.collectable?.amount ?? null, sum(order.collections.map((collection) => collection.amount)));
   const totalLot = order.lines.reduce((total, line) => total + line.quantity, 0);
   return {
@@ -1032,6 +1076,23 @@ async function prepareCourierBooking(
       ...(provider.info.id === DEMO_PROVIDER_ID && consignmentId ? { consignmentId } : {}),
     },
   };
+}
+
+/**
+ * The immutable invoice an existing parcel was booked under. The order code
+ * is the booking invoice at booking time, but the code can later be renamed
+ * (pre-dispatch) — reconciliation must keep using the ORIGINAL invoice,
+ * pinned into consignment metadata at rename time, never the new code.
+ */
+export function consignmentBookingInvoice(metadata: unknown, fallback: string): string {
+  if (metadata && typeof metadata === 'object' && !Array.isArray(metadata)) {
+    const record = metadata as Record<string, unknown>;
+    for (const key of ['bookingInvoice', 'invoice'] as const) {
+      const value = record[key];
+      if (typeof value === 'string' && value.trim()) return value.trim();
+    }
+  }
+  return fallback;
 }
 
 export function jsonInput(value: unknown): Prisma.InputJsonValue {

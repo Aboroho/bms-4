@@ -48,7 +48,7 @@ export function StatusChips({
         aria-current={statuses.length === 0 ? 'true' : undefined}
         className={cn(
           // min-h-10 keeps the phone tap target at 40px; md restores the compact desktop pill.
-          'inline-flex min-h-10 shrink-0 items-center justify-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors md:min-h-0',
+          'inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors md:min-h-0',
           statuses.length === 0 ? 'border-primary bg-primary text-primary-foreground' : 'bg-card hover:bg-accent',
         )}
       >
@@ -69,7 +69,7 @@ export function StatusChips({
               href={hrefFor(status)}
               aria-pressed={active}
               className={cn(
-                'inline-flex min-h-10 shrink-0 items-center justify-center rounded-full border px-2.5 py-1 text-xs font-medium transition-colors md:min-h-0',
+                'inline-flex min-h-10 shrink-0 items-center justify-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors md:min-h-0',
                 STATUS_TONE[status],
                 active && 'ring-2 ring-ring/40',
               )}

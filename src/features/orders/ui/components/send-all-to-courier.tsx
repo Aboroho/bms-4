@@ -6,7 +6,9 @@ import { toast } from 'sonner';
 import { Loader2, Truck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import { resumeBulkOperation, runBulkOperation, storedBulkOperationId } from '@/features/orders/ui/hooks/use-bulk-operation';
+import { getStatusWideCandidatesAction } from '@/features/orders/server/actions';
+import { BulkCandidatePreview, type BulkCandidatePreviewItem } from '@/features/orders/ui/components//bulk-candidate-preview';
+import { resumeBulkOperation, runBulkOperation, storedBulkOperationId, type BulkSelection } from '@/features/orders/ui/hooks/use-bulk-operation';
 import type { StatusWideResult } from '@/features/orders/application/commands/order-bulk';
 import type { BulkOperationSummary } from '@/features/orders/application/commands/order-bulk';
 
@@ -29,6 +31,9 @@ export function SendAllToCourier({ count }: { count: number }) {
   const [progress, setProgress] = React.useState<BulkOperationSummary | null>(null);
   const [result, setResult] = React.useState<StatusWideResult | null>(null);
   const [resumableId, setResumableId] = React.useState<string | null>(null);
+  const [candidates, setCandidates] = React.useState<BulkCandidatePreviewItem[] | null>(null);
+  const [selection, setSelection] = React.useState<BulkSelection>({ mode: 'all', deselectedOrderIds: [] });
+  const [selectedCount, setSelectedCount] = React.useState(0);
 
   React.useEffect(() => {
     setResumableId(storedBulkOperationId('COURIER_ALL'));
@@ -50,13 +55,27 @@ export function SendAllToCourier({ count }: { count: number }) {
     }
   };
 
+  const loadCandidates = async () => {
+    setCandidates(null);
+    setSelection({ mode: 'all', deselectedOrderIds: [] });
+    setSelectedCount(0);
+    try {
+      const response = await getStatusWideCandidatesAction({ type: 'COURIER_ALL' });
+      if (!response.ok) throw new Error(response.error);
+      setCandidates(response.data.map((candidate) => ({ orderId: candidate.orderId, code: candidate.code, statusLabel: 'Confirmed' })));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The candidate list could not be loaded.');
+      setCandidates([]);
+    }
+  };
+
   const run = async (resumeId?: string) => {
     setPending(true);
     setProgress(null);
     try {
       const outcome = resumeId
         ? await resumeBulkOperation('COURIER_ALL', resumeId, setProgress)
-        : await runBulkOperation('COURIER_ALL', setProgress);
+        : await runBulkOperation('COURIER_ALL', setProgress, selection);
       finish(outcome);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Booking could not be completed.');
@@ -71,7 +90,7 @@ export function SendAllToCourier({ count }: { count: number }) {
   return (
     <>
       <div className="flex items-center gap-1.5">
-        <Button type="button" size="sm" variant="success" className="h-8 gap-1.5 px-2.5 text-xs" onClick={() => { setOpen(true); setResult(null); setProgress(null); }}>
+        <Button type="button" size="sm" variant="success" className="h-8 gap-1.5 px-2.5 text-xs" onClick={() => { setOpen(true); setResult(null); setProgress(null); void loadCandidates(); }}>
           <Truck className="size-3.5 sm:size-4" /> Send all to courier ({count})
         </Button>
         {resumableId ? (
@@ -99,8 +118,8 @@ export function SendAllToCourier({ count }: { count: number }) {
           ) : (
             <>
               <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={pending}>Cancel</Button>
-              <Button type="button" onClick={() => void run()} loading={pending} disabled={pending}>
-                {pending ? 'Booking…' : `Book ${count} order${count === 1 ? '' : 's'}`}
+              <Button type="button" onClick={() => void run()} loading={pending} disabled={pending || candidates === null || selectedCount === 0}>
+                {pending ? 'Booking…' : `Book ${selectedCount} order${selectedCount === 1 ? '' : 's'}`}
               </Button>
             </>
           )
@@ -156,6 +175,23 @@ export function SendAllToCourier({ count }: { count: number }) {
           </div>
         ) : (
           <div className="space-y-3">
+            <p className="text-sm text-foreground">
+              Review the confirmed orders below — uncheck any you want to leave Confirmed for now. The server re-checks every selected order when booking starts.
+            </p>
+            {candidates === null ? (
+              <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" /> Loading orders…
+              </p>
+            ) : (
+              <BulkCandidatePreview
+                candidates={candidates}
+                disabled={pending}
+                onSelectionChange={(nextSelection, nextCount) => {
+                  setSelection(nextSelection);
+                  setSelectedCount(nextCount);
+                }}
+              />
+            )}
             <ul className="space-y-1.5 rounded-md border p-2.5 text-xs text-muted-foreground">
               <li>• Only orders already Confirmed and without a parcel are included — across all pages, regardless of the current search or other list filters.</li>
               <li>• Your selected store applies — nothing from another branch is touched.</li>

@@ -374,7 +374,7 @@ describe('responsive layout', () => {
     expect(expanded).toContain('LINE_STATUS_LABELS[line.status]');
   });
 
-  it('uses compact two-column mobile and four-column desktop order cards', () => {
+  it('uses one full-width order row at every viewport with sections side by side when wide', () => {
     const page = read('src/app/(dashboard)/orders/page.tsx');
     const grid = read('src/features/orders/ui/components//order-card-grid.tsx');
     const filters = read('src/features/orders/ui/components//order-filters.tsx');
@@ -383,11 +383,11 @@ describe('responsive layout', () => {
     const desktopUi = read('src/features/orders/ui/components//order-list-card-desktop-ui.tsx');
     const expanded = read('src/features/orders/ui/components//order-expanded-row.tsx');
     const ui = `${mobileUi}\n${desktopUi}\n${expanded}`;
-    // Responsive list grid: 1 column on narrow phones, 2 from wider-mobile /
-    // tablet, up to 3 on desktop. The card variant switch stays at 768px.
+    // One order per row at EVERY viewport — neighbouring orders never share a
+    // line. The card variant switch stays at 768px.
     expect(grid).toContain('grid-cols-1');
-    expect(grid).toContain('sm:grid-cols-2');
-    expect(grid).toContain('xl:grid-cols-3');
+    expect(grid).not.toContain('sm:grid-cols-2');
+    expect(grid).not.toContain('xl:grid-cols-3');
     expect(grid).not.toContain('space-y-3');
     expect(grid).toContain("'(min-width: 768px)'");
     // Same grid through the shared selection surface (selection spans the bar).
@@ -405,13 +405,14 @@ describe('responsive layout', () => {
     expect(mobileUi).toContain('grid-cols-2');
     expect(desktopUi).toContain('@container');
     expect(desktopUi).toContain('@md:grid-cols-2');
-    expect(desktopUi).toContain('@5xl:grid-cols-4');
+    expect(desktopUi).toContain('@5xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1.1fr)_minmax(0,1.1fr)_minmax(0,0.95fr)]');
     expect(desktopUi).not.toContain('lg:grid-cols-4');
     expect(desktopUi).not.toContain(' xl:grid-cols-4');
     expect(desktopUi).not.toContain('@xl:grid-cols-4');
-    // Selection checkbox placement: top-right of the desktop card; beside the
-    // View button in the mobile card's action row. Same controlled state both.
-    expect(desktopUi).toContain('absolute right-3 top-3');
+    // Selection checkbox placement: inline at the start of the desktop row
+    // (never absolutely positioned over the order information); beside the
+    // View button in the mobile card's action row. Same controlled state.
+    expect(desktopUi).not.toContain('absolute right-3 top-3');
     expect(mobileUi).toContain('onSelectedChange(event.target.checked)');
     expect(expanded).toContain('xl:grid-cols-2');
     expect(ui).not.toMatch(/grid-cols-(?:3|5|6)/);

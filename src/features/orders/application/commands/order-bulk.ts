@@ -669,10 +669,20 @@ async function assertOperationAccess(user: SessionUser, operationId: string) {
  * source status afterwards never join, and orders leaving it are revalidated
  * (and skipped with a reason) at processing time.
  *
- * Courier operations also snapshot Confirmed orders that already carry a
- * consignment without having transitioned — those are pre-settled UNKNOWN
- * so they surface for reconciliation instead of silently disappearing or
- * being booked again.
+ * Selection is explicit and never inferred from an absent/empty list:
+ *
+ * - `orderIds` — exactly this set (or a validation/scope error; nothing is
+ *   processed when any requested order sits outside the caller's store scope
+ *   or has left the source status).
+ * - `deselectedOrderIds` — every eligible order in scope MINUS this set; the
+ *   representation the preview dialogs use for large sweeps so the submitted
+ *   payload stays proportional to what the user unchecked, not to the set.
+ * - neither — the whole eligible set in scope (the classic sweep).
+ *
+ * Courier operations in the no-selection mode also snapshot Confirmed orders
+ * that already carry a consignment without having transitioned — those are
+ * pre-settled UNKNOWN so they surface for reconciliation instead of silently
+ * disappearing or being booked again.
  */
 export async function createStatusWideOperation(
   user: SessionUser,
@@ -680,8 +690,10 @@ export async function createStatusWideOperation(
   options: {
     provider?: string;
     consignmentIds?: Record<string, string | null | undefined>;
-    /** SELECTED courier mode: explicit order ids (never inferred from an empty/absent list). */
+    /** Explicit selected set (never inferred from an empty/absent list). */
     orderIds?: string[];
+    /** All eligible orders in scope minus this deselected set. */
+    deselectedOrderIds?: string[];
   } = {},
 ): Promise<BulkOperationSummary> {
   if (type === 'COURIER_ALL') {
@@ -694,49 +706,66 @@ export async function createStatusWideOperation(
   let candidates: Array<{ id: string; code: string }> = [];
   let inconsistent: Array<{ id: string; code: string }> = [];
 
-  if (type === 'CONFIRM_ALL') {
-    candidates = await prisma.order.findMany({
-      where: statusWideWhereForScope(scope.storeIds, ['PENDING']),
+  // DISPATCH_ALL is Packaged only: the sweep must never dispatch a
+  // Ready-to-dispatch order, because doing so bypasses the Ready Parcel
+  // packaging step. Ready orders dispatch one by one via the normal status
+  // workflow (with its rack-out acknowledgement) — selection or not.
+  const sourceStatuses: OrderStatus[] =
+    type === 'CONFIRM_ALL' ? ['PENDING'] : type === 'DISPATCH_ALL' ? ['PACKAGED'] : ['CONFIRMED'];
+  const baseExtra: Prisma.OrderWhereInput | undefined =
+    type === 'COURIER_ALL' ? { consignment: { is: null } } : undefined;
+
+  const resolveEligible = async (): Promise<Array<{ id: string; code: string }>> =>
+    prisma.order.findMany({
+      where: statusWideWhereForScope(scope.storeIds, sourceStatuses, baseExtra),
       select,
       orderBy: { id: 'asc' },
     });
-  } else if (type === 'DISPATCH_ALL') {
-    // Packaged only: the sweep must never dispatch a Ready-to-dispatch order,
-    // because doing so bypasses the Ready Parcel packaging step. Ready orders
-    // dispatch one by one via the normal status workflow (with its rack-out
-    // acknowledgement).
-    candidates = await prisma.order.findMany({
-      where: statusWideWhereForScope(scope.storeIds, ['PACKAGED']),
+
+  const resolveExplicit = async (): Promise<Array<{ id: string; code: string }>> => {
+    const requestedIds = [...new Set(options.orderIds ?? [])];
+    if (requestedIds.length === 0) {
+      throw new ValidationError(
+        type === 'COURIER_ALL' ? 'Select at least one order for selected courier booking.' : 'Select at least one order to continue.',
+        { orderIds: ['Required'] },
+      );
+    }
+    const conditions: Prisma.OrderWhereInput[] = [{ id: { in: requestedIds } }];
+    if (baseExtra) conditions.push(baseExtra);
+    const found = await prisma.order.findMany({
+      where: statusWideWhereForScope(scope.storeIds, sourceStatuses, { AND: conditions }),
       select,
       orderBy: { id: 'asc' },
     });
+    const eligibleIds = new Set(found.map((candidate) => candidate.id));
+    const outsideScope = requestedIds.filter((orderId) => !eligibleIds.has(orderId));
+    if (outsideScope.length > 0) {
+      throw new DomainError(
+        type === 'COURIER_ALL'
+          ? `No parcels were booked: ${outsideScope.length} of ${requestedIds.length} requested orders are not Confirmed orders without a parcel in your selected store scope. Refresh the list and try again.`
+          : `No orders were changed: ${outsideScope.length} of ${requestedIds.length} requested orders are not ${type === 'CONFIRM_ALL' ? 'Pending orders' : 'Packaged orders'} in your selected store scope. Refresh the list and try again.`,
+        type === 'COURIER_ALL' ? 'BULK_COURIER_SCOPE' : 'BULK_SELECTION_SCOPE',
+      );
+    }
+    return found;
+  };
+
+  if (options.orderIds && options.deselectedOrderIds) {
+    throw new ValidationError('Provide either an explicit selection or a deselected set, not both.', {
+      orderIds: ['Conflicting selection'],
+      deselectedOrderIds: ['Conflicting selection'],
+    });
+  }
+  if (options.orderIds) {
+    candidates = await resolveExplicit();
+  } else if (options.deselectedOrderIds) {
+    // Exclusions can only shrink the server-resolved eligible set, never widen
+    // it — unknown deselected ids are simply inert.
+    const excluded = new Set(options.deselectedOrderIds);
+    candidates = (await resolveEligible()).filter((candidate) => !excluded.has(candidate.id));
   } else {
-    if (options.orderIds) {
-      const requestedIds = [...new Set(options.orderIds)];
-      if (requestedIds.length === 0) {
-        throw new ValidationError('Select at least one order for selected courier booking.', { orderIds: ['Required'] });
-      }
-      candidates = await prisma.order.findMany({
-        where: statusWideWhereForScope(scope.storeIds, ['CONFIRMED'], {
-          AND: [{ consignment: { is: null } }, { id: { in: requestedIds } }],
-        }),
-        select,
-        orderBy: { id: 'asc' },
-      });
-      const eligibleIds = new Set(candidates.map((candidate) => candidate.id));
-      const outsideScope = requestedIds.filter((orderId) => !eligibleIds.has(orderId));
-      if (outsideScope.length > 0) {
-        throw new DomainError(
-          `No parcels were booked: ${outsideScope.length} of ${requestedIds.length} requested orders are not Confirmed orders without a parcel in your selected store scope. Refresh the list and try again.`,
-          'BULK_COURIER_SCOPE',
-        );
-      }
-    } else {
-      candidates = await prisma.order.findMany({
-        where: statusWideWhereForScope(scope.storeIds, ['CONFIRMED'], { consignment: { is: null } }),
-        select,
-        orderBy: { id: 'asc' },
-      });
+    candidates = await resolveEligible();
+    if (type === 'COURIER_ALL') {
       inconsistent = await prisma.order.findMany({
         where: statusWideWhereForScope(scope.storeIds, ['CONFIRMED'], { consignment: { isNot: null } }),
         select,
@@ -780,6 +809,31 @@ export async function createStatusWideOperation(
     return operation;
   });
   return operationSummary(created);
+}
+
+export type StatusWideCandidate = { orderId: string; code: string; status: OrderStatus };
+
+/**
+ * The server-authorized candidate list behind the bulk preview dialogs:
+ * exactly the orders a status-wide operation would process for this caller
+ * right now (selected store scope, source status, courier bookability),
+ * fetched as id/code/status only — previews never read full orders. The
+ * dialog's selection is revalidated against this same scope at operation
+ * creation, so a stale or tampered list cannot widen it.
+ */
+export async function statusWideCandidates(user: SessionUser, type: BulkOperationType): Promise<StatusWideCandidate[]> {
+  if (type === 'COURIER_ALL') {
+    const { requireCourierPermission } = await import('@/features/courier/server');
+    requireCourierPermission(user);
+  }
+  const scope = await resolveStatusWideScope(user);
+  const statuses: OrderStatus[] = type === 'CONFIRM_ALL' ? ['PENDING'] : type === 'DISPATCH_ALL' ? ['PACKAGED'] : ['CONFIRMED'];
+  const rows = await prisma.order.findMany({
+    where: statusWideWhereForScope(scope.storeIds, statuses, type === 'COURIER_ALL' ? { consignment: { is: null } } : undefined),
+    select: { id: true, code: true, status: true },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+  });
+  return rows.map((row) => ({ orderId: row.id, code: row.code, status: row.status }));
 }
 
 /** Progress + one page of per-candidate results for a durable operation. */

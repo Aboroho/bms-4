@@ -64,6 +64,8 @@ const pt = (min: number, max: number, fallback: number) => z.coerce.number().min
 const ratio = (min: number, max: number, fallback: number) => z.coerce.number().min(min).max(max).default(fallback);
 const flag = (fallback: boolean) => z.boolean().default(fallback);
 const label = (fallback: string, max = 40) => z.string().trim().max(max).default(fallback);
+/** Optional per-field colour: null inherits the document's text colour. */
+const colorOverride = () => z.string().trim().regex(HEX_COLOR, 'Use a #rrggbb colour').nullable().default(null);
 
 /** Invoice money lines shared by both invoice documents. */
 const invoiceTotalsVisibility = {
@@ -322,21 +324,66 @@ const courierLabelSettingsSchema = z
     showBrand: flag(true),
     brandFontSizePt: pt(6, 20, 9),
     brandWeight: weight('800'),
+    brandAlign: align('left'),
+    brandLineHeight: ratio(1, 1.8, 1.05),
+    brandColor: colorOverride(),
+    // Brand image — same field names/semantics as the invoice documents.
+    // Shown grayscale (preview and print) inside its configured box with
+    // object-fit contain, so aspect ratio is handled without distortion and
+    // the layout engine measures the exact configured height.
+    logoUrl: z.string().trim().max(1000).default(''),
+    showLogo: flag(false),
+    logoWidthMm: mm(8, 90, 30),
+    logoHeightMm: mm(4, 60, 14),
+    logoGrayscale: flag(true),
     // Order + recipient
     showOrderCode: flag(true),
     orderFontSizePt: pt(6, 18, 8),
     orderWeight: weight('800'),
+    orderAlign: align('left'),
+    orderLineHeight: ratio(1, 1.8, 1.1),
+    orderColor: colorOverride(),
     showCustomerName: flag(true),
     customerFontSizePt: pt(5, 14, 7.5),
     customerWeight: weight('700'),
+    customerAlign: align('left'),
+    customerColor: colorOverride(),
+    customerTopGapMm: mm(0, 6, 1.2),
     showPhone: flag(true),
     phoneFontSizePt: pt(5, 14, 7.5),
+    phoneWeight: weight('400'),
+    phoneAlign: align('left'),
+    phoneColor: colorOverride(),
     showAddress: flag(true),
     addressFontSizePt: pt(5, 14, 7.5),
+    addressWeight: weight('400'),
+    addressAlign: align('left'),
+    addressLineHeight: ratio(1, 1.8, 1.08),
+    addressColor: colorOverride(),
+    // Dates: Booked stays under the order code; Printed is the bottom-right
+    // footer (independent block, reserved in the physical geometry).
+    showBookedAt: flag(true),
+    bookedLabel: label('Booked'),
+    bookedFontSizePt: pt(5, 12, 6.5),
+    bookedWeight: weight('400'),
+    datesLineHeight: ratio(1, 1.8, 1.15),
+    showPrintedOn: flag(true),
+    printedLabel: label('Printed'),
+    printedOnFontSizePt: pt(5, 12, 6.5),
+    printedOnWeight: weight('400'),
+    printedOnLineHeight: ratio(1, 1.8, 1.15),
+    printedOnColor: colorOverride(),
     // Courier + consignment
     showCourierName: flag(true),
+    courierNameWeight: weight('700'),
+    courierNameAlign: align('left'),
+    courierNameColor: colorOverride(),
     showConsignment: flag(true),
     consignmentFontSizePt: pt(5, 14, 7),
+    consignmentWeight: weight('800'),
+    consignmentAlign: align('left'),
+    consignmentLineHeight: ratio(1, 1.8, 1.05),
+    consignmentColor: colorOverride(),
     showPageIndicator: flag(true),
     pageIndicatorFormat: z.enum(['fraction', 'page-n']).default('fraction'),
     // Barcode
@@ -346,16 +393,40 @@ const courierLabelSettingsSchema = z
     barcodeMarginMm: mm(0, 6, 0.35),
     barcodeQuietZoneMm: mm(2, 8, 2.5),
     barcodeShowValue: flag(false),
+    barcodeValueWeight: weight('400'),
     // COD block
     showCod: flag(true),
     codLabel: label('COD'),
     prepaidLabel: label('Prepaid'),
     codFontSizePt: pt(6, 20, 10),
+    codWeight: weight('800'),
+    codColor: colorOverride(),
     // Items
     showItems: flag(true),
     itemsHeading: label('ITEMS'),
     itemsFontSizePt: pt(5, 12, 7),
+    itemsWeight: weight('400'),
     itemsHeadingFontSizePt: pt(4, 12, 6),
+    itemsHeadingWeight: weight('800'),
+    itemsHeadingAlign: align('left'),
+    itemsHeadingLineHeight: ratio(1, 1.8, 1.15),
+    itemsHeadingColor: colorOverride(),
+    itemsTopGapMm: mm(0, 6, 0.6),
+    itemsHeadingGapMm: mm(0, 4, 0.5),
+    // Item table columns + borders. Numeric columns stay right-aligned;
+    // headings are text settings rendered right-aligned for numeric columns.
+    skuHeading: label('SKU', 20),
+    priceHeading: label('PRICE', 20),
+    qtyHeading: label('QTY', 20),
+    totalHeading: label('TOTAL PRICE', 20),
+    columnHeadingWeight: weight('800'),
+    skuColumnWeight: ratio(0.4, 4, 1),
+    priceColumnWeight: ratio(0.1, 1.2, 0.2),
+    quantityColumnWeight: ratio(0.05, 0.8, 0.1),
+    totalColumnWeight: ratio(0.1, 1.5, 0.26),
+    tableBorderStyle: z.enum(['none', 'horizontal', 'full']).default('horizontal'),
+    tableBorderWidthMm: mm(0, 1, 0.2),
+    tableBorderColor: color('#000000'),
     // Structure
     headerRatioPercent: ratio(35, 75, 60),
     sectionSpacingMm: mm(0, 6, 0.6),

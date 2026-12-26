@@ -58,8 +58,8 @@ export function FormField({
         than its neighbour in the same row and the inputs stopped aligning —
         worst on phones, where these fields sit side by side.
       */}
-      <div className="flex min-h-5 items-center gap-1">
-        <Label htmlFor={id} className="flex items-center gap-1">
+      <div className="flex min-h-5 items-center gap-0.5 sm:gap-1">
+        <Label htmlFor={id} className="flex items-center gap-0.5 sm:gap-1">
           {label}
           {required ? (
             <span className="text-destructive" aria-hidden>

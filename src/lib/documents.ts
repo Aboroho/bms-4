@@ -59,6 +59,21 @@ export function formatDocumentNumber(kind: DocumentKind, value: number, width = 
   return `${PREFIX[kind]}-${String(value).padStart(width, '0')}`;
 }
 
+/**
+ * Raises a sequence's counter to at least `atLeast` inside the caller's
+ * transaction, so automatically generated numbers can never collide with a
+ * manually assigned code in the same series (e.g. an order manually renamed
+ * to ORD-000120 must not let the generator later mint ORD-000120 for a new
+ * order). Monotonic only: a lower `atLeast` never moves the counter back.
+ */
+export async function reserveDocumentNumberFloor(tx: Tx, kind: DocumentKind, atLeast: number): Promise<void> {
+  const prefix = PREFIX[kind];
+  await tx.$executeRaw`
+    INSERT INTO "DocumentSequence" ("id", "current") VALUES (${prefix}, ${atLeast})
+    ON CONFLICT ("id") DO UPDATE SET "current" = GREATEST("DocumentSequence"."current", EXCLUDED."current")
+  `;
+}
+
 /** Convenience for scripts and seeds that run outside a transaction. */
 export async function nextDocumentNumberStandalone(kind: DocumentKind): Promise<string> {
   return prisma.$transaction((tx) => nextDocumentNumber(tx, kind));

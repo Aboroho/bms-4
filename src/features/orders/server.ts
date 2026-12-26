@@ -3,6 +3,7 @@
 import 'server-only';
 
 export * from './application/commands/cancel-order';
+export * from './application/commands/change-order-code';
 export * from './application/commands/change-order-status';
 export * from './application/commands/create-order';
 export * from './application/commands/dispatch-order';

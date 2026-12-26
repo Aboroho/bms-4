@@ -1,19 +1,15 @@
 'use client';
 
 import * as React from 'react';
-import { CalendarDays, Printer } from 'lucide-react';
+import { CalendarDays } from 'lucide-react';
 import type { CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
 import { printFontStack } from '@/features/pos/schemas/printing-settings.schema';
 import {
-  COURIER_LABEL_COLUMNS,
   COURIER_LABEL_COLUMN_GAP_MM,
-  COURIER_LABEL_COLUMN_WEIGHTS,
-  COURIER_LABEL_CUSTOMER_GAP_MM,
   COURIER_LABEL_HEADER_COLUMN_GAP_MM,
-  COURIER_LABEL_ITEMS_HEADING_GAP_MM,
-  COURIER_LABEL_ITEMS_HEADING_LINE_HEIGHT,
   COURIER_LABEL_LINE_HEIGHT,
+  COURIER_LABEL_PRINTED_FOOTER_GAP_MM,
   COURIER_LABEL_ROW_GAP_MM,
   COURIER_LABEL_SMALL_TEXT_MIN_PT,
   courierLabelBarcodeValueLineMm,
@@ -23,6 +19,8 @@ import {
   courierLabelGeometry,
   courierLabelItemCells,
   courierLabelItemsAreaHeightMm,
+  courierLabelPrintedFooterMm,
+  courierLabelSettingsColumnWeights,
   formatCourierLabelDate,
   formatWholeTaka,
   layoutCourierLabelItems,
@@ -31,7 +29,7 @@ import {
   type CourierLabelItem,
 } from '@/features/pos/domain/courier-label-layout';
 import { printPageCss } from '@/features/pos/domain/print-documents';
-import { PrintDocumentRoot } from './document-kit';
+import { PrintDocumentRoot, PrintLogo } from './document-kit';
 import {
   fitCode128ToWidth,
   renderCode128Svg,
@@ -290,42 +288,42 @@ function BarcodeBlock({
  * The grid template, column gap and row gap derive from the SAME constants the
  * layout engine measures with, so a fitted row count can never be clipped.
  */
-export function CourierLabelItemsTable({ items }: { items: CourierLabelItem[] }) {
+export function CourierLabelItemsTable({ items, settings: s }: { items: CourierLabelItem[]; settings: CourierLabelSettings }) {
   const numeric: React.CSSProperties = { textAlign: 'right', whiteSpace: 'nowrap' };
+  const weights = courierLabelSettingsColumnWeights(s);
+  const gridTemplateColumns = `minmax(0, ${weights.sku}fr) ${weights.price}fr ${weights.quantity}fr ${weights.total}fr`;
+  const headings = [s.skuHeading, s.priceHeading, s.qtyHeading, s.totalHeading];
+  const border = s.tableBorderStyle === 'none' ? undefined : `${s.tableBorderWidthMm}mm solid ${s.tableBorderColor}`;
+  const vertical = s.tableBorderStyle === 'full' ? border : undefined;
+  const rowStyle = (withBorder: boolean): React.CSSProperties => ({
+    display: 'grid',
+    gridTemplateColumns,
+    columnGap: `${COURIER_LABEL_COLUMN_GAP_MM}mm`,
+    borderBottom: withBorder ? border : undefined,
+  });
   return (
-    <div role="table" style={{ display: 'grid', rowGap: `${COURIER_LABEL_ROW_GAP_MM}mm` }}>
+    <div role="table" style={{ display: 'grid', rowGap: `${COURIER_LABEL_ROW_GAP_MM}mm`, fontWeight: Number(s.itemsWeight) }}>
       <div
         role="row"
         style={{
-          display: 'grid',
-          gridTemplateColumns: `minmax(0, ${COURIER_LABEL_COLUMN_WEIGHTS.sku}fr) ${COURIER_LABEL_COLUMN_WEIGHTS.price}fr ${COURIER_LABEL_COLUMN_WEIGHTS.quantity}fr ${COURIER_LABEL_COLUMN_WEIGHTS.total}fr`,
-          columnGap: `${COURIER_LABEL_COLUMN_GAP_MM}mm`,
-          fontWeight: 800,
-          borderBottom: '0.2mm solid currentColor',
+          ...rowStyle(s.tableBorderStyle !== 'none'),
+          fontWeight: Number(s.columnHeadingWeight),
           paddingBottom: `${COURIER_LABEL_ROW_GAP_MM}mm`,
         }}
       >
-        <span role="columnheader">{COURIER_LABEL_COLUMNS[0]}</span>
-        <span role="columnheader" style={numeric}>{COURIER_LABEL_COLUMNS[1]}</span>
-        <span role="columnheader" style={numeric}>{COURIER_LABEL_COLUMNS[2]}</span>
-        <span role="columnheader" style={numeric}>{COURIER_LABEL_COLUMNS[3]}</span>
+        <span role="columnheader">{headings[0]}</span>
+        <span role="columnheader" style={{ ...numeric, borderLeft: vertical }}>{headings[1]}</span>
+        <span role="columnheader" style={{ ...numeric, borderLeft: vertical }}>{headings[2]}</span>
+        <span role="columnheader" style={{ ...numeric, borderLeft: vertical, borderRight: vertical }}>{headings[3]}</span>
       </div>
       {items.map((item, index) => {
         const cells = courierLabelItemCells(item);
         return (
-          <div
-            role="row"
-            key={`${item.sku}-${index}`}
-            style={{
-              display: 'grid',
-              gridTemplateColumns: `minmax(0, ${COURIER_LABEL_COLUMN_WEIGHTS.sku}fr) ${COURIER_LABEL_COLUMN_WEIGHTS.price}fr ${COURIER_LABEL_COLUMN_WEIGHTS.quantity}fr ${COURIER_LABEL_COLUMN_WEIGHTS.total}fr`,
-              columnGap: `${COURIER_LABEL_COLUMN_GAP_MM}mm`,
-            }}
-          >
+          <div role="row" key={`${item.sku}-${index}`} style={rowStyle(s.tableBorderStyle !== 'none')}>
             <span role="cell" data-print-field="itemSku" style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{cells.sku}</span>
-            <span role="cell" style={numeric}>{cells.price}</span>
-            <span role="cell" style={numeric}>{cells.quantity}</span>
-            <span role="cell" style={numeric}>{cells.total}</span>
+            <span role="cell" style={{ ...numeric, borderLeft: vertical }}>{cells.price}</span>
+            <span role="cell" style={{ ...numeric, borderLeft: vertical }}>{cells.quantity}</span>
+            <span role="cell" style={{ ...numeric, borderLeft: vertical, borderRight: vertical }}>{cells.total}</span>
           </div>
         );
       })}
@@ -385,10 +383,26 @@ export function CourierLabelPageArtifact({
 
   const recipientSection = (
     <section data-print-field="recipient" style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap }}>
+      {geometry.logoBlockMm > 0 ? (
+        <PrintLogo
+          url={s.logoUrl}
+          widthMm={Math.min(s.logoWidthMm, geometry.recipientColumnWidthMm)}
+          heightMm={s.logoHeightMm}
+          align={s.brandAlign}
+          grayscale={s.logoGrayscale}
+        />
+      ) : null}
       {s.showBrand ? (
         <div
           data-print-field="brand"
-          style={{ fontSize: `${s.brandFontSizePt}pt`, fontWeight: Number(s.brandWeight), lineHeight: 1.05, overflowWrap: 'anywhere' }}
+          style={{
+            fontSize: `${s.brandFontSizePt}pt`,
+            fontWeight: Number(s.brandWeight),
+            lineHeight: s.brandLineHeight,
+            textAlign: s.brandAlign,
+            color: s.brandColor ?? s.textColor,
+            overflowWrap: 'anywhere',
+          }}
         >
           {s.brandName || order.brandName || order.storeName}
         </div>
@@ -396,49 +410,78 @@ export function CourierLabelPageArtifact({
       {s.showOrderCode ? (
         <div
           data-print-field="orderCode"
-          style={{ fontSize: `${s.orderFontSizePt}pt`, fontWeight: Number(s.orderWeight), lineHeight: 1.1, overflowWrap: 'anywhere' }}
+          style={{
+            fontSize: `${s.orderFontSizePt}pt`,
+            fontWeight: Number(s.orderWeight),
+            lineHeight: s.orderLineHeight,
+            textAlign: s.orderAlign,
+            color: s.orderColor ?? s.textColor,
+            overflowWrap: 'anywhere',
+          }}
         >
           {order.code}
         </div>
       ) : null}
-      <div
-        data-print-field="dates"
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          columnGap: '1.2mm',
-          fontSize: `${datesPt}pt`,
-          lineHeight: 1.15,
-        }}
-      >
-        {order.bookedAt ? (
+      {s.showBookedAt && order.bookedAt ? (
+        <div
+          data-print-field="dates"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            columnGap: '1.2mm',
+            fontSize: `${s.bookedFontSizePt}pt`,
+            fontWeight: Number(s.bookedWeight),
+            lineHeight: s.datesLineHeight,
+          }}
+        >
           <span data-print-field="bookedAt" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6mm' }}>
             <CalendarDays aria-hidden style={{ width: '1em', height: '1em', flex: 'none' }} />
-            <span>Booked {formatCourierLabelDate(order.bookedAt)}</span>
+            <span>{s.bookedLabel} {formatCourierLabelDate(order.bookedAt)}</span>
           </span>
-        ) : null}
-        {order.bookedAt ? <span aria-hidden>·</span> : null}
-        <span data-print-field="printedAt" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6mm' }}>
-          <Printer aria-hidden style={{ width: '1em', height: '1em', flex: 'none' }} />
-          <span>Printed {formatCourierLabelDate(printedAt ?? new Date())}</span>
-        </span>
-      </div>
+        </div>
+      ) : null}
       {s.showCustomerName ? (
         <div
           data-print-field="customerName"
-          style={{ fontSize: `${s.customerFontSizePt}pt`, fontWeight: Number(s.customerWeight), overflowWrap: 'anywhere', marginTop: `${COURIER_LABEL_CUSTOMER_GAP_MM}mm` }}
+          style={{
+            fontSize: `${s.customerFontSizePt}pt`,
+            fontWeight: Number(s.customerWeight),
+            overflowWrap: 'anywhere',
+            marginTop: `${s.customerTopGapMm}mm`,
+            textAlign: s.customerAlign,
+            color: s.customerColor ?? s.textColor,
+          }}
         >
           {order.customerName}
         </div>
       ) : null}
       {s.showPhone ? (
-        <div data-print-field="phone" style={{ fontSize: `${s.phoneFontSizePt}pt`, overflowWrap: 'anywhere' }}>
+        <div
+          data-print-field="phone"
+          style={{
+            fontSize: `${s.phoneFontSizePt}pt`,
+            fontWeight: Number(s.phoneWeight),
+            overflowWrap: 'anywhere',
+            textAlign: s.phoneAlign,
+            color: s.phoneColor ?? s.textColor,
+          }}
+        >
           {order.customerPhone || 'Phone not provided'}
         </div>
       ) : null}
       {s.showAddress ? (
-        <div data-print-field="address" style={{ fontSize: `${s.addressFontSizePt}pt`, overflowWrap: 'anywhere', lineHeight: 1.08 }}>
+        <div
+          data-print-field="address"
+          style={{
+            fontSize: `${s.addressFontSizePt}pt`,
+            fontWeight: Number(s.addressWeight),
+            overflowWrap: 'anywhere',
+            lineHeight: s.addressLineHeight,
+            textAlign: s.addressAlign,
+            color: s.addressColor ?? s.textColor,
+          }}
+        >
           {order.customerAddress || 'Delivery address not provided'}
         </div>
       ) : null}
@@ -450,7 +493,17 @@ export function CourierLabelPageArtifact({
       {s.showCourierName || s.showPageIndicator ? (
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '1mm' }}>
           {s.showCourierName ? (
-            <strong data-print-field="courierName" style={{ minWidth: 0, fontSize: `${s.fontSizePt}pt`, overflowWrap: 'anywhere' }}>
+            <strong
+              data-print-field="courierName"
+              style={{
+                minWidth: 0,
+                fontSize: `${s.fontSizePt}pt`,
+                fontWeight: Number(s.courierNameWeight),
+                textAlign: s.courierNameAlign,
+                color: s.courierNameColor ?? s.textColor,
+                overflowWrap: 'anywhere',
+              }}
+            >
               {order.courierName}
             </strong>
           ) : <span />}
@@ -467,8 +520,10 @@ export function CourierLabelPageArtifact({
           style={{
             fontFamily: printFontStack('mono'),
             fontSize: `${s.consignmentFontSizePt}pt`,
-            fontWeight: 800,
-            lineHeight: 1.05,
+            fontWeight: Number(s.consignmentWeight),
+            lineHeight: s.consignmentLineHeight,
+            textAlign: s.consignmentAlign,
+            color: s.consignmentColor ?? s.textColor,
             overflowWrap: 'anywhere',
           }}
         >
@@ -482,7 +537,7 @@ export function CourierLabelPageArtifact({
           style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '1mm', fontSize: `${s.fontSizePt}pt` }}
         >
           <span>{Number(order.codAmount) > 0 ? s.codLabel : ''}</span>
-          <strong style={{ fontSize: `${s.codFontSizePt}pt`, fontWeight: 800, textAlign: 'right', overflowWrap: 'anywhere' }}>
+          <strong style={{ fontSize: `${s.codFontSizePt}pt`, fontWeight: Number(s.codWeight), color: s.codColor ?? s.textColor, textAlign: 'right', overflowWrap: 'anywhere' }}>
             {Number(order.codAmount) > 0 ? formatWholeTaka(order.codAmount) : s.prepaidLabel}
           </strong>
         </div>
@@ -540,6 +595,7 @@ export function CourierLabelPageArtifact({
                 textAlign: 'center',
                 fontFamily: printFontStack('mono'),
                 fontSize: `${Math.max(COURIER_LABEL_SMALL_TEXT_MIN_PT, s.consignmentFontSizePt - 1)}pt`,
+                fontWeight: Number(s.barcodeValueWeight),
                 lineHeight: COURIER_LABEL_LINE_HEIGHT,
                 height: `${barcodeValueLineMm}mm`,
                 overflow: 'hidden',
@@ -552,16 +608,18 @@ export function CourierLabelPageArtifact({
       ) : null}
 
       {s.showItems ? (
-        <section data-print-field="items" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 'none', paddingTop: `${s.sectionSpacingMm}mm` }}>
+        <section data-print-field="items" style={{ display: 'flex', flexDirection: 'column', minHeight: 0, flex: 'none', paddingTop: `${s.itemsTopGapMm}mm` }}>
           <div
             data-print-field="itemsHeading"
             style={{
               flex: 'none',
               fontSize: `${s.itemsHeadingFontSizePt}pt`,
-              fontWeight: 800,
+              fontWeight: Number(s.itemsHeadingWeight),
               letterSpacing: '0.1em',
-              lineHeight: COURIER_LABEL_ITEMS_HEADING_LINE_HEIGHT,
-              marginBottom: `${COURIER_LABEL_ITEMS_HEADING_GAP_MM}mm`,
+              lineHeight: s.itemsHeadingLineHeight,
+              textAlign: s.itemsHeadingAlign,
+              color: s.itemsHeadingColor ?? s.textColor,
+              marginBottom: `${s.itemsHeadingGapMm}mm`,
             }}
           >
             {s.itemsHeading}
@@ -573,16 +631,38 @@ export function CourierLabelPageArtifact({
               height: `${itemsAreaHeightMm}mm`,
               overflow: 'hidden',
               fontSize: `${page.fontSizePt}pt`,
+              fontWeight: Number(s.itemsWeight),
               lineHeight: String(s.lineHeight),
             }}
           >
             {page.items.length === 0 ? (
               'No line items'
             ) : (
-              <CourierLabelItemsTable items={page.items} />
+              <CourierLabelItemsTable items={page.items} settings={s} />
             )}
           </div>
         </section>
+      ) : null}
+
+      {s.showPrintedOn ? (
+        <div
+          data-print-field="printedOn"
+          style={{
+            flex: 'none',
+            marginTop: 'auto',
+            height: `${courierLabelPrintedFooterMm(s)}mm`,
+            paddingTop: `${COURIER_LABEL_PRINTED_FOOTER_GAP_MM}mm`,
+            boxSizing: 'border-box',
+            textAlign: 'right',
+            fontSize: `${s.printedOnFontSizePt}pt`,
+            fontWeight: Number(s.printedOnWeight),
+            lineHeight: s.printedOnLineHeight,
+            color: s.printedOnColor ?? s.textColor,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {s.printedLabel} {formatCourierLabelDate(printedAt ?? new Date())}
+        </div>
       ) : null}
     </article>
   );

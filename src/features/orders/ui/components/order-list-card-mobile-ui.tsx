@@ -48,7 +48,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
       className="w-full min-w-0 overflow-hidden rounded-2xl border bg-card shadow-sm shadow-foreground/[0.03]"
     >
       <div data-order-card-main className="min-w-0 divide-y divide-border/60">
-        <section data-order-card-section="order" aria-label={`Order information for ${data.code}`} className="min-w-0 space-y-1.5 px-3 pb-2 pt-2.5">
+        <section data-order-card-section="order" aria-label={`Order information for ${data.code}`} className="min-w-0 space-y-1 px-3 pb-1.5 pt-2">
           <div className="flex min-w-0 items-start justify-between gap-2">
             <div data-order-card-order-identity className="flex min-w-0 flex-nowrap items-center gap-1">
               <Link
@@ -80,7 +80,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
 
         </section>
 
-        <section data-order-card-section="customer" aria-label={`Customer for ${data.code}`} className="min-w-0 space-y-0.5 px-3 py-2">
+        <section data-order-card-section="customer" aria-label={`Customer for ${data.code}`} className="min-w-0 space-y-0.5 px-3 py-1.5">
           <p className="flex min-w-0 items-start gap-1.5 text-sm font-medium leading-snug text-foreground">
             <UserRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
             <span className="min-w-0 break-words">{data.customerName}</span>
@@ -120,7 +120,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
         <section
           data-order-card-section="facts"
           aria-label={`Payment and courier for ${data.code}`}
-          className="min-w-0 space-y-2 px-3 py-2"
+          className="min-w-0 space-y-1.5 px-3 py-1.5"
         >
           <dl data-payment-summary className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-1.5">
             <div className="min-w-0">
@@ -164,7 +164,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
           ) : null}
         </section>
 
-        <section data-order-card-section="actions" aria-label={`Actions for ${data.code}`} className="min-w-0 px-3 py-2">
+        <section data-order-card-section="actions" aria-label={`Actions for ${data.code}`} className="min-w-0 px-3 py-1.5">
           {/*
             The bulk toolbar renders at every width now, so phones get the same
             controlled per-order checkbox as desktop — selection state is shared,
@@ -209,7 +209,7 @@ export function OrderListCardMobileUI({ data, details, expanded, onToggle, selec
         aria-controls={expanded ? detailsId : undefined}
         aria-label={`${expanded ? 'Hide' : 'Show'} details for ${data.code}`}
         className={cn(
-          'flex w-full items-center justify-between gap-3 border-t border-border/60 bg-muted/30 px-3 py-2 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-primary/[0.05] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none',
+          'flex w-full items-center justify-between gap-3 border-t border-border/60 bg-muted/30 px-3 py-1.5 text-left text-sm font-medium text-muted-foreground transition-colors hover:bg-primary/[0.05] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring motion-reduce:transition-none',
           expanded ? '' : 'rounded-b-2xl',
         )}
       >

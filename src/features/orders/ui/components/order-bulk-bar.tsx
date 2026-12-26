@@ -406,8 +406,14 @@ export function OrderBulkBar({
           {sendAll}
           {confirmAll}
           {dispatchAll}
-          {bulkPrint}
-          {printAll}
+          {/* Printing from the order list is desktop-only: the flyer/invoice
+              print flows need a real printer flow, so on phones the print
+              triggers are hidden entirely (responsive visibility, never JS
+              device detection) while every other bulk action stays usable. */}
+          <span className="hidden md:contents">
+            {bulkPrint}
+            {printAll}
+          </span>
           {selected.length > 0 ? (
             <Button type="button" size="sm" variant="ghost" className="h-8 px-2 text-xs" onClick={clearSelection}>
               Clear

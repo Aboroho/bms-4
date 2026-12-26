@@ -240,7 +240,7 @@ export function PickerSelectedLine({
 }) {
   return (
     <div data-testid="order-picker-selected-line" data-sku={line.sku} className="flex min-w-0 items-center gap-2 rounded-xl border border-border/80 bg-background p-2">
-      <PickerProductImage src={line.imageUrl} alt="" className="size-9 rounded border" />
+      <PickerProductImage src={line.imageUrl} alt="" className="size-12 shrink-0 rounded border sm:size-14" />
       <div className="min-w-0 flex-1">
         <p data-testid="order-picker-selected-sku" className="break-all font-mono text-xs font-medium">
           {line.sku}

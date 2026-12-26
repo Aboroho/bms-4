@@ -17,6 +17,7 @@ import {
   getStatusWideOperation,
   processStatusWideOperationChunk,
   retryFailedStatusWideOperation,
+  statusWideCandidates,
   statusWideCounts,
 } from '@/features/orders/server';
 
@@ -483,3 +484,95 @@ describe('selected-order bulk status atomicity', () => {
   });
 });
 
+
+describe('bulk preview selection (explicit + deselected sets)', () => {
+  async function pendingOrder(store = storeId): Promise<string> {
+    // The clerk is only assigned to storeId; foreign orders are created by
+    // the super-admin so they exist outside the clerk's scope.
+    const order = await createOrder(store === storeId ? clerk : admin, baseOrder(store));
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING');
+    return order.id;
+  }
+
+  async function drain(operationId: string) {
+    let summary = await processStatusWideOperationChunk(clerk, operationId, 50);
+    while (summary.remainingCount > 0) {
+      summary = await processStatusWideOperationChunk(clerk, operationId, 50);
+    }
+    return summary;
+  }
+
+  it('lists only server-authorized candidates (id/code/status) for the preview dialog', async () => {
+    const mine = await pendingOrder();
+    const foreign = await pendingOrder(otherStoreId);
+    const candidates = await statusWideCandidates(clerk, 'CONFIRM_ALL');
+    expect(candidates.map((candidate) => candidate.orderId)).toEqual([mine]);
+    expect(candidates[0]).toMatchObject({ status: 'PENDING' });
+    expect(typeof candidates[0]?.code).toBe('string');
+    expect(foreign).not.toBe(mine);
+  });
+
+  it('confirm-all with an explicit selection processes exactly those orders', async () => {
+    const a = await pendingOrder();
+    const b = await pendingOrder();
+    const c = await pendingOrder();
+    const operation = await createStatusWideOperation(clerk, 'CONFIRM_ALL', { orderIds: [a, b] });
+    expect(operation.candidateCount).toBe(2);
+    await drain(operation.id);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a } })).status).toBe('CONFIRMED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: b } })).status).toBe('CONFIRMED');
+    // Unchecked in the preview: untouched.
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: c } })).status).toBe('PENDING');
+  });
+
+  it('confirm-all with a deselected set processes all eligible minus the exclusions', async () => {
+    const a = await pendingOrder();
+    const b = await pendingOrder();
+    const c = await pendingOrder();
+    const operation = await createStatusWideOperation(clerk, 'CONFIRM_ALL', { deselectedOrderIds: [c] });
+    expect(operation.candidateCount).toBe(2);
+    await drain(operation.id);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a } })).status).toBe('CONFIRMED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: c } })).status).toBe('PENDING');
+    expect(b).toBeTruthy();
+  });
+
+  it('rejects an explicit selection containing another store\'s order and creates no operation', async () => {
+    const mine = await pendingOrder();
+    const foreign = await pendingOrder(otherStoreId);
+    const before = await prisma.bulkOperation.count();
+    await expect(createStatusWideOperation(clerk, 'CONFIRM_ALL', { orderIds: [mine, foreign] })).rejects.toThrow(/not Pending orders in your selected store scope/);
+    expect(await prisma.bulkOperation.count()).toBe(before);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: mine } })).status).toBe('PENDING');
+  });
+
+  it('rejects an empty explicit selection instead of falling back to process-all', async () => {
+    await pendingOrder();
+    await expect(createStatusWideOperation(clerk, 'CONFIRM_ALL', { orderIds: [] })).rejects.toThrow(/Select at least one order/);
+    await expect(createStatusWideOperation(clerk, 'DISPATCH_ALL', { orderIds: [] })).rejects.toThrow(/Select at least one order/);
+  });
+
+  it('dispatch-all selection can never include a Ready-to-dispatch order (Packaged only)', async () => {
+    const packagedId = (await createOrder(clerk, baseOrder())).id;
+    await packageOrder(packagedId);
+    const readyId = await readyOrder();
+    // Explicitly selecting the Ready order is a scope error, never a bypass
+    // of the Ready Parcel packaging step.
+    await expect(createStatusWideOperation(clerk, 'DISPATCH_ALL', { orderIds: [readyId] })).rejects.toThrow(/not Packaged orders/);
+    const operation = await createStatusWideOperation(clerk, 'DISPATCH_ALL', { orderIds: [packagedId] });
+    await drain(operation.id);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: packagedId } })).status).toBe('DISPATCHED');
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: readyId } })).status).toBe('READY_TO_DISPATCH');
+  });
+
+  it('revalidates at processing time: an order that left Pending is skipped, not forced', async () => {
+    const a = await pendingOrder();
+    const b = await pendingOrder();
+    const operation = await createStatusWideOperation(clerk, 'CONFIRM_ALL', { orderIds: [a, b] });
+    await changeOrderStatus(clerk, { orderId: b, status: 'CONFIRMED' });
+    const summary = await drain(operation.id);
+    expect(summary.successCount).toBe(1);
+    expect(summary.skippedCount).toBe(1);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: a } })).status).toBe('CONFIRMED');
+  });
+});

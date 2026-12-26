@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
     create: vi.fn(),
     process: vi.fn(),
     get: vi.fn(),
+    candidates: vi.fn(),
   },
 }));
 
@@ -18,6 +19,7 @@ vi.mock('@/features/orders/server/actions', () => ({
   createBulkOperationAction: mocks.actions.create,
   processBulkOperationAction: mocks.actions.process,
   getBulkOperationAction: mocks.actions.get,
+  getStatusWideCandidatesAction: mocks.actions.candidates,
 }));
 
 import { SendAllToCourier } from '@/features/orders/ui/components//send-all-to-courier';
@@ -52,6 +54,12 @@ function summary(overrides: Record<string, unknown> = {}) {
 }
 
 function stageOperation(candidates: Array<{ orderId: string; code: string; state: string; reason: string | null }>) {
+  // The preview dialog first loads the server-authorized candidates; every
+  // one of them starts selected.
+  mocks.actions.candidates.mockResolvedValue({
+    ok: true,
+    data: candidates.map((candidate) => ({ orderId: candidate.orderId, code: candidate.code, status: 'CONFIRMED' })),
+  });
   mocks.actions.create.mockResolvedValue(summary());
   mocks.actions.process.mockResolvedValue(summary({ remainingCount: 0, status: 'COMPLETED' }));
   mocks.actions.get.mockResolvedValue({
@@ -82,9 +90,10 @@ describe('send all to courier', () => {
     await user.click(screen.getByRole('button', { name: 'Send all to courier (2)' }));
     await user.click(await screen.findByRole('button', { name: 'Book 2 orders' }));
 
-    // The server resolves scope and candidates itself: the browser sends
-    // only the operation type — no store, no filters, no selection.
-    await waitFor(() => expect(mocks.actions.create).toHaveBeenCalledWith({ type: 'COURIER_ALL' }));
+    // The server resolves scope and eligibility itself: the browser sends the
+    // operation type plus the preview selection (nothing deselected here) —
+    // no store, no filters.
+    await waitFor(() => expect(mocks.actions.create).toHaveBeenCalledWith({ type: 'COURIER_ALL', deselectedOrderIds: [] }));
     expect(mocks.actions.process).toHaveBeenCalledWith({ operationId: 'op-1' });
     expect(await screen.findByText('2 booked')).toBeVisible();
     expect(mocks.router.refresh).toHaveBeenCalledOnce();

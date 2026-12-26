@@ -42,8 +42,8 @@ export function OrderCardGrid({
   const selectedSet = React.useMemo(() => new Set(selectedIds ?? []), [selectedIds]);
 
   React.useEffect(() => {
-    // From tablet width up the card splits into two columns and earns its fourth
-    // column only at `xl`; a 768 px screen cannot hold four dense columns.
+    // From tablet width up the desktop row layout applies (sections side by
+    // side inside the one full-width row); below that the phone card applies.
     const query = window.matchMedia(DESKTOP_CARD_QUERY);
     const updateLayout = () => setIsDesktop(query.matches);
     updateLayout();
@@ -55,10 +55,11 @@ export function OrderCardGrid({
     <section
       aria-label={label}
       className={cn(
-        // One column on narrow phones, two from wider-mobile/tablet up, and
-        // up to three on desktop. Card internals use container queries (see
-        // the desktop card UI) so a card never clips at any width it lands in.
-        'grid w-full min-w-0 grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3',
+        // One order per row at every viewport: staff work the list top to
+        // bottom comparing orders, so neighbouring orders never share a line.
+        // Card internals use container queries (see the desktop card UI) so a
+        // full-width row never clips at any width it lands in.
+        'grid w-full min-w-0 grid-cols-1 gap-2 sm:gap-2.5',
         className,
       )}
     >

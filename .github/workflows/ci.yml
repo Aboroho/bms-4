@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 30
     env:
       # Build-time placeholder; the app is not booted against a live database in CI.
-      DATABASE_URL: postgresql://user:pass@127.0.0.1:5432/bms
+      DATABASE_URL: postgresql://user:pass@127.0.0.1:5432/bms_test
     steps:
       - name: Checkout
         uses: actions/checkout@v4

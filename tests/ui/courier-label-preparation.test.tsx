@@ -116,29 +116,36 @@ describe('courier label preparation', () => {
     expect(pages.map((page) => page.getAttribute('data-order-id'))).toEqual(['a', 'b']);
   });
 
-  it('shows the courier booking date and the print-generation date beneath the order number', () => {
+  it('shows the booked date beneath the order number and the printed date in the bottom-right footer', () => {
     const prepared = prepareCourierLabel(row(), courier, createTextMeasure());
     render(<CourierLabelSheet labels={[prepared]} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
 
     const bookedAt = document.querySelector('[data-print-field="bookedAt"]');
-    const printedAt = document.querySelector('[data-print-field="printedAt"]');
+    const printedOn = document.querySelector('[data-print-field="printedOn"]');
     expect(bookedAt?.textContent).toContain('Booked 18 Dec 2026');
-    expect(printedAt?.textContent).toContain('Printed 19 Dec 2026');
-    // The dates sit beneath the order number, not elsewhere on the label.
+    expect(printedOn?.textContent).toContain('Printed 19 Dec 2026');
+    // Booked sits beneath the order number; printed-on is the label footer,
+    // right-aligned at the physical bottom — not part of the dates line.
     const dates = document.querySelector('[data-print-field="dates"]');
     const orderCode = document.querySelector('[data-print-field="orderCode"]');
     expect(dates?.previousElementSibling).toBe(orderCode);
-    // A booking date that is missing (legacy consignment) still shows the print date.
+    expect(dates?.textContent).not.toContain('Printed');
+    expect((printedOn as HTMLElement).style.textAlign).toBe('right');
+    const page = document.querySelector('[data-testid="courier-label-page"]')!;
+    expect(page.lastElementChild).toBe(printedOn);
+    // A booking date that is missing (legacy consignment) hides the booked
+    // line but the printed-on footer still shows.
     cleanup();
     const legacy = prepareCourierLabel(row({ bookedAt: null }), courier, createTextMeasure());
     render(<CourierLabelSheet labels={[legacy]} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
     expect(document.querySelector('[data-print-field="bookedAt"]')).toBeNull();
-    expect(document.querySelector('[data-print-field="printedAt"]')?.textContent).toContain('Printed 19 Dec 2026');
+    expect(document.querySelector('[data-print-field="printedOn"]')?.textContent).toContain('Printed 19 Dec 2026');
   });
 
   it('prints every item on its own row under SKU | PRICE | QTY | TOTAL PRICE with whole-integer money', () => {
     render(
       <CourierLabelItemsTable
+        settings={courier}
         items={[
           { sku: 'SHOE-RED-42', quantity: 2, unitPrice: '900.00', lineTotal: '1800.00' },
           { sku: 'BAG-BLK-01', quantity: 1, unitPrice: '499.60', lineTotal: '499.60' },
@@ -149,9 +156,10 @@ describe('courier label preparation', () => {
     expect(header).toEqual(['SKU', 'PRICE', 'QTY', 'TOTAL PRICE']);
     const rows = screen.getAllByRole('row').slice(1);
     expect(rows).toHaveLength(2);
-    expect(rows[0]!.textContent).toBe('SHOE-RED-4290021,800');
+    // Monetary cells carry the ৳ sign, whole-rounded for display only.
+    expect(rows[0]!.textContent).toBe('SHOE-RED-42৳ 9002৳ 1,800');
     // Fractional stored amounts round half-up for display only.
-    expect(rows[1]!.textContent).toBe('BAG-BLK-015001500');
+    expect(rows[1]!.textContent).toBe('BAG-BLK-01৳ 5001৳ 500');
   });
 
   it('renders COD as a whole integer on the label', () => {

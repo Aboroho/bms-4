@@ -6,7 +6,9 @@ import { toast } from 'sonner';
 import { CheckCheck, Loader2, PackageCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import { resumeBulkOperation, runBulkOperation, storedBulkOperationId } from '@/features/orders/ui/hooks/use-bulk-operation';
+import { getStatusWideCandidatesAction } from '@/features/orders/server/actions';
+import { BulkCandidatePreview, type BulkCandidatePreviewItem } from '@/features/orders/ui/components//bulk-candidate-preview';
+import { resumeBulkOperation, runBulkOperation, storedBulkOperationId, type BulkSelection } from '@/features/orders/ui/hooks/use-bulk-operation';
 import type { StatusWideResult, BulkOperationSummary } from '@/features/orders/application/commands/order-bulk';
 
 /**
@@ -15,16 +17,19 @@ import type { StatusWideResult, BulkOperationSummary } from '@/features/orders/a
  * in scope — never Ready-to-dispatch, which would bypass the Ready Parcel
  * packaging step; those dispatch individually with the rack-out warning).
  *
- * The counts come from the server's independent status-wide totals, and the
- * dialogs send no candidate selection at all: the server re-resolves store
- * scope, re-validates every order through the existing transition workflow,
- * and processes them sequentially — orders that cannot move are reported in
- * the result instead of blocking or silently dropping the rest. Page,
- * selection and list filters never narrow the set.
+ * The counts come from the server's independent status-wide totals. Opening
+ * the dialog loads the server-authorized candidates (id/code/status only)
+ * into a preview list where every order starts selected and can be unchecked
+ * individually; the explicit selection is then revalidated server-side
+ * against the caller's store scope and source statuses, and every order is
+ * processed through the existing transition workflow — orders that cannot
+ * move are reported in the result instead of blocking or silently dropping
+ * the rest. Page and list filters never narrow the candidate set.
  */
 function StatusSweepButton({
   count,
   target,
+  sourceLabel,
   buttonLabel,
   applyLabel,
   intro,
@@ -33,6 +38,8 @@ function StatusSweepButton({
 }: {
   count: number;
   target: 'CONFIRMED' | 'DISPATCHED';
+  /** Current-status word shown beside every candidate in the preview list. */
+  sourceLabel: string;
   buttonLabel: string;
   applyLabel: (n: number) => string;
   intro: string;
@@ -46,6 +53,9 @@ function StatusSweepButton({
   const [result, setResult] = React.useState<StatusWideResult | null>(null);
   const operationType = target === 'CONFIRMED' ? 'CONFIRM_ALL' : 'DISPATCH_ALL';
   const [resumableId, setResumableId] = React.useState<string | null>(null);
+  const [candidates, setCandidates] = React.useState<BulkCandidatePreviewItem[] | null>(null);
+  const [selection, setSelection] = React.useState<BulkSelection>({ mode: 'all', deselectedOrderIds: [] });
+  const [selectedCount, setSelectedCount] = React.useState(0);
 
   React.useEffect(() => {
     setResumableId(storedBulkOperationId(operationType));
@@ -53,13 +63,27 @@ function StatusSweepButton({
 
   if (count === 0 && !resumableId) return null;
 
+  const loadCandidates = async () => {
+    setCandidates(null);
+    setSelection({ mode: 'all', deselectedOrderIds: [] });
+    setSelectedCount(0);
+    try {
+      const response = await getStatusWideCandidatesAction({ type: operationType });
+      if (!response.ok) throw new Error(response.error);
+      setCandidates(response.data.map((candidate) => ({ orderId: candidate.orderId, code: candidate.code, statusLabel: sourceLabel })));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'The candidate list could not be loaded.');
+      setCandidates([]);
+    }
+  };
+
   const run = async (resumeId?: string) => {
     setApplying(true);
     setProgress(null);
     try {
       const outcome = resumeId
         ? await resumeBulkOperation(operationType, resumeId, setProgress)
-        : await runBulkOperation(operationType, setProgress);
+        : await runBulkOperation(operationType, setProgress, selection);
       setResult(outcome);
       setResumableId(null);
       if (outcome.updated.length > 0) {
@@ -79,7 +103,7 @@ function StatusSweepButton({
   return (
     <>
       <span className="flex items-center gap-1.5">
-        <Button type="button" size="sm" variant="success" className="h-8 gap-1.5 px-2.5 text-xs" onClick={() => { setResult(null); setProgress(null); setOpen(true); }}>
+        <Button type="button" size="sm" variant="success" className="h-8 gap-1.5 px-2.5 text-xs" onClick={() => { setResult(null); setProgress(null); setOpen(true); void loadCandidates(); }}>
           {icon} {buttonLabel} <span className="tabular-nums">({count})</span>
         </Button>
         {resumableId ? (
@@ -109,8 +133,8 @@ function StatusSweepButton({
               <Button type="button" variant="outline" onClick={() => setOpen(false)} disabled={applying}>
                 Cancel
               </Button>
-              <Button type="button" onClick={() => void run()} loading={applying} disabled={applying}>
-                {applying ? 'Working…' : applyLabel(count)}
+              <Button type="button" onClick={() => void run()} loading={applying} disabled={applying || candidates === null || selectedCount === 0}>
+                {applying ? 'Working…' : applyLabel(selectedCount)}
               </Button>
             </>
           )
@@ -162,8 +186,22 @@ function StatusSweepButton({
         ) : (
           <div className="space-y-3">
             <p className="text-sm text-foreground">
-              <span className="font-semibold tabular-nums">{count}</span> order{count === 1 ? '' : 's'} in your store scope will be processed.
+              Review the orders below — uncheck any you want to leave out. The server re-checks every selected order when the sweep starts.
             </p>
+            {candidates === null ? (
+              <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                <Loader2 className="size-4 animate-spin" /> Loading orders…
+              </p>
+            ) : (
+              <BulkCandidatePreview
+                candidates={candidates}
+                disabled={applying}
+                onSelectionChange={(nextSelection, nextCount) => {
+                  setSelection(nextSelection);
+                  setSelectedCount(nextCount);
+                }}
+              />
+            )}
             <ul className="space-y-1.5 rounded-md border p-2.5 text-xs text-muted-foreground">
               {bullets.map((bullet) => (
                 <li key={bullet}>• {bullet}</li>
@@ -188,6 +226,7 @@ export function MarkAllConfirmed({ count }: { count: number }) {
     <StatusSweepButton
       count={count}
       target="CONFIRMED"
+      sourceLabel="Pending"
       buttonLabel="Mark all as confirmed"
       applyLabel={(n) => `Confirm ${n} order${n === 1 ? '' : 's'}`}
       intro="Every Pending order in your store scope is confirmed through the normal stock-checked workflow."
@@ -205,6 +244,7 @@ export function MarkAllDispatched({ count }: { count: number }) {
     <StatusSweepButton
       count={count}
       target="DISPATCHED"
+      sourceLabel="Packaged"
       buttonLabel="Mark all as dispatched"
       applyLabel={(n) => `Dispatch ${n} order${n === 1 ? '' : 's'}`}
       intro="Packaged orders already left their racks at Ready Parcel confirmation, so dispatching them here creates no duplicate rack-out work and moves no rack stock again. Ready-to-dispatch orders are not included — dispatch those one by one so the packaging step is never bypassed."

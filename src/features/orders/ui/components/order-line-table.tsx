@@ -129,9 +129,11 @@ export function OrderLineTable({
                   </span>
                 )}
                 <div className="min-w-0 flex-1">
-                  <p className="break-words text-sm font-medium">{line.title}</p>
+                  {/* SKU is the line's identity on this surface; the product
+                      title stays in the underlying line data/snapshots but is
+                      not repeated here. */}
                   <p className="flex flex-wrap items-center gap-1">
-                    <span className="break-all font-mono text-xs text-muted-foreground">{line.sku}</span>
+                    <span data-line-sku className="break-all font-mono text-sm font-semibold text-foreground">{line.sku}</span>
                     {line.chips.length > 0
                       ? line.chips.map((chip) => (
                           <Badge key={chip} variant="secondary" className="text-xs">
@@ -166,8 +168,7 @@ export function OrderLineTable({
                 </Badge>
               ) : null}
 
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-muted-foreground">Quantity</span>
+              <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5">
                 <div className="flex items-center gap-1">
                   <Button type="button" size="icon-sm" variant="outline" className={QUANTITY_BUTTON_CLASS} onClick={() => setQuantity(line, Number(line.quantity) - 1)} aria-label={`Decrease ${line.sku}`}>
                     <Minus className="size-3.5" />
@@ -183,11 +184,14 @@ export function OrderLineTable({
                     <Plus className="size-3.5" />
                   </Button>
                 </div>
-              </div>
-
-              <div className="flex items-center justify-between gap-2 text-sm">
-                <span className="text-xs text-muted-foreground">Unit price</span>
-                <span className="tabular-nums">{formatMoney(line.unitPrice)}</span>
+                <div className="text-right text-xs leading-snug">
+                  <p className="text-muted-foreground">
+                    Unit <span className="font-medium tabular-nums text-foreground" aria-label={`Unit price for ${line.sku}`}>{formatMoney(line.unitPrice)}</span>
+                  </p>
+                  <p className="text-muted-foreground">
+                    Total <span className="text-sm font-semibold tabular-nums text-foreground">{formatMoney(lineTotalOf(line))}</span>
+                  </p>
+                </div>
               </div>
 
               {!hideLineDiscounts ? (
@@ -214,11 +218,6 @@ export function OrderLineTable({
                   </div>
                 </div>
               ) : null}
-
-              <div className="flex items-center justify-between gap-2 border-t pt-2 text-sm font-medium">
-                <span>Line total</span>
-                <span className="tabular-nums">{formatMoney(lineTotalOf(line))}</span>
-              </div>
             </li>
           );
         })}
@@ -250,16 +249,18 @@ export function OrderLineTable({
                     */}
                     {line.imageUrl ? (
                       // eslint-disable-next-line @next/next/no-img-element
-                      <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="mt-0.5 size-11 shrink-0 rounded border object-cover" />
+                      <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="mt-0.5 size-12 shrink-0 rounded border object-cover lg:size-14" />
                     ) : (
-                      <span className="mt-0.5 flex size-11 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                      <span className="mt-0.5 flex size-12 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground lg:size-14">
                         <PackageSearch className="size-4" aria-hidden />
                       </span>
                     )}
                     <div className="min-w-0">
-                      <p className="break-words text-sm font-medium">{line.title}</p>
+                      {/* SKU is the line's identity here; the product title is
+                          not repeated on this surface (it remains in the line
+                          data and order snapshots). */}
                       <p className="flex flex-wrap items-center gap-1">
-                        <span className="font-mono text-xs text-muted-foreground">{line.sku}</span>
+                        <span data-line-sku className="break-all font-mono text-sm font-semibold text-foreground">{line.sku}</span>
                         {line.chips.length > 0
                           ? line.chips.map((chip) => (
                               <Badge key={chip} variant="secondary" className="text-xs">
