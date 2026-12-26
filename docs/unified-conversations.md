@@ -117,7 +117,7 @@ receipts/watermarks and WhatsApp sent/delivered/read/failed statuses.
 
 ## Data model additions (communication tables only)
 
-Migration `20261223120000_unified_conversations`:
+Baseline schema additions (in `20261226120000_init`):
 
 - `CommunicationAccount`: `wabaId`, `phoneNumberId` (WhatsApp identifiers; the
   encrypted token reuses the existing column).

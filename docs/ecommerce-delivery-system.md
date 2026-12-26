@@ -65,7 +65,10 @@ Switching a site's order store changes all future quotes and orders; existing or
 
 ## Migration
 
-`prisma/migrations/20261221120000_store_delivery_charge_config` is additive first: it creates the store columns/tables, preserves every site's old configuration in `ActivityLog`, then maps the old settings onto the site's `orderStoreId` store:
+The consolidation that moved delivery configuration onto stores was additive
+first: it created the store columns/tables, preserved every site's old
+configuration in `ActivityLog`, then mapped the old settings onto the site's
+`orderStoreId` store:
 
 - `shippingRules.defaultCharge` (else `defaultDeliveryCharge`) → the store default.
 - `shippingRules.deliveryChargeTemplates` → groups, in descending priority, so a district shared by two templates stays with the template that used to win.
@@ -75,7 +78,9 @@ Switching a site's order store changes all future quotes and orders; existing or
 
 Sites that share a store must agree. If two storefronts on the same store carry different configurations the migration raises an exception, lists the affected stores/sites and rolls back entirely — nothing is overwritten silently.
 
-Operator tooling: `node scripts/store-delivery-migration.mjs --check` reports the mapping and any conflict (exit 1), `--align` prints each conflicting site's fingerprint side by side, `--align --apply --canonical-site=<siteId>` deliberately copies one storefront's configuration onto the others before migrating, and `--verify` validates the post-migration state (connected stores active, groups non-empty, amounts in range, district keys normalised, audit record present).
+The one-time alignment tooling used for that migration was removed once the
+consolidation landed; a conflicting shared-store configuration now surfaces as
+a migration error to resolve manually before applying reviewed SQL.
 
 ## Tests
 

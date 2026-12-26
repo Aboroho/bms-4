@@ -3,8 +3,8 @@
 `bd-locations.json` holds all 8 divisions, 64 districts and 494 upazilas/thanas
 with English and Bengali names, generated from the MIT-licensed
 [`bangladesh-geojson`](https://github.com/ifahimreza/bangladesh-geojson) package
-(a dev dependency; the generated file is committed so the app needs no runtime
-network or extra dependency).
+(the generated file is committed so the app needs no runtime network or extra
+dependency).
 
 Shape:
 

@@ -1,3 +1,14 @@
+-- Initial PostgreSQL baseline for Shoes and Bags BMS.
+-- Generated from prisma/schema.prisma with prisma migrate diff --from-empty
+-- plus the database-only SQL block at the end of this file (inventory
+-- typed-line CHECK constraint, Ready Parcel partial unique index and the
+-- order-cache invalidation functions and triggers) preserved from the
+-- previous migration history.
+-- This baseline provisions a new empty database only. Existing databases
+-- from earlier migration histories must NOT apply it as an upgrade. See
+-- docs/operations/data-preserving-upgrades.md before migrating any
+-- populated database.
+
 -- CreateSchema
 CREATE SCHEMA IF NOT EXISTS "public";
 
@@ -8,7 +19,7 @@ CREATE TYPE "RecordStatus" AS ENUM ('ACTIVE', 'INACTIVE', 'ARCHIVED');
 CREATE TYPE "EcommerceCatalogMode" AS ENUM ('ALL_ACTIVE', 'SELECTED');
 
 -- CreateEnum
-CREATE TYPE "EcommercePaymentMethod" AS ENUM ('COD', 'BKASH');
+CREATE TYPE "EcommercePaymentMethod" AS ENUM ('COD', 'BKASH', 'SSLCOMMERZ');
 
 -- CreateEnum
 CREATE TYPE "EcommercePaymentEnvironment" AS ENUM ('SANDBOX', 'PRODUCTION');
@@ -17,7 +28,10 @@ CREATE TYPE "EcommercePaymentEnvironment" AS ENUM ('SANDBOX', 'PRODUCTION');
 CREATE TYPE "EcommercePaymentStatus" AS ENUM ('UNPAID', 'INITIATING', 'PENDING', 'VERIFYING', 'PAID', 'FAILED', 'CANCELLED', 'EXPIRED', 'REVIEW');
 
 -- CreateEnum
-CREATE TYPE "EcommercePaymentProvider" AS ENUM ('BKASH');
+CREATE TYPE "EcommercePaymentProvider" AS ENUM ('BKASH', 'SSLCOMMERZ');
+
+-- CreateEnum
+CREATE TYPE "EcommerceReviewStatus" AS ENUM ('PENDING', 'APPROVED', 'REJECTED');
 
 -- CreateEnum
 CREATE TYPE "StoreType" AS ENUM ('STORE', 'WAREHOUSE');
@@ -107,16 +121,43 @@ CREATE TYPE "NotificationSeverity" AS ENUM ('INFO', 'WARNING', 'CRITICAL');
 CREATE TYPE "CourierSyncStatus" AS ENUM ('OK', 'REQUIRED', 'RESOLVED');
 
 -- CreateEnum
+CREATE TYPE "BulkOperationType" AS ENUM ('CONFIRM_ALL', 'DISPATCH_ALL', 'COURIER_ALL');
+
+-- CreateEnum
+CREATE TYPE "BulkOperationStatus" AS ENUM ('PENDING', 'PROCESSING', 'COMPLETED');
+
+-- CreateEnum
+CREATE TYPE "BulkOperationCandidateState" AS ENUM ('PENDING', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'SKIPPED', 'UNKNOWN');
+
+-- CreateEnum
+CREATE TYPE "CourierBookingAttemptState" AS ENUM ('SUBMITTING', 'SUCCEEDED', 'FAILED', 'UNKNOWN');
+
+-- CreateEnum
 CREATE TYPE "PermissionScope" AS ENUM ('GLOBAL', 'STORE');
 
 -- CreateEnum
 CREATE TYPE "PermissionRisk" AS ENUM ('STANDARD', 'ELEVATED', 'SYSTEM');
 
 -- CreateEnum
+CREATE TYPE "CategoryAttributeInputType" AS ENUM ('TEXT', 'SELECT');
+
+-- CreateEnum
 CREATE TYPE "WebhookAuthentication" AS ENUM ('NOT_CHECKED', 'VERIFIED', 'INVALID_SIGNATURE', 'MISSING_CREDENTIALS');
 
 -- CreateEnum
 CREATE TYPE "WebhookRequestOutcome" AS ENUM ('PENDING', 'PROCESSED', 'DUPLICATE', 'UNMATCHED', 'CONFLICT', 'REJECTED', 'FAILED');
+
+-- CreateEnum
+CREATE TYPE "CommunicationPlatform" AS ENUM ('MESSENGER', 'INSTAGRAM', 'WHATSAPP');
+
+-- CreateEnum
+CREATE TYPE "CommunicationAccountStatus" AS ENUM ('CONNECTED', 'ERROR', 'DISCONNECTED');
+
+-- CreateEnum
+CREATE TYPE "CommunicationDirection" AS ENUM ('INBOUND', 'OUTBOUND');
+
+-- CreateEnum
+CREATE TYPE "CommunicationMessageStatus" AS ENUM ('RECEIVED', 'PENDING', 'SENDING', 'SENT', 'DELIVERED', 'READ', 'FAILED');
 
 -- CreateTable
 CREATE TABLE "User" (
@@ -223,6 +264,18 @@ CREATE TABLE "RolePermission" (
 );
 
 -- CreateTable
+CREATE TABLE "RoleDependencyChoice" (
+    "id" TEXT NOT NULL,
+    "roleId" TEXT NOT NULL,
+    "permissionKey" VARCHAR(100) NOT NULL,
+    "chosenKey" VARCHAR(100) NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "RoleDependencyChoice_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
 CREATE TABLE "UserStoreRole" (
     "id" TEXT NOT NULL,
     "userId" TEXT NOT NULL,
@@ -244,6 +297,9 @@ CREATE TABLE "Store" (
     "isActive" BOOLEAN NOT NULL DEFAULT true,
     "metadata" JSONB,
     "defaultDeliveryCharge" DECIMAL(14,2) NOT NULL DEFAULT 0,
+    "deletedAt" TIMESTAMPTZ(3),
+    "deletedById" TEXT,
+    "deletedByName" VARCHAR(150),
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
@@ -328,6 +384,11 @@ CREATE TABLE "EcommerceSite" (
     "slug" VARCHAR(100) NOT NULL,
     "publicBaseUrl" VARCHAR(500),
     "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "logoUrl" VARCHAR(1000),
+    "contactEmail" VARCHAR(191),
+    "contactPhone" VARCHAR(30),
+    "seoTitle" VARCHAR(200),
+    "seoDescription" VARCHAR(500),
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
@@ -343,6 +404,7 @@ CREATE TABLE "EcommerceSiteConfig" (
     "codEnabled" BOOLEAN NOT NULL DEFAULT true,
     "guestCheckoutEnabled" BOOLEAN NOT NULL DEFAULT true,
     "catalogMode" "EcommerceCatalogMode" NOT NULL DEFAULT 'ALL_ACTIVE',
+    "preorderMessage" VARCHAR(500) NOT NULL DEFAULT 'This item is available for pre-order. We will confirm your order and expected delivery time shortly.',
     "metaFeedEnabled" BOOLEAN NOT NULL DEFAULT false,
     "metaFeedTitle" VARCHAR(150),
     "metaFeedDescription" VARCHAR(500),
@@ -638,6 +700,145 @@ CREATE TABLE "EcommerceVisitorSession" (
 );
 
 -- CreateTable
+CREATE TABLE "StorePaymentConfig" (
+    "storeId" TEXT NOT NULL,
+    "codEnabled" BOOLEAN NOT NULL DEFAULT true,
+    "bkashEnabled" BOOLEAN NOT NULL DEFAULT false,
+    "sslcommerzEnabled" BOOLEAN NOT NULL DEFAULT false,
+    "environment" "EcommercePaymentEnvironment" NOT NULL DEFAULT 'SANDBOX',
+    "bkashAppKeyEncrypted" TEXT,
+    "bkashAppSecretEncrypted" TEXT,
+    "bkashUsernameEncrypted" TEXT,
+    "bkashPasswordEncrypted" TEXT,
+    "bkashAccessTokenEncrypted" TEXT,
+    "bkashRefreshTokenEncrypted" TEXT,
+    "bkashAccessTokenExpiresAt" TIMESTAMPTZ(3),
+    "bkashRefreshTokenExpiresAt" TIMESTAMPTZ(3),
+    "bkashTokenLeaseToken" VARCHAR(60),
+    "bkashTokenLeaseExpiresAt" TIMESTAMPTZ(3),
+    "sslczStoreIdEncrypted" TEXT,
+    "sslczStorePassEncrypted" TEXT,
+    "version" INTEGER NOT NULL DEFAULT 0,
+    "updatedById" VARCHAR(60),
+    "updatedByName" VARCHAR(150),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "StorePaymentConfig_pkey" PRIMARY KEY ("storeId")
+);
+
+-- CreateTable
+CREATE TABLE "EcommercePage" (
+    "id" TEXT NOT NULL,
+    "siteId" TEXT NOT NULL,
+    "slug" VARCHAR(160) NOT NULL,
+    "title" VARCHAR(200) NOT NULL,
+    "content" TEXT NOT NULL,
+    "seoTitle" VARCHAR(200),
+    "seoDescription" VARCHAR(500),
+    "isPublished" BOOLEAN NOT NULL DEFAULT false,
+    "publishedAt" TIMESTAMPTZ(3),
+    "createdByName" VARCHAR(150),
+    "updatedByName" VARCHAR(150),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommercePage_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "EcommerceBanner" (
+    "id" TEXT NOT NULL,
+    "siteId" TEXT NOT NULL,
+    "title" VARCHAR(200),
+    "description" VARCHAR(500),
+    "imageUrl" VARCHAR(1000) NOT NULL,
+    "mobileImageUrl" VARCHAR(1000),
+    "altText" VARCHAR(200) NOT NULL,
+    "ctaText" VARCHAR(80),
+    "ctaUrl" VARCHAR(1000),
+    "placement" VARCHAR(60) NOT NULL DEFAULT 'hero',
+    "sortOrder" INTEGER NOT NULL DEFAULT 0,
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "startsAt" TIMESTAMPTZ(3),
+    "endsAt" TIMESTAMPTZ(3),
+    "createdByName" VARCHAR(150),
+    "updatedByName" VARCHAR(150),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommerceBanner_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "EcommerceProductReview" (
+    "id" TEXT NOT NULL,
+    "siteId" TEXT NOT NULL,
+    "productId" TEXT NOT NULL,
+    "customerAccountId" TEXT,
+    "orderId" TEXT,
+    "rating" INTEGER NOT NULL,
+    "title" VARCHAR(200),
+    "body" VARCHAR(2000) NOT NULL,
+    "authorName" VARCHAR(150) NOT NULL,
+    "verifiedPurchase" BOOLEAN NOT NULL DEFAULT false,
+    "status" "EcommerceReviewStatus" NOT NULL DEFAULT 'PENDING',
+    "moderatedByName" VARCHAR(150),
+    "moderatedAt" TIMESTAMPTZ(3),
+    "rejectionReason" VARCHAR(300),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommerceProductReview_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "EcommerceWishlist" (
+    "id" TEXT NOT NULL,
+    "siteId" TEXT NOT NULL,
+    "customerAccountId" TEXT,
+    "guestTokenHash" CHAR(64),
+    "expiresAt" TIMESTAMPTZ(3),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommerceWishlist_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "EcommerceWishlistItem" (
+    "id" TEXT NOT NULL,
+    "wishlistId" TEXT NOT NULL,
+    "productId" TEXT NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "EcommerceWishlistItem_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "EcommercePasswordResetToken" (
+    "id" TEXT NOT NULL,
+    "siteId" TEXT NOT NULL,
+    "accountId" TEXT NOT NULL,
+    "tokenHash" CHAR(64) NOT NULL,
+    "expiresAt" TIMESTAMPTZ(3) NOT NULL,
+    "usedAt" TIMESTAMPTZ(3),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "EcommercePasswordResetToken_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "EcommerceRateLimitCounter" (
+    "key" VARCHAR(200) NOT NULL,
+    "windowStart" TIMESTAMPTZ(3) NOT NULL,
+    "count" INTEGER NOT NULL DEFAULT 0,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "EcommerceRateLimitCounter_pkey" PRIMARY KEY ("key","windowStart")
+);
+
+-- CreateTable
 CREATE TABLE "Category" (
     "id" TEXT NOT NULL,
     "name" VARCHAR(150) NOT NULL,
@@ -649,6 +850,58 @@ CREATE TABLE "Category" (
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
     CONSTRAINT "Category_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CategoryAttribute" (
+    "id" TEXT NOT NULL,
+    "categoryId" TEXT NOT NULL,
+    "name" VARCHAR(100) NOT NULL,
+    "inputType" "CategoryAttributeInputType" NOT NULL DEFAULT 'TEXT',
+    "isFilterable" BOOLEAN NOT NULL DEFAULT true,
+    "position" INTEGER NOT NULL DEFAULT 0,
+    "isActive" BOOLEAN NOT NULL DEFAULT true,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "CategoryAttribute_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CategoryAttributeOption" (
+    "id" TEXT NOT NULL,
+    "categoryAttributeId" TEXT NOT NULL,
+    "value" VARCHAR(100) NOT NULL,
+    "position" INTEGER NOT NULL DEFAULT 0,
+
+    CONSTRAINT "CategoryAttributeOption_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "ProductCategoryAttribute" (
+    "id" TEXT NOT NULL,
+    "productId" TEXT NOT NULL,
+    "categoryAttributeId" TEXT NOT NULL,
+    "optionId" TEXT,
+    "value" VARCHAR(200) NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "ProductCategoryAttribute_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CategorySizeGuide" (
+    "id" TEXT NOT NULL,
+    "categoryId" TEXT NOT NULL,
+    "title" VARCHAR(150),
+    "notes" VARCHAR(500),
+    "chart" JSONB NOT NULL,
+    "updatedByName" VARCHAR(150),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "CategorySizeGuide_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -700,7 +953,11 @@ CREATE TABLE "Product" (
     "categoryId" TEXT NOT NULL,
     "brandId" TEXT,
     "shortDescription" TEXT,
+    "shortDescriptionContent" JSONB,
+    "shortDescriptionHtml" TEXT,
     "description" TEXT,
+    "descriptionContent" JSONB,
+    "descriptionHtml" TEXT,
     "status" "RecordStatus" NOT NULL DEFAULT 'ACTIVE',
     "isFeatured" BOOLEAN NOT NULL DEFAULT false,
     "sellingPrice" DECIMAL(14,2) NOT NULL,
@@ -712,16 +969,16 @@ CREATE TABLE "Product" (
     "socialDescription" VARCHAR(400),
     "socialImage" VARCHAR(1000),
     "primaryImage" VARCHAR(1000),
-    "unitOfMeasure" VARCHAR(20),
-    "preferredSupplierId" TEXT,
-    "supplierSku" VARCHAR(120),
-    "reorderLevel" INTEGER,
-    "reorderQuantity" INTEGER,
-    "leadTimeDays" INTEGER,
-    "shippingWeightGrams" INTEGER,
-    "packageLengthMm" INTEGER,
-    "packageWidthMm" INTEGER,
-    "packageHeightMm" INTEGER,
+    "weightGrams" INTEGER,
+    "productLengthMm" INTEGER,
+    "productWidthMm" INTEGER,
+    "productHeightMm" INTEGER,
+    "capacityMl" INTEGER,
+    "strapDropMm" INTEGER,
+    "countryOfOrigin" VARCHAR(80),
+    "warrantyMonths" INTEGER,
+    "warrantyDetails" VARCHAR(500),
+    "sizeGuideOverride" JSONB,
     "metadata" JSONB,
     "version" INTEGER NOT NULL DEFAULT 0,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -1484,6 +1741,66 @@ CREATE TABLE "CourierConsignment" (
 );
 
 -- CreateTable
+CREATE TABLE "BulkOperation" (
+    "id" TEXT NOT NULL,
+    "type" "BulkOperationType" NOT NULL,
+    "status" "BulkOperationStatus" NOT NULL DEFAULT 'PENDING',
+    "storeId" TEXT,
+    "storeIds" JSONB NOT NULL,
+    "provider" VARCHAR(40),
+    "consignmentIds" JSONB,
+    "initiatedById" TEXT NOT NULL,
+    "initiatedByName" VARCHAR(150) NOT NULL,
+    "candidateCount" INTEGER NOT NULL DEFAULT 0,
+    "successCount" INTEGER NOT NULL DEFAULT 0,
+    "failureCount" INTEGER NOT NULL DEFAULT 0,
+    "skippedCount" INTEGER NOT NULL DEFAULT 0,
+    "unknownCount" INTEGER NOT NULL DEFAULT 0,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+    "completedAt" TIMESTAMPTZ(3),
+
+    CONSTRAINT "BulkOperation_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "BulkOperationCandidate" (
+    "id" TEXT NOT NULL,
+    "operationId" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "orderCode" VARCHAR(30) NOT NULL,
+    "state" "BulkOperationCandidateState" NOT NULL DEFAULT 'PENDING',
+    "reason" VARCHAR(1000),
+    "attempts" INTEGER NOT NULL DEFAULT 0,
+    "claimedAt" TIMESTAMPTZ(3),
+    "processedAt" TIMESTAMPTZ(3),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "BulkOperationCandidate_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CourierBookingAttempt" (
+    "id" TEXT NOT NULL,
+    "orderId" TEXT NOT NULL,
+    "provider" VARCHAR(40) NOT NULL,
+    "invoice" VARCHAR(150) NOT NULL,
+    "state" "CourierBookingAttemptState" NOT NULL DEFAULT 'SUBMITTING',
+    "consignmentId" VARCHAR(80),
+    "trackingCode" VARCHAR(80),
+    "requestPayload" JSONB,
+    "responsePayload" JSONB,
+    "error" VARCHAR(1000),
+    "actorId" TEXT,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+    "completedAt" TIMESTAMPTZ(3),
+
+    CONSTRAINT "CourierBookingAttempt_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
 CREATE TABLE "CourierEvent" (
     "id" TEXT NOT NULL,
     "provider" VARCHAR(40) NOT NULL,
@@ -1885,6 +2202,121 @@ CREATE TABLE "DocumentSequence" (
     CONSTRAINT "DocumentSequence_pkey" PRIMARY KEY ("id")
 );
 
+-- CreateTable
+CREATE TABLE "CommunicationAccount" (
+    "id" TEXT NOT NULL,
+    "storeId" TEXT NOT NULL,
+    "platform" "CommunicationPlatform" NOT NULL,
+    "externalAccountId" VARCHAR(64) NOT NULL,
+    "displayName" VARCHAR(200) NOT NULL,
+    "facebookPageId" VARCHAR(64),
+    "instagramAccountId" VARCHAR(64),
+    "wabaId" VARCHAR(64),
+    "phoneNumberId" VARCHAR(64),
+    "metaBusinessId" VARCHAR(64),
+    "encryptedAccessToken" VARCHAR(4000),
+    "tokenExpiresAt" TIMESTAMPTZ(3),
+    "tokenStatus" VARCHAR(40),
+    "connectionStatus" "CommunicationAccountStatus" NOT NULL DEFAULT 'CONNECTED',
+    "lastVerifiedAt" TIMESTAMPTZ(3),
+    "lastError" VARCHAR(500),
+    "metadata" JSONB,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "CommunicationAccount_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CommunicationIdentity" (
+    "id" TEXT NOT NULL,
+    "accountId" TEXT NOT NULL,
+    "externalUserId" VARCHAR(64) NOT NULL,
+    "customerId" TEXT,
+    "displayName" VARCHAR(200),
+    "username" VARCHAR(120),
+    "metadata" JSONB,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "CommunicationIdentity_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CommunicationConversation" (
+    "id" TEXT NOT NULL,
+    "accountId" TEXT NOT NULL,
+    "identityId" TEXT NOT NULL,
+    "externalConversationId" VARCHAR(128),
+    "verifiedInboxUrl" VARCHAR(1000),
+    "orderId" TEXT,
+    "lastMessageAt" TIMESTAMPTZ(3),
+    "lastMessagePreview" VARCHAR(300),
+    "lastInboundAt" TIMESTAMPTZ(3),
+    "syncCursor" VARCHAR(500),
+    "syncedAt" TIMESTAMPTZ(3),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "CommunicationConversation_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CommunicationMessage" (
+    "id" TEXT NOT NULL,
+    "conversationId" TEXT NOT NULL,
+    "externalMessageId" VARCHAR(128) NOT NULL,
+    "direction" "CommunicationDirection" NOT NULL,
+    "senderExternalId" VARCHAR(64) NOT NULL,
+    "recipientExternalId" VARCHAR(64) NOT NULL,
+    "messageType" VARCHAR(30) NOT NULL DEFAULT 'text',
+    "text" VARCHAR(4000),
+    "sentAt" TIMESTAMPTZ(3) NOT NULL,
+    "status" "CommunicationMessageStatus" NOT NULL DEFAULT 'RECEIVED',
+    "requestId" VARCHAR(64),
+    "sentByUserId" VARCHAR(64),
+    "sentByName" VARCHAR(150),
+    "failureCode" VARCHAR(60),
+    "failureMessage" VARCHAR(500),
+    "deliveredAt" TIMESTAMPTZ(3),
+    "readAt" TIMESTAMPTZ(3),
+    "orderReference" VARCHAR(60),
+    "isSystemReference" BOOLEAN NOT NULL DEFAULT false,
+    "orderId" TEXT,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "CommunicationMessage_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CommunicationReadState" (
+    "id" TEXT NOT NULL,
+    "conversationId" TEXT NOT NULL,
+    "userId" VARCHAR(64) NOT NULL,
+    "lastReadAt" TIMESTAMPTZ(3) NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "CommunicationReadState_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CommunicationAttachment" (
+    "id" TEXT NOT NULL,
+    "messageId" TEXT NOT NULL,
+    "externalAttachmentId" VARCHAR(128),
+    "type" VARCHAR(40) NOT NULL,
+    "url" VARCHAR(2000),
+    "mimeType" VARCHAR(120),
+    "filename" VARCHAR(255),
+    "sizeBytes" INTEGER,
+    "metadata" JSONB,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "CommunicationAttachment_pkey" PRIMARY KEY ("id")
+);
+
 -- CreateIndex
 CREATE UNIQUE INDEX "User_email_key" ON "User"("email");
 
@@ -1925,6 +2357,12 @@ CREATE INDEX "RolePermission_permissionId_idx" ON "RolePermission"("permissionId
 CREATE UNIQUE INDEX "RolePermission_roleId_permissionId_key" ON "RolePermission"("roleId", "permissionId");
 
 -- CreateIndex
+CREATE INDEX "RoleDependencyChoice_roleId_idx" ON "RoleDependencyChoice"("roleId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "RoleDependencyChoice_roleId_permissionKey_key" ON "RoleDependencyChoice"("roleId", "permissionKey");
+
+-- CreateIndex
 CREATE INDEX "UserStoreRole_storeId_idx" ON "UserStoreRole"("storeId");
 
 -- CreateIndex
@@ -1935,6 +2373,9 @@ CREATE UNIQUE INDEX "UserStoreRole_userId_storeId_key" ON "UserStoreRole"("userI
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Store_code_key" ON "Store"("code");
+
+-- CreateIndex
+CREATE INDEX "Store_deletedAt_idx" ON "Store"("deletedAt");
 
 -- CreateIndex
 CREATE INDEX "StoreDeliveryChargeGroup_storeId_idx" ON "StoreDeliveryChargeGroup"("storeId");
@@ -2105,10 +2546,73 @@ CREATE INDEX "EcommerceVisitorSession_siteId_firstSeenAt_idx" ON "EcommerceVisit
 CREATE UNIQUE INDEX "EcommerceVisitorSession_siteId_sessionHash_key" ON "EcommerceVisitorSession"("siteId", "sessionHash");
 
 -- CreateIndex
+CREATE INDEX "EcommercePage_siteId_isPublished_idx" ON "EcommercePage"("siteId", "isPublished");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommercePage_siteId_slug_key" ON "EcommercePage"("siteId", "slug");
+
+-- CreateIndex
+CREATE INDEX "EcommerceBanner_siteId_placement_isActive_sortOrder_idx" ON "EcommerceBanner"("siteId", "placement", "isActive", "sortOrder");
+
+-- CreateIndex
+CREATE INDEX "EcommerceProductReview_siteId_productId_status_idx" ON "EcommerceProductReview"("siteId", "productId", "status");
+
+-- CreateIndex
+CREATE INDEX "EcommerceProductReview_siteId_status_createdAt_idx" ON "EcommerceProductReview"("siteId", "status", "createdAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommerceProductReview_siteId_productId_customerAccountId_key" ON "EcommerceProductReview"("siteId", "productId", "customerAccountId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommerceWishlist_guestTokenHash_key" ON "EcommerceWishlist"("guestTokenHash");
+
+-- CreateIndex
+CREATE INDEX "EcommerceWishlist_siteId_expiresAt_idx" ON "EcommerceWishlist"("siteId", "expiresAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommerceWishlist_siteId_customerAccountId_key" ON "EcommerceWishlist"("siteId", "customerAccountId");
+
+-- CreateIndex
+CREATE INDEX "EcommerceWishlistItem_productId_idx" ON "EcommerceWishlistItem"("productId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommerceWishlistItem_wishlistId_productId_key" ON "EcommerceWishlistItem"("wishlistId", "productId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "EcommercePasswordResetToken_tokenHash_key" ON "EcommercePasswordResetToken"("tokenHash");
+
+-- CreateIndex
+CREATE INDEX "EcommercePasswordResetToken_siteId_accountId_expiresAt_idx" ON "EcommercePasswordResetToken"("siteId", "accountId", "expiresAt");
+
+-- CreateIndex
+CREATE INDEX "EcommerceRateLimitCounter_windowStart_idx" ON "EcommerceRateLimitCounter"("windowStart");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "Category_slug_key" ON "Category"("slug");
 
 -- CreateIndex
 CREATE INDEX "Category_parentId_idx" ON "Category"("parentId");
+
+-- CreateIndex
+CREATE INDEX "CategoryAttribute_categoryId_position_idx" ON "CategoryAttribute"("categoryId", "position");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CategoryAttribute_categoryId_name_key" ON "CategoryAttribute"("categoryId", "name");
+
+-- CreateIndex
+CREATE INDEX "CategoryAttributeOption_categoryAttributeId_idx" ON "CategoryAttributeOption"("categoryAttributeId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CategoryAttributeOption_categoryAttributeId_value_key" ON "CategoryAttributeOption"("categoryAttributeId", "value");
+
+-- CreateIndex
+CREATE INDEX "ProductCategoryAttribute_categoryAttributeId_value_idx" ON "ProductCategoryAttribute"("categoryAttributeId", "value");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "ProductCategoryAttribute_productId_categoryAttributeId_key" ON "ProductCategoryAttribute"("productId", "categoryAttributeId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CategorySizeGuide_categoryId_key" ON "CategorySizeGuide"("categoryId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "Brand_name_key" ON "Brand"("name");
@@ -2145,9 +2649,6 @@ CREATE INDEX "Product_productType_idx" ON "Product"("productType");
 
 -- CreateIndex
 CREATE INDEX "Product_title_idx" ON "Product"("title");
-
--- CreateIndex
-CREATE INDEX "Product_preferredSupplierId_idx" ON "Product"("preferredSupplierId");
 
 -- CreateIndex
 CREATE INDEX "ProductSpecification_productId_idx" ON "ProductSpecification"("productId");
@@ -2438,6 +2939,9 @@ CREATE INDEX "Order_settlementStatus_idx" ON "Order"("settlementStatus");
 CREATE INDEX "Order_customerPhone_idx" ON "Order"("customerPhone");
 
 -- CreateIndex
+CREATE INDEX "Order_customerAltPhone_idx" ON "Order"("customerAltPhone");
+
+-- CreateIndex
 CREATE INDEX "Order_orderDate_idx" ON "Order"("orderDate");
 
 -- CreateIndex
@@ -2523,6 +3027,27 @@ CREATE INDEX "CourierConsignment_consignmentId_idx" ON "CourierConsignment"("con
 
 -- CreateIndex
 CREATE INDEX "CourierConsignment_trackingCode_idx" ON "CourierConsignment"("trackingCode");
+
+-- CreateIndex
+CREATE INDEX "BulkOperation_status_createdAt_idx" ON "BulkOperation"("status", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "BulkOperation_initiatedById_createdAt_idx" ON "BulkOperation"("initiatedById", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "BulkOperationCandidate_operationId_state_idx" ON "BulkOperationCandidate"("operationId", "state");
+
+-- CreateIndex
+CREATE INDEX "BulkOperationCandidate_orderId_idx" ON "BulkOperationCandidate"("orderId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "BulkOperationCandidate_operationId_orderId_key" ON "BulkOperationCandidate"("operationId", "orderId");
+
+-- CreateIndex
+CREATE INDEX "CourierBookingAttempt_orderId_createdAt_idx" ON "CourierBookingAttempt"("orderId", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "CourierBookingAttempt_state_createdAt_idx" ON "CourierBookingAttempt"("state", "createdAt");
 
 -- CreateIndex
 CREATE INDEX "CourierEvent_orderId_idx" ON "CourierEvent"("orderId");
@@ -2704,6 +3229,57 @@ CREATE INDEX "ReportExport_status_idx" ON "ReportExport"("status");
 -- CreateIndex
 CREATE INDEX "ReportExport_createdAt_idx" ON "ReportExport"("createdAt");
 
+-- CreateIndex
+CREATE INDEX "CommunicationAccount_storeId_platform_idx" ON "CommunicationAccount"("storeId", "platform");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CommunicationAccount_platform_externalAccountId_key" ON "CommunicationAccount"("platform", "externalAccountId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationIdentity_customerId_idx" ON "CommunicationIdentity"("customerId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CommunicationIdentity_accountId_externalUserId_key" ON "CommunicationIdentity"("accountId", "externalUserId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationConversation_externalConversationId_idx" ON "CommunicationConversation"("externalConversationId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationConversation_orderId_idx" ON "CommunicationConversation"("orderId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationConversation_lastMessageAt_idx" ON "CommunicationConversation"("lastMessageAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CommunicationConversation_accountId_identityId_key" ON "CommunicationConversation"("accountId", "identityId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationMessage_orderId_idx" ON "CommunicationMessage"("orderId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationMessage_orderReference_idx" ON "CommunicationMessage"("orderReference");
+
+-- CreateIndex
+CREATE INDEX "CommunicationMessage_sentAt_idx" ON "CommunicationMessage"("sentAt");
+
+-- CreateIndex
+CREATE INDEX "CommunicationMessage_conversationId_updatedAt_idx" ON "CommunicationMessage"("conversationId", "updatedAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CommunicationMessage_conversationId_externalMessageId_key" ON "CommunicationMessage"("conversationId", "externalMessageId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CommunicationMessage_conversationId_requestId_key" ON "CommunicationMessage"("conversationId", "requestId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationReadState_userId_idx" ON "CommunicationReadState"("userId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CommunicationReadState_conversationId_userId_key" ON "CommunicationReadState"("conversationId", "userId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationAttachment_messageId_idx" ON "CommunicationAttachment"("messageId");
+
 -- AddForeignKey
 ALTER TABLE "User" ADD CONSTRAINT "User_globalRoleId_fkey" FOREIGN KEY ("globalRoleId") REFERENCES "Role"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
@@ -2718,6 +3294,9 @@ ALTER TABLE "RolePermission" ADD CONSTRAINT "RolePermission_roleId_fkey" FOREIGN
 
 -- AddForeignKey
 ALTER TABLE "RolePermission" ADD CONSTRAINT "RolePermission_permissionId_fkey" FOREIGN KEY ("permissionId") REFERENCES "Permission"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "RoleDependencyChoice" ADD CONSTRAINT "RoleDependencyChoice_roleId_fkey" FOREIGN KEY ("roleId") REFERENCES "Role"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "UserStoreRole" ADD CONSTRAINT "UserStoreRole_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2825,7 +3404,61 @@ ALTER TABLE "EcommerceAnalyticsConfig" ADD CONSTRAINT "EcommerceAnalyticsConfig_
 ALTER TABLE "EcommerceVisitorSession" ADD CONSTRAINT "EcommerceVisitorSession_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "StorePaymentConfig" ADD CONSTRAINT "StorePaymentConfig_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommercePage" ADD CONSTRAINT "EcommercePage_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceBanner" ADD CONSTRAINT "EcommerceBanner_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceProductReview" ADD CONSTRAINT "EcommerceProductReview_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceProductReview" ADD CONSTRAINT "EcommerceProductReview_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceProductReview" ADD CONSTRAINT "EcommerceProductReview_customerAccountId_fkey" FOREIGN KEY ("customerAccountId") REFERENCES "EcommerceCustomerAccount"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceProductReview" ADD CONSTRAINT "EcommerceProductReview_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceWishlist" ADD CONSTRAINT "EcommerceWishlist_siteId_fkey" FOREIGN KEY ("siteId") REFERENCES "EcommerceSite"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceWishlist" ADD CONSTRAINT "EcommerceWishlist_customerAccountId_fkey" FOREIGN KEY ("customerAccountId") REFERENCES "EcommerceCustomerAccount"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceWishlistItem" ADD CONSTRAINT "EcommerceWishlistItem_wishlistId_fkey" FOREIGN KEY ("wishlistId") REFERENCES "EcommerceWishlist"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommerceWishlistItem" ADD CONSTRAINT "EcommerceWishlistItem_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "EcommercePasswordResetToken" ADD CONSTRAINT "EcommercePasswordResetToken_accountId_siteId_fkey" FOREIGN KEY ("accountId", "siteId") REFERENCES "EcommerceCustomerAccount"("id", "siteId") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "Category" ADD CONSTRAINT "Category_parentId_fkey" FOREIGN KEY ("parentId") REFERENCES "Category"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CategoryAttribute" ADD CONSTRAINT "CategoryAttribute_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "Category"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CategoryAttributeOption" ADD CONSTRAINT "CategoryAttributeOption_categoryAttributeId_fkey" FOREIGN KEY ("categoryAttributeId") REFERENCES "CategoryAttribute"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProductCategoryAttribute" ADD CONSTRAINT "ProductCategoryAttribute_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProductCategoryAttribute" ADD CONSTRAINT "ProductCategoryAttribute_categoryAttributeId_fkey" FOREIGN KEY ("categoryAttributeId") REFERENCES "CategoryAttribute"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "ProductCategoryAttribute" ADD CONSTRAINT "ProductCategoryAttribute_optionId_fkey" FOREIGN KEY ("optionId") REFERENCES "CategoryAttributeOption"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CategorySizeGuide" ADD CONSTRAINT "CategorySizeGuide_categoryId_fkey" FOREIGN KEY ("categoryId") REFERENCES "Category"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "AttributeValue" ADD CONSTRAINT "AttributeValue_attributeId_fkey" FOREIGN KEY ("attributeId") REFERENCES "Attribute"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -2835,9 +3468,6 @@ ALTER TABLE "Product" ADD CONSTRAINT "Product_categoryId_fkey" FOREIGN KEY ("cat
 
 -- AddForeignKey
 ALTER TABLE "Product" ADD CONSTRAINT "Product_brandId_fkey" FOREIGN KEY ("brandId") REFERENCES "Brand"("id") ON DELETE SET NULL ON UPDATE CASCADE;
-
--- AddForeignKey
-ALTER TABLE "Product" ADD CONSTRAINT "Product_preferredSupplierId_fkey" FOREIGN KEY ("preferredSupplierId") REFERENCES "Supplier"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "ProductSpecification" ADD CONSTRAINT "ProductSpecification_productId_fkey" FOREIGN KEY ("productId") REFERENCES "Product"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -3050,6 +3680,15 @@ ALTER TABLE "CourierAccount" ADD CONSTRAINT "CourierAccount_storeId_fkey" FOREIG
 ALTER TABLE "CourierConsignment" ADD CONSTRAINT "CourierConsignment_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "BulkOperationCandidate" ADD CONSTRAINT "BulkOperationCandidate_operationId_fkey" FOREIGN KEY ("operationId") REFERENCES "BulkOperation"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "BulkOperationCandidate" ADD CONSTRAINT "BulkOperationCandidate_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CourierBookingAttempt" ADD CONSTRAINT "CourierBookingAttempt_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "CourierEvent" ADD CONSTRAINT "CourierEvent_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
 -- AddForeignKey
@@ -3118,7 +3757,40 @@ ALTER TABLE "Notification" ADD CONSTRAINT "Notification_storeId_fkey" FOREIGN KE
 -- AddForeignKey
 ALTER TABLE "Notification" ADD CONSTRAINT "Notification_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
 
+-- AddForeignKey
+ALTER TABLE "CommunicationAccount" ADD CONSTRAINT "CommunicationAccount_storeId_fkey" FOREIGN KEY ("storeId") REFERENCES "Store"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
+-- AddForeignKey
+ALTER TABLE "CommunicationIdentity" ADD CONSTRAINT "CommunicationIdentity_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "CommunicationAccount"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationIdentity" ADD CONSTRAINT "CommunicationIdentity_customerId_fkey" FOREIGN KEY ("customerId") REFERENCES "Customer"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationConversation" ADD CONSTRAINT "CommunicationConversation_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "CommunicationAccount"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationConversation" ADD CONSTRAINT "CommunicationConversation_identityId_fkey" FOREIGN KEY ("identityId") REFERENCES "CommunicationIdentity"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationConversation" ADD CONSTRAINT "CommunicationConversation_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationMessage" ADD CONSTRAINT "CommunicationMessage_conversationId_fkey" FOREIGN KEY ("conversationId") REFERENCES "CommunicationConversation"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationMessage" ADD CONSTRAINT "CommunicationMessage_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationReadState" ADD CONSTRAINT "CommunicationReadState_conversationId_fkey" FOREIGN KEY ("conversationId") REFERENCES "CommunicationConversation"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationAttachment" ADD CONSTRAINT "CommunicationAttachment_messageId_fkey" FOREIGN KEY ("messageId") REFERENCES "CommunicationMessage"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+
+-- Database-only SQL preserved from the previous migration history.
+-- Prisma cannot express these objects in the schema yet the application
+-- relies on them so keep this block when regenerating the baseline.
 -- Database-only inventory movement type/line invariant (not expressible in Prisma).
 -- Database-only policy: each inventory movement must reference exactly the
 -- document line(s) allowed by its reference type.

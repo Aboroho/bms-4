@@ -1,5 +1,5 @@
 // Feature shared barrel — client-safe contracts (domain rules, schemas,
-// and named ui exports). Regenerate with scripts/refactor/barrels.mjs --generate.
+// and named ui exports).
 export * from './domain/constants';
 export * from './domain/image-inheritance';
 export * from './domain/policies/cost-visibility.policy';

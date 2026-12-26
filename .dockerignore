@@ -9,7 +9,5 @@ out
 .env
 .env.*
 !.env.example
-infrastructure
 storage
-.wasm-mysql
 .cache

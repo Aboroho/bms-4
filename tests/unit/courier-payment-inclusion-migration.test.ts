@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 // old database and are gone; what must survive is the END STATE they produced:
 // audited per-row inclusion, one active match per order, and money kept in the
 // collection/charge ledger instead of aggregate allocation columns.
-const baseline = readFileSync('prisma/migrations/20261219120000_init/migration.sql', 'utf8');
+const baseline = readFileSync('prisma/migrations/20261226120000_init/migration.sql', 'utf8');
 const schema = readFileSync('prisma/schema.prisma', 'utf8');
 
 describe('courier payment inclusion end state', () => {

@@ -27,9 +27,8 @@ document is the operational contract for anyone running migrations, seeds, or
    operator intent; it must not be re-run as part of a code deploy.
 6. **Integration and E2E tests use disposable databases only.** The test
    configuration (`.env.test`) must always point at a URL containing `test`.
-   The documented test service on port **55439** is off-limits for this
-   workspace; browser E2E provisions its own embedded PostgreSQL on port 5434
-   under `/tmp` and deletes it after the run (see `scripts/e2e-browser.mjs`).
+   Browser E2E provisions its own embedded PostgreSQL under `/tmp` and deletes
+   it after the run (see `scripts/e2e-browser.mjs`).
 
 ## Standard upgrade procedure
 
@@ -50,8 +49,32 @@ npx prisma migrate status
 - If a migration fails, fix it forward (a new migration); do not edit an
   already-applied migration file.
 
-## What this refactor changed
+## Migration history consolidation (2026-12-26)
 
-**Nothing in the database.** The architecture/refactor work on
-`arena/fd86352e-bms-4` is code-only: no schema edits, no new migrations, no
-seed changes. Existing databases need no action beyond a normal code deploy.
+The checked-in migration history is now a **single baseline migration**,
+`prisma/migrations/20261226120000_init/migration.sql`, generated from the
+current `prisma/schema.prisma`. It contains every table, enum, index, foreign
+key and constraint, plus the database-only SQL block appended at the end of
+the file (the inventory typed-line `CHECK`, the Ready Parcel partial unique
+index, and the order-cache invalidation functions/triggers) preserved from
+the previous history.
+
+Consequences operators must respect:
+
+- **Fresh databases** (development, test, new deployments) are provisioned by
+  `prisma migrate deploy` applying the baseline, followed by the appropriate
+  seed. This is the only supported use of the baseline.
+- **Existing databases created from earlier migration histories are not
+  compatible.** Their `_prisma_migrations` records describe a different
+  history, and `migrate deploy` would try to apply the baseline on top of a
+  populated schema. Do **not** run `db:migrate` against such a database, and
+  do not reset it to make the baseline fit unless every row is expendable.
+- Bringing an existing business database to the current schema requires a
+  separately reviewed, data-preserving migration plan for that database —
+  backup first, transform in place, verify row counts and invariants, then
+  register the baseline as applied. The reviewed permission-schema adoption
+  path in `docs/permission-adoption-procedure.md` (with
+  `docs/sql/permission-baseline-adoption.sql`) covers databases that predate
+  the Phase-2 permission schema; anything newer needs its own reviewed diff.
+- New schema changes after this consolidation follow the normal forward-only
+  flow: `db:migrate:dev` locally, review, commit, then `migrate deploy`.

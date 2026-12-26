@@ -124,9 +124,8 @@ async function waitForHttp(url, timeoutMs = 120_000) {
 
 /**
  * Applies prisma/migrations/<name>/migration.sql in lexicographic order with the
- * pg driver. `prisma migrate deploy` needs the schema-engine binary, which is
- * downloaded from binaries.prisma.sh — unreachable from this sandbox (CI stubs
- * it for the same reason). The SQL files themselves are plain PostgreSQL.
+ * pg driver, so E2E setup does not depend on downloading a Prisma schema-engine
+ * binary. The SQL files themselves are plain PostgreSQL.
  */
 async function applyMigrations(databaseUrl) {
   const { Client } = require('pg');

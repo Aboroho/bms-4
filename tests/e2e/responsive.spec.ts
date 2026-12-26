@@ -8,10 +8,9 @@ import { createShippingOrder } from './helpers/ui';
 /**
  * Geometry rather than pixels.
  *
- * The screenshots in `docs/ui-ux-responsive-*.md` show what the pages look
- * like; these assertions protect the rules that made them readable, because a
- * class name changing by hand is otherwise invisible until someone opens the
- * app on a phone:
+ * These assertions protect the layout rules that keep the pages readable on
+ * a phone, because a class name changing by hand is otherwise invisible until
+ * someone opens the app on a phone:
  *
  *   - nothing pushes the page sideways (one overflow is enough to make every
  *     fixed bar scroll along with the content on iOS),

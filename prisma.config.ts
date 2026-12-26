@@ -16,10 +16,8 @@ if (connectionString) {
  *
  * Migrate/introspection commands take the connection from `datasource.url`
  * (Prisma 7.x removed the `adapter`/`engine: 'js'` config keys — the migrate
- * engine is driven by the `schema-engine` binary, overridable offline via the
- * `PRISMA_SCHEMA_ENGINE_BINARY` environment variable; the npm scripts point it
- * at scripts/schema-engine.mjs, a WASM-engine-backed replacement that runs
- * through the same catalog-type-safe driver adapter stack as the app runtime).
+ * engine is driven by the `schema-engine` binary, overridable via the
+ * `PRISMA_SCHEMA_ENGINE_BINARY` environment variable).
  *
  * A missing DATABASE_URL is not rejected here so that `prisma generate` and
  * `--help` work without credentials; database commands fail with a clear

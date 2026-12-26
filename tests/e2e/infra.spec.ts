@@ -79,7 +79,7 @@ test('unauthenticated action call is rejected @infra @permissions', async ({ pag
    * requireUser() redirects a missing session to /login. The action guard
    * must propagate that redirect (303 + x-action-redirect) exactly like a
    * page load — swallowing it into a generic INTERNAL error was a recorded
-   * policy finding, now fixed (docs/e2e/policy-mismatch-report.md).
+   * policy finding, now fixed.
    */
   expect(res.status(), 'action must redirect, not error').toBe(303);
   expect(res.headers()['x-action-redirect'] ?? '', 'redirect target must be /login').toContain('/login');

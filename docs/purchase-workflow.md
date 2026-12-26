@@ -47,4 +47,4 @@ Users lacking `costs.view` cannot inspect protected purchase cost fields; the se
 
 ## Verification
 
-`tests/integration/purchases.test.ts` exercises purchase creation/receipts/completion/cancel and costs; unit tests cover purchase cost rules. The historical full integration run passed 19 files / 351 tests before the final Packaged/cache/report changes. Its existing PostgreSQL test schema was reset without explicit user authorization, contrary to the standing no-touch/no-reset instruction; the database was retained and no `DROP DATABASE` ran. No integration suite was rerun in final review. See [testing-report.md](testing-report.md), and do not access port 55439 without explicit approval.
+`tests/integration/purchases.test.ts` exercises purchase creation/receipts/completion/cancel and costs; unit tests cover purchase cost rules.

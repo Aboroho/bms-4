@@ -4,7 +4,7 @@ import pg from 'pg';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { recordPrismaQuery, startDbQueryProfiler } from '@/lib/db-query-profiler';
-import { wrapPgForPrisma } from '../../scripts/prisma-pg-catalog';
+import { wrapPgForPrisma } from '@/lib/prisma-pg-catalog';
 
 /**
  * Single Prisma client backed by node-postgres through Prisma's driver adapter.
@@ -73,7 +73,7 @@ function createPrismaClient() {
     counters.errors += 1;
   });
 
-  // Wrapped so catalog-typed columns (see scripts/prisma-pg-catalog.ts) map to
+  // Wrapped so catalog-typed columns (see prisma-pg-catalog.ts) map to
   // Text instead of throwing UnsupportedNativeDataType inside the adapter.
   const adapter = new PrismaPg(wrapPgForPrisma(pool), { schema: process.env.DATABASE_SCHEMA?.trim() || undefined });
 

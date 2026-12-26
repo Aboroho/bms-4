@@ -6,7 +6,7 @@
 - Auth service loads the active application user, role grants, and store assignments. Permission and store scope are distinct; a non-admin cannot gain another store by submitting a different `storeId`.
 - Server pages, guarded Server Actions, API routes, and feature services repeat authorization at the server boundary. Administrator bypass and the administrator-only grant set are explicit in the permission catalogue.
 - API response errors are normalized and unexpected exceptions return a generic message rather than leaking exception text. Protected query/action responses use `Cache-Control: no-store`.
-- Session/password maintenance behavior is documented in `API.md`; password changes/admin resets revoke active sessions. Keep session/bearer tokens out of committed files and public browser storage.
+- Session/password maintenance behavior is documented in [internal API](api/internal-api.md); password changes/admin resets revoke active sessions. Keep session/bearer tokens out of committed files and public browser storage.
 
 ## Secret and personal-data handling
 

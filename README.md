@@ -43,19 +43,22 @@ does not install, start, stop, or configure PostgreSQL or Redis. For a host-run
 Next.js process, set `DATABASE_URL` in the local, untracked `.env`; Redis remains
 optional and uses `REDIS_URL` only when `CACHE_ENABLED=true`.
 
-The checked-in baseline was regenerated from `prisma/schema.prisma` for a fresh,
-empty development database. It is not a data conversion or upgrade path for an
-existing business database. The previous migration history has been consolidated,
-so a database with old `_prisma_migrations` records is not compatible with this
-baseline. Do not reset a database whose data must be kept; arrange a separately
-reviewed, data-preserving migration instead.
+The checked-in migration history is a single baseline migration
+(`prisma/migrations/20261226120000_init`) generated from the current
+`prisma/schema.prisma`, plus the database-only SQL block described under
+[Changing the Prisma schema](#changing-the-prisma-schema). It provisions a
+fresh, empty database; it is not a data conversion or upgrade path for an
+existing business database. A database created from earlier migration
+histories is **not** compatible with this baseline. Do not reset a database
+whose data must be kept; arrange a separately reviewed, data-preserving
+migration instead (see `docs/operations/data-preserving-upgrades.md`).
 
 ```bash
 cp .env.example .env
 # Set DATABASE_URL to a dedicated, empty development database.
 # Add BETTER_AUTH_SECRET and integration encryption keys before enabling those features.
 npm ci
-npm run db:migrate:dev -- --name initial_schema
+npm run db:migrate
 npm run db:seed:dev
 npm run dev
 ```
@@ -78,8 +81,8 @@ npm run db:migrate:dev -- --name add_order_delivery_field
 ```
 
 The command runs `prisma migrate dev`, creates the dated migration directory
-under `prisma/migrations`, applies it locally, refreshes Prisma Client, and
-rechecks the database-only inventory constraint. It uses a shadow database, so
+under `prisma/migrations` when the schema changed, applies pending migrations
+locally, and refreshes Prisma Client. It uses a shadow database, so
 the development role needs `CREATEDB` (or equivalent privileges). Non-loopback
 hosts (including a container service hostname such as `postgres`) require the explicit
 `ALLOW_REMOTE_DEV_MIGRATIONS=YES` opt-in; use it only for an approved development
@@ -304,10 +307,10 @@ measurement-led index selection remains a deployment-side step.
 | `npm run test:ui` | Runs the React component suite in jsdom; its setup uses a deliberately unreachable test URL and does not connect to a database. |
 | `npm run test:integration` | Prepares the dedicated PostgreSQL test database, then runs `tests/integration`. A missing database may be created; an existing test database's `public` schema is dropped/recreated only when `TEST_DB_RESET_CONFIRM` exactly equals its name. Non-loopback hosts additionally require `ALLOW_REMOTE_TEST_DATABASE=YES`. Use only an explicitly approved disposable target; the environment variables are guards, not authorization. |
 | `npm run db:test:setup` | Performs only the same guarded integration-database preparation/reset as the first step of `test:integration`. |
-| `npm run test:e2e` | Runs the HTTP smoke test against an already-running seeded server. Use `npm run test:e2e -- --base https://host` or `E2E_BASE` to select another base URL. |
-| `npm run db:generate` | Generates Prisma Client from `prisma/schema.prisma`; it does not migrate or connect to PostgreSQL. If `DATABASE_URL` is absent, the wrapper uses a local placeholder URL. |
-| `npm run db:migrate:dev -- --name <migration_name>` | Runs Prisma `migrate dev`: generates a migration from the Prisma schema, applies it to the configured development database, refreshes the client, and verifies the inventory CHECK. Requires a development database and shadow-database privileges; non-loopback hosts require `ALLOW_REMOTE_DEV_MIGRATIONS=YES`. Refuses `NODE_ENV=production` and production-named databases. |
-| `npm run db:migrate` | Deployment path: ensures the PostgreSQL database exists if the role can create it, applies committed migrations with `migrate deploy`, then verifies the database-only inventory CHECK. It does not reset data or generate migrations. |
+| `npm run test:e2e:browser` | Runs the real-browser Playwright suite against a disposable embedded PostgreSQL database and production build (desktop + mobile). Set `E2E_GREP` to narrow by test title/tag. |
+| `npm run db:generate` | Generates Prisma Client from `prisma/schema.prisma`; it does not migrate or connect to PostgreSQL, and works without `DATABASE_URL` set. |
+| `npm run db:migrate:dev -- --name <migration_name>` | Runs Prisma `migrate dev` behind production/remote-host guards: generates a migration from the Prisma schema, applies it to the configured development database, and refreshes the client. Requires a development database and shadow-database privileges; non-loopback hosts require `ALLOW_REMOTE_DEV_MIGRATIONS=YES`. Refuses `NODE_ENV=production` and production-named databases. |
+| `npm run db:migrate` | Deployment path: applies the committed migrations with `prisma migrate deploy` (creating the database first if it does not exist). It does not reset data or generate migrations. |
 | `npm run db:seed:dev` | Runs the repeatable demo seed after migrations. It does not create tables and refuses `NODE_ENV=production`. |
 | `npm run db:seed:prod` | Runs the explicit production roles/store/first-admin bootstrap. Requires `NODE_ENV=production` and the seed variables described above. |
 | `npm run verify:ecommerce-policy` | Checks that the core order/pricing/inventory modules still match their reviewed policy hashes. `npm test` runs this guard through `test:unit`. |
@@ -318,10 +321,8 @@ status` reads the configured database's migration state. `npx prisma studio` ope
 a database browser that can change data; point it only at a database you are
 approved to inspect or modify.
 
-To run the HTTP E2E smoke test, start a seeded server in one terminal and run
-`npm run test:e2e` in another. For example, after `npm run build` and a separate
-`npm run start`, the smoke test signs in with the development seed accounts. Do
-not run it against production credentials/data.
+For browser end-to-end tests, see the Testing section below
+(`npm run test:e2e:browser`).
 
 ## What is implemented
 
@@ -526,7 +527,7 @@ Exchange History contains only the direct previous order and direct replacement
 orders, in separate sections with linked quantities, statuses,
 receipt/disposition counts and links to open each order.
 
-**Current PostgreSQL baseline.** `prisma/migrations/20261213160000_postgresql_current_baseline/migration.sql` was generated from `prisma/schema.prisma` by Prisma 6.19.3. It contains the current enums, tables, indexes, foreign keys and timestamp precision, plus the reviewed database-only typed-line `CHECK`, Ready Parcel partial unique index, and order-cache trigger functions. The prior incremental migrations were consolidated into this initial-development baseline. This rewrites migration history: it is for a new, empty database, not a data-transfer migration or an upgrade for a database that has the previous migration records or business data. `npm run db:migrate` applies the checked-in migration history and verifies the inventory invariant; run the development or production seed only after it succeeds.
+**Current PostgreSQL baseline.** `prisma/migrations/20261226120000_init/migration.sql` is the single checked-in migration. It was generated from the current `prisma/schema.prisma` (Prisma 7.10.1) and contains every enum, table, index, foreign key and timestamp precision, plus the reviewed database-only typed-line `CHECK`, Ready Parcel partial unique index, and order-cache trigger functions appended at the end of the file. Earlier incremental histories were consolidated into this baseline, which rewrites migration history: it provisions a new, empty database only — it is not a data-transfer migration or an upgrade for a database that has previous migration records or business data. Such databases need a separately reviewed, data-preserving migration (see `docs/operations/data-preserving-upgrades.md`). `npm run db:migrate` applies the baseline; run the development or production seed only after it succeeds.
 
 **Courier setup.** Settings → Courier lists the providers registered in
 `src/integrations/courier`; each adapter declares its credential fields and
@@ -572,8 +573,8 @@ the exact-name script guard is set for an existing target.
   inventory, purchases, orders, transfers/adjustments, payments, administration,
   courier and returns. `scripts/test-db.mjs` creates a missing test database or,
   after an explicitly authorized target plus exact `TEST_DB_RESET_CONFIRM`, drops
-  and recreates only the existing test database's `public` schema, applies
-  checked-in migrations, and re-verifies the database-only inventory constraint.
+  and recreates only the existing test database's `public` schema, and applies
+  the checked-in baseline migration.
   The environment variable is a script guard, not authorization; it never drops
   the database itself.
 
@@ -586,25 +587,13 @@ setup script can reset a configured test database's entire `public` schema, so
 run it only against an explicitly authorized disposable target; exact-name
 confirmation alone is not approval. Never point it at a shared or business DB.
 
-`scripts/e2e.mjs` drives a running server over HTTP with real sign-in cookies:
-every rail page renders, list filters work, exports are permission-checked per
-role, and a missing record shows the not-found screen. It is an HTTP smoke test,
-not a browser automation suite, and uses the development demo accounts. With a
-migrated and seeded development database, use two terminals:
-
-```bash
-# Terminal 1
-npm run build
-npm run start
-```
-
-```bash
-# Terminal 2
-npm run test:e2e
-```
-
-The test defaults to `http://127.0.0.1:3000`; pass `npm run test:e2e -- --base
-http://host:port` or set `E2E_BASE` to use another development server.
+`npm run test:e2e:browser` runs the real-browser Playwright suite
+(`scripts/e2e-browser.mjs`): it provisions a disposable embedded PostgreSQL
+database, applies the checked-in migrations, seeds demo data, builds and serves
+the production bundle, then drives desktop and mobile projects through the
+order, purchase, courier and responsive flows. Set `E2E_GREP` to run a subset
+(for example `E2E_GREP='@orders'`). Everything it creates is torn down
+afterwards; it never touches an existing database.
 
 ## Business rules worth knowing
 
@@ -615,17 +604,6 @@ http://host:port` or set `E2E_BASE` to use another development server.
   costs or order profit.
 - Purchase cost is manual only; receiving never rewrites catalogue costs. Order
   lines snapshot the cost at sale time so reports never change retroactively.
-- Refunds can never exceed the amount collected for the order.
-- Deactivating catalogue vocabulary, staff or employees never deletes history.
-
-## Known limitations
-
-- The Steadfast adapter is written against Steadfast's documented API but has not
-  been exercised against a live account. The demo courier covers the whole flow
-  locally; add real credentials in Settings → Courier to go live.
-- Only Steadfast is implemented as a live courier. Other couriers can be used
-  today by recording their tracking code manually on the order.
-ports never change retroactively.
 - Refunds can never exceed the amount collected for the order.
 - Deactivating catalogue vocabulary, staff or employees never deletes history.
 

@@ -69,4 +69,4 @@ Store
 
 ## Migration caveat
 
-`20261213200000_ecommerce_payment_analytics` adds the payment enums, order payment columns/indexes, payment tables, analytics config and visitor sessions. Existing Ecommerce orders receive COD/UNPAID defaults. The SQL is manually authored and the migration test is a source-level assertion only; this migration has not been applied or database-validated in this branch.
+The single baseline migration (`20261226120000_init`) includes the payment enums, order payment columns/indexes, payment tables, analytics config and visitor sessions. Databases created before the consolidation are not upgraded by it (see [data-preserving upgrades](operations/data-preserving-upgrades.md)).

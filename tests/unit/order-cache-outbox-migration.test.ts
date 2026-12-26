@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-const migrationPath = join(process.cwd(), 'prisma/migrations/20261219120000_init/migration.sql');
+const migrationPath = join(process.cwd(), 'prisma/migrations/20261226120000_init/migration.sql');
 const migration = readFileSync(migrationPath, 'utf8');
 const normalizedMigration = migration.replaceAll("''", "'");
 // The label trigger and holdUntil column were carried into the single fresh baseline.

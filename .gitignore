@@ -19,8 +19,6 @@ next-env.d.ts
 .env
 .env.local
 .env.*.local
-/infrastructure/env.dev
-/infrastructure/env.prod
 
 # uploads
 /storage
@@ -35,8 +33,7 @@ npm-debug.log*
 
 # local scratch (engine caches, ad-hoc scripts)
 /.cache
-# Legacy local embedded-database data; keep out of source control if present.
-/.wasm-mysql
+/.tmp-verify
 
 # performance run artifacts (generated, not source)
 /perf-artifacts

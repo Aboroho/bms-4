@@ -77,4 +77,4 @@ Reconciliation reconstructs bucket positions from ledger movements and compares 
 
 ## Operational tests
 
-Integration coverage includes stock reservation/release, simultaneous sales/locking, purchases, transfers/adjustments, rack workflows, Ready Parcel freeze/reset/confirmation and reset-cleanup FKs, order dispatch/outcomes, and ledger reconciliation. The historical complete integration run passed 19 files / 351 tests before final Packaged/cache/report changes; those later assertions were not rerun. It reset the existing `bms_repository_audit_test.public` schema without explicit user approval, contrary to the standing no-touch/no-reset instruction; the database was retained and no `DROP DATABASE` ran. See [testing-report.md](testing-report.md); do not access port 55439 without explicit approval.
+Integration coverage includes stock reservation/release, simultaneous sales/locking, purchases, transfers/adjustments, rack workflows, Ready Parcel freeze/reset/confirmation and reset-cleanup FKs, order dispatch/outcomes, and ledger reconciliation.

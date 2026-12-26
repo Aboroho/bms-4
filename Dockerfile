@@ -4,7 +4,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY prisma ./prisma
 COPY prisma.config.ts ./prisma.config.ts
-COPY scripts/env.mjs scripts/prisma-pg-name-compat.mjs ./scripts/
+COPY scripts/env.mjs ./scripts/
 ENV DATABASE_URL=postgresql://build:build@127.0.0.1:5432/bms_build?schema=public
 RUN npm ci
 

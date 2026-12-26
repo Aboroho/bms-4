@@ -167,8 +167,6 @@ const DOMAIN_BANNED_MODULES = [
   /^@radix-ui\//,
   /^lucide-react/,
   /^sonner/,
-  /^@tanstack\//,
-  /^recharts/,
   /^react-hook-form/,
   /^@hookform\//,
   /^@prisma\/client$/, // value imports banned; `import type` allowed separately

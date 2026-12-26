@@ -47,7 +47,7 @@ test.describe('Order status and invoice document', () => {
       'SELECT status, version FROM "Order" WHERE id = $1', [orderId]);
     expect(order?.status).toBe('CONFIRMED');
     // Status moves stay outside the edit-version protocol (intentional:
-    // document-edit revision only — see docs/e2e/policy-mismatch-report.md).
+    // document-edit revision only).
     expect(order?.version, 'status change must not bump the edit version').toBe(1);
     // Pending → Confirmed posts no movement: units were booked at creation.
     const afterConfirm = await one<{ n: string }>(

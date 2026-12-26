@@ -201,7 +201,7 @@ export function OrderStatusActions({
      * Status moves deliberately stay outside that protocol — the service
      * re-reads the order inside the transaction and re-validates the
      * transition matrix against live state, so there is no stale write to
-     * detect. (Classified intentional — see docs/e2e/policy-mismatch-report.md.)
+     * detect. (Intentional by design.)
      */
     void version;
   };

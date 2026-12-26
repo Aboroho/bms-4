@@ -1,5 +1,5 @@
 // Feature server barrel — server-only entry point (commands, queries,
-// workflows, infrastructure, actions). Regenerate with scripts/refactor/barrels.mjs --generate.
+// workflows, infrastructure, actions).
 import 'server-only';
 
 export * from './application/commands/payment-allocation';

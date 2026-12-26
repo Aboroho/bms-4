@@ -12,8 +12,8 @@ import { execSync } from 'node:child_process';
  * modal, a wide table with no mobile counterpart. Each of those broke a real
  * screen before it was fixed, so each is pinned here.
  *
- * This is deliberately a test and not only a script: `npm test` runs it, so the
- * rules cannot quietly rot while `scripts/responsive-audit.mjs` is forgotten.
+ * This is deliberately a test: `npm test` runs it, so the rules cannot
+ * quietly rot.
  */
 const files = execSync('git ls-files --cached --others --exclude-standard "src/**/*.tsx" "src/**/*.css"', { encoding: 'utf8' })
   .trim()

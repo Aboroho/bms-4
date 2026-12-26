@@ -140,8 +140,9 @@ and some role templates had already been written.
 
 ## Migrating from the broad keys
 
-The migration `20270102120000_granular_exchange_and_line_permissions` replaced the
-obsolete keys while preserving existing access:
+The broad keys were replaced while preserving existing access. The mapping
+below is retained for operators adopting the current catalogue on an existing
+database:
 
 | Old key | Replaced by |
 | --- | --- |

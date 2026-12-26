@@ -29,9 +29,9 @@ import { ColumnTypeEnum } from '@prisma/driver-adapter-utils';
  *    as `ColumnTypeEnum.Character` — the strict `as_char()` reads in the schema
  *    engine's database introspection require that column type.
  *
- * Used by `scripts/schema-engine.mjs` (the offline WASM schema-engine
- * replacement), and `src/lib/db.ts` (the application client). Seeds build their
- * adapters directly and never read catalog columns, so they are unaffected.
+ * Used by `src/lib/db.ts` (the application client) to wrap its pg pool.
+ * Seeds build their adapters directly and never read catalog columns, so
+ * they are unaffected.
  */
 
 const TEXT_OID = 25;

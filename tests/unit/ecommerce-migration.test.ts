@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const schema = readFileSync('prisma/schema.prisma', 'utf8');
-const migration = readFileSync('prisma/migrations/20261219120000_init/migration.sql', 'utf8');
+const migration = readFileSync('prisma/migrations/20261226120000_init/migration.sql', 'utf8');
 const migrationLock = readFileSync('prisma/migrations/migration_lock.toml', 'utf8');
 
 describe('PostgreSQL baseline migration', () => {
@@ -36,7 +36,7 @@ describe('PostgreSQL baseline migration', () => {
     for (const table of ['EcommercePaymentConfig', 'EcommerceBkashTokenBudget', 'EcommercePayment', 'EcommerceAnalyticsConfig', 'EcommerceVisitorSession']) {
       expect(migration).toContain(`CREATE TABLE "${table}"`);
     }
-    expect(migration).toContain('CREATE TYPE "EcommercePaymentMethod" AS ENUM (\'COD\', \'BKASH\')');
+    expect(migration).toContain('CREATE TYPE "EcommercePaymentMethod" AS ENUM (\'COD\', \'BKASH\', \'SSLCOMMERZ\')');
     expect(migration).toContain('"paymentMethod" "EcommercePaymentMethod" NOT NULL DEFAULT \'COD\'');
     expect(migration).toContain('"paymentStatus" "EcommercePaymentStatus" NOT NULL DEFAULT \'UNPAID\'');
     expect(migration).toContain('FOREIGN KEY ("orderId", "siteId") REFERENCES "EcommerceOrder"("orderId", "siteId") ON DELETE RESTRICT');

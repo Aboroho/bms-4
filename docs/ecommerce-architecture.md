@@ -53,8 +53,8 @@ Meta, Google and TikTok event delivery uses the existing Ecommerce tracking conf
 - `ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY` must encode exactly 32 bytes (64 hex characters or base64). Rotation requires a deliberate decrypt/re-encrypt plan for existing secrets.
 - `API_CORS_ORIGINS` is an explicit comma-separated HTTP(S) origin allowlist. CORS is not authentication; site origin checks and credentials still apply.
 - `ECOMMERCE_CRON_SECRET` must be at least 32 bytes for the tracking retry/pruning endpoint.
-- Payment and visitor-session tables are introduced by `prisma/migrations/20261213200000_ecommerce_payment_analytics/migration.sql`. The migration is manually authored and has not been verified against a database in this branch; see [implementation status](ecommerce-implementation-status.md).
+- Payment and visitor-session tables are part of the single baseline migration (`prisma/migrations/20261226120000_init/migration.sql`), which provisions new databases. Existing databases need a reviewed data-preserving migration instead (see [data-preserving upgrades](operations/data-preserving-upgrades.md)).
 
 ## Known scope limits
 
-Only COD and bKash are operational payment methods. Store delivery rules calculate a fee; they do not themselves book a courier. The storefront's rates follow its order store, and no request can select a store or submit a charge. The current code has unit coverage and static validation, but no live/sandbox payment run, production build, or database migration verification is recorded for this change set.
+Only COD and bKash are operational payment methods. Store delivery rules calculate a fee; they do not themselves book a courier. The storefront's rates follow its order store, and no request can select a store or submit a charge. Provider interactions are covered by unit and integration tests with test doubles; no live/sandbox payment run has been recorded.

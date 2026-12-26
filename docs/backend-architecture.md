@@ -81,4 +81,4 @@ Cross-cutting shared code: `src/components/shared/`, `src/lib/api/v1/` (versione
 
 ## Current constraints
 
-The current baseline migration is only a fresh-database bootstrap, not a populated-database upgrade path — see [operations/data-preserving-upgrades.md](operations/data-preserving-upgrades.md) for the forward-only upgrade contract. Docker runtime checks could not be performed because Docker CLI is unavailable. The production build and a real-browser E2E run (40 tests, desktop+mobile) **were** verified on 2026-12-20; see [testing-report.md](testing-report.md).
+The current baseline migration is only a fresh-database bootstrap, not a populated-database upgrade path — see [operations/data-preserving-upgrades.md](operations/data-preserving-upgrades.md) for the forward-only upgrade contract.

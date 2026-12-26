@@ -2,17 +2,16 @@
 -- Permission-system adoption for an EXISTING database (no reset).
 -- ---------------------------------------------------------------------------
 -- Purpose: bring a database that was created from the pre-permission migration
--- history (20261213160000_postgresql_current_baseline … 20261221130000) onto
--- the Phase-2 permission schema WITHOUT losing business rows.
+-- histories onto the Phase-2 permission schema WITHOUT losing business rows.
 --
 -- Fresh databases do NOT need this file: run the single baseline migration
--- `prisma/migrations/20261219120000_init/migration.sql` instead.
+-- `prisma/migrations/20261226120000_init/migration.sql` instead.
 --
 -- How to apply: `prisma migrate deploy` cannot run in every environment (the
 -- JS schema engine is not wired for deploy everywhere), so this script is
 -- applied as one direct SQL batch (e.g. psql -f, or a node pg multi-statement
 -- transaction). Afterwards run `npm run db:seed:dev` (or the production seed),
--- which synchronises the 145-key catalogue and re-creates the SYSTEM role
+-- which synchronises the permission catalogue and re-creates the SYSTEM role
 -- templates and demo/production assignments.
 --
 -- The script is written to be re-runnable where PostgreSQL allows it: object
