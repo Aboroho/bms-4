@@ -55,7 +55,14 @@ class BookingAttemptAlreadySucceededError extends Error {
 
 const SUBMITTING_STALE_MS = 10 * 60 * 1000;
 
+/** Maximum parcels per provider bulk request (Steadfast's documented limit). */
+const PROVIDER_BULK_BATCH_SIZE = 500;
+
 type BookingOutcome = 'SUCCEEDED' | 'FAILED' | 'UNKNOWN';
+
+/** Provider codes whose outcome is documented as definitive — never ambiguous. */
+export const STEADFAST_AVAILABILITY_UNAVAILABLE_CODE = 'SERVICE_AVAILABILITY_UNAVAILABLE';
+export const STEADFAST_SUSPENDED_CODE = 'SERVICE_TEMPORARILY_SUSPENDED';
 
 /**
  * Classifies a thrown provider error. The transport marks network failures
@@ -63,9 +70,25 @@ type BookingOutcome = 'SUCCEEDED' | 'FAILED' | 'UNKNOWN';
  * may already have been processed, so those are UNKNOWN, never FAILED.
  * Definitive rejections (field validation, 4xx, capability/credential
  * problems detected before any parcel could be created) are FAILED.
+ *
+ * Two Steadfast codes are explicitly definitive despite looking "retryable":
+ * SERVICE_AVAILABILITY_UNAVAILABLE means the provider could not check
+ * availability and invites the exact same request again shortly — nothing
+ * was created, so the same invoice/data is safe to resend without invoice
+ * reconciliation. SERVICE_TEMPORARILY_SUSPENDED is a definitive rejection
+ * for the destination. Both must be checked before the generic retryable
+ * branch, which would otherwise strand them as UNKNOWN.
  */
 function classifyCourierError(error: unknown): Exclude<BookingOutcome, 'SUCCEEDED'> {
   if (error instanceof CourierIntegrationError) {
+    const code = error.code?.trim().toUpperCase();
+    if (code === STEADFAST_AVAILABILITY_UNAVAILABLE_CODE || code === STEADFAST_SUSPENDED_CODE) return 'FAILED';
+    if (code === 'THIS_INVOICE_ALREADY_EXISTS') {
+      // The adapter reconciles by invoice before surfacing this; a retry
+      // re-runs that reconciliation with the same immutable invoice, so it
+      // can never create a second parcel. Definitive, not unknown.
+      return 'FAILED';
+    }
     if (error.code === 'COURIER_CAPABILITY_UNSUPPORTED') return 'FAILED';
     if (error.fieldErrors && Object.keys(error.fieldErrors).length > 0) return 'FAILED';
     if (error.retryable) return 'UNKNOWN';
@@ -150,6 +173,23 @@ async function claimBookingAttempt(user: SessionUser, prepared: PreparedBooking)
       if (booking) throw new BookingAttemptAlreadySucceededError(succeeded.id, booking);
       throw new DomainError('A previous courier booking attempt succeeded but its stored result cannot be read. Reconcile it before booking again.', 'BOOKING_OUTCOME_UNKNOWN');
     }
+    // No stored success to replay: a recent provider suspension for this
+    // destination blocks a fresh claim until the cooldown passes (see
+    // SERVICE_SUSPENSION_RETRY_COOLDOWN_MS).
+    const suspended = await tx.courierBookingAttempt.findFirst({
+      where: { orderId: prepared.order.id, state: 'FAILED' },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (
+      suspended
+      && attemptProviderCode(suspended.responsePayload) === STEADFAST_SUSPENDED_CODE
+      && suspended.createdAt.getTime() > Date.now() - SERVICE_SUSPENSION_RETRY_COOLDOWN_MS
+    ) {
+      throw new DomainError(
+        `This destination is temporarily suspended by the courier, so the parcel cannot be booked yet.${suspended.error ? ` (${suspended.error})` : ''} Wait for the suspension to lift, then book again with the same order — no new reference is needed.`,
+        'SERVICE_TEMPORARILY_SUSPENDED',
+      );
+    }
     const attempt = await tx.courierBookingAttempt.create({
       data: {
         orderId: prepared.order.id,
@@ -163,6 +203,15 @@ async function claimBookingAttempt(user: SessionUser, prepared: PreparedBooking)
   });
 }
 
+/** Records the provider error code alongside the sanitized payload so settlement rules (e.g. suspension) can be audited and enforced later. */
+function withProviderCode(payload: unknown, providerCode?: string | null): unknown {
+  if (!providerCode) return payload;
+  if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+    return { ...(payload as Record<string, unknown>), providerCode };
+  }
+  return { providerCode, detail: payload ?? null };
+}
+
 async function settleBookingAttempt(
   attemptId: string,
   state: BookingOutcome,
@@ -170,20 +219,46 @@ async function settleBookingAttempt(
     booking?: import('@/integrations/courier/types').CourierBookingResult;
     responsePayload?: unknown;
     error?: string | null;
+    providerCode?: string | null;
   } = {},
 ): Promise<void> {
+  const settledPayload = options.booking
+    ? options.booking
+    : options.responsePayload !== undefined
+      ? withProviderCode(options.responsePayload, options.providerCode)
+      : options.providerCode
+        ? withProviderCode(null, options.providerCode)
+        : undefined;
   await prisma.courierBookingAttempt.update({
     where: { id: attemptId },
     data: {
       state,
       consignmentId: options.booking?.consignmentId ?? undefined,
       trackingCode: options.booking?.trackingCode ?? undefined,
-      responsePayload: options.booking ? jsonInput(options.booking) : options.responsePayload !== undefined ? jsonInput(options.responsePayload) : undefined,
+      responsePayload: settledPayload !== undefined ? jsonInput(settledPayload) : undefined,
       error: options.error ? options.error.slice(0, 1000) : null,
       completedAt: state === 'UNKNOWN' ? null : new Date(),
     },
   });
 }
+
+function attemptProviderCode(payload: unknown): string | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const row = payload as Record<string, unknown>;
+  const code = row.providerCode ?? row.code;
+  return typeof code === 'string' && code.trim() ? code.trim().toUpperCase() : null;
+}
+
+/**
+ * After a provider suspension (Steadfast SERVICE_TEMPORARILY_SUSPENDED) the
+ * destination stays unbookable until the provider lifts it. Re-claiming
+ * immediately would just burn another definitive rejection, so a fresh
+ * suspension blocks new claims for a cooldown; the provider message recorded
+ * on the attempt explains why to staff. The cooldown (not a permanent block)
+ * lets booking resume by itself once the suspension has had time to clear —
+ * the only outward signal of "lifted" is a booking the provider accepts.
+ */
+const SERVICE_SUSPENSION_RETRY_COOLDOWN_MS = 60 * 60 * 1000;
 
 async function persistStoredAttemptBooking(
   user: SessionUser,
@@ -231,6 +306,7 @@ export async function bookConsignment(
     await settleBookingAttempt(attemptId, outcome, {
       error: reason,
       responsePayload: error instanceof CourierIntegrationError ? error.detail : undefined,
+      providerCode: error instanceof CourierIntegrationError ? error.code : null,
     });
     if (outcome === 'UNKNOWN') {
       throw new DomainError(
@@ -291,7 +367,9 @@ export async function bookConsignmentsBulk(
 ): Promise<BulkBookingOutcome> {
   requireCourierPermission(user);
   if (orderIds.length === 0) return { updated: [], failed: [], unknown: [] };
-  if (orderIds.length > 200) throw new ValidationError('Select at most 200 orders for one courier booking request.');
+  // No command-level selection cap: provider bulk calls are batched at the
+  // provider's per-request maximum (500) below, and every order keeps its own
+  // durable attempt, so a large selection settles parcel by parcel.
   const updated: BulkBookingOutcome['updated'] = [];
   const failed: BulkBookingOutcome['failed'] = [];
   const unknown: BulkBookingOutcome['unknown'] = [];
@@ -397,7 +475,9 @@ export async function bookConsignmentsBulk(
           continue;
         }
         const reason = error instanceof Error ? error.message : 'This order cannot be booked right now.';
-        if (error instanceof DomainError && error.code === 'ORDER_NOT_CONFIRMED') {
+        if (error instanceof DomainError && (error.code === 'ORDER_NOT_CONFIRMED' || error.code === STEADFAST_SUSPENDED_CODE)) {
+          // A provider suspension is a definitive, explained failure — the
+          // parcel simply cannot be booked until the destination clears.
           failed.push({ orderId: item.order.id, code: item.order.code, reason });
         } else {
           unknown.push({ orderId: item.order.id, code: item.order.code, reason });
@@ -424,23 +504,35 @@ export async function bookConsignmentsBulk(
     if (claimed.length === 0) continue;
 
     if (group.bulkCapable && (claimed.length > 1 || options.requireBulk)) {
-      let results: import('@/integrations/courier/types').CourierBulkBookingResult[];
-      try {
-        results = await bulkBookWithCourier(provider, first.resolved.credentials, claimed.map((item) => item.request));
-      } catch (error) {
-        // Overall request failure: a retryable/5xx/timeout failure may still
-        // have created some parcels, so every submitted order is UNKNOWN
-        // until reconciled by invoice; a definitive rejection is FAILED.
-        const outcome = classifyCourierError(error);
-        const reason = courierErrorReason(provider.info.name, error);
-        for (const item of claimed) {
-          await settleBookingAttempt(claimedAttemptByOrder.get(item.order.id)!, outcome, {
-            error: reason,
-            responsePayload: error instanceof CourierIntegrationError ? error.detail : undefined,
-          });
-          (outcome === 'UNKNOWN' ? unknown : failed).push({ orderId: item.order.id, code: item.order.code, reason });
+      /*
+       * Submit in batches of at most 500 (Steadfast's documented per-request
+       * maximum). Attempts for every order were claimed up front, so batching
+       * only splits provider calls: each parcel still settles independently,
+       * and a failed batch request never touches other batches' outcomes.
+       */
+      const results: import('@/integrations/courier/types').CourierBulkBookingResult[] = [];
+      const unmatched: PreparedBooking[] = [];
+      for (let offset = 0; offset < claimed.length; offset += PROVIDER_BULK_BATCH_SIZE) {
+        const batch = claimed.slice(offset, offset + PROVIDER_BULK_BATCH_SIZE);
+        try {
+          results.push(...await bulkBookWithCourier(provider, first.resolved.credentials, batch.map((item) => item.request)));
+          unmatched.push(...batch);
+        } catch (error) {
+          // Overall request failure for this batch: a retryable/5xx/timeout
+          // failure may still have created some parcels, so every submitted
+          // order in the batch is UNKNOWN until reconciled by invoice; a
+          // definitive rejection is FAILED.
+          const outcome = classifyCourierError(error);
+          const reason = courierErrorReason(provider.info.name, error);
+          for (const item of batch) {
+            await settleBookingAttempt(claimedAttemptByOrder.get(item.order.id)!, outcome, {
+              error: reason,
+              responsePayload: error instanceof CourierIntegrationError ? error.detail : undefined,
+              providerCode: error instanceof CourierIntegrationError ? error.code : null,
+            });
+            (outcome === 'UNKNOWN' ? unknown : failed).push({ orderId: item.order.id, code: item.order.code, reason });
+          }
         }
-        continue;
       }
 
       /*
@@ -455,7 +547,7 @@ export async function bookConsignmentsBulk(
         const key = result.booking?.invoice ?? result.invoice;
         if (key) byInvoice.set(key, [...(byInvoice.get(key) ?? []), result]);
       }
-      for (const item of claimed) {
+      for (const item of unmatched) {
         const attemptId = claimedAttemptByOrder.get(item.order.id)!;
         const matches = byInvoice.get(item.request.orderCode) ?? [];
         if (matches.length === 0) {
@@ -476,7 +568,7 @@ export async function bookConsignmentsBulk(
           : 'FAILED');
         if (outcome === 'UNKNOWN') {
           const reason = result.message ?? `${provider.info.name} returned an ambiguous result for this parcel; reconcile it by invoice before retrying.`;
-          await settleBookingAttempt(attemptId, 'UNKNOWN', { booking: result.booking, responsePayload: result.responsePayload, error: reason });
+          await settleBookingAttempt(attemptId, 'UNKNOWN', { booking: result.booking, responsePayload: result.responsePayload, error: reason, providerCode: result.code });
           unknown.push({ orderId: item.order.id, code: item.order.code, reason });
           continue;
         }
@@ -485,7 +577,7 @@ export async function bookConsignmentsBulk(
             ? Object.entries(result.fieldErrors).map(([field, messages]) => `${field}: ${messages.join(', ')}`).join('; ')
             : null;
           const reason = fieldSummary ?? result.message ?? `${provider.info.name} did not book this parcel.`;
-          await settleBookingAttempt(attemptId, 'FAILED', { responsePayload: result.responsePayload, error: reason });
+          await settleBookingAttempt(attemptId, 'FAILED', { responsePayload: result.responsePayload, error: reason, providerCode: result.code });
           failed.push({ orderId: item.order.id, code: item.order.code, reason });
           continue;
         }
@@ -529,6 +621,7 @@ export async function bookConsignmentsBulk(
         await settleBookingAttempt(attemptId, outcome, {
           error: reason,
           responsePayload: error instanceof CourierIntegrationError ? error.detail : undefined,
+          providerCode: error instanceof CourierIntegrationError ? error.code : null,
         });
         (outcome === 'UNKNOWN' ? unknown : failed).push({ orderId: item.order.id, code: item.order.code, reason });
       }
@@ -810,6 +903,9 @@ export async function loadBookingOrder(orderId: string) {
       customerName: true,
       customerPhone: true,
       customerAltPhone: true,
+      // Existing customer email, when the order is linked to a customer record;
+      // adapters omit the field entirely when it is absent.
+      customer: { select: { email: true } },
       deliveryAddress: true,
       deliveryDistrict: true,
       deliveryUpazila: true,
@@ -926,9 +1022,12 @@ async function prepareCourierBooking(
       codAmount: codAmount.toFixed(2),
       note,
       alternativePhone: normalizePhone(order.customerAltPhone),
+      recipientEmail: order.customer?.email ?? null,
       itemDescription: descriptionForOrder(order.lines),
       totalLot,
-      deliveryType: 0,
+      // No delivery type here: the adapter resolves its account-level default
+      // setting (and its own safe fallback) so general booking logic carries
+      // no provider-specific choice.
       exchange: order.isExchange,
       ...(provider.info.id === DEMO_PROVIDER_ID && consignmentId ? { consignmentId } : {}),
     },

@@ -133,6 +133,9 @@ const ORDER_DETAIL_SELECT = {
       status: true,
       codAmount: true,
       note: true,
+      // Carries the booking-time service alert (metadata.serviceAlert) shown
+      // on the courier section of the order detail page.
+      metadata: true,
       submittedAt: true,
       cancelledAt: true,
     },

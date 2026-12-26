@@ -16,7 +16,7 @@ import { validateBookingRequest } from './steadfast-booking';
 export const steadfastBookingOps: Pick<SteadfastProvider, 'book' | 'bookBulk'> & ThisType<SteadfastProvider> = {
   async book(credentials, request: CourierBookingRequest): Promise<CourierBookingResult> {
     validateOrThrow(request);
-    const payload = buildBookingBody(request);
+    const payload = buildBookingBody(request, credentials);
     try {
       const response = await callJson(credentials, '/create_order', 'POST', payload);
       return parseBooking(response, request, payload);
@@ -49,7 +49,7 @@ export const steadfastBookingOps: Pick<SteadfastProvider, 'book' | 'bookBulk'> &
       });
     }
     const response = await callJson(credentials, '/create_order/bulk-order/extended', 'POST', {
-      data: requests.map(buildBookingBody),
+      data: requests.map((request) => buildBookingBody(request, credentials)),
     });
     const rows = responseRows(response, ['data', 'results']);
     /*
@@ -80,7 +80,7 @@ export const steadfastBookingOps: Pick<SteadfastProvider, 'book' | 'bookBulk'> &
         results.push({ invoice, success: false, outcome: 'UNKNOWN', message: 'Steadfast returned duplicate results for this invoice; the parcel outcome must be reconciled before retrying.', responsePayload: response });
         continue;
       }
-      results.push(bulkRowToResult(matches[0]!, request));
+      results.push(bulkRowToResult(matches[0]!, request, credentials));
     }
     return results;
   },

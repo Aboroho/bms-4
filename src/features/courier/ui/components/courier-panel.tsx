@@ -23,6 +23,7 @@ import {
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
 import { can } from '@/lib/auth/authorize';
+import { ServiceAlertNote } from './service-alert-note';
 
 /**
  * Courier card on the order detail page.
@@ -61,6 +62,8 @@ export function CourierPanel({
     submittedAt: string;
     note: string | null;
     codAmount: string;
+    /** Provider service alert captured at booking (e.g. Steadfast), if any. */
+    serviceAlert?: unknown;
   } | null;
   demoAllowed: boolean;
   canBook: boolean;
@@ -201,6 +204,7 @@ export function CourierPanel({
               ) : null}
             </div>
             {consignment.note ? <p className="text-xs">{consignment.note}</p> : null}
+            {consignment.serviceAlert ? <ServiceAlertNote alert={consignment.serviceAlert} /> : null}
           </div>
         ) : null}
 

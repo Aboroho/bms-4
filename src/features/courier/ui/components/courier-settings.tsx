@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { CopyButton } from '@/components/shared/copy-button';
 import { CourierWebhookGuide } from './courier-webhook-guide';
 import { clearCourierAccountAction, saveCourierAccountAction, testCourierConnectionAction } from '@/features/courier/server/actions';
@@ -22,7 +23,8 @@ type CredentialField = {
   placeholder?: string;
   secret?: boolean;
   required?: boolean;
-  inputType?: 'text' | 'password' | 'url';
+  inputType?: 'text' | 'password' | 'url' | 'select';
+  options?: Array<{ value: string; label: string }>;
   maxLength?: number;
 };
 
@@ -264,16 +266,33 @@ function ProviderCard({
               <Label htmlFor={`${provider.id}-${field.key}`} className="text-xs">
                 {field.label}{field.required ? ' *' : ''}
               </Label>
-              <Input
-                id={`${provider.id}-${field.key}`}
-                type={field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? 'password' : field.inputType ?? 'text'}
-                value={fieldValues[field.key] ?? (field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? '' : account?.fields[field.key] ?? '')}
-                onChange={(event) => setFieldValues((current) => ({ ...current, [field.key]: event.target.value }))}
-                disabled={disabled || pending || testing}
-                placeholder={account?.fields[field.key] ?? field.placeholder ?? (field.secret ? 'Stored securely; leave blank to keep the current value' : field.hint ?? 'Optional')}
-                maxLength={field.maxLength}
-                autoComplete="off"
-              />
+              {field.inputType === 'select' && field.options ? (
+                <Select
+                  value={fieldValues[field.key] ?? account?.fields[field.key] ?? field.options[0]?.value ?? ''}
+                  onValueChange={(value) => setFieldValues((current) => ({ ...current, [field.key]: value }))}
+                  disabled={disabled || pending || testing}
+                >
+                  <SelectTrigger id={`${provider.id}-${field.key}`} className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {field.options.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              ) : (
+                <Input
+                  id={`${provider.id}-${field.key}`}
+                  type={field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? 'password' : field.inputType ?? 'text'}
+                  value={fieldValues[field.key] ?? (field.secret || LEGACY_SECRET_FIELDS.has(field.key) ? '' : account?.fields[field.key] ?? '')}
+                  onChange={(event) => setFieldValues((current) => ({ ...current, [field.key]: event.target.value }))}
+                  disabled={disabled || pending || testing}
+                  placeholder={account?.fields[field.key] ?? field.placeholder ?? (field.secret ? 'Stored securely; leave blank to keep the current value' : field.hint ?? 'Optional')}
+                  maxLength={field.maxLength}
+                  autoComplete="off"
+                />
+              )}
               {field.hint ? <p className="text-xs text-muted-foreground">{field.hint}</p> : null}
             </div>
           ))}

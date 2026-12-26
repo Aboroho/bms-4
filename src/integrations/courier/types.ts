@@ -34,7 +34,9 @@ export type CourierCredentialField = {
   placeholder?: string;
   secret?: boolean;
   required?: boolean;
-  inputType?: 'text' | 'password' | 'url';
+  inputType?: 'text' | 'password' | 'url' | 'select';
+  /** Declared choices for `inputType: 'select'`; the saved value must be one of these. */
+  options?: Array<{ value: string; label: string }>;
   maxLength?: number;
 };
 
@@ -79,7 +81,11 @@ export type CourierBookingRequest = {
   recipientEmail?: string | null;
   itemDescription?: string | null;
   totalLot?: number;
-  /** The adapter translates this application value to its documented delivery option. */
+  /**
+   * Explicit delivery choice (0 = home, 1 = point). When omitted, the adapter
+   * applies its account-level default setting; callers must not hardcode a
+   * provider value here.
+   */
   deliveryType?: 0 | 1;
   exchange?: boolean;
   /** Pre-computed by the demo so its result can be replayed deterministically. */
@@ -112,6 +118,8 @@ export type CourierBulkBookingResult = {
   outcome?: 'SUCCEEDED' | 'FAILED' | 'UNKNOWN';
   booking?: CourierBookingResult;
   message?: string;
+  /** Provider error code for this parcel, when the provider supplied one. */
+  code?: string | null;
   fieldErrors?: Record<string, string[]>;
   responsePayload: unknown;
 };

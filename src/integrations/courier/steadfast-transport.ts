@@ -1,5 +1,5 @@
 import { CourierIntegrationError } from '@/integrations/courier/types';
-import { asObject, redact, safeJson, apiCodeFrom, statusMessage, fieldErrorsFrom } from './steadfast-normalize';
+import { asObject, asString, redact, safeJson, apiCodeFrom, statusMessage, fieldErrorsFrom } from './steadfast-normalize';
 import type {
   CourierCredentials,
   CourierPaymentListOptions,
@@ -121,18 +121,28 @@ export async function callJson(
 
   const parsed = asObject(safeJson(await response.text()));
   if (!response.ok) {
+    const secrets: Array<string | null | undefined> = [credentials.apiKey, credentials.secretKey, credentials.baseUrl, credentials.webhookSecret, credentials.paymentApiPath, ...Object.values(credentials.fields ?? {})];
     const providerCode = apiCodeFrom(parsed)?.trim().toUpperCase() ?? null;
     const knownCodes = new Set(['THIS_INVOICE_ALREADY_EXISTS', 'SERVICE_TEMPORARILY_SUSPENDED', 'SERVICE_AVAILABILITY_UNAVAILABLE']);
     const code = providerCode && knownCodes.has(providerCode) ? providerCode : null;
     const generic = `Steadfast returned HTTP ${response.status}.`;
     const failure = statusMessage(response.status, code, generic);
-    const sanitizedErrors = redact(parsed?.errors ?? parsed?.validation_errors, [credentials.apiKey, credentials.secretKey, credentials.baseUrl, credentials.webhookSecret, credentials.paymentApiPath, ...Object.values(credentials.fields ?? {})]);
+    const sanitizedErrors = redact(parsed?.errors ?? parsed?.validation_errors, secrets);
     const errors = fieldErrorsFrom(sanitizedErrors);
+    /*
+     * For the two SERVICE_* outcomes Steadfast's own public message is the
+     * authoritative staff-facing explanation (e.g. which destination is
+     * suspended), so preserve it — redacted — instead of replacing it with
+     * generic copy. Other failures keep the curated status messages.
+     */
+    const providerMessage = code === 'SERVICE_TEMPORARILY_SUSPENDED' || code === 'SERVICE_AVAILABILITY_UNAVAILABLE'
+      ? (redact(asString(parsed?.message), secrets) as string | null)
+      : null;
     throw new CourierIntegrationError(
       'steadfast',
-      failure.message,
+      providerMessage?.trim() ? providerMessage : failure.message,
       response.status,
-      redact(parsed, [credentials.apiKey, credentials.secretKey, credentials.baseUrl, credentials.webhookSecret, credentials.paymentApiPath, ...Object.values(credentials.fields ?? {})]),
+      redact(parsed, secrets),
       { code, retryable: failure.retryable, fieldErrors: errors },
     );
   }

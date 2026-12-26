@@ -26,6 +26,16 @@ export const steadfastProvider: SteadfastProvider = {
       { key: 'secretKey', label: 'Secret key', secret: true, required: true },
       { key: 'baseUrl', label: 'API base URL', hint: 'Leave empty to use https://portal.packzy.com/api/v1.', inputType: 'url' },
       { key: 'webhookSecret', label: 'Webhook token', hint: 'Same token configured with Steadfast for signed webhooks.', secret: true },
+      {
+        key: 'defaultDeliveryType',
+        label: 'Default delivery type',
+        hint: 'Used for every Steadfast booking from this store unless a booking explicitly chooses otherwise.',
+        inputType: 'select',
+        options: [
+          { value: '0', label: 'Home delivery' },
+          { value: '1', label: 'Point delivery' },
+        ],
+      },
     ],
     capabilities: ['booking', 'bulkBooking', 'cancellation', 'tracking', 'webhooks', 'connectionTest', 'payments', 'fraudCheck', 'balance', 'parcelStates', 'statistics', 'pickups', 'returns', 'policeStations'],
   },

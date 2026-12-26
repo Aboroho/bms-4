@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
 import { createOrder } from '@/features/orders/server';
-import { bookConsignment, cancelConsignment, getCourierSettings, processCourierWebhook, recordManualConsignment, retryCourierWebhookEvent, saveCourierAccount, simulateDemoCourierTick, syncCourierStatus } from '@/features/courier/server';
+import { bookConsignment, bookConsignmentsBulk, cancelConsignment, getCourierSettings, processCourierWebhook, reconcileCourierBooking, recordManualConsignment, retryCourierWebhookEvent, saveCourierAccount, simulateDemoCourierTick, syncCourierStatus } from '@/features/courier/server';
 import { demoWebhookPayload, demoWebhookSignature, demoTrackingAt } from '@/integrations/courier/demo';
 import { toCourierStatus } from '@/integrations/courier/status-map';
 import { decryptCourierSecret, isEncryptedCourierSecret } from '@/lib/courier-credentials';
@@ -614,5 +614,373 @@ describe('demo simulator and tracking', () => {
     await bookConsignment(admin, bookInput(manual.id));
     await prisma.courierConsignment.update({ where: { orderId: manual.id }, data: { provider: 'manual', trackingCode: unique('MAN') } });
     await expect(syncCourierStatus(admin, manual.id)).rejects.toMatchObject({ code: 'MANUAL_COURIER' });
+  });
+});
+
+/*
+ * Steadfast booking contract (integration): the real booking workflow against
+ * a fetch-stubbed Steadfast API — settings persistence, delivery-type setting,
+ * attempt settlement for availability/suspension/ambiguous outcomes, invoice
+ * reconciliation, and independent partial bulk settlement. No live credentials.
+ */
+describe('Steadfast booking contract', () => {
+  type StubReply = { status?: number; body: unknown } | Error;
+  const calls: Array<{ url: string; body: Record<string, unknown> | null }> = [];
+
+  function stubSteadfast(handler: (url: string, body: Record<string, unknown> | null) => StubReply) {
+    calls.length = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: unknown, init?: { body?: unknown }) => {
+      const target = String(url);
+      const body = init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : null;
+      calls.push({ url: target, body });
+      const reply = handler(target, body);
+      if (reply instanceof Error) throw reply;
+      return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: { 'content-type': 'application/json' } });
+    }));
+  }
+
+  const createOrderCalls = () => calls.filter((call) => call.url.endsWith('/create_order'));
+  const bulkCalls = () => calls.filter((call) => call.url.endsWith('/create_order/bulk-order/extended'));
+
+  async function configureSteadfast(providerFields?: Record<string, string | null>) {
+    await saveCourierAccount(admin, {
+      storeId,
+      provider: 'steadfast',
+      isActive: true,
+      isDefault: true,
+      apiKey: 'api-key-steadfast',
+      secretKey: 'secret-key-steadfast',
+      baseUrl: 'https://steadfast.example/api/v1',
+      webhookUrl: null,
+      webhookSecret: 'webhook-token-steadfast',
+      providerFields,
+    });
+  }
+
+  async function confirmedOrder() {
+    const order = await makeOrder();
+    await prisma.order.update({ where: { id: order.id }, data: { status: 'CONFIRMED' } });
+    return order;
+  }
+
+  const steadfastSuccess = (invoice: string) => ({
+    status: 200,
+    message: 'Consignment has been created successfully.',
+    consignment: {
+      consignment_id: 1424107,
+      invoice,
+      tracking_code: '15BAEB8A',
+      tracking_link: 'https://steadfast.com.bd/tl/a1b2c3d4',
+      status: 'in_review',
+      service_alert: { message: 'Dhaka hub congestion expected', estimated_delay: '1-2 days' },
+    },
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('persists and validates the store-scoped default delivery type setting', async () => {
+    await configureSteadfast({ defaultDeliveryType: '1' });
+    const saved = await prisma.courierAccount.findUniqueOrThrow({ where: { storeId_provider: { storeId, provider: 'steadfast' } } });
+    expect((saved.providerFields as Record<string, unknown>).defaultDeliveryType).toBe('1');
+    // Secrets stay encrypted at rest; the delivery type is a plain setting.
+    expect(isEncryptedCourierSecret(saved.apiKey)).toBe(true);
+    expect(isEncryptedCourierSecret(saved.webhookSecret)).toBe(true);
+    expect(saved.apiKey).not.toContain('api-key-steadfast');
+
+    const settings = await getCourierSettings(admin, storeId);
+    const steadfast = settings.providers.find((entry) => entry.provider.id === 'steadfast');
+    expect(steadfast?.account?.fields.defaultDeliveryType).toBe('1');
+    // Masked secrets never reach the settings view.
+    expect(steadfast?.account?.apiKey).toBe('••••••••');
+
+    // Values outside the declared select options are rejected server-side.
+    await expect(saveCourierAccount(admin, {
+      storeId,
+      provider: 'steadfast',
+      isActive: true,
+      isDefault: true,
+      apiKey: null,
+      secretKey: null,
+      baseUrl: null,
+      webhookUrl: null,
+      webhookSecret: null,
+      providerFields: { defaultDeliveryType: '2' },
+    })).rejects.toMatchObject({ code: 'VALIDATION' });
+
+    // Another store's Steadfast card is unaffected by this store's setting.
+    const otherStoreId = (await createStore(prisma, undefined, { defaultDeliveryCharge: '60.00' })).id;
+    await saveCourierAccount(admin, {
+      storeId: otherStoreId,
+      provider: 'steadfast',
+      isActive: true,
+      isDefault: true,
+      apiKey: 'api-key-other',
+      secretKey: 'secret-key-other',
+      baseUrl: null,
+      webhookUrl: null,
+      webhookSecret: null,
+    });
+    const other = await prisma.courierAccount.findUniqueOrThrow({ where: { storeId_provider: { storeId: otherStoreId, provider: 'steadfast' } } });
+    expect((other.providerFields as Record<string, unknown> | null)?.defaultDeliveryType).toBeUndefined();
+    expect((await prisma.courierAccount.findUniqueOrThrow({ where: { storeId_provider: { storeId, provider: 'steadfast' } } })).isDefault).toBe(true);
+  });
+
+  it('books through the existing workflow, persists identifiers/service alert, and refuses a second parcel', async () => {
+    await configureSteadfast({ defaultDeliveryType: '1' });
+    stubSteadfast((url, body) => {
+      if (url.endsWith('/create_order')) return { body: steadfastSuccess(String(body?.invoice)) };
+      throw new Error(`Unexpected Steadfast URL ${url}`);
+    });
+    const order = await confirmedOrder();
+
+    const result = await bookConsignment(admin, {
+      orderId: order.id,
+      recipientName: 'Test Receiver',
+      recipientPhone: '01712345678',
+      recipientAddress: '14 Courier Lane, Bogura',
+      codAmount: '1060.00',
+      note: null,
+      consignmentId: null,
+    });
+    expect(result).toMatchObject({ provider: 'steadfast', trackingCode: '15BAEB8A', consignmentId: '1424107', invoice: order.code });
+    // The store's point-delivery default reached the provider payload.
+    expect(createOrderCalls()[0]?.body).toMatchObject({ invoice: order.code, delivery_type: 1, exchange: false });
+
+    const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(consignment).toMatchObject({
+      provider: 'steadfast',
+      consignmentId: '1424107',
+      trackingCode: '15BAEB8A',
+      trackingUrl: 'https://steadfast.com.bd/tl/a1b2c3d4',
+      status: 'in_review',
+    });
+    const metadata = consignment.metadata as Record<string, unknown>;
+    expect(metadata.rawStatus).toBe('in_review');
+    expect(metadata.normalizedStatus).toBe('booked');
+    expect(metadata.serviceAlert).toMatchObject({ message: 'Dhaka hub congestion expected', estimated_delay: '1-2 days' });
+    expect((consignment.requestPayload as Record<string, unknown>).delivery_type).toBe(1);
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('READY_TO_DISPATCH');
+
+    await expect(bookConsignment(admin, {
+      orderId: order.id,
+      recipientName: 'Test Receiver',
+      recipientPhone: '01712345678',
+      recipientAddress: '14 Courier Lane, Bogura',
+      codAmount: '1060.00',
+      note: null,
+      consignmentId: null,
+    })).rejects.toMatchObject({ code: 'ALREADY_BOOKED' });
+    expect(createOrderCalls()).toHaveLength(1);
+  });
+
+  it('settles an availability-check failure as FAILED and retries safely with the same invoice', async () => {
+    await configureSteadfast();
+    let attempts = 0;
+    stubSteadfast((url, body) => {
+      if (!url.endsWith('/create_order')) throw new Error(`Unexpected Steadfast URL ${url}`);
+      attempts += 1;
+      return attempts === 1
+        ? { status: 400, body: { status: 400, code: 'SERVICE_AVAILABILITY_UNAVAILABLE', message: 'We could not verify delivery availability right now. Please try again shortly.' } }
+        : { body: steadfastSuccess(String(body?.invoice)) };
+    });
+    const order = await confirmedOrder();
+    const input = {
+      orderId: order.id,
+      recipientName: 'Test Receiver',
+      recipientPhone: '01712345678',
+      recipientAddress: '14 Courier Lane, Bogura',
+      codAmount: '1060.00',
+      note: null,
+      consignmentId: null,
+    };
+
+    await expect(bookConsignment(admin, input)).rejects.toThrow(/try again shortly/);
+    const settled = await prisma.courierBookingAttempt.findFirstOrThrow({ where: { orderId: order.id }, orderBy: { createdAt: 'desc' } });
+    // Definitively failed (never UNKNOWN), so no reconciliation is required
+    // before resending the exact same booking.
+    expect(settled.state).toBe('FAILED');
+    expect(settled.error).toContain('try again shortly');
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(0);
+
+    const result = await bookConsignment(admin, input);
+    expect(result.trackingCode).toBe('15BAEB8A');
+    expect(createOrderCalls().map((call) => call.body?.invoice)).toEqual([order.code, order.code]);
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+  });
+
+  it('keeps an ambiguous timeout UNKNOWN, blocks rebooking, and reconciles by invoice', async () => {
+    await configureSteadfast();
+    stubSteadfast(() => new Error('ETIMEDOUT'));
+    const order = await confirmedOrder();
+    const input = {
+      orderId: order.id,
+      recipientName: 'Test Receiver',
+      recipientPhone: '01712345678',
+      recipientAddress: '14 Courier Lane, Bogura',
+      codAmount: '1060.00',
+      note: null,
+      consignmentId: null,
+    };
+
+    await expect(bookConsignment(admin, input)).rejects.toMatchObject({ code: 'BOOKING_OUTCOME_UNKNOWN' });
+    const attempt = await prisma.courierBookingAttempt.findFirstOrThrow({ where: { orderId: order.id }, orderBy: { createdAt: 'desc' } });
+    expect(attempt.state).toBe('UNKNOWN');
+
+    // Even with the provider reachable again, a fresh submission is refused
+    // until the unknown outcome is reconciled — blindly resubmitting is what
+    // creates duplicate parcels.
+    stubSteadfast((url, body) => {
+      if (url.endsWith('/create_order')) return { body: steadfastSuccess(String(body?.invoice)) };
+      if (url.includes(`/status_by_invoice/${order.code}`)) return { status: 404, body: { message: 'Consignment not found' } };
+      throw new Error(`Unexpected Steadfast URL ${url}`);
+    });
+    await expect(bookConsignment(admin, input)).rejects.toMatchObject({ code: 'BOOKING_OUTCOME_UNKNOWN' });
+    expect(createOrderCalls()).toHaveLength(0);
+
+    const reconciled = await reconcileCourierBooking(admin, order.id);
+    expect(reconciled.outcome).toBe('NOT_FOUND');
+    const result = await bookConsignment(admin, input);
+    expect(result.trackingCode).toBe('15BAEB8A');
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+  });
+
+  it('reconciles an unknown attempt to the existing parcel without submitting a new one', async () => {
+    await configureSteadfast();
+    stubSteadfast(() => new Error('ECONNRESET'));
+    const order = await confirmedOrder();
+    const input = {
+      orderId: order.id,
+      recipientName: 'Test Receiver',
+      recipientPhone: '01712345678',
+      recipientAddress: '14 Courier Lane, Bogura',
+      codAmount: '1060.00',
+      note: null,
+      consignmentId: null,
+    };
+    await expect(bookConsignment(admin, input)).rejects.toMatchObject({ code: 'BOOKING_OUTCOME_UNKNOWN' });
+
+    stubSteadfast((url) => {
+      if (url.includes(`/status_by_invoice/${order.code}`)) {
+        return { body: { data: { consignment_id: 777, invoice: order.code, tracking_code: 'SF-777', status: 'in_review' } } };
+      }
+      throw new Error(`Unexpected Steadfast URL ${url}`);
+    });
+    const reconciled = await reconcileCourierBooking(admin, order.id);
+    expect(reconciled).toMatchObject({ outcome: 'BOOKED', trackingCode: 'SF-777' });
+    expect(createOrderCalls()).toHaveLength(0);
+    const consignment = await prisma.courierConsignment.findUniqueOrThrow({ where: { orderId: order.id } });
+    expect(consignment).toMatchObject({ provider: 'steadfast', trackingCode: 'SF-777', consignmentId: '777' });
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('READY_TO_DISPATCH');
+  });
+
+  it('treats a service suspension as definitive and does not offer an immediate retry', async () => {
+    await configureSteadfast();
+    let suspended = true;
+    stubSteadfast((url, body) => {
+      if (!url.endsWith('/create_order')) throw new Error(`Unexpected Steadfast URL ${url}`);
+      return suspended
+        ? { status: 400, body: { status: 400, code: 'SERVICE_TEMPORARILY_SUSPENDED', message: 'Service to this destination is temporarily suspended.', errors: { recipient_address: ['Service to this destination is temporarily suspended.'] } } }
+        : { body: steadfastSuccess(String(body?.invoice)) };
+    });
+    const order = await confirmedOrder();
+    const input = {
+      orderId: order.id,
+      recipientName: 'Test Receiver',
+      recipientPhone: '01712345678',
+      recipientAddress: '14 Courier Lane, Bogura',
+      codAmount: '1060.00',
+      note: null,
+      consignmentId: null,
+    };
+
+    await expect(bookConsignment(admin, input)).rejects.toThrow(/temporarily suspended/);
+    const attempt = await prisma.courierBookingAttempt.findFirstOrThrow({ where: { orderId: order.id }, orderBy: { createdAt: 'desc' } });
+    expect(attempt.state).toBe('FAILED');
+    expect((attempt.responsePayload as Record<string, unknown>).providerCode).toBe('SERVICE_TEMPORARILY_SUSPENDED');
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(0);
+
+    // No immediate retry while the suspension is fresh — and crucially the
+    // provider is not even called.
+    suspended = false;
+    await expect(bookConsignment(admin, input)).rejects.toMatchObject({ code: 'SERVICE_TEMPORARILY_SUSPENDED' });
+    expect(createOrderCalls()).toHaveLength(1);
+
+    // Once the cooldown has passed the same order books normally (same invoice).
+    await prisma.courierBookingAttempt.update({
+      where: { id: attempt.id },
+      data: { createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000) },
+    });
+    const result = await bookConsignment(admin, input);
+    expect(result.invoice).toBe(order.code);
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(1);
+  });
+
+  it('settles a mixed bulk response independently and never resubmits successful parcels', async () => {
+    await configureSteadfast();
+    const orders = [await confirmedOrder(), await confirmedOrder(), await confirmedOrder()];
+    stubSteadfast((url) => {
+      if (!url.endsWith('/create_order/bulk-order/extended')) throw new Error(`Unexpected Steadfast URL ${url}`);
+      return {
+        body: {
+          status: 200,
+          message: 'Processed bulk order entries.',
+          data: [
+            { invoice: orders[0]!.code, status: 'success', consignment_id: 101, tracking_code: 'TRK-101', tracking_link: 'https://steadfast.com.bd/tl/101' },
+            { invoice: orders[1]!.code, status: 'error', error: ['The recipient phone format is invalid.'], consignment_id: null, tracking_code: null },
+            { invoice: orders[2]!.code, status: 'success', consignment_id: 103, tracking_code: 'TRK-103' },
+          ],
+        },
+      };
+    });
+
+    const outcome = await bookConsignmentsBulk(admin, orders.map((order) => order.id), 'steadfast');
+    expect(outcome.updated.map((entry) => entry.orderId).sort()).toEqual([orders[0]!.id, orders[2]!.id].sort());
+    expect(outcome.failed).toHaveLength(1);
+    expect(outcome.failed[0]).toMatchObject({ orderId: orders[1]!.id, code: orders[1]!.code });
+    expect(outcome.failed[0]?.reason).toContain('The recipient phone format is invalid.');
+    expect(outcome.unknown).toEqual([]);
+    expect(await prisma.courierConsignment.count({ where: { orderId: orders[0]!.id } })).toBe(1);
+    expect(await prisma.courierConsignment.count({ where: { orderId: orders[1]!.id } })).toBe(0);
+    expect(await prisma.courierConsignment.count({ where: { orderId: orders[2]!.id } })).toBe(1);
+
+    // Correcting and resubmitting only the failed parcel touches nothing else.
+    // (A one-parcel submission takes the single-booking endpoint; successful
+    // parcels are never sent again in either path.)
+    stubSteadfast((url, body) => {
+      if (!url.endsWith('/create_order')) throw new Error(`Unexpected Steadfast URL ${url}`);
+      return { body: steadfastSuccess(String(body?.invoice)) };
+    });
+    const retry = await bookConsignmentsBulk(admin, [orders[1]!.id], 'steadfast');
+    expect(retry.updated.map((entry) => entry.orderId)).toEqual([orders[1]!.id]);
+    expect(bulkCalls()).toHaveLength(0);
+    expect(createOrderCalls().map((call) => call.body?.invoice)).toEqual([orders[1]!.code]);
+    expect(await prisma.courierConsignment.count()).toBe(3);
+  });
+
+  it('rejects a COD above the provider ceiling before any HTTP request', async () => {
+    await configureSteadfast();
+    stubSteadfast((url, body) => {
+      if (!url.endsWith('/create_order')) throw new Error(`Unexpected Steadfast URL ${url}`);
+      return { body: steadfastSuccess(String(body?.invoice)) };
+    });
+    const order = await confirmedOrder();
+    await prisma.orderCollectable.updateMany({ where: { orderId: order.id }, data: { amount: '2000000.00' } });
+
+    const failure = await bookConsignment(admin, {
+      orderId: order.id,
+      recipientName: 'Test Receiver',
+      recipientPhone: '01712345678',
+      recipientAddress: '14 Courier Lane, Bogura',
+      codAmount: '2000000.00',
+      note: null,
+      consignmentId: null,
+    }).catch((caught: unknown) => caught) as { fieldErrors?: Record<string, string[]> };
+    expect(failure.fieldErrors?.cod_amount?.[0]).toContain('1,000,000');
+    expect(createOrderCalls()).toHaveLength(0);
+    const attempt = await prisma.courierBookingAttempt.findFirstOrThrow({ where: { orderId: order.id }, orderBy: { createdAt: 'desc' } });
+    expect(attempt.state).toBe('FAILED');
+    expect(await prisma.courierConsignment.count({ where: { orderId: order.id } })).toBe(0);
   });
 });

@@ -124,4 +124,28 @@ describe('courier panel', () => {
     expect(screen.queryByRole('button', { name: /Mark dispatched/ })).not.toBeInTheDocument();
     expect(screen.getByText(/Mark the order dispatched from the order actions/)).toBeInTheDocument();
   });
+
+  it('shows a booking-time courier service alert with its delay information', () => {
+    renderPanel({
+      consignment: {
+        ...consignment,
+        serviceAlert: { message: 'Dhaka hub congestion expected', estimated_delay: '1-2 days' },
+      },
+    });
+    expect(screen.getByText('Courier service alert')).toBeVisible();
+    expect(screen.getByText('Dhaka hub congestion expected')).toBeVisible();
+    expect(screen.getByText(/Estimated delay/)).toBeVisible();
+    expect(screen.getByText('1-2 days')).toBeVisible();
+    // The parcel itself is still booked and fully usable.
+    expect(screen.getByText('SF-123')).toBeVisible();
+  });
+
+  it('shows a plain-string service alert and stays silent without one', () => {
+    renderPanel({ consignment: { ...consignment, serviceAlert: 'Rain disruption in Chattogram' } });
+    expect(screen.getByText('Rain disruption in Chattogram')).toBeVisible();
+
+    cleanup();
+    renderPanel();
+    expect(screen.queryByText('Courier service alert')).not.toBeInTheDocument();
+  });
 });

@@ -13,6 +13,7 @@ import { CopyButton } from '@/components/shared/copy-button';
 import { formatPhone } from '@/lib/validation/phone';
 import { Row } from './order-detail-tab-row';
 import { OrderCourierTracking } from '@/features/courier/ui/components/order-courier-tracking';
+import { ServiceAlertNote, serviceAlertFromMetadata } from '@/features/courier/ui/components/service-alert-note';
 import { can } from '@/lib/auth/authorize';
 
 export function OrderDetailCustomerCourierTab({
@@ -116,6 +117,7 @@ export function OrderDetailCustomerCourierTab({
               </p>
               <Row label="COD amount" value={formatMoney(order.consignment.codAmount)} />
               <Row label="Submitted" value={formatDateTime(order.consignment.submittedAt)} />
+              <ServiceAlertNote alert={serviceAlertFromMetadata(order.consignment.metadata)} />
             </div>
           ) : null}
 
@@ -137,6 +139,7 @@ export function OrderDetailCustomerCourierTab({
                 submittedAt: order.consignment.submittedAt.toISOString(),
                 note: order.consignment.note,
                 codAmount: order.consignment.codAmount.toFixed(2),
+                serviceAlert: serviceAlertFromMetadata(order.consignment.metadata),
               } : null}
               demoAllowed={isCourierDemoAllowed()}
               canBook={canManageCourier}

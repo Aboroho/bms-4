@@ -64,6 +64,18 @@ export async function saveCourierAccount(
       throw new ValidationError(`${field.label} must be at most ${field.maxLength} characters.`, { [field.key]: [`Maximum ${field.maxLength} characters.`] });
     }
   }
+  // Declared select fields (e.g. Steadfast's default delivery type) may only
+  // ever save one of their declared values; anything else is rejected here
+  // so adapters can trust the stored setting and fall back safely when absent.
+  for (const field of declaredFields) {
+    if (!field.options || field.options.length === 0) continue;
+    const value = submittedFields[field.key]?.trim();
+    if (value && !field.options.some((option) => option.value === value)) {
+      throw new ValidationError(`${field.label} must be one of: ${field.options.map((option) => option.label).join(', ')}.`, {
+        [field.key]: [`Choose one of the listed values.`],
+      });
+    }
+  }
 
   const mask = '••••';
   const secretValue = (incoming: string | null | undefined, stored: string | null): string | null => {

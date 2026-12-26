@@ -113,7 +113,13 @@ export function safeJson(text: string): unknown {
 }
 
 export function redact(value: unknown, secrets: Array<string | null | undefined>): unknown {
-  const safeSecrets = secrets.filter((secret): secret is string => Boolean(secret));
+  /*
+   * Only plausible credential values literal-redact: a 1-character "secret"
+   * (e.g. a non-secret settings field like delivery type "1" riding along in
+   * the fields map) would otherwise corrupt every payload containing that
+   * character. Secret-shaped keys are still redacted by name below.
+   */
+  const safeSecrets = secrets.filter((secret): secret is string => typeof secret === 'string' && secret.length >= 4);
   const redactString = (input: string) => safeSecrets.reduce((current, secret) => current.split(secret).join('[REDACTED]'), input);
   if (typeof value === 'string') return redactString(value);
   if (Array.isArray(value)) return value.map((entry) => redact(entry, safeSecrets));

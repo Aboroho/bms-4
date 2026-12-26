@@ -25,7 +25,7 @@ Courier booking is authorized separately (`orders.courier`) from status confirma
 
 Ready Parcel optionally prepares booked orders in a persistent store-scoped batch. Its atomic confirmation racks out frozen picks, moves units `BOOKED → OUTGOING_TRANSIT`, and sets the order-only `PACKAGED` state; this is preparation, not courier handoff. The separate dispatch operation (`orders.mark_dispatched`) accepts Ready to dispatch or Packaged. The ordinary path moves `BOOKED → OUTGOING_TRANSIT`; the Packaged path records the courier handoff and marks line quantities Dispatched without a duplicate inventory movement.
 
-A booking retry must not create a second provider parcel. For Steadfast the internal order code is the stable invoice/retry identifier; the user should check the provider's existing invoice before retrying an ambiguous timeout.
+A booking retry must not create a second provider parcel. For Steadfast the internal order code is the stable invoice/retry identifier; the user should check the provider's existing invoice before retrying an ambiguous timeout. The full Steadfast wire contract — endpoints, field validation, error codes (`SERVICE_TEMPORARILY_SUSPENDED`, `SERVICE_AVAILABILITY_UNAVAILABLE`, duplicate invoice), bulk partial-success handling, `service_alert`, and the application mapping — is maintained in [`docs/integrations/steadfast-booking.md`](integrations/steadfast-booking.md).
 
 ## Status updates and webhooks
 
