@@ -14,12 +14,22 @@ import type { NormalizedMessageEvent, NormalizedStatusEvent } from '../../domain
  * Page/Instagram account ID in the payload; an arbitrary store ID supplied by
  * a webhook payload is never trusted.
  *
- * The pipeline per message: resolve account → find-or-create identity →
- * find-or-create conversation → insert message + attachment metadata →
- * deduplicate on the external message ID → run "orderid:" order matching for
- * outgoing echoes. Duplicate webhook deliveries are safe (unique constraint on
- * conversation + external message id); the whole request is small direct
- * database writes — no queue, no background worker.
+ * Transaction safety: identity upsert, conversation upsert, message +
+ * attachment insertion, conversation preview/timestamp updates and order
+ * matching all run in ONE database transaction per event. A failure anywhere
+ * rolls the whole event back, so Meta's retry reprocesses it cleanly instead
+ * of hitting the dedupe constraint. When a delivery is a duplicate (already
+ * stored, or a concurrent delivery won the race), the pipeline still REPAIRS
+ * denormalized side effects — conversation preview, last-inbound anchor and
+ * any missing order link — so a partially-applied earlier attempt converges
+ * instead of staying broken forever.
+ *
+ * Early statuses: a WhatsApp/Messenger status webhook can arrive BEFORE the
+ * send response stamps the platform's real message id onto the provisional
+ * row. Such statuses are parked in CommunicationPendingStatus and applied the
+ * moment the real id is known (send response or echo reconciliation) — they
+ * are never silently dropped. Lifecycle ordering is monotonic: a late
+ * "delivered" can never downgrade READ.
  */
 
 export type ProcessEventsSummary = {
@@ -37,7 +47,13 @@ export type ProcessEventsSummary = {
 
 export type ProcessEventOutcome = 'STORED' | 'DUPLICATE' | 'RECONCILED' | 'UNKNOWN_ACCOUNT' | 'IGNORED';
 
+type Tx = Prisma.TransactionClient;
+
 const PREVIEW_LENGTH = 300;
+/** Parked statuses older than this are pruned instead of applied forever-late. */
+const PENDING_STATUS_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Echo reconciliation window for composer sends (provisional → echo). */
+const ECHO_RECONCILE_WINDOW_MS = 10 * 60 * 1000;
 
 function previewOf(event: NormalizedMessageEvent): string {
   const text = event.text?.replace(/\s+/g, ' ').trim();
@@ -64,10 +80,90 @@ export function upgradeStatus(current: string, next: 'SENT' | 'DELIVERED' | 'REA
 }
 
 /**
+ * Parks a status whose message row does not carry the real external id yet.
+ * Idempotent on (accountId, externalMessageId, kind): duplicate deliveries
+ * refresh the failure detail but keep the first-seen occurrence time.
+ */
+async function parkStatus(
+  client: Tx | typeof prisma,
+  params: { accountId: string; externalMessageId: string; kind: 'SENT' | 'DELIVERED' | 'READ' | 'FAILED'; failureCode: string | null; failureMessage: string | null },
+): Promise<void> {
+  await client.communicationPendingStatus.upsert({
+    where: {
+      accountId_externalMessageId_kind: {
+        accountId: params.accountId,
+        externalMessageId: params.externalMessageId,
+        kind: params.kind,
+      },
+    },
+    update: { failureCode: params.failureCode, failureMessage: params.failureMessage },
+    create: {
+      accountId: params.accountId,
+      externalMessageId: params.externalMessageId,
+      kind: params.kind,
+      failureCode: params.failureCode,
+      failureMessage: params.failureMessage,
+      occurredAt: new Date(),
+    },
+  });
+}
+
+/**
+ * Applies any parked statuses for one external message id onto its message
+ * row (in lifecycle order, monotonically) and deletes the consumed rows.
+ * Called the moment a real external id is stamped onto a row — by the send
+ * pipeline after a successful platform call, or by echo reconciliation here.
+ * Also prunes long-expired parked rows for the account.
+ */
+export async function applyPendingStatusesForMessage(
+  tx: Tx,
+  params: { accountId: string; externalMessageId: string; messageId: string },
+): Promise<void> {
+  const cutoff = new Date(Date.now() - PENDING_STATUS_TTL_MS);
+  await tx.communicationPendingStatus.deleteMany({ where: { accountId: params.accountId, receivedAt: { lt: cutoff } } });
+
+  const rows = await tx.communicationPendingStatus.findMany({
+    where: { accountId: params.accountId, externalMessageId: params.externalMessageId },
+    orderBy: { occurredAt: 'asc' },
+  });
+  if (rows.length === 0) return;
+  const message = await tx.communicationMessage.findUnique({ where: { id: params.messageId }, select: { status: true } });
+  if (!message) return;
+
+  let status = message.status as string;
+  const data: { status?: 'SENT' | 'DELIVERED' | 'READ' | 'FAILED'; deliveredAt?: Date; readAt?: Date; failureCode?: string | null; failureMessage?: string | null } = {};
+  const lifecycle = rows
+    .filter((row) => row.kind !== 'FAILED')
+    .sort((a, b) => (STATUS_RANK[a.kind] ?? 0) - (STATUS_RANK[b.kind] ?? 0) || a.occurredAt.getTime() - b.occurredAt.getTime());
+  for (const row of lifecycle) {
+    const next = row.kind as 'SENT' | 'DELIVERED' | 'READ';
+    const upgraded = upgradeStatus(status, next);
+    if (upgraded !== status) {
+      status = upgraded;
+      data.status = upgraded;
+      if (next === 'DELIVERED') data.deliveredAt = row.occurredAt;
+      if (next === 'READ') data.readAt = row.occurredAt;
+    }
+  }
+  const failed = rows.find((row) => row.kind === 'FAILED');
+  if (failed && status !== 'READ' && status !== 'DELIVERED') {
+    status = 'FAILED';
+    data.status = 'FAILED';
+    data.failureCode = failed.failureCode?.slice(0, 60) ?? null;
+    data.failureMessage = failed.failureMessage?.slice(0, 500) ?? 'The platform reported that this message could not be delivered.';
+  }
+  if (data.status) {
+    await tx.communicationMessage.update({ where: { id: params.messageId }, data });
+  }
+  await tx.communicationPendingStatus.deleteMany({ where: { id: { in: rows.map((row) => row.id) } } });
+}
+
+/**
  * Applies one delivery/read/failed update from the webhook to the messages it
  * refers to. The account is resolved exactly like message events — by the
  * payload's Page/IG/phone-number ID — so statuses can never touch another
- * store's data.
+ * store's data. Statuses whose message id is not known yet are PARKED (see
+ * CommunicationPendingStatus) instead of being discarded.
  */
 export async function processStatusEvent(event: NormalizedStatusEvent): Promise<number> {
   const account = await prisma.communicationAccount.findUnique({
@@ -84,7 +180,10 @@ export async function processStatusEvent(event: NormalizedStatusEvent): Promise<
         where: { externalMessageId, conversation: { accountId: account.id }, direction: 'OUTBOUND' },
         select: { id: true, status: true },
       });
-      if (!message) continue;
+      if (!message) {
+        await parkStatus(prisma, { accountId: account.id, externalMessageId, kind: next, failureCode: null, failureMessage: null });
+        continue;
+      }
       const status = upgradeStatus(message.status, next);
       if (status !== message.status) {
         await prisma.communicationMessage.update({
@@ -99,6 +198,8 @@ export async function processStatusEvent(event: NormalizedStatusEvent): Promise<
   if (event.kind === 'READ') {
     // WhatsApp reports read per message id; Messenger/Instagram report a
     // watermark — everything WE sent at or before it was read by the customer.
+    // (Provisional composer rows carry status PENDING/SENDING, so a watermark
+    // already covers them even before their real id is stamped.)
     const now = new Date();
     if (event.externalMessageIds.length > 0) {
       for (const externalMessageId of event.externalMessageIds) {
@@ -106,7 +207,10 @@ export async function processStatusEvent(event: NormalizedStatusEvent): Promise<
           where: { externalMessageId, conversation: { accountId: account.id }, direction: 'OUTBOUND' },
           select: { id: true, status: true },
         });
-        if (!message) continue;
+        if (!message) {
+          await parkStatus(prisma, { accountId: account.id, externalMessageId, kind: 'READ', failureCode: null, failureMessage: null });
+          continue;
+        }
         const status = upgradeStatus(message.status, 'READ');
         if (status !== message.status) {
           await prisma.communicationMessage.update({ where: { id: message.id }, data: { status, readAt: now } });
@@ -135,7 +239,17 @@ export async function processStatusEvent(event: NormalizedStatusEvent): Promise<
       where: { externalMessageId, conversation: { accountId: account.id }, direction: 'OUTBOUND' },
       select: { id: true, status: true },
     });
-    if (!message || message.status === 'READ' || message.status === 'DELIVERED') continue;
+    if (!message) {
+      await parkStatus(prisma, {
+        accountId: account.id,
+        externalMessageId,
+        kind: 'FAILED',
+        failureCode: event.failureCode?.slice(0, 60) ?? null,
+        failureMessage: event.failureMessage?.slice(0, 500) ?? 'The platform reported that this message could not be delivered.',
+      });
+      continue;
+    }
+    if (message.status === 'READ' || message.status === 'DELIVERED') continue;
     await prisma.communicationMessage.update({
       where: { id: message.id },
       data: {
@@ -171,6 +285,83 @@ export async function processMetaWebhookEvents(
   return summary;
 }
 
+/** Updates conversation preview / last-message / last-inbound when the event is newer. */
+async function touchConversation(
+  tx: Tx,
+  conversation: { id: string; lastMessageAt: Date | null; lastInboundAt: Date | null },
+  event: NormalizedMessageEvent,
+): Promise<void> {
+  const isNewer = !conversation.lastMessageAt || event.sentAt >= conversation.lastMessageAt;
+  const inboundAt =
+    event.direction === 'INBOUND' && (!conversation.lastInboundAt || event.sentAt > conversation.lastInboundAt) ? event.sentAt : undefined;
+  if (isNewer || inboundAt) {
+    await tx.communicationConversation.update({
+      where: { id: conversation.id },
+      data: {
+        ...(isNewer ? { lastMessageAt: event.sentAt, lastMessagePreview: previewOf(event) } : {}),
+        ...(inboundAt ? { lastInboundAt: inboundAt } : {}),
+      },
+    });
+  }
+}
+
+/**
+ * Repairs side effects for an already-stored message: conversation
+ * preview/timestamps and any missing order-reference application. Idempotent
+ * — safe to run on every duplicate delivery.
+ */
+async function repairMessageSideEffects(
+  tx: Tx,
+  params: {
+    event: NormalizedMessageEvent;
+    accountStoreId: string;
+    identity: { id: string; customerId: string | null };
+    conversation: { id: string; lastMessageAt: Date | null; lastInboundAt: Date | null };
+    message: { id: string; orderId: string | null; orderReference: string | null };
+    orderReference: { orderId: string } | null;
+  },
+): Promise<void> {
+  await touchConversation(tx, params.conversation, params.event);
+  const messageId = params.message.id;
+  if (params.orderReference && params.message.orderId === null) {
+    if (params.message.orderReference !== params.orderReference.orderId) {
+      await tx.communicationMessage.update({
+        where: { id: messageId },
+        data: { orderReference: params.orderReference.orderId, isSystemReference: true },
+      });
+    }
+    await applyOrderReference(tx, {
+      orderId: params.orderReference.orderId,
+      accountStoreId: params.accountStoreId,
+      identityId: params.identity.id,
+      identityCustomerId: params.identity.customerId,
+      conversationId: params.conversation.id,
+      messageId,
+    });
+  }
+}
+
+/**
+ * The provisional-send matcher shared by echo reconciliation and race repair.
+ * FIFO (oldest first): when two identical texts are sent close together, the
+ * first echo belongs to the first send. Candidates are rows still carrying a
+ * provisional id — genuinely in-flight sends, plus ambiguous failures whose
+ * platform outcome was never confirmed (an echo is exactly the confirmation).
+ */
+function pendingEchoWhere(conversationId: string, text: string): Prisma.CommunicationMessageWhereInput {
+  return {
+    conversationId,
+    direction: 'OUTBOUND',
+    externalMessageId: { startsWith: 'pending:' },
+    text,
+    createdAt: { gte: new Date(Date.now() - ECHO_RECONCILE_WINDOW_MS) },
+    OR: [
+      { status: { in: ['PENDING', 'SENDING'] } },
+      { status: 'FAILED', failureCode: 'OUTCOME_UNKNOWN' },
+    ],
+  };
+}
+
 /** Processes one normalized message event. Exposed for integration tests. */
 export async function processSingleEvent(
   event: NormalizedMessageEvent,
@@ -183,139 +374,190 @@ export async function processSingleEvent(
     return { outcome: 'UNKNOWN_ACCOUNT', orderMatched: false };
   }
 
-  // 2. Find or create the customer-side identity, matched strictly by
-  //    (accountId, externalUserId) — never by display name or username.
-  const identity = await prisma.communicationIdentity.upsert({
-    where: { accountId_externalUserId: { accountId: account.id, externalUserId: event.customerExternalId } },
-    // A platform-supplied profile name (WhatsApp contacts) refreshes the
-    // stored display name — display data only, never customer matching.
-    update: event.customerDisplayName ? { displayName: event.customerDisplayName.slice(0, 200) } : {},
-    create: {
-      accountId: account.id,
-      externalUserId: event.customerExternalId,
-      displayName: event.customerDisplayName ? event.customerDisplayName.slice(0, 200) : null,
-    },
-  });
-
-  // 3. Find or create the conversation for this identity on this account.
-  const conversation = await prisma.communicationConversation.upsert({
-    where: { accountId_identityId: { accountId: account.id, identityId: identity.id } },
-    update: {},
-    create: { accountId: account.id, identityId: identity.id },
-  });
-
-  // 4. "orderid:" parsing applies ONLY to outgoing Page-originated echoes.
-  const orderReference = event.direction === 'OUTBOUND' ? parseOrderReference(event.text) : null;
-
-  /*
-   * 5a. Reconcile outgoing echoes with composer sends. A message this app sent
-   * through the Send API is stored first with a provisional id
-   * ("pending:<requestId>") and status PENDING/SENDING — its echo (Messenger/
-   * Instagram) may arrive BEFORE or AFTER the send API response. Instead of
-   * creating a duplicate, the echo is merged into the pending row: the real
-   * external id replaces the provisional one and the status becomes SENT.
-   */
-  if (event.direction === 'OUTBOUND' && event.text) {
-    const pending = await prisma.communicationMessage.findFirst({
-      where: {
-        conversationId: conversation.id,
-        direction: 'OUTBOUND',
-        externalMessageId: { startsWith: 'pending:' },
-        text: event.text,
-        createdAt: { gte: new Date(Date.now() - 10 * 60 * 1000) },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (pending) {
-      try {
-        await prisma.communicationMessage.update({
-          where: { id: pending.id },
-          data: {
-            externalMessageId: event.externalMessageId,
-            status: upgradeStatus(pending.status, 'SENT'),
-            sentAt: event.sentAt,
+  try {
+    return await prisma.$transaction(
+      async (tx) => {
+        // 2. Find or create the customer-side identity, matched strictly by
+        //    (accountId, externalUserId) — never by display name or username.
+        const identity = await tx.communicationIdentity.upsert({
+          where: { accountId_externalUserId: { accountId: account.id, externalUserId: event.customerExternalId } },
+          // A platform-supplied profile name (WhatsApp contacts) refreshes the
+          // stored display name — display data only, never customer matching.
+          update: event.customerDisplayName ? { displayName: event.customerDisplayName.slice(0, 200) } : {},
+          create: {
+            accountId: account.id,
+            externalUserId: event.customerExternalId,
+            displayName: event.customerDisplayName ? event.customerDisplayName.slice(0, 200) : null,
           },
         });
-        return { outcome: 'RECONCILED', orderMatched: false };
-      } catch (error) {
-        // The real id already exists (the send API response won the race and
-        // wrote it): drop the provisional row, the real message stands.
-        if (isUniqueViolation(error)) {
-          await prisma.communicationMessage.delete({ where: { id: pending.id } }).catch(() => undefined);
-          return { outcome: 'RECONCILED', orderMatched: false };
-        }
-        throw error;
-      }
-    }
-  }
 
-  // 5b. Insert the message, deduplicating on (conversationId, externalMessageId).
-  let messageId: string;
-  try {
-    const created = await prisma.communicationMessage.create({
-      data: {
-        conversationId: conversation.id,
-        externalMessageId: event.externalMessageId,
-        direction: event.direction,
-        // INBOUND messages are RECEIVED; an outbound echo (sent from Meta
-        // Business Suite, or a composer send whose echo won the race) is SENT.
-        status: event.direction === 'INBOUND' ? 'RECEIVED' : 'SENT',
-        senderExternalId: event.senderExternalId,
-        recipientExternalId: event.recipientExternalId,
-        messageType: event.messageType.slice(0, 30),
-        text: event.text,
-        sentAt: event.sentAt,
-        orderReference: orderReference?.orderId ?? null,
-        isSystemReference: orderReference !== null,
-        attachments: {
-          create: event.attachments.map((attachment) => ({
-            externalAttachmentId: attachment.externalAttachmentId,
-            type: attachment.type,
-            url: attachment.url,
-            mimeType: attachment.mimeType,
-            filename: attachment.filename,
-            sizeBytes: attachment.sizeBytes,
-            metadata: (attachment.metadata ?? undefined) as Prisma.InputJsonValue | undefined,
-          })),
-        },
+        // 3. Find or create the conversation for this identity on this account.
+        const conversation = await tx.communicationConversation.upsert({
+          where: { accountId_identityId: { accountId: account.id, identityId: identity.id } },
+          update: {},
+          create: { accountId: account.id, identityId: identity.id },
+        });
+
+        // 4. "orderid:" parsing applies ONLY to outgoing Page-originated echoes.
+        const orderReference = event.direction === 'OUTBOUND' ? parseOrderReference(event.text) : null;
+
+        /*
+         * 5a. Reconcile outgoing echoes with composer sends. A message this app
+         * sent through the Send API is stored first with a provisional id
+         * ("pending:<requestId>") and status PENDING/SENDING — its echo
+         * (Messenger/Instagram) may arrive BEFORE or AFTER the send API
+         * response. Instead of creating a duplicate, the echo is merged into
+         * the OLDEST matching provisional row (FIFO, so identical concurrent
+         * texts attribute correctly): the real external id replaces the
+         * provisional one and the status becomes SENT. Sender attribution and
+         * the client request id stay on the row. An "orderid:" echo reconciled
+         * this way still runs order matching — reconciliation never bypasses it.
+         */
+        if (event.direction === 'OUTBOUND' && event.text) {
+          const pending = await tx.communicationMessage.findFirst({
+            where: pendingEchoWhere(conversation.id, event.text),
+            orderBy: { createdAt: 'asc' },
+          });
+          if (pending) {
+            await tx.communicationMessage.update({
+              where: { id: pending.id },
+              data: {
+                externalMessageId: event.externalMessageId,
+                status: upgradeStatus(pending.status, 'SENT'),
+                sentAt: event.sentAt,
+                ...(orderReference ? { orderReference: orderReference.orderId, isSystemReference: true } : {}),
+              },
+            });
+            await applyPendingStatusesForMessage(tx, { accountId: account.id, externalMessageId: event.externalMessageId, messageId: pending.id });
+            await touchConversation(tx, conversation, event);
+            let orderMatched = false;
+            if (orderReference) {
+              orderMatched = await applyOrderReference(tx, {
+                orderId: orderReference.orderId,
+                accountStoreId: account.storeId,
+                identityId: identity.id,
+                identityCustomerId: identity.customerId,
+                conversationId: conversation.id,
+                messageId: pending.id,
+              });
+            }
+            return { outcome: 'RECONCILED' as const, orderMatched };
+          }
+        }
+
+        // 5b. Duplicate? Repair side effects instead of returning empty-handed:
+        // a previous attempt may have stored the message but failed before
+        // updating the conversation preview or applying the order link.
+        const existing = await tx.communicationMessage.findFirst({
+          where: { conversationId: conversation.id, externalMessageId: event.externalMessageId },
+          select: { id: true, orderId: true, orderReference: true },
+        });
+        if (existing) {
+          await repairMessageSideEffects(tx, { event, accountStoreId: account.storeId, identity, conversation, message: existing, orderReference });
+          return { outcome: 'DUPLICATE' as const, orderMatched: false };
+        }
+
+        // 5c. Insert the message + attachment metadata atomically.
+        const created = await tx.communicationMessage.create({
+          data: {
+            conversationId: conversation.id,
+            externalMessageId: event.externalMessageId,
+            direction: event.direction,
+            // INBOUND messages are RECEIVED; an outbound echo (sent from Meta
+            // Business Suite, or a composer send whose echo won the race) is SENT.
+            status: event.direction === 'INBOUND' ? 'RECEIVED' : 'SENT',
+            senderExternalId: event.senderExternalId,
+            recipientExternalId: event.recipientExternalId,
+            messageType: event.messageType.slice(0, 30),
+            text: event.text,
+            sentAt: event.sentAt,
+            orderReference: orderReference?.orderId ?? null,
+            isSystemReference: orderReference !== null,
+            attachments: {
+              create: event.attachments.map((attachment) => ({
+                externalAttachmentId: attachment.externalAttachmentId,
+                type: attachment.type,
+                url: attachment.url,
+                mimeType: attachment.mimeType,
+                filename: attachment.filename,
+                sizeBytes: attachment.sizeBytes,
+                metadata: (attachment.metadata ?? undefined) as Prisma.InputJsonValue | undefined,
+              })),
+            },
+          },
+          select: { id: true },
+        });
+
+        // 6. Conversation preview/timestamp + messaging-window anchor.
+        await touchConversation(tx, conversation, event);
+
+        // 7. Order matching through the "orderid:" convention.
+        let orderMatched = false;
+        if (orderReference) {
+          orderMatched = await applyOrderReference(tx, {
+            orderId: orderReference.orderId,
+            accountStoreId: account.storeId,
+            identityId: identity.id,
+            identityCustomerId: identity.customerId,
+            conversationId: conversation.id,
+            messageId: created.id,
+          });
+        }
+        return { outcome: 'STORED' as const, orderMatched };
       },
-      select: { id: true },
-    });
-    messageId = created.id;
+      { timeout: 15_000 },
+    );
   } catch (error) {
-    if (isUniqueViolation(error)) return { outcome: 'DUPLICATE', orderMatched: false };
+    if (isUniqueViolation(error)) {
+      // A concurrent delivery committed first and our transaction rolled back.
+      // Repair against the winner's rows so no side effect is lost.
+      return repairAfterRace(event, account.id, account.storeId);
+    }
     throw error;
   }
+}
 
-  // 6. Update the conversation's denormalized preview/timestamp and the
-  //    messaging-window anchor (the customer's last message time).
-  const isNewer = !conversation.lastMessageAt || event.sentAt >= conversation.lastMessageAt;
-  const inboundAt = event.direction === 'INBOUND' && (!conversation.lastInboundAt || event.sentAt > conversation.lastInboundAt)
-    ? event.sentAt
-    : undefined;
-  if (isNewer || inboundAt) {
-    await prisma.communicationConversation.update({
-      where: { id: conversation.id },
-      data: {
-        ...(isNewer ? { lastMessageAt: event.sentAt, lastMessagePreview: previewOf(event) } : {}),
-        ...(inboundAt ? { lastInboundAt: inboundAt } : {}),
-      },
-    });
-  }
+/**
+ * Race loser path: the same event was stored by a concurrent delivery. Finds
+ * the winner's rows and repairs side effects in a fresh transaction; also
+ * drops the provisional composer row when the echo it collided with is this
+ * same logical message (the real row supersedes it).
+ */
+async function repairAfterRace(
+  event: NormalizedMessageEvent,
+  accountId: string,
+  accountStoreId: string,
+): Promise<{ outcome: ProcessEventOutcome; orderMatched: boolean }> {
+  const identity = await prisma.communicationIdentity.findUnique({
+    where: { accountId_externalUserId: { accountId, externalUserId: event.customerExternalId } },
+  });
+  if (!identity) return { outcome: 'DUPLICATE', orderMatched: false };
+  const conversation = await prisma.communicationConversation.findUnique({
+    where: { accountId_identityId: { accountId, identityId: identity.id } },
+  });
+  if (!conversation) return { outcome: 'DUPLICATE', orderMatched: false };
+  const existing = await prisma.communicationMessage.findFirst({
+    where: { conversationId: conversation.id, externalMessageId: event.externalMessageId },
+    select: { id: true, orderId: true, orderReference: true },
+  });
+  if (!existing) return { outcome: 'DUPLICATE', orderMatched: false };
 
-  // 7. Order matching through the "orderid:" convention.
-  let orderMatched = false;
-  if (orderReference) {
-    orderMatched = await applyOrderReference({
-      orderId: orderReference.orderId,
-      accountStoreId: account.storeId,
-      identityId: identity.id,
-      identityCustomerId: identity.customerId,
-      conversationId: conversation.id,
-      messageId,
-    });
-  }
-  return { outcome: 'STORED', orderMatched };
+  const orderReference = event.direction === 'OUTBOUND' ? parseOrderReference(event.text) : null;
+  await prisma.$transaction(
+    async (tx) => {
+      await repairMessageSideEffects(tx, { event, accountStoreId, identity, conversation, message: existing, orderReference });
+      if (event.direction === 'OUTBOUND' && event.text) {
+        const provisional = await tx.communicationMessage.findFirst({
+          where: pendingEchoWhere(conversation.id, event.text),
+          orderBy: { createdAt: 'asc' },
+          select: { id: true },
+        });
+        if (provisional) await tx.communicationMessage.delete({ where: { id: provisional.id } });
+      }
+    },
+    { timeout: 15_000 },
+  );
+  return { outcome: 'DUPLICATE', orderMatched: false };
 }
 
 /**
@@ -333,15 +575,18 @@ export async function processSingleEvent(
  *  - the reference message itself stays stored (traceability) even when
  *    matching fails — it is already flagged as a system reference.
  */
-async function applyOrderReference(params: {
-  orderId: string;
-  accountStoreId: string;
-  identityId: string;
-  identityCustomerId: string | null;
-  conversationId: string;
-  messageId: string;
-}): Promise<boolean> {
-  const order = await prisma.order.findUnique({
+async function applyOrderReference(
+  tx: Tx,
+  params: {
+    orderId: string;
+    accountStoreId: string;
+    identityId: string;
+    identityCustomerId: string | null;
+    conversationId: string;
+    messageId: string;
+  },
+): Promise<boolean> {
+  const order = await tx.order.findUnique({
     where: { id: params.orderId },
     select: { id: true, storeId: true, customerId: true },
   });
@@ -350,14 +595,14 @@ async function applyOrderReference(params: {
 
   if (order.customerId) {
     if (params.identityCustomerId === null) {
-      await prisma.communicationIdentity.update({
+      await tx.communicationIdentity.update({
         where: { id: params.identityId },
         data: { customerId: order.customerId },
       });
     } else if (params.identityCustomerId !== order.customerId) {
       // Already linked to a different customer: record the conflict safely,
       // keep the existing link untouched.
-      const identity = await prisma.communicationIdentity.findUnique({
+      const identity = await tx.communicationIdentity.findUnique({
         where: { id: params.identityId },
         select: { metadata: true },
       });
@@ -370,17 +615,17 @@ async function applyOrderReference(params: {
         requestedCustomerId: order.customerId,
         reason: 'Identity already linked to a different customer; link left unchanged.',
       });
-      await prisma.communicationIdentity.update({
+      await tx.communicationIdentity.update({
         where: { id: params.identityId },
         data: { metadata: { ...metadata, linkConflicts: conflicts.slice(-20) } as Prisma.InputJsonValue },
       });
     }
   }
 
-  await prisma.communicationMessage.update({ where: { id: params.messageId }, data: { orderId: order.id } });
-  const conversation = await prisma.communicationConversation.findUnique({ where: { id: params.conversationId }, select: { orderId: true } });
+  await tx.communicationMessage.update({ where: { id: params.messageId }, data: { orderId: order.id } });
+  const conversation = await tx.communicationConversation.findUnique({ where: { id: params.conversationId }, select: { orderId: true } });
   if (!conversation?.orderId) {
-    await prisma.communicationConversation.update({ where: { id: params.conversationId }, data: { orderId: order.id } });
+    await tx.communicationConversation.update({ where: { id: params.conversationId }, data: { orderId: order.id } });
   }
   return true;
 }

@@ -52,17 +52,31 @@ export async function recordActivity(
   input: ActivityInput,
 ): Promise<void> {
   const actor = actorOf(user);
+  // Column widths are fixed (see ActivityLog in schema.prisma); an overlong
+  // audit label must never fail the operation being audited. Truncation is
+  // BYTE-aware: under a SQL_ASCII database PostgreSQL counts VARCHAR(n) in
+  // bytes, so a multibyte character (e.g. an em dash) can push an 80-char
+  // string past VARCHAR(80) even though it fits under UTF-8 semantics.
+  const fit = (value: string | null | undefined, maxBytes: number): string | null | undefined => {
+    if (value == null || Buffer.byteLength(value, 'utf8') <= maxBytes) return value;
+    let out = '';
+    for (const ch of value) {
+      if (Buffer.byteLength(out + ch, 'utf8') > maxBytes) break;
+      out += ch;
+    }
+    return out;
+  };
   await tx.activityLog.create({
     data: {
       actorId: actor.actorId,
-      actorName: actor.actorName,
+      actorName: fit(actor.actorName, 150),
       isSystem: actor.isSystem,
-      module: input.module,
-      action: input.action,
-      entityType: input.entityType,
-      entityId: input.entityId ?? null,
-      entityRef: input.entityRef ?? null,
-      reason: input.reason ?? null,
+      module: fit(input.module, 40)!,
+      action: fit(input.action, 80)!,
+      entityType: fit(input.entityType, 40)!,
+      entityId: fit(input.entityId ?? null, 60),
+      entityRef: fit(input.entityRef ?? null, 80),
+      reason: fit(input.reason ?? null, 500),
       beforeData: input.beforeData === undefined ? undefined : (sanitizeSnapshot(input.beforeData) as object),
       afterData: input.afterData === undefined ? undefined : (sanitizeSnapshot(input.afterData) as object),
       storeId: input.storeId ?? null,

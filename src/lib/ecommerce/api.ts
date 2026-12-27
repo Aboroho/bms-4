@@ -76,7 +76,29 @@ function requireRead(context: EcommerceApiContext) { requireEcommerceScope(conte
 function requireWrite(context: EcommerceApiContext) { requireEcommerceScope(context, 'write'); }
 function requireCustomer(context: EcommerceApiContext) { requireEcommerceScope(context, 'customer'); }
 
-function sanitizePublicTrackingEvent(input: z.infer<typeof ecommerceTrackingEventSchema>, context: EcommerceApiContext) {
+/**
+ * Derives the originating client IP / user agent from request headers for
+ * provider match keys (Meta user_data.client_ip_address /
+ * client_user_agent, TikTok user.ip / user.user_agent). Values are taken
+ * from the actual HTTP request — never fabricated, never hashed (providers
+ * require them raw), and on the public browser path any body-supplied value
+ * is overwritten so a client cannot spoof another visitor's identifiers.
+ */
+function deriveTrackingClientContext(request: Request): { ip?: string; userAgent?: string } {
+  const forwarded = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim();
+  const candidateIp = forwarded || request.headers.get('x-real-ip')?.trim() || undefined;
+  const userAgent = request.headers.get('user-agent')?.trim() || undefined;
+  return {
+    ip: candidateIp && candidateIp.length <= 45 && !/\s/.test(candidateIp) ? candidateIp : undefined,
+    userAgent: userAgent && userAgent.length <= 512 ? userAgent : undefined,
+  };
+}
+
+function sanitizePublicTrackingEvent(
+  input: z.infer<typeof ecommerceTrackingEventSchema>,
+  context: EcommerceApiContext,
+  client: { ip?: string; userAgent?: string } = {},
+) {
   if (input.event_name === 'Purchase' || input.customer || input.order) {
     throw new ApiRequestError(422, 'VALIDATION', 'Public browser events cannot claim a Purchase or include order/customer identifiers.');
   }
@@ -99,7 +121,11 @@ function sanitizePublicTrackingEvent(input: z.infer<typeof ecommerceTrackingEven
     ...input,
     page_url: sanitizeUrl(input.page_url, true),
     referrer: sanitizeUrl(input.referrer, false),
-    search_string: undefined,
+    // search_string is kept (already trimmed/length-capped by schema): Search
+    // events legitimately carry it into custom_data.search_string.
+    // Client context ALWAYS comes from this request's headers, never the body.
+    client_ip_address: client.ip,
+    client_user_agent: client.userAgent,
   };
 }
 
@@ -469,9 +495,16 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
   if (path.length === 2 && path[0] === 'tracking' && path[1] === 'events' && method === 'POST') {
     requireWrite(context);
     const raw = ecommerceTrackingEventSchema.parse(await body());
+    const client = deriveTrackingClientContext(request);
     const event = request.headers.has('x-ecommerce-public-tracking-key')
-      ? (assertEcommerceStorefrontOrigin(request, context), sanitizePublicTrackingEvent(raw, context))
-      : raw;
+      ? (assertEcommerceStorefrontOrigin(request, context), sanitizePublicTrackingEvent(raw, context, client))
+      : {
+          ...raw,
+          // Authenticated server-to-server ingest: keep an explicitly supplied
+          // originating client context, otherwise derive from this request.
+          client_ip_address: raw.client_ip_address ?? client.ip,
+          client_user_agent: raw.client_user_agent ?? client.userAgent,
+        };
     if (context.isTest) throw new ApiRequestError(403, 'FORBIDDEN', 'Temporary playground credentials cannot send events to configured tracking providers.');
     return apiSuccess(await storeEcommerceTrackingEvent(context, event), 202);
   }
@@ -479,9 +512,14 @@ async function dispatch(context: EcommerceApiContext, request: Request, path: st
   if (path.length === 3 && path[0] === 'tracking' && path[1] === 'events' && path[2] === 'batch' && method === 'POST') {
     requireWrite(context);
     const batch = ecommerceTrackingBatchSchema.parse(await body());
+    const client = deriveTrackingClientContext(request);
     const events = request.headers.has('x-ecommerce-public-tracking-key')
-      ? (assertEcommerceStorefrontOrigin(request, context), batch.events.map((event) => sanitizePublicTrackingEvent(event, context)))
-      : batch.events;
+      ? (assertEcommerceStorefrontOrigin(request, context), batch.events.map((event) => sanitizePublicTrackingEvent(event, context, client)))
+      : batch.events.map((event) => ({
+          ...event,
+          client_ip_address: event.client_ip_address ?? client.ip,
+          client_user_agent: event.client_user_agent ?? client.userAgent,
+        }));
     if (context.isTest) throw new ApiRequestError(403, 'FORBIDDEN', 'Temporary playground credentials cannot send events to configured tracking providers.');
     return apiSuccess(await storeEcommerceTrackingEvents(context, events), 202);
   }

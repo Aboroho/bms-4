@@ -1,5 +1,8 @@
 import 'server-only';
 
+import { credentialEncryptionReady } from './credential-store';
+import { metaGraphApiVersion } from '@/lib/meta-graph-version';
+
 /**
  * Meta application configuration and webhook endpoint view.
  *
@@ -24,30 +27,34 @@ export type MetaAppConfig = {
   missing: string[];
   /** True when every variable needed for OAuth + webhooks is configured. */
   configured: boolean;
+  /**
+   * Whether access tokens can be safely encrypted/decrypted on this
+   * deployment (shared COURIER_CREDENTIALS_ENCRYPTION_KEY valid). OAuth and
+   * WhatsApp connection must refuse to start when this is false — a token
+   * that cannot be stored must never look "connected".
+   */
+  encryptionReady: boolean;
 };
 
 /**
- * The Graph API version. Overridable by environment so an upgrade never needs
- * a code change; the default is the current supported version at the time of
- * writing (see docs/meta-messaging.md).
+ * The Graph API version lives in `@/lib/meta-graph-version` — the single
+ * source of truth shared with the ecommerce Conversions API delivery — and is
+ * re-exported here for existing communications callers. Never hardcode a
+ * `vXX.Y` literal anywhere; use `metaGraphApiVersion()`.
  */
-export const DEFAULT_META_GRAPH_API_VERSION = 'v27.0';
-
-export function metaGraphApiVersion(): string {
-  const configured = process.env.META_GRAPH_API_VERSION?.trim();
-  const version = configured && /^v\d+\.\d+$/.test(configured) ? configured : DEFAULT_META_GRAPH_API_VERSION;
-  return version;
-}
+export { DEFAULT_META_GRAPH_API_VERSION, metaGraphApiVersion } from '@/lib/meta-graph-version';
 
 export function metaAppConfig(): MetaAppConfig {
   const appId = process.env.META_APP_ID?.trim() || null;
   const appSecret = process.env.META_APP_SECRET?.trim() || null;
   const webhookVerifyToken = process.env.META_WEBHOOK_VERIFY_TOKEN?.trim() || null;
   const oauthRedirectUri = process.env.META_OAUTH_REDIRECT_URI?.trim() || null;
+  const encryptionReady = credentialEncryptionReady();
   const missing: string[] = [];
   if (!appId) missing.push('META_APP_ID');
   if (!appSecret) missing.push('META_APP_SECRET');
   if (!webhookVerifyToken) missing.push('META_WEBHOOK_VERIFY_TOKEN');
+  if (!encryptionReady) missing.push('COURIER_CREDENTIALS_ENCRYPTION_KEY');
   return {
     appId,
     appSecret,
@@ -56,6 +63,7 @@ export function metaAppConfig(): MetaAppConfig {
     graphApiVersion: metaGraphApiVersion(),
     missing,
     configured: missing.length === 0,
+    encryptionReady,
   };
 }
 

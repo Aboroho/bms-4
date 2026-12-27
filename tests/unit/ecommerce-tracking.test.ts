@@ -188,15 +188,15 @@ describe('Ecommerce tracking mappings', () => {
     const phoneHash = createHash('sha256').update('01700000000').digest('hex');
     expect(meta.data[0].user_data).toEqual({ em: [emailHash], ph: [phoneHash] });
 
-    const tiktok = tracking.buildTrackingPayload({ ...event, platform: 'tiktok' }, 'Example shop') as { event: { context: { user: { email: string; phone: string } } } };
-    expect(tiktok.event.context.user).toEqual({ email: emailHash, phone: phoneHash });
+    const tiktok = tracking.buildTrackingPayload({ ...event, platform: 'tiktok' }, 'Example shop') as { event: { user: { email: string; phone: string } } };
+    expect(tiktok.event.user).toEqual({ email: emailHash, phone: phoneHash });
   });
 
   it('accepts the full supported browser event set and maps GA4 ecommerce names', () => {
     const event = { platform: 'google' as const, event_name: 'RemoveFromCart' as const, event_id: 'remove-cart-event', value: '1250.00', currency: 'BDT' as const };
     const payload = tracking.buildTrackingPayload(event, 'Example shop') as { events: Array<{ name: string; params: Record<string, unknown> }> };
     expect(payload.events[0]?.name).toBe('remove_from_cart');
-    expect(payload.events[0]?.params).toMatchObject({ value: '1250.00', currency: 'BDT' });
+    expect(payload.events[0]?.params).toMatchObject({ value: 1250, currency: 'BDT' });
   });
 
   it('keeps Meta mapped personal data hashed once and provider-required fields locked', () => {
@@ -249,5 +249,88 @@ describe('Ecommerce platform-event retry leases', () => {
     await expect(tracking.retryEcommerceTrackingEvent(user, 'site-1', 'event-record-1')).resolves.toMatchObject({ queued: true });
     expect(mocks.prisma.ecommerceTrackingEvent.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'event-record-1', siteId: 'site-1', status: { in: ['FAILED', 'RETRY'] } } }));
     expect(mocks.recordActivity).toHaveBeenCalledOnce();
+  });
+});
+
+describe('Ecommerce provider response parsing (delivery honesty)', () => {
+  function stubFetch(response: () => Response | Promise<Response>) {
+    vi.stubGlobal('fetch', vi.fn(async () => response()));
+  }
+
+  it('treats a Meta Graph error object on HTTP 200 as rejection, preserving code/message/fbtrace_id', async () => {
+    stubFetch(() =>
+      new Response(
+        JSON.stringify({ error: { message: 'Invalid OAuth access token', code: 190, type: 'OAuthException', fbtrace_id: 'trace-1' } }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    const result = await tracking.processEcommerceTrackingEventRetries(10);
+    expect(result).toMatchObject({ delivered: 0, retrying: 1 });
+    expect(mocks.record).toMatchObject({ status: 'RETRY', lastHttpStatus: 200 });
+    expect(mocks.record?.lastError).toContain('code=190');
+    expect(mocks.record?.lastError).toContain('Invalid OAuth access token');
+    expect(mocks.record?.lastError).toContain('fbtrace_id=trace-1');
+  });
+
+  it('treats Meta events_received=0 as not delivered even on HTTP 200', async () => {
+    stubFetch(() => new Response(JSON.stringify({ events_received: 0, fbtrace_id: 'trace-2' }), { status: 200 }));
+    await tracking.processEcommerceTrackingEventRetries(10);
+    expect(mocks.record).toMatchObject({ status: 'RETRY' });
+    expect(mocks.record?.lastError).toContain('0 events received');
+  });
+
+  it('distinguishes a transport failure (no HTTP status) from a provider rejection', async () => {
+    stubFetch(() => {
+      throw new Error('socket hang up');
+    });
+    await tracking.processEcommerceTrackingEventRetries(10);
+    expect(mocks.record).toMatchObject({ status: 'RETRY', lastHttpStatus: null });
+    expect(mocks.record?.lastError).toContain('failed or timed out');
+  });
+
+  function tiktokRecord() {
+    return makeRecord({
+      platform: 'tiktok',
+      payload: { event: { event: 'Purchase', event_time: 1_700_000_000, event_id: 'evt-tt-1', properties: { value: 10, currency: 'BDT' } } },
+      site: {
+        name: 'Example shop',
+        trackingConfig: {
+          metaEnabled: false,
+          metaPixelId: null,
+          metaAccessTokenEncrypted: null,
+          googleEnabled: false,
+          googleMeasurementId: null,
+          googleApiSecretEncrypted: null,
+          tiktokEnabled: true,
+          tiktokPixelId: 'pixel-tt',
+          tiktokAccessTokenEncrypted: encryptEcommerceSecret('unit-tiktok-token'),
+          eventToggles: null,
+          dataMapping: null,
+        },
+      },
+    });
+  }
+
+  it('sends the TikTok Events API 2.0 body and requires body code 0', async () => {
+    let sentBody: Record<string, unknown> | null = null;
+    vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
+      sentBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      return new Response(JSON.stringify({ code: 0, message: 'OK', request_id: 'req-1' }), { status: 200 });
+    }));
+    mocks.record = tiktokRecord();
+    await tracking.processEcommerceTrackingEventRetries(10);
+    expect(mocks.record).toMatchObject({ status: 'DELIVERED' });
+    expect(sentBody).toMatchObject({ event_source: 'web', event_source_id: 'pixel-tt' });
+    expect(sentBody).not.toHaveProperty('pixel_code');
+    expect(Array.isArray((sentBody as unknown as { data?: unknown }).data)).toBe(true);
+  });
+
+  it('treats a TikTok non-zero body code on HTTP 200 as rejection', async () => {
+    stubFetch(() => new Response(JSON.stringify({ code: 40001, message: 'Invalid pixel code', request_id: 'req-2' }), { status: 200 }));
+    mocks.record = tiktokRecord();
+    await tracking.processEcommerceTrackingEventRetries(10);
+    expect(mocks.record).toMatchObject({ status: 'RETRY' });
+    expect(mocks.record?.lastError).toContain('code=40001');
+    expect(mocks.record?.lastError).toContain('Invalid pixel code');
   });
 });

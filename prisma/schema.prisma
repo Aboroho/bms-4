@@ -455,26 +455,26 @@ model Verification {
 }
 
 model Role {
-  id              String           @id @default(cuid())
-  name            String           @unique @db.VarChar(100)
-  description     String?          @db.VarChar(500)
+  id                String                 @id @default(cuid())
+  name              String                 @unique @db.VarChar(100)
+  description       String?                @db.VarChar(500)
   /// Global roles hold GLOBAL-scope permissions only; Store roles hold STORE-scope only.
-  scope           PermissionScope  @default(STORE)
+  scope             PermissionScope        @default(STORE)
   /// Templates are offered in the user form. Administrators can still clone them.
-  isSystem        Boolean          @default(false)
+  isSystem          Boolean                @default(false)
   /// Roles attached to at least one Super Administrator are frozen for ordinary
   /// role editors; only Super Administrators may change them.
-  globalUsers     User[]           @relation("UserGlobalRole")
-  storeAssignments UserStoreRole[]
-  rolePermissions RolePermission[]
+  globalUsers       User[]                 @relation("UserGlobalRole")
+  storeAssignments  UserStoreRole[]
+  rolePermissions   RolePermission[]
   /// Administrator choices for `anyOf` dependency groups. `RolePermission`
   /// holds direct selections only, so a chosen prerequisite is stored here
   /// rather than as a second, staleable grant.
   dependencyChoices RoleDependencyChoice[]
-  version         Int              @default(0)
-  metadata        Json?
-  createdAt       DateTime         @default(now()) @db.Timestamptz(3)
-  updatedAt       DateTime         @updatedAt @db.Timestamptz(3)
+  version           Int                    @default(0)
+  metadata          Json?
+  createdAt         DateTime               @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime               @updatedAt @db.Timestamptz(3)
 
   @@index([scope])
 }
@@ -739,7 +739,7 @@ model EcommerceSiteConfig {
   catalogMode           EcommerceCatalogMode @default(ALL_ACTIVE)
   /// Customer-facing message shown when an order (or line) is a Pre-order.
   /// Editable in the CMS dashboard; safe default provided.
-  preorderMessage      String               @default("This item is available for pre-order. We will confirm your order and expected delivery time shortly.") @db.VarChar(500)
+  preorderMessage       String               @default("This item is available for pre-order. We will confirm your order and expected delivery time shortly.") @db.VarChar(500)
   metaFeedEnabled       Boolean              @default(false)
   metaFeedTitle         String?              @db.VarChar(150)
   metaFeedDescription   String?              @db.VarChar(500)
@@ -804,23 +804,23 @@ model EcommerceApiCredential {
 }
 
 model EcommerceCustomerAccount {
-  id           String                     @id @default(cuid())
+  id           String                        @id @default(cuid())
   siteId       String
-  site         EcommerceSite              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  site         EcommerceSite                 @relation(fields: [siteId], references: [id], onDelete: Cascade)
   customerId   String
-  customer     Customer                   @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  email        String?                    @db.VarChar(191)
-  phone        String?                    @db.VarChar(30)
-  passwordHash String                     @db.VarChar(255)
-  isActive     Boolean                    @default(true)
+  customer     Customer                      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  email        String?                       @db.VarChar(191)
+  phone        String?                       @db.VarChar(30)
+  passwordHash String                        @db.VarChar(255)
+  isActive     Boolean                       @default(true)
   sessions     EcommerceCustomerSession[]
   orders       EcommerceOrder[]
   carts        EcommerceCart[]
   reviews      EcommerceProductReview[]
   wishlists    EcommerceWishlist[]
   resetTokens  EcommercePasswordResetToken[]
-  createdAt    DateTime                   @default(now()) @db.Timestamptz(3)
-  updatedAt    DateTime                   @updatedAt @db.Timestamptz(3)
+  createdAt    DateTime                      @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime                      @updatedAt @db.Timestamptz(3)
 
   @@unique([siteId, customerId])
   @@unique([siteId, email])
@@ -1093,29 +1093,29 @@ model EcommerceVisitorSession {
 /// its order-creation store. Credentials are AES-256-GCM encrypted via the
 /// shared ecommerce secret utility and never reach a browser.
 model StorePaymentConfig {
-  storeId                 String                      @id
-  store                   Store                       @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  codEnabled              Boolean                     @default(true)
-  bkashEnabled            Boolean                     @default(false)
-  sslcommerzEnabled       Boolean                     @default(false)
-  environment             EcommercePaymentEnvironment @default(SANDBOX)
-  bkashAppKeyEncrypted    String?                     @db.Text
-  bkashAppSecretEncrypted String?                     @db.Text
-  bkashUsernameEncrypted  String?                     @db.Text
-  bkashPasswordEncrypted  String?                     @db.Text
-  bkashAccessTokenEncrypted  String?                  @db.Text
-  bkashRefreshTokenEncrypted String?                  @db.Text
-  bkashAccessTokenExpiresAt  DateTime?                @db.Timestamptz(3)
-  bkashRefreshTokenExpiresAt DateTime?                @db.Timestamptz(3)
-  bkashTokenLeaseToken       String?                  @db.VarChar(60)
-  bkashTokenLeaseExpiresAt   DateTime?                @db.Timestamptz(3)
-  sslczStoreIdEncrypted   String?                     @db.Text
-  sslczStorePassEncrypted String?                     @db.Text
-  version                 Int                         @default(0)
-  updatedById             String?                     @db.VarChar(60)
-  updatedByName           String?                     @db.VarChar(150)
-  createdAt               DateTime                    @default(now()) @db.Timestamptz(3)
-  updatedAt               DateTime                    @updatedAt @db.Timestamptz(3)
+  storeId                    String                      @id
+  store                      Store                       @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  codEnabled                 Boolean                     @default(true)
+  bkashEnabled               Boolean                     @default(false)
+  sslcommerzEnabled          Boolean                     @default(false)
+  environment                EcommercePaymentEnvironment @default(SANDBOX)
+  bkashAppKeyEncrypted       String?                     @db.Text
+  bkashAppSecretEncrypted    String?                     @db.Text
+  bkashUsernameEncrypted     String?                     @db.Text
+  bkashPasswordEncrypted     String?                     @db.Text
+  bkashAccessTokenEncrypted  String?                     @db.Text
+  bkashRefreshTokenEncrypted String?                     @db.Text
+  bkashAccessTokenExpiresAt  DateTime?                   @db.Timestamptz(3)
+  bkashRefreshTokenExpiresAt DateTime?                   @db.Timestamptz(3)
+  bkashTokenLeaseToken       String?                     @db.VarChar(60)
+  bkashTokenLeaseExpiresAt   DateTime?                   @db.Timestamptz(3)
+  sslczStoreIdEncrypted      String?                     @db.Text
+  sslczStorePassEncrypted    String?                     @db.Text
+  version                    Int                         @default(0)
+  updatedById                String?                     @db.VarChar(60)
+  updatedByName              String?                     @db.VarChar(150)
+  createdAt                  DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt                  DateTime                    @updatedAt @db.Timestamptz(3)
 }
 
 /// A site-specific static CMS page (About, Privacy, Terms, …). Slug is unique
@@ -1145,26 +1145,26 @@ model EcommercePage {
 /// A site-scoped storefront banner. Only active banners inside their optional
 /// schedule window are returned publicly; destination URLs are validated.
 model EcommerceBanner {
-  id              String        @id @default(cuid())
-  siteId          String
-  site            EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
-  title           String?       @db.VarChar(200)
-  description     String?       @db.VarChar(500)
-  imageUrl        String        @db.VarChar(1000)
-  mobileImageUrl  String?       @db.VarChar(1000)
-  altText         String        @db.VarChar(200)
-  ctaText         String?       @db.VarChar(80)
-  ctaUrl          String?       @db.VarChar(1000)
+  id             String        @id @default(cuid())
+  siteId         String
+  site           EcommerceSite @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  title          String?       @db.VarChar(200)
+  description    String?       @db.VarChar(500)
+  imageUrl       String        @db.VarChar(1000)
+  mobileImageUrl String?       @db.VarChar(1000)
+  altText        String        @db.VarChar(200)
+  ctaText        String?       @db.VarChar(80)
+  ctaUrl         String?       @db.VarChar(1000)
   /// Free-form placement slot the storefront renders (e.g. "hero", "strip").
-  placement       String        @default("hero") @db.VarChar(60)
-  sortOrder       Int           @default(0)
-  isActive        Boolean       @default(true)
-  startsAt        DateTime?     @db.Timestamptz(3)
-  endsAt          DateTime?     @db.Timestamptz(3)
-  createdByName   String?       @db.VarChar(150)
-  updatedByName   String?       @db.VarChar(150)
-  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
-  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+  placement      String        @default("hero") @db.VarChar(60)
+  sortOrder      Int           @default(0)
+  isActive       Boolean       @default(true)
+  startsAt       DateTime?     @db.Timestamptz(3)
+  endsAt         DateTime?     @db.Timestamptz(3)
+  createdByName  String?       @db.VarChar(150)
+  updatedByName  String?       @db.VarChar(150)
+  createdAt      DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime      @updatedAt @db.Timestamptz(3)
 
   @@index([siteId, placement, isActive, sortOrder])
 }
@@ -1173,27 +1173,27 @@ model EcommerceBanner {
 /// rejected); only approved reviews are public and counted in ratings.
 /// verifiedPurchase is derived server-side from delivered order lines.
 model EcommerceProductReview {
-  id                String                     @id @default(cuid())
+  id                String                    @id @default(cuid())
   siteId            String
-  site              EcommerceSite              @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  site              EcommerceSite             @relation(fields: [siteId], references: [id], onDelete: Cascade)
   productId         String
-  product           Product                    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product           Product                   @relation(fields: [productId], references: [id], onDelete: Cascade)
   customerAccountId String?
   customerAccount   EcommerceCustomerAccount? @relation(fields: [customerAccountId], references: [id], onDelete: SetNull)
   orderId           String?
-  order             Order?                     @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  order             Order?                    @relation(fields: [orderId], references: [id], onDelete: SetNull)
   rating            Int
-  title             String?                    @db.VarChar(200)
+  title             String?                   @db.VarChar(200)
   /// Plain text (HTML stripped); rendered as text by storefronts.
-  body              String                     @db.VarChar(2000)
-  authorName        String                     @db.VarChar(150)
-  verifiedPurchase  Boolean                    @default(false)
-  status            EcommerceReviewStatus      @default(PENDING)
-  moderatedByName   String?                    @db.VarChar(150)
-  moderatedAt       DateTime?                  @db.Timestamptz(3)
-  rejectionReason   String?                    @db.VarChar(300)
-  createdAt         DateTime                   @default(now()) @db.Timestamptz(3)
-  updatedAt         DateTime                   @updatedAt @db.Timestamptz(3)
+  body              String                    @db.VarChar(2000)
+  authorName        String                    @db.VarChar(150)
+  verifiedPurchase  Boolean                   @default(false)
+  status            EcommerceReviewStatus     @default(PENDING)
+  moderatedByName   String?                   @db.VarChar(150)
+  moderatedAt       DateTime?                 @db.Timestamptz(3)
+  rejectionReason   String?                   @db.VarChar(300)
+  createdAt         DateTime                  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime                  @updatedAt @db.Timestamptz(3)
 
   /// One review per customer account per product per site (abuse prevention).
   @@unique([siteId, productId, customerAccountId])
@@ -1265,19 +1265,19 @@ model EcommerceRateLimitCounter {
 // ---------------------------------------------------------------------------
 
 model Category {
-  id        String     @id @default(cuid())
-  name      String     @db.VarChar(150)
-  slug      String     @unique @db.VarChar(180)
-  parentId  String?
-  parent    Category?  @relation("CategoryTree", fields: [parentId], references: [id])
-  children  Category[] @relation("CategoryTree")
-  isActive  Boolean    @default(true)
-  metadata  Json?
-  createdAt DateTime   @default(now()) @db.Timestamptz(3)
-  updatedAt DateTime   @updatedAt @db.Timestamptz(3)
-  products  Product[]
+  id         String              @id @default(cuid())
+  name       String              @db.VarChar(150)
+  slug       String              @unique @db.VarChar(180)
+  parentId   String?
+  parent     Category?           @relation("CategoryTree", fields: [parentId], references: [id])
+  children   Category[]          @relation("CategoryTree")
+  isActive   Boolean             @default(true)
+  metadata   Json?
+  createdAt  DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt  DateTime            @updatedAt @db.Timestamptz(3)
+  products   Product[]
   attributes CategoryAttribute[]
-  sizeGuide CategorySizeGuide?
+  sizeGuide  CategorySizeGuide?
 
   @@index([parentId])
 }
@@ -1288,19 +1288,19 @@ model Category {
 /// attributes (Attribute/AttributeValue define purchasable variants) and from
 /// free-form ProductSpecification label/value pairs.
 model CategoryAttribute {
-  id         String                    @id @default(cuid())
-  categoryId String
-  category   Category                  @relation(fields: [categoryId], references: [id], onDelete: Cascade)
-  name       String                    @db.VarChar(100)
-  inputType  CategoryAttributeInputType @default(TEXT)
+  id           String                     @id @default(cuid())
+  categoryId   String
+  category     Category                   @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+  name         String                     @db.VarChar(100)
+  inputType    CategoryAttributeInputType @default(TEXT)
   /// Whether this field is meant for storefront filtering.
-  isFilterable Boolean                 @default(true)
-  position   Int                       @default(0)
-  isActive   Boolean                   @default(true)
-  options    CategoryAttributeOption[]
-  values     ProductCategoryAttribute[]
-  createdAt  DateTime                  @default(now()) @db.Timestamptz(3)
-  updatedAt  DateTime                  @updatedAt @db.Timestamptz(3)
+  isFilterable Boolean                    @default(true)
+  position     Int                        @default(0)
+  isActive     Boolean                    @default(true)
+  options      CategoryAttributeOption[]
+  values       ProductCategoryAttribute[]
+  createdAt    DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime                   @updatedAt @db.Timestamptz(3)
 
   @@unique([categoryId, name])
   @@index([categoryId, position])
@@ -1312,11 +1312,11 @@ enum CategoryAttributeInputType {
 }
 
 model CategoryAttributeOption {
-  id                  String           @id @default(cuid())
+  id                  String                     @id @default(cuid())
   categoryAttributeId String
-  categoryAttribute   CategoryAttribute @relation(fields: [categoryAttributeId], references: [id], onDelete: Cascade)
-  value               String           @db.VarChar(100)
-  position            Int              @default(0)
+  categoryAttribute   CategoryAttribute          @relation(fields: [categoryAttributeId], references: [id], onDelete: Cascade)
+  value               String                     @db.VarChar(100)
+  position            Int                        @default(0)
   productValues       ProductCategoryAttribute[]
 
   @@unique([categoryAttributeId, value])
@@ -1327,16 +1327,16 @@ model CategoryAttributeOption {
 /// is always stored (TEXT fields and denormalized SELECT labels) so filtering
 /// never needs a join through options.
 model ProductCategoryAttribute {
-  id                  String            @id @default(cuid())
+  id                  String                   @id @default(cuid())
   productId           String
-  product             Product           @relation(fields: [productId], references: [id], onDelete: Cascade)
+  product             Product                  @relation(fields: [productId], references: [id], onDelete: Cascade)
   categoryAttributeId String
-  categoryAttribute   CategoryAttribute @relation(fields: [categoryAttributeId], references: [id], onDelete: Cascade)
+  categoryAttribute   CategoryAttribute        @relation(fields: [categoryAttributeId], references: [id], onDelete: Cascade)
   optionId            String?
   option              CategoryAttributeOption? @relation(fields: [optionId], references: [id], onDelete: SetNull)
-  value               String            @db.VarChar(200)
-  createdAt           DateTime          @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime          @updatedAt @db.Timestamptz(3)
+  value               String                   @db.VarChar(200)
+  createdAt           DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                 @updatedAt @db.Timestamptz(3)
 
   @@unique([productId, categoryAttributeId])
   @@index([categoryAttributeId, value])
@@ -1400,81 +1400,81 @@ model AttributeValue {
 }
 
 model Product {
-  id                     String                 @id @default(cuid())
-  title                  String                 @db.VarChar(150)
-  slug                   String                 @unique @db.VarChar(180)
-  baseSku                String                 @unique @db.VarChar(80)
-  productType            ProductType
-  categoryId             String
-  category               Category               @relation(fields: [categoryId], references: [id])
-  brandId                String?
-  brand                  Brand?                 @relation(fields: [brandId], references: [id])
+  id                      String                     @id @default(cuid())
+  title                   String                     @db.VarChar(150)
+  slug                    String                     @unique @db.VarChar(180)
+  baseSku                 String                     @unique @db.VarChar(80)
+  productType             ProductType
+  categoryId              String
+  category                Category                   @relation(fields: [categoryId], references: [id])
+  brandId                 String?
+  brand                   Brand?                     @relation(fields: [brandId], references: [id])
   /// Short summary for cards, search results and list views. Plain text.
   /// When a rich short description exists this holds its plain-text projection
   /// (at most 400 characters), so cards, search and integrations keep working.
-  shortDescription       String?                @db.Text
+  shortDescription        String?                    @db.Text
   /// Structured rich-text editor document (TipTap JSON) for the short
   /// description. Same validation and sanitization rules as the long one.
   shortDescriptionContent Json?
   /// Server-rendered, allowlist-sanitized HTML generated from
   /// shortDescriptionContent. Safe for the product detail page.
-  shortDescriptionHtml   String?                @db.Text
+  shortDescriptionHtml    String?                    @db.Text
   /// Legacy long description (plain text). Preserved for backward compatibility;
   /// new rich content lives in descriptionContent/descriptionHtml.
-  description            String?                @db.Text
+  description             String?                    @db.Text
   /// Structured rich-text editor document (TipTap JSON). The source of truth
   /// for the formatted long description written by the product editor.
-  descriptionContent     Json?
+  descriptionContent      Json?
   /// Server-rendered, allowlist-sanitized HTML generated from
   /// descriptionContent. Safe for storefront rendering; never client HTML.
-  descriptionHtml        String?                @db.Text
-  status                 RecordStatus           @default(ACTIVE)
-  isFeatured             Boolean                @default(false)
-  sellingPrice           Decimal                @db.Decimal(14, 2)
-  discountPrice          Decimal?               @db.Decimal(14, 2)
-  lowStockThreshold      Int?
-  seoTitle               String?                @db.VarChar(200)
-  seoDescription         String?                @db.VarChar(400)
+  descriptionHtml         String?                    @db.Text
+  status                  RecordStatus               @default(ACTIVE)
+  isFeatured              Boolean                    @default(false)
+  sellingPrice            Decimal                    @db.Decimal(14, 2)
+  discountPrice           Decimal?                   @db.Decimal(14, 2)
+  lowStockThreshold       Int?
+  seoTitle                String?                    @db.VarChar(200)
+  seoDescription          String?                    @db.VarChar(400)
   /// Social sharing overrides. Every field falls back to its SEO/plain
   /// counterpart when empty, so a product never needs them filled by hand.
-  socialTitle            String?                @db.VarChar(200)
-  socialDescription      String?                @db.VarChar(400)
-  socialImage            String?                @db.VarChar(1000)
-  primaryImage           String?                @db.VarChar(1000)
+  socialTitle             String?                    @db.VarChar(200)
+  socialDescription       String?                    @db.VarChar(400)
+  socialImage             String?                    @db.VarChar(1000)
+  primaryImage            String?                    @db.VarChar(1000)
   /// Actual weight of the product itself, in grams. Informational; distinct
   /// from any courier/parcel weight.
-  weightGrams            Int?
+  weightGrams             Int?
   /// Customer-facing product dimensions. Optional; informational for the storefront.
-  productLengthMm        Int?
-  productWidthMm         Int?
-  productHeightMm        Int?
+  productLengthMm         Int?
+  productWidthMm          Int?
+  productHeightMm         Int?
   /// e.g. bag capacity in millilitres.
-  capacityMl             Int?
+  capacityMl              Int?
   /// e.g. bag strap drop / handle height in millimetres.
-  strapDropMm            Int?
+  strapDropMm             Int?
   /// Where the product was made (distinct from brand and supplier country).
-  countryOfOrigin        String?                @db.VarChar(80)
+  countryOfOrigin         String?                    @db.VarChar(80)
   /// Optional warranty: duration in months and coverage details.
-  warrantyMonths         Int?
-  warrantyDetails        String?                @db.VarChar(500)
+  warrantyMonths          Int?
+  warrantyDetails         String?                    @db.VarChar(500)
   /// Product-level size-guide override (same chart shape as CategorySizeGuide).
   /// When null the category's size guide applies, if one exists.
-  sizeGuideOverride      Json?
-  specifications         ProductSpecification[]
-  tags                   ProductTag[]
-  images                 ProductImage[]
-  variants               ProductVariant[]
-  stockItems             StockItem[]
-  ecommerceReviews       EcommerceProductReview[]
-  ecommerceWishlistItems EcommerceWishlistItem[]
-  attributes             ProductAttribute[]
-  categoryAttributes     ProductCategoryAttribute[]
-  metadata               Json?
-  version                Int                    @default(0)
-  createdAt              DateTime               @default(now()) @db.Timestamptz(3)
-  updatedAt              DateTime               @updatedAt @db.Timestamptz(3)
-  archivedAt             DateTime?              @db.Timestamptz(3)
-  ecommerceSiteOverrides EcommerceSiteProduct[]
+  sizeGuideOverride       Json?
+  specifications          ProductSpecification[]
+  tags                    ProductTag[]
+  images                  ProductImage[]
+  variants                ProductVariant[]
+  stockItems              StockItem[]
+  ecommerceReviews        EcommerceProductReview[]
+  ecommerceWishlistItems  EcommerceWishlistItem[]
+  attributes              ProductAttribute[]
+  categoryAttributes      ProductCategoryAttribute[]
+  metadata                Json?
+  version                 Int                        @default(0)
+  createdAt               DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime                   @updatedAt @db.Timestamptz(3)
+  archivedAt              DateTime?                  @db.Timestamptz(3)
+  ecommerceSiteOverrides  EcommerceSiteProduct[]
 
   @@index([categoryId])
   @@index([brandId])
@@ -1826,6 +1826,7 @@ model InventoryMovement {
    * /**
    * /**
    * /**
+   * /**
    * Typed line references deliberately restrict deletes and updates: a document
    * line holding movements is history and is never removed or detached.
    */
@@ -1992,20 +1993,20 @@ model TransferLine {
 // ---------------------------------------------------------------------------
 
 model Supplier {
-  id                  String     @id @default(cuid())
-  code                String     @unique @db.VarChar(30)
-  name                String     @db.VarChar(200)
-  contactPerson       String?    @db.VarChar(200)
-  phone               String?    @db.VarChar(30)
-  email               String?    @db.VarChar(191)
-  address             String?    @db.VarChar(500)
-  note                String?    @db.VarChar(1000)
-  isActive            Boolean    @default(true)
-  purchases           Purchase[]
-  createdById         String?
-  createdByName       String?    @db.VarChar(150)
-  createdAt           DateTime   @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime   @updatedAt @db.Timestamptz(3)
+  id            String     @id @default(cuid())
+  code          String     @unique @db.VarChar(30)
+  name          String     @db.VarChar(200)
+  contactPerson String?    @db.VarChar(200)
+  phone         String?    @db.VarChar(30)
+  email         String?    @db.VarChar(191)
+  address       String?    @db.VarChar(500)
+  note          String?    @db.VarChar(1000)
+  isActive      Boolean    @default(true)
+  purchases     Purchase[]
+  createdById   String?
+  createdByName String?    @db.VarChar(150)
+  createdAt     DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime   @updatedAt @db.Timestamptz(3)
 
   @@unique([name])
   @@index([isActive])
@@ -2138,21 +2139,21 @@ model PurchaseReceiptLine {
 // ---------------------------------------------------------------------------
 
 model Customer {
-  id                String                     @id @default(cuid())
-  code              String                     @unique @db.VarChar(30)
-  name              String                     @db.VarChar(150)
-  primaryPhone      String?                    @db.VarChar(30)
-  altPhone          String?                    @db.VarChar(30)
-  email             String?                    @db.VarChar(191)
-  status            RecordStatus               @default(ACTIVE)
-  notes             String?                    @db.VarChar(1000)
-  addresses         CustomerAddress[]
-  orders            Order[]
-  metadata          Json?
-  createdAt         DateTime                   @default(now()) @db.Timestamptz(3)
-  updatedAt         DateTime                   @updatedAt @db.Timestamptz(3)
-  archivedAt        DateTime?                  @db.Timestamptz(3)
-  ecommerceAccounts EcommerceCustomerAccount[]
+  id                      String                     @id @default(cuid())
+  code                    String                     @unique @db.VarChar(30)
+  name                    String                     @db.VarChar(150)
+  primaryPhone            String?                    @db.VarChar(30)
+  altPhone                String?                    @db.VarChar(30)
+  email                   String?                    @db.VarChar(191)
+  status                  RecordStatus               @default(ACTIVE)
+  notes                   String?                    @db.VarChar(1000)
+  addresses               CustomerAddress[]
+  orders                  Order[]
+  metadata                Json?
+  createdAt               DateTime                   @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime                   @updatedAt @db.Timestamptz(3)
+  archivedAt              DateTime?                  @db.Timestamptz(3)
+  ecommerceAccounts       EcommerceCustomerAccount[]
   communicationIdentities CommunicationIdentity[]
 
   @@index([primaryPhone])
@@ -2528,7 +2529,7 @@ model CourierAccount {
   createdAt      DateTime @default(now()) @db.Timestamptz(3)
   updatedAt      DateTime @updatedAt @db.Timestamptz(3)
 
-  payments       CourierPayment[]
+  payments        CourierPayment[]
   webhookRequests CourierWebhookRequest[]
 
   @@unique([storeId, provider])
@@ -2565,23 +2566,23 @@ model CourierConsignment {
 /// explicitly selected All Stores; `storeIds` freezes the resolved scope so
 /// counts, candidates and processing can never drift apart.
 model BulkOperation {
-  id              String             @id @default(cuid())
+  id              String                   @id @default(cuid())
   type            BulkOperationType
-  status          BulkOperationStatus @default(PENDING)
+  status          BulkOperationStatus      @default(PENDING)
   storeId         String?
   storeIds        Json
-  provider        String?            @db.VarChar(40)
+  provider        String?                  @db.VarChar(40)
   consignmentIds  Json?
   initiatedById   String
-  initiatedByName String             @db.VarChar(150)
-  candidateCount  Int                @default(0)
-  successCount    Int                @default(0)
-  failureCount    Int                @default(0)
-  skippedCount    Int                @default(0)
-  unknownCount    Int                @default(0)
-  createdAt       DateTime           @default(now()) @db.Timestamptz(3)
-  updatedAt       DateTime           @updatedAt @db.Timestamptz(3)
-  completedAt     DateTime?          @db.Timestamptz(3)
+  initiatedByName String                   @db.VarChar(150)
+  candidateCount  Int                      @default(0)
+  successCount    Int                      @default(0)
+  failureCount    Int                      @default(0)
+  skippedCount    Int                      @default(0)
+  unknownCount    Int                      @default(0)
+  createdAt       DateTime                 @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime                 @updatedAt @db.Timestamptz(3)
+  completedAt     DateTime?                @db.Timestamptz(3)
   candidates      BulkOperationCandidate[]
 
   @@index([status, createdAt])
@@ -2592,19 +2593,19 @@ model BulkOperation {
 /// independently so progress persists incrementally and a resume never
 /// re-processes a settled candidate.
 model BulkOperationCandidate {
-  id          String                       @id @default(cuid())
+  id          String                      @id @default(cuid())
   operationId String
-  operation   BulkOperation                @relation(fields: [operationId], references: [id], onDelete: Cascade)
+  operation   BulkOperation               @relation(fields: [operationId], references: [id], onDelete: Cascade)
   orderId     String
-  order       Order                        @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  orderCode   String                       @db.VarChar(30)
-  state       BulkOperationCandidateState  @default(PENDING)
-  reason      String?                      @db.VarChar(1000)
-  attempts    Int                          @default(0)
-  claimedAt   DateTime?                    @db.Timestamptz(3)
-  processedAt DateTime?                    @db.Timestamptz(3)
-  createdAt   DateTime                     @default(now()) @db.Timestamptz(3)
-  updatedAt   DateTime                     @updatedAt @db.Timestamptz(3)
+  order       Order                       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderCode   String                      @db.VarChar(30)
+  state       BulkOperationCandidateState @default(PENDING)
+  reason      String?                     @db.VarChar(1000)
+  attempts    Int                         @default(0)
+  claimedAt   DateTime?                   @db.Timestamptz(3)
+  processedAt DateTime?                   @db.Timestamptz(3)
+  createdAt   DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime                    @updatedAt @db.Timestamptz(3)
 
   @@unique([operationId, orderId])
   @@index([operationId, state])
@@ -3236,48 +3237,55 @@ enum CommunicationMessageStatus {
 }
 
 model CommunicationAccount {
-  id     String @id @default(cuid())
+  id      String @id @default(cuid())
   /// Owning BMS store. Resolved server-side from the connected Page/account —
   /// never from anything a webhook payload claims.
   storeId String
   store   Store  @relation(fields: [storeId], references: [id], onDelete: Cascade)
 
-  platform CommunicationPlatform
+  platform           CommunicationPlatform
   /// Page ID (Messenger), Instagram Professional account ID (Instagram), or the
   /// WhatsApp phone-number ID (WhatsApp). Webhooks resolve accounts by this.
-  externalAccountId String @db.VarChar(64)
-  displayName       String @db.VarChar(200)
+  externalAccountId  String                @db.VarChar(64)
+  displayName        String                @db.VarChar(200)
   /// The Facebook Page behind this account. For Messenger it equals
   /// externalAccountId; an Instagram account is reached through its linked Page.
-  facebookPageId     String? @db.VarChar(64)
-  instagramAccountId String? @db.VarChar(64)
+  facebookPageId     String?               @db.VarChar(64)
+  instagramAccountId String?               @db.VarChar(64)
   /// WhatsApp Business Account that owns the phone number (WhatsApp Cloud API).
-  wabaId        String? @db.VarChar(64)
+  wabaId             String?               @db.VarChar(64)
   /// WhatsApp phone number ID (Cloud API). Equals externalAccountId for
   /// WhatsApp accounts; kept explicit so send calls never guess identifiers.
-  phoneNumberId String? @db.VarChar(64)
+  phoneNumberId      String?               @db.VarChar(64)
   /// Meta Business Manager ID of the business that owns this asset; stored per
   /// account (never assumed shared across a store) and used to build inbox URLs.
-  metaBusinessId String? @db.VarChar(64)
+  metaBusinessId     String?               @db.VarChar(64)
 
   /// AES-256-GCM envelope from the shared credential encryption utility.
   /// Never selected into any browser-facing payload.
-  encryptedAccessToken String? @db.VarChar(4000)
+  encryptedAccessToken String?   @db.VarChar(4000)
   tokenExpiresAt       DateTime? @db.Timestamptz(3)
   /// Non-secret token state reported by Meta (e.g. "valid", "expired").
-  tokenStatus String? @db.VarChar(40)
+  tokenStatus          String?   @db.VarChar(40)
 
-  connectionStatus CommunicationAccountStatus @default(CONNECTED)
-  lastVerifiedAt   DateTime? @db.Timestamptz(3)
-  lastError        String?   @db.VarChar(500)
+  connectionStatus  CommunicationAccountStatus @default(CONNECTED)
+  lastVerifiedAt    DateTime?                  @db.Timestamptz(3)
+  lastError         String?                    @db.VarChar(500)
+  /// Webhook subscription health, tracked SEPARATELY from credential validity:
+  /// "ok" | "failed" | "unknown" (never attempted/verified). A failed webhook
+  /// subscription never marks the credentials invalid and never blocks sending.
+  webhookStatus     String?                    @db.VarChar(40)
+  webhookLastError  String?                    @db.VarChar(500)
+  webhookVerifiedAt DateTime?                  @db.Timestamptz(3)
   /// Non-secret extra metadata (granted permissions, Page category, …).
-  metadata Json?
+  metadata          Json?
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
 
-  identities    CommunicationIdentity[]
-  conversations CommunicationConversation[]
+  identities      CommunicationIdentity[]
+  conversations   CommunicationConversation[]
+  pendingStatuses CommunicationPendingStatus[]
 
   /// The same platform account may never be connected twice — not even to two
   /// different stores. Moving an asset between stores requires disconnecting it
@@ -3287,12 +3295,12 @@ model CommunicationAccount {
 }
 
 model CommunicationIdentity {
-  id        String               @id @default(cuid())
-  accountId String
-  account   CommunicationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  id             String               @id @default(cuid())
+  accountId      String
+  account        CommunicationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
   /// Page-scoped user ID (PSID), Instagram-scoped ID, or a future WhatsApp
   /// identity. Never assumed globally unique — it is unique per account.
-  externalUserId String @db.VarChar(64)
+  externalUserId String               @db.VarChar(64)
 
   /// The BMS customer this identity is explicitly linked to, when matched or
   /// linked by staff. Never assigned by display name or username.
@@ -3302,7 +3310,7 @@ model CommunicationIdentity {
   displayName String? @db.VarChar(200)
   username    String? @db.VarChar(120)
   /// Non-secret profile metadata and recorded link conflicts.
-  metadata Json?
+  metadata    Json?
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -3314,9 +3322,9 @@ model CommunicationIdentity {
 }
 
 model CommunicationConversation {
-  id         String               @id @default(cuid())
+  id         String                @id @default(cuid())
   accountId  String
-  account    CommunicationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  account    CommunicationAccount  @relation(fields: [accountId], references: [id], onDelete: Cascade)
   identityId String
   identity   CommunicationIdentity @relation(fields: [identityId], references: [id], onDelete: Cascade)
 
@@ -3325,7 +3333,7 @@ model CommunicationConversation {
   externalConversationId String? @db.VarChar(128)
   /// An inbox URL that was verified to open this conversation (or a documented
   /// best-effort deep link); refreshed only when needed.
-  verifiedInboxUrl String? @db.VarChar(1000)
+  verifiedInboxUrl       String? @db.VarChar(1000)
 
   /// The BMS order associated with this conversation through the "orderid:"
   /// convention (or the order-communication view). Optional.
@@ -3337,11 +3345,11 @@ model CommunicationConversation {
   /// When the customer last wrote to this conversation. Drives the platform
   /// messaging windows (Messenger/Instagram 24h standard window, WhatsApp 24h
   /// customer service window) — enforced server-side before every send.
-  lastInboundAt DateTime? @db.Timestamptz(3)
+  lastInboundAt      DateTime? @db.Timestamptz(3)
   /// Pagination cursor for historical message synchronization (Graph paging
   /// "before" cursor), so "load older messages" continues where it stopped.
-  syncCursor String?   @db.VarChar(500)
-  syncedAt   DateTime? @db.Timestamptz(3)
+  syncCursor         String?   @db.VarChar(500)
+  syncedAt           DateTime? @db.Timestamptz(3)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -3358,44 +3366,52 @@ model CommunicationConversation {
 }
 
 model CommunicationMessage {
-  id             String                   @id @default(cuid())
+  id             String                    @id @default(cuid())
   conversationId String
   conversation   CommunicationConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
   /// Meta's message ID (mid / message id). Deduplication key within the conversation.
-  externalMessageId String @db.VarChar(128)
-  direction         CommunicationDirection
-  senderExternalId    String @db.VarChar(64)
-  recipientExternalId String @db.VarChar(64)
+  externalMessageId   String                 @db.VarChar(128)
+  direction           CommunicationDirection
+  senderExternalId    String                 @db.VarChar(64)
+  recipientExternalId String                 @db.VarChar(64)
 
   /// text, attachment, … — kept as a short string so new platform types do not need a migration.
-  messageType String  @default("text") @db.VarChar(30)
-  text        String? @db.VarChar(4000)
+  messageType String   @default("text") @db.VarChar(30)
+  text        String?  @db.VarChar(4000)
   sentAt      DateTime @db.Timestamptz(3)
 
   /// Outgoing lifecycle status (see CommunicationMessageStatus).
-  status CommunicationMessageStatus @default(RECEIVED)
+  status               CommunicationMessageStatus @default(RECEIVED)
   /// Client-supplied idempotency key for composer sends: retrying the same
   /// request can never create a second message.
-  requestId String? @db.VarChar(64)
+  requestId            String?                    @db.VarChar(64)
   /// The staff user who sent this message from the in-app composer (plain
   /// identifier + display snapshot; external/inbox echoes have none).
-  sentByUserId String? @db.VarChar(64)
-  sentByName   String? @db.VarChar(150)
+  sentByUserId         String?                    @db.VarChar(64)
+  sentByName           String?                    @db.VarChar(150)
   /// Platform failure information for FAILED sends — surfaced understandably.
-  failureCode    String? @db.VarChar(60)
-  failureMessage String? @db.VarChar(500)
-  deliveredAt DateTime? @db.Timestamptz(3)
-  readAt      DateTime? @db.Timestamptz(3)
+  /// failureCode "OUTCOME_UNKNOWN" marks an ambiguous send (transport failed
+  /// after dispatch may have succeeded) — retry must reconcile before resending.
+  failureCode          String?                    @db.VarChar(60)
+  failureMessage       String?                    @db.VarChar(500)
+  /// WhatsApp template identity for template sends, so a retry resends the
+  /// structured template payload instead of a text placeholder.
+  templateName         String?                    @db.VarChar(200)
+  templateLanguageCode String?                    @db.VarChar(20)
+  /// The failed attempt this message retries, when created by the retry flow.
+  retriedFromMessageId String?                    @db.VarChar(64)
+  deliveredAt          DateTime?                  @db.Timestamptz(3)
+  readAt               DateTime?                  @db.Timestamptz(3)
 
   /// The order id parsed from an "orderid:<id>" reference message, kept for traceability.
-  orderReference String? @db.VarChar(60)
+  orderReference    String? @db.VarChar(60)
   /// True for "orderid:" reference messages: stored for traceability but hidden
   /// from the normal conversation display.
   isSystemReference Boolean @default(false)
   /// The BMS order this message was explicitly associated with.
-  orderId String?
-  order   Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  orderId           String?
+  order             Order?  @relation(fields: [orderId], references: [id], onDelete: SetNull)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   /// Change cursor for incremental chat polling: status changes and edits bump
@@ -3412,16 +3428,39 @@ model CommunicationMessage {
   @@index([conversationId, updatedAt])
 }
 
+/// A delivery/read/failed status that arrived BEFORE the message row carried
+/// the platform's real external id (e.g. a WhatsApp status webhook beating the
+/// send API response that stamps the wamid onto the provisional row). The
+/// status is parked here and applied as soon as the real id is known, so early
+/// statuses are never lost. Applied rows are deleted; stale rows are pruned.
+model CommunicationPendingStatus {
+  id                String               @id @default(cuid())
+  accountId         String
+  account           CommunicationAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// The platform message id the status refers to (mid / wamid).
+  externalMessageId String               @db.VarChar(128)
+  /// SENT | DELIVERED | READ | FAILED (lifecycle values, not platform terms).
+  kind              String               @db.VarChar(20)
+  failureCode       String?              @db.VarChar(60)
+  failureMessage    String?              @db.VarChar(500)
+  /// Platform-reported status time when known, else receipt time.
+  occurredAt        DateTime             @db.Timestamptz(3)
+  receivedAt        DateTime             @default(now()) @db.Timestamptz(3)
+
+  @@unique([accountId, externalMessageId, kind])
+  @@index([accountId, receivedAt])
+}
+
 /// Per-user read cursor for one conversation: messages with sentAt at or
 /// before lastReadAt count as read for that user. Unread counts are computed
 /// from this — never stored per message per user.
 model CommunicationReadState {
-  id             String                   @id @default(cuid())
+  id             String                    @id @default(cuid())
   conversationId String
   conversation   CommunicationConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   /// The staff user this cursor belongs to.
-  userId     String   @db.VarChar(64)
-  lastReadAt DateTime @db.Timestamptz(3)
+  userId         String                    @db.VarChar(64)
+  lastReadAt     DateTime                  @db.Timestamptz(3)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -3431,20 +3470,20 @@ model CommunicationReadState {
 }
 
 model CommunicationAttachment {
-  id        String              @id @default(cuid())
+  id        String               @id @default(cuid())
   messageId String
   message   CommunicationMessage @relation(fields: [messageId], references: [id], onDelete: Cascade)
 
   externalAttachmentId String? @db.VarChar(128)
   /// image, video, audio, file, share, … as reported by the platform.
-  type     String  @db.VarChar(40)
+  type                 String  @db.VarChar(40)
   /// The platform's attachment URL. Meta URLs may expire; media is never
   /// downloaded or stored — this is metadata only.
-  url      String? @db.VarChar(2000)
-  mimeType String? @db.VarChar(120)
-  filename String? @db.VarChar(255)
-  sizeBytes Int?
-  metadata Json?
+  url                  String? @db.VarChar(2000)
+  mimeType             String? @db.VarChar(120)
+  filename             String? @db.VarChar(255)
+  sizeBytes            Int?
+  metadata             Json?
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
 

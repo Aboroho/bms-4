@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { decryptCourierSecret, encryptCourierSecret, isEncryptedCourierSecret } from '@/lib/courier-credentials';
+import { decryptCourierSecret, encryptCourierSecret, isEncryptedCourierSecret, validateCourierEncryptionKey } from '@/lib/courier-credentials';
 
 /**
  * Access-token storage for connected communication accounts.
@@ -18,6 +18,26 @@ export function encryptAccessToken(token: string): string {
   if (!encrypted) throw new Error('Cannot encrypt an empty access token.');
   return encrypted;
 }
+
+/**
+ * Whether Meta credentials can be encrypted/decrypted on this deployment.
+ * The shared credential key (COURIER_CREDENTIALS_ENCRYPTION_KEY) must be
+ * present and well-formed BEFORE OAuth starts or a WhatsApp token is saved —
+ * otherwise a completed-looking connection could not store its credentials.
+ * Never throws and never reveals key material.
+ */
+export function credentialEncryptionReady(): boolean {
+  try {
+    validateCourierEncryptionKey();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Actionable, non-secret explanation for encryption configuration failures. */
+export const CREDENTIAL_ENCRYPTION_UNAVAILABLE =
+  'Credential encryption is not configured on this deployment (COURIER_CREDENTIALS_ENCRYPTION_KEY is missing or invalid), so access tokens cannot be stored safely. Set a valid 32-byte key and restart the app before connecting Meta accounts.';
 
 export function decryptAccessToken(stored: string | null): string | null {
   if (!stored) return null;

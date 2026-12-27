@@ -47,6 +47,13 @@ export async function GET(request: NextRequest) {
 
   const config = metaAppConfig();
   const redirectUri = metaOAuthRedirectUri();
+  if (!config.encryptionReady) {
+    settingsUrl.searchParams.set(
+      'metaError',
+      'Credential encryption is not configured on this deployment (COURIER_CREDENTIALS_ENCRYPTION_KEY is missing or invalid), so access tokens cannot be stored safely. Set a valid 32-byte key and restart the app before connecting Meta accounts.',
+    );
+    return NextResponse.redirect(settingsUrl);
+  }
   if (!config.appId || !config.appSecret || !redirectUri) {
     settingsUrl.searchParams.set(
       'metaError',

@@ -40,7 +40,7 @@ export default async function MetaSettingsPage({ searchParams }: { searchParams:
     <div className="space-y-5">
       <PageHeader
         title="Meta messaging"
-        description="Connect this store's Facebook Pages and Instagram accounts, register the webhook in your Meta Developer App, and review connection health. Conversation history is captured automatically; staff reply through Meta Business Suite."
+        description="Connect this store's Facebook Pages, Instagram accounts and WhatsApp numbers, register the webhooks in your Meta Developer App, and review credential and webhook health separately. Staff read and reply in the BMS inbox; Meta Business Suite remains an optional external destination."
         breadcrumbs={[{ label: 'Administration' }, { label: 'Meta messaging' }]}
       />
       <SectionTabs
@@ -61,6 +61,7 @@ export default async function MetaSettingsPage({ searchParams }: { searchParams:
         canManage={canManage}
         appConfigured={view.appConfigured}
         missingEnv={view.missingEnv}
+        encryptionReady={view.encryptionReady}
         graphApiVersion={view.graphApiVersion}
         oauthAvailable={view.oauthAvailable}
         webhook={{ callbackUrl: view.webhook.callbackUrl, path: view.webhook.path, warnings: view.webhook.warnings }}

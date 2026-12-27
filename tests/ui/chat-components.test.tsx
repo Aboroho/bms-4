@@ -11,6 +11,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), refresh: 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@/features/communications/server/actions', () => ({
   sendConversationMessageAction: vi.fn(),
+  retryConversationMessageAction: vi.fn(),
   syncConversationHistoryAction: vi.fn(),
 }));
 
@@ -27,6 +28,10 @@ function message(overrides: Partial<ChatMessageView> = {}): ChatMessageView {
     updatedAt: '2026-12-20T10:00:00.000Z',
     sentByName: null,
     failureMessage: null,
+    failureCode: null,
+    templateName: null,
+    templateLanguageCode: null,
+    externalMessageId: 'mid-1',
     attachments: [],
     ...overrides,
   };

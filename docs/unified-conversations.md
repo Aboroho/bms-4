@@ -45,8 +45,20 @@ The composer sends through isolated platform adapters
 
 Rules enforced server-side on every send:
 
-- **Idempotency** — the client generates a request id per send; retrying (or
-  double-clicking) can never create a duplicate message.
+- **Idempotency** — the client generates a request id per send *attempt*;
+  resubmitting the same attempt (double-click, client retry) returns the
+  existing row and never sends twice.
+- **Retries are explicit and safe** — retrying a FAILED message through the
+  chat's **Retry** action distinguishes three cases: a *definitive* refusal
+  (Meta answered with an error) creates a **new attempt** with a fresh
+  idempotency key, linked to the failed one (`retriedFromMessageId`),
+  resending the original text or the **structured WhatsApp template**
+  (name/language retained on the row — never downgraded to plain text); an
+  *ambiguous* outcome (`failureCode = OUTCOME_UNKNOWN`: transport failure or
+  no message ID came back) is **reconciled first** — the server looks for the
+  delivered echo and adopts it if found, and only an explicit staff
+  confirmation ("The customer did not receive it — send again") allows a new
+  attempt. Ambiguous outcomes are never blindly resent.
 - **Lifecycle** — messages move PENDING → SENDING → SENT → DELIVERED → READ,
   or FAILED with the platform's understandable reason shown inline in the
   chat. Only statuses a platform actually reports are ever set for it.
@@ -61,7 +73,10 @@ Rules enforced server-side on every send:
   composer). Blocked sends show the exact reason; the client can never
   override any of this.
 - **Failures** — platform errors (expired token, missing permission, outside
-  window) are stored on the message and rendered understandably, with retry.
+  window) are stored on the message (structured `failureCode` +
+  understandable `failureMessage`) and rendered understandably in the chat,
+  with the retry affordance described above. A webhook failure alone never
+  blocks sending — only credential/connection state and platform windows do.
 
 ## Live updates (polling)
 
@@ -89,11 +104,17 @@ the number was connected exist.
 
 On `/settings/meta` (per store): enter the **WhatsApp Business Account ID**,
 the **phone number ID** and a **system-user access token** with
-`whatsapp_business_messaging`. The token is verified against the Cloud API
-before being stored encrypted with the shared credential utility, the app
-subscribes itself to the WABA webhooks best-effort, and the number appears as a
-connected account (same one-store-per-number rule as Pages). An Embedded
-Signup flow can replace this manual form later without data changes.
+`whatsapp_business_messaging` (plus `whatsapp_business_management` so BMS can
+list the WABA's numbers). Before anything is stored, BMS verifies the token
+against the phone-number API, **lists the WABA's phone numbers**
+(`GET /{waba-id}/phone_numbers`) and requires the supplied phone number ID to
+be among them — a number that does not belong to the WABA is refused, never
+saved. The app then subscribes to the WABA webhooks and **verifies by reading
+back `/{waba-id}/subscribed_apps`**; credential validity and webhook health
+are stored as separate axes (the settings UI says which one is incomplete).
+The number appears as a connected account (same one-store-per-number rule as
+Pages). An Embedded Signup flow can replace this manual form later without
+data changes.
 
 WhatsApp webhook delivery additionally requires, in the Meta Developer
 Dashboard: the same callback URL + verify token configured on the app's
@@ -103,12 +124,14 @@ Dashboard: the same callback URL + verify token configured on the app's
 
 - **Messenger**: app-level webhook callback + verify token, and the Page
   subscription to `messages, message_echoes, message_deliveries, message_reads`
-  (connecting a Page subscribes it via `subscribed_apps` best-effort).
+  (connecting a Page subscribes it via `subscribed_apps` and verifies by
+  read-back; a failed verification is shown as webhook-incomplete with a
+  one-click retry — sending is not blocked by it).
 - **Instagram**: the Instagram messaging webhook fields must be configured
   through the **Instagram webhook product/object** in the App Dashboard —
   Page `subscribed_apps` alone does NOT enable Instagram messaging webhooks.
 - **WhatsApp**: the **WhatsApp product** webhook configuration plus the
-  WABA-side subscription (also created best-effort at connect time).
+  WABA-side subscription (created at connect time and verified by read-back).
 
 The single endpoint `/api/webhooks/meta/messaging` normalizes all three
 objects (`page`, `instagram`, `whatsapp_business_account`) including incoming
@@ -130,6 +153,14 @@ Baseline schema additions (in `20261226120000_init`):
   (polling change cursor).
 - New `CommunicationReadState` — per-user, per-conversation read cursor;
   unread counts are computed from it.
+- Later migration (`20261227120000_meta_webhook_health_retry_pending_status`):
+  `CommunicationAccount.webhookStatus`/`webhookLastError`/`webhookVerifiedAt`
+  (webhook health tracked separately from credential health);
+  `CommunicationMessage.templateName`/`templateLanguageCode` (structured
+  WhatsApp template identity for faithful retries) and
+  `retriedFromMessageId` (retry-attempt lineage); new
+  `CommunicationPendingStatus` table parking delivery/read/failed receipts
+  that arrive before the platform message ID is known.
 
 No columns were added to Store, Customer or Order.
 
@@ -146,9 +177,13 @@ The Conversations navigation entry appears with `communications.history.view`.
 
 ## Graph API version
 
-The default Graph API version is now **v27.0**, centralized in
-`metaGraphApiVersion()` (`META_GRAPH_API_VERSION` still overrides). Upgrading
-again is a one-line configuration change.
+The default Graph API version is **v27.0**, centralized in
+`src/lib/meta-graph-version.ts` (`metaGraphApiVersion()`; the
+`META_GRAPH_API_VERSION` env var is the sole override). Messaging and the
+ecommerce Conversions API share this one module — a regression test scans the
+sources to keep hardcoded `vXX.Y` literals out. Upgrade procedure: verify
+endpoint support in Meta's changelog, set the env var, restart, run tests,
+watch health/delivery. See `docs/meta-messaging.md`.
 
 ## Known limitations (honest)
 

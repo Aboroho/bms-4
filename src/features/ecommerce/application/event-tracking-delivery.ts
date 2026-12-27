@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/db';
 import { recordActivity } from '@/lib/activity';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { metaGraphApiVersion } from '@/lib/meta-graph-version';
 import { decryptEcommerceSecret } from '@/features/ecommerce/infrastructure/credentials';
 import {
   type EcommerceTrackingEventInput,
@@ -15,6 +16,28 @@ import { buildTrackingPayload } from './event-tracking-payload';
 import { readSettings, platformEnabled, parsePayload } from './event-tracking-settings';
 import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function errorDetail(parts: Array<[string, unknown]>): string {
+  const detail = parts
+    .filter(([, value]) => value !== undefined && value !== null && value !== '')
+    .map(([label, value]) => `${label}=${String(value)}`)
+    .join(' ');
+  return detail ? ` ${detail}` : '';
+}
+
+/**
+ * Delivers one built payload to its provider and judges success on the
+ * RESPONSE BODY, not the status line alone:
+ *  - Meta: HTTP ok AND no Graph `error` object AND events_received (when
+ *    reported) ≥ 1. Error code/message/fbtrace_id are preserved.
+ *  - TikTok: HTTP ok AND body `code === 0` (Events API 2.0 shape below).
+ *  - Google: HTTP ok (204 No Content on acceptance; error text otherwise).
+ * A transport failure (throw/timeout) is reported with httpStatus null so it
+ * stays distinguishable from a provider rejection.
+ */
 async function sendToProvider(platform: TrackingPlatform, payload: Record<string, unknown>, config: {
   metaPixelId: string | null; metaAccessTokenEncrypted: string | null; googleMeasurementId: string | null; googleApiSecretEncrypted: string | null;
   tiktokPixelId: string | null; tiktokAccessTokenEncrypted: string | null;
@@ -28,27 +51,83 @@ async function sendToProvider(platform: TrackingPlatform, payload: Record<string
     if (platform === 'meta') {
       if (!config.metaPixelId || !config.metaAccessTokenEncrypted) return { success: false, httpStatus: null, error: 'Meta credentials are incomplete.' };
       const token = decryptEcommerceSecret(config.metaAccessTokenEncrypted);
-      url = new URL(`https://graph.facebook.com/v20.0/${encodeURIComponent(config.metaPixelId)}/events`);
-      url.searchParams.set('access_token', token);
-      if (testCode) payload.test_event_code = testCode;
+      // Centralized Graph version — never a hardcoded literal (see @/lib/meta-graph-version).
+      url = new URL(`https://graph.facebook.com/${metaGraphApiVersion()}/${encodeURIComponent(config.metaPixelId)}/events`);
+      headers.set('authorization', `Bearer ${token}`);
+      body = testCode ? { ...payload, test_event_code: testCode } : payload;
     } else if (platform === 'google') {
       if (!config.googleMeasurementId || !config.googleApiSecretEncrypted) return { success: false, httpStatus: null, error: 'Google credentials are incomplete.' };
       url = new URL('https://www.google-analytics.com/mp/collect');
       url.searchParams.set('measurement_id', config.googleMeasurementId);
       url.searchParams.set('api_secret', decryptEcommerceSecret(config.googleApiSecretEncrypted));
       if (testCode) {
-        const events = Array.isArray(payload.events) ? payload.events as Array<Record<string, unknown>> : [];
-        for (const event of events) event.params = { ...(event.params as object ?? {}), debug_mode: true, debug_test_code: testCode };
+        body = {
+          ...payload,
+          events: (Array.isArray(payload.events) ? payload.events : []).map((event) => {
+            const record = asRecord(event) ?? {};
+            return { ...record, params: { ...(asRecord(record.params) ?? {}), debug_mode: true, debug_test_code: testCode } };
+          }),
+        };
       }
     } else {
       if (!config.tiktokPixelId || !config.tiktokAccessTokenEncrypted) return { success: false, httpStatus: null, error: 'TikTok credentials are incomplete.' };
       url = new URL('https://business-api.tiktok.com/open_api/v1.3/event/track/');
       headers.set('Access-Token', decryptEcommerceSecret(config.tiktokAccessTokenEncrypted));
-      body = { pixel_code: config.tiktokPixelId, event: payload.event, ...(testCode ? { test_event: true, test_code: testCode } : {}) };
+      // Events API 2.0 body: { event_source: 'web', event_source_id, data[] }.
+      body = {
+        event_source: 'web',
+        event_source_id: config.tiktokPixelId,
+        data: [payload.event],
+        ...(testCode ? { test_event_code: testCode } : {}),
+      };
     }
     const response = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: controller.signal, cache: 'no-store' });
-    if (response.ok) return { success: true, httpStatus: response.status, error: null };
-    return { success: false, httpStatus: response.status, error: `Provider returned HTTP ${response.status}.` };
+    const text = await response.text().catch(() => '');
+    let json: Record<string, unknown> | null = null;
+    if (text) {
+      try {
+        json = asRecord(JSON.parse(text));
+      } catch {
+        json = null;
+      }
+    }
+
+    if (platform === 'meta') {
+      const graphError = asRecord(json?.error);
+      if (!response.ok || graphError) {
+        const detail = errorDetail([
+          ['code', graphError?.code],
+          ['subcode', graphError?.error_subcode],
+          ['type', graphError?.type],
+          ['message', typeof graphError?.message === 'string' ? graphError.message : undefined],
+          ['fbtrace_id', graphError?.fbtrace_id],
+        ]);
+        return { success: false, httpStatus: response.status, error: `Meta rejected the event (HTTP ${response.status}).${detail}`.slice(0, 500) };
+      }
+      const received = json?.events_received;
+      if (typeof received === 'number' && received < 1) {
+        return { success: false, httpStatus: response.status, error: `Meta accepted the request but reported 0 events received.${errorDetail([['fbtrace_id', json?.fbtrace_id]])}`.slice(0, 500) };
+      }
+      return { success: true, httpStatus: response.status, error: null };
+    }
+
+    if (platform === 'tiktok') {
+      if (!response.ok || json?.code !== 0) {
+        const detail = errorDetail([
+          ['code', json?.code],
+          ['message', typeof json?.message === 'string' ? json.message : undefined],
+          ['request_id', json?.request_id],
+        ]);
+        return { success: false, httpStatus: response.status, error: `TikTok rejected the event (HTTP ${response.status}).${detail}`.slice(0, 500) };
+      }
+      return { success: true, httpStatus: response.status, error: null };
+    }
+
+    // Google Measurement Protocol: 204 on acceptance, plain-text error otherwise.
+    if (!response.ok) {
+      return { success: false, httpStatus: response.status, error: `Google rejected the event (HTTP ${response.status})${text ? `: ${text.slice(0, 300)}` : ''}`.slice(0, 500) };
+    }
+    return { success: true, httpStatus: response.status, error: null };
   } catch {
     return { success: false, httpStatus: null, error: 'Provider delivery failed or timed out.' };
   } finally {

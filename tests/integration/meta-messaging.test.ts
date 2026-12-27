@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { createTestClient } from './setup';
 import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import type { SessionUser } from '@/lib/auth/session';
-import { connectMetaAccounts, disconnectMetaAccount, testMetaAccountConnection } from '@/features/communications/application/commands/meta-accounts';
+import { connectMetaAccounts, disconnectMetaAccount, retryMetaWebhookSubscription, testMetaAccountConnection } from '@/features/communications/application/commands/meta-accounts';
 import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '@/features/communications/application/commands/meta-identities';
 import { processMetaWebhookEvents } from '@/features/communications/application/workflows/process-meta-webhook';
 import { normalizeMetaWebhookPayload, type NormalizedMessageEvent } from '@/features/communications/domain/webhook-normalize';
@@ -44,13 +44,18 @@ const IG_A = 'ig-17841400';
 function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphClient {
   return {
     exchangeCodeForToken: async () => ({ accessToken: 'mock-user-token', expiresIn: 3600 }),
-    fetchPageCandidates: async () => [],
+    fetchPageCandidates: async () => ({ candidates: [], truncated: false }),
     subscribePageWebhooks: async () => undefined,
+    fetchPageAppSubscriptions: async () => [
+      { appId: 'mock-meta-app', subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
+    ],
     testConnection: async () => ({ name: 'Verified Page' }),
     resolveConversationId: async () => 't_resolved_thread',
     fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801...', verifiedName: 'Verified' }),
     subscribeWabaWebhooks: async () => undefined,
+    fetchWhatsAppPhoneNumbers: async () => ({ numbers: [{ id: '109876543210987', displayPhoneNumber: '+8801700000000', verifiedName: 'Store' }], truncated: false }),
+    fetchWabaAppSubscriptions: async () => [{ appId: 'mock-meta-app' }],
     ...overrides,
   };
 }
@@ -613,5 +618,146 @@ describe('account management and permission enforcement', () => {
     const managerA = await scopedUser([storeA], ['communications.history.view', 'communications.identity.manage']);
     await linkCommunicationIdentity(managerA, { identityId: identity.id, customerId: customer.id });
     expect((await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: identity.id } })).customerId).toBe(customer.id);
+  });
+});
+
+describe('credential vs webhook health separation', () => {
+  it('keeps the account CONNECTED with valid credentials when webhook subscription fails', async () => {
+    await connectMetaAccounts(
+      admin,
+      storeA,
+      [
+        {
+          platform: 'MESSENGER',
+          externalAccountId: PAGE_A,
+          displayName: 'Page A',
+          facebookPageId: PAGE_A,
+          instagramAccountId: null,
+          accessToken: 'page-token-a',
+        },
+      ],
+      {
+        graphClient: mockGraphClient({
+          subscribePageWebhooks: async () => {
+            throw new Error('Page is not available for subscription');
+          },
+        }),
+      },
+    );
+    const account = await prisma.communicationAccount.findUniqueOrThrow({
+      where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: PAGE_A } },
+    });
+    // Credential health and webhook health are independent axes.
+    expect(account.connectionStatus).toBe('CONNECTED');
+    expect(account.tokenStatus).toBe('valid');
+    expect(account.webhookStatus).toBe('failed');
+    expect(account.webhookLastError).toContain('not available for subscription');
+
+    const readiness = (await listCommunicationAccounts(storeA)).find((row) => row.externalAccountId === PAGE_A);
+    expect(readiness?.readiness).toBe('webhook-incomplete');
+  });
+
+  it('token test never clears an unresolved webhook failure, and webhook retry touches only webhook health', async () => {
+    await connectMetaAccounts(
+      admin,
+      storeB,
+      [
+        {
+          platform: 'MESSENGER',
+          externalAccountId: PAGE_B,
+          displayName: 'Page B',
+          facebookPageId: PAGE_B,
+          instagramAccountId: null,
+          accessToken: 'page-token-b',
+        },
+      ],
+      {
+        graphClient: mockGraphClient({
+          subscribePageWebhooks: async () => {
+            throw new Error('subscription refused');
+          },
+        }),
+      },
+    );
+    const account = await prisma.communicationAccount.findUniqueOrThrow({
+      where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: PAGE_B } },
+    });
+    expect(account.webhookStatus).toBe('failed');
+
+    // A credential test succeeds and must NOT resurrect webhook health.
+    const tested = await testMetaAccountConnection(admin, account.id, { graphClient: mockGraphClient() });
+    expect(tested.ok).toBe(true);
+    expect(tested.detail).toContain('webhook');
+    const afterTest = await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } });
+    expect(afterTest.tokenStatus).toBe('valid');
+    expect(afterTest.webhookStatus).toBe('failed');
+    expect(afterTest.webhookLastError).toContain('subscription refused');
+    const verifiedAt = afterTest.lastVerifiedAt;
+
+    // The dedicated retry repairs ONLY webhook health.
+    const retried = await retryMetaWebhookSubscription(admin, account.id, { graphClient: mockGraphClient() });
+    expect(retried.ok).toBe(true);
+    const afterRetry = await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } });
+    expect(afterRetry.webhookStatus).toBe('ok');
+    expect(afterRetry.webhookLastError).toBeNull();
+    expect(afterRetry.webhookVerifiedAt).toBeTruthy();
+    expect(afterRetry.tokenStatus).toBe('valid');
+    expect(afterRetry.lastVerifiedAt?.getTime()).toBe(verifiedAt?.getTime());
+  });
+
+  it('refuses to connect when credential encryption is not configured, storing nothing', async () => {
+    const original = process.env.COURIER_CREDENTIALS_ENCRYPTION_KEY;
+    process.env.COURIER_CREDENTIALS_ENCRYPTION_KEY = 'definitely-not-a-32-byte-key';
+    try {
+      await expect(
+        connectMetaAccounts(
+          admin,
+          storeA,
+          [
+            {
+              platform: 'MESSENGER',
+              externalAccountId: 'page-enc-blocked',
+              displayName: 'Blocked Page',
+              facebookPageId: 'page-enc-blocked',
+              instagramAccountId: null,
+              accessToken: 'page-token-x',
+            },
+          ],
+          { graphClient: mockGraphClient() },
+        ),
+      ).rejects.toThrow(/encryption/i);
+      const stored = await prisma.communicationAccount.findUnique({
+        where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: 'page-enc-blocked' } },
+      });
+      expect(stored).toBeNull();
+    } finally {
+      if (original === undefined) delete process.env.COURIER_CREDENTIALS_ENCRYPTION_KEY;
+      else process.env.COURIER_CREDENTIALS_ENCRYPTION_KEY = original;
+    }
+  });
+
+  it('repairs conversation preview/timestamp when a duplicate webhook event repeats', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    const event = inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-repair', mid: 'm-repair-1', text: 'First customer message' });
+    await processMetaWebhookEvents([event]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({
+      where: { accountId: account.id, identity: { externalUserId: 'psid-repair' } },
+    });
+    expect(conversation.lastMessagePreview).toContain('First customer message');
+
+    // Simulate an interrupted earlier write: denormalized state is stale.
+    await prisma.communicationConversation.update({
+      where: { id: conversation.id },
+      data: { lastMessagePreview: 'STALE', lastMessageAt: new Date('2020-01-01T00:00:00Z') },
+    });
+
+    // The duplicate delivery must repair, not no-op.
+    const result = await processMetaWebhookEvents([event]);
+    expect(result.duplicates).toBe(1);
+    expect(result.stored).toBe(0);
+    const repaired = await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    expect(repaired.lastMessagePreview).toContain('First customer message');
+    expect(repaired.lastMessageAt?.getTime()).toBeGreaterThan(new Date('2021-01-01T00:00:00Z').getTime());
+    expect(await prisma.communicationMessage.count({ where: { conversationId: conversation.id } })).toBe(1);
   });
 });

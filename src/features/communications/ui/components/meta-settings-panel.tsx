@@ -14,14 +14,16 @@ import { CopyButton } from '@/components/shared/copy-button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/dates';
 import {
-  ACCOUNT_STATUS_LABELS,
   PLATFORM_LABELS,
+  READINESS_LABELS,
   type CommunicationAccountView,
+  type CommunicationReadinessKey,
 } from '@/features/communications/shared';
 import {
   connectSelectedMetaAccountsAction,
   connectWhatsAppAccountAction,
   disconnectMetaAccountAction,
+  retryMetaWebhookSubscriptionAction,
   testMetaAccountAction,
   updateMetaAccountAction,
 } from '@/features/communications/server/actions';
@@ -55,20 +57,31 @@ const REQUIRED_WEBHOOK_FIELDS = [
   { object: 'WhatsApp Business Account', fields: 'messages (through the WHATSAPP product + WABA subscription)' },
 ];
 
-const REQUIRED_PERMISSIONS = [
+/** Permissions requested through Facebook Login OAuth (Page/Instagram only). */
+const REQUIRED_OAUTH_PERMISSIONS = [
+  { key: 'pages_show_list', use: 'List the Pages the user manages' },
   { key: 'pages_manage_metadata', use: 'Subscribe the app to Page webhooks' },
   { key: 'pages_read_engagement', use: 'Read Page metadata' },
   { key: 'pages_messaging', use: 'Receive and send Messenger messages and echoes' },
   { key: 'instagram_basic', use: 'Identify the linked Instagram Professional account' },
   { key: 'instagram_manage_messages', use: 'Receive and send Instagram messages and echoes' },
-  { key: 'whatsapp_business_messaging', use: 'Send WhatsApp Cloud API messages (system user token)' },
+  { key: 'business_management', use: 'Resolve business assets for inbox links' },
 ];
+
+const READINESS_BADGE_VARIANTS: Record<CommunicationReadinessKey, 'success' | 'warning' | 'destructive' | 'outline'> = {
+  ready: 'success',
+  'webhook-incomplete': 'warning',
+  'credentials-invalid': 'destructive',
+  disconnected: 'outline',
+  'configuration-incomplete': 'warning',
+};
 
 export function MetaSettingsPanel({
   storeId,
   canManage,
   appConfigured,
   missingEnv,
+  encryptionReady,
   graphApiVersion,
   oauthAvailable,
   webhook,
@@ -81,6 +94,7 @@ export function MetaSettingsPanel({
   canManage: boolean;
   appConfigured: boolean;
   missingEnv: string[];
+  encryptionReady: boolean;
   graphApiVersion: string;
   oauthAvailable: boolean;
   webhook: MetaWebhookInfo;
@@ -94,12 +108,12 @@ export function MetaSettingsPanel({
   const [pending, startTransition] = React.useTransition();
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
 
-  const runAction = (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string) => {
+  const runAction = (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string | false) => {
     startTransition(async () => {
       const result = await fn();
       if (result && 'ok' in result && !result.ok) toast.error(result.error ?? 'The action failed.');
       else {
-        toast.success(success);
+        if (success !== false) toast.success(success);
         router.refresh();
       }
     });
@@ -130,11 +144,24 @@ export function MetaSettingsPanel({
         <CardContent className="space-y-3 text-sm">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant={appConfigured ? 'success' : 'destructive'}>{appConfigured ? 'App configured' : 'App not configured'}</Badge>
+            <Badge variant={encryptionReady ? 'success' : 'destructive'}>
+              {encryptionReady ? 'Credential encryption ready' : 'Credential encryption NOT configured'}
+            </Badge>
             <Badge variant={webhookVerifiedAt ? 'success' : 'outline'}>
               {webhookVerifiedAt ? `Webhook verified ${formatDateTime(webhookVerifiedAt)}` : 'Webhook not yet verified by Meta'}
             </Badge>
             <Badge variant="outline">Graph API {graphApiVersion}</Badge>
           </div>
+
+          {!encryptionReady ? (
+            <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs" role="alert">
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
+              <span>
+                Access tokens cannot be stored safely: <span className="font-mono">COURIER_CREDENTIALS_ENCRYPTION_KEY</span> is missing or
+                invalid. Connecting accounts and OAuth are blocked until a valid 32-byte key is set and the app is restarted.
+              </span>
+            </p>
+          ) : null}
 
           {missingEnv.length > 0 ? (
             <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
@@ -196,9 +223,9 @@ export function MetaSettingsPanel({
               </ol>
             </div>
             <div className="rounded-md border p-3">
-              <p className="text-xs font-semibold">Required permissions (App Review may be needed)</p>
+              <p className="text-xs font-semibold">Facebook Login permissions (App Review may be needed)</p>
               <ul className="mt-1.5 space-y-1 text-xs text-muted-foreground">
-                {REQUIRED_PERMISSIONS.map((permission) => (
+                {REQUIRED_OAUTH_PERMISSIONS.map((permission) => (
                   <li key={permission.key}>
                     <span className="font-mono">{permission.key}</span> — {permission.use}
                   </li>
@@ -207,6 +234,11 @@ export function MetaSettingsPanel({
               <p className="mt-2 text-xs text-muted-foreground">
                 OAuth succeeding does NOT grant these permissions for arbitrary users: beyond app roles/test users, Meta requires App Review and
                 Business Verification before messaging webhooks work for real customers. Connection problems are shown per account below.
+              </p>
+              <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">WhatsApp is separate:</span> it does not use Facebook Login. A manually
+                supplied system-user token needs <span className="font-mono">whatsapp_business_messaging</span> (and
+                <span className="font-mono"> whatsapp_business_management</span> to list the WABA’s numbers) — see the WhatsApp card below.
               </p>
             </div>
           </div>
@@ -315,7 +347,7 @@ export function MetaSettingsPanel({
             <EmptyState
               icon={PlugZap}
               title="No Meta accounts connected"
-              description="Connect a Facebook Page to capture Messenger and Instagram conversation history for this store. Staff keep replying through Meta Business Suite — BMS only records the history."
+              description="Connect a Facebook Page to capture Messenger and Instagram conversations for this store. Staff read and reply in the BMS inbox (Communications); Meta Business Suite stays available as an optional external destination."
             />
           ) : (
             <ul className="space-y-3">
@@ -347,7 +379,7 @@ function WhatsAppConnectCard({
   runAction,
 }: {
   pending: boolean;
-  runAction: (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string) => void;
+  runAction: (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string | false) => void;
 }) {
   const [wabaId, setWabaId] = React.useState('');
   const [phoneNumberId, setPhoneNumberId] = React.useState('');
@@ -357,15 +389,24 @@ function WhatsAppConnectCard({
     runAction(
       async () => {
         const result = await connectWhatsAppAccountAction({ wabaId, phoneNumberId, displayName, accessToken });
-        if (result.ok) {
+        if (result.ok && result.data) {
           setWabaId('');
           setPhoneNumberId('');
           setDisplayName('');
           setAccessToken('');
+          // Distinguish credential success from webhook readiness honestly.
+          if (result.data.webhookStatus === 'ok') {
+            toast.success('Token verified, number saved, and WABA webhooks subscribed.');
+          } else {
+            toast.warning(
+              `Token verified and number saved, but the WABA webhook subscription is incomplete: ${result.data.webhookLastError ?? 'see account health'}. Use “Retry webhook subscription” on the account after configuring the WhatsApp product webhook.`,
+            );
+          }
+          return undefined;
         }
         return result.ok ? { ok: true } : { ok: false, error: result.error };
       },
-      'WhatsApp number connected',
+      false,
     );
   };
   return (
@@ -374,7 +415,7 @@ function WhatsAppConnectCard({
         <CardTitle className="text-base">Connect a WhatsApp number (Cloud API)</CardTitle>
         <CardDescription>
           WhatsApp uses the WhatsApp Cloud API, not the Facebook Login flow. From the Meta Business dashboard, create a
-          permanent (system user) access token with <span className="font-mono text-xs">whatsapp_business_messaging</span>, and copy the
+          permanent (system user) access token with <span className="font-mono text-xs">whatsapp_business_messaging</span> and <span className="font-mono text-xs">whatsapp_business_management</span>, and copy the
           WhatsApp Business Account id and the phone number id from WhatsApp Manager. The token is verified against the API and stored
           encrypted — it never reaches the browser again.
         </CardDescription>
@@ -421,7 +462,7 @@ function AccountRow({
   account: CommunicationAccountView;
   canManage: boolean;
   pending: boolean;
-  runAction: (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string) => void;
+  runAction: (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string | false) => void;
 }) {
   const [businessId, setBusinessId] = React.useState(account.metaBusinessId ?? '');
   return (
@@ -431,20 +472,24 @@ function AccountRow({
           <p className="flex flex-wrap items-center gap-2 text-sm font-medium">
             {account.displayName}
             <Badge variant="secondary">{PLATFORM_LABELS[account.platform]}</Badge>
-            <Badge variant={account.status === 'CONNECTED' ? 'success' : account.status === 'ERROR' ? 'destructive' : 'outline'}>
-              {ACCOUNT_STATUS_LABELS[account.status]}
-            </Badge>
+            <Badge variant={READINESS_BADGE_VARIANTS[account.readiness]}>{READINESS_LABELS[account.readiness]}</Badge>
           </p>
           <p className="mt-0.5 break-all font-mono text-xs text-muted-foreground">ID {account.externalAccountId}</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {account.platform === 'INSTAGRAM' && account.facebookPageId ? <>Linked Page {account.facebookPageId} · </> : null}
             {account.metaBusinessId ? <>Business ID {account.metaBusinessId} · </> : <>Business ID not set · </>}
             {account.credentialsConfigured ? <>Credentials {account.credentialsMask}</> : 'No credentials stored'}
-            {account.lastVerifiedAt ? <> · Last verified {formatDateTime(account.lastVerifiedAt)}</> : null}
+            {account.lastVerifiedAt ? <> · Credentials verified {formatDateTime(account.lastVerifiedAt)}</> : null}
+            {account.webhookVerifiedAt ? <> · Webhooks verified {formatDateTime(account.webhookVerifiedAt)}</> : null}
           </p>
           {account.lastError ? (
             <p className="mt-1 flex items-start gap-1.5 text-xs text-destructive">
               <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden /> {account.lastError}
+            </p>
+          ) : null}
+          {account.webhookLastError ? (
+            <p className="mt-1 flex items-start gap-1.5 text-xs text-warning">
+              <Webhook className="mt-0.5 size-3 shrink-0" aria-hidden /> Webhook subscription: {account.webhookLastError}
             </p>
           ) : null}
         </div>
@@ -470,6 +515,28 @@ function AccountRow({
             >
               <ShieldCheck className="size-3.5" /> Test connection
             </Button>
+            {account.readiness === 'webhook-incomplete' ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-8 px-2 text-xs"
+                disabled={pending || !account.credentialsConfigured}
+                onClick={() =>
+                  runAction(async () => {
+                    const result = await retryMetaWebhookSubscriptionAction({ accountId: account.id });
+                    if (result.ok && result.data) {
+                      if (result.data.ok) toast.success(result.data.detail);
+                      else toast.error(result.data.detail);
+                      return undefined;
+                    }
+                    return result;
+                  }, 'Webhook subscription retried.')
+                }
+              >
+                <Webhook className="size-3.5" /> Retry webhook subscription
+              </Button>
+            ) : null}
             <Button type="button" size="sm" variant="outline" className="h-8 px-2 text-xs" asChild>
               <a href={`/api/meta/oauth/start?storeId=${encodeURIComponent(account.storeId)}`}>
                 <RefreshCw className="size-3.5" /> Reconnect

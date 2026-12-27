@@ -5,8 +5,7 @@ import { AlertTriangle, History, RefreshCcw, Unplug } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ChatMessageView, ChatSendState, ConversationContextView } from '../../../shared';
 import { PLATFORM_SHORT_LABELS } from '../../../shared';
-import { sendConversationMessageAction, syncConversationHistoryAction } from '../../../server/actions';
-import { generateIdempotencyKey } from '@/lib/utils';
+import { retryConversationMessageAction, sendConversationMessageAction, syncConversationHistoryAction } from '../../../server/actions';
 import { useConversationPolling } from '../../hooks/use-conversation-polling';
 import { ChatMessageList } from './chat-message-list';
 import { ChatComposer, type ComposerSubmit } from './chat-composer';
@@ -53,7 +52,8 @@ export function ChatPanel({
   const [loadingOlder, setLoadingOlder] = React.useState(false);
   const [hasOlderLocally, setHasOlderLocally] = React.useState(initialHasOlderLocally);
   const [pollError, setPollError] = React.useState(false);
-  const pendingRef = React.useRef(new Map<string, string>()); // requestId -> optimistic message id
+  const [confirmRetry, setConfirmRetry] = React.useState<{ id: string; detail: string } | null>(null);
+  const pendingRef = React.useRef(new Map<string, { optimisticId: string; submit: ComposerSubmit }>()); // requestId -> optimistic attempt
   const readMarkedAtRef = React.useRef(0);
 
   // Reset when the user switches conversations inside the inbox.
@@ -111,7 +111,7 @@ export function ChatPanel({
   const handleSend = ReactCallbackFix(async (submit: ComposerSubmit) => {
     setSending(true);
     const optimisticId = `local:${submit.requestId}`;
-    pendingRef.current.set(submit.requestId, optimisticId);
+    pendingRef.current.set(submit.requestId, { optimisticId, submit });
     const optimistic: ChatMessageView = {
       id: optimisticId,
       direction: 'OUTBOUND',
@@ -122,6 +122,9 @@ export function ChatPanel({
       updatedAt: new Date().toISOString(),
       sentByName: 'You',
       failureMessage: null,
+      failureCode: null,
+      templateName: submit.template?.name ?? null,
+      templateLanguageCode: submit.template?.language ?? null,
       attachments: [],
     };
     setMessages((current) => mergeMessages(current, [optimistic]));
@@ -138,12 +141,26 @@ export function ChatPanel({
         setMessages((current) => current.filter((message) => message.id !== optimisticId));
         pendingRef.current.delete(submit.requestId);
         if (sent.status === 'FAILED') {
+          // Adopt the SERVER row id so Retry goes through the server-side
+          // retry command (definitive-failure new attempt / ambiguous
+          // reconciliation), never a blind client resend.
           setMessages((current) =>
             mergeMessages(current, [
-              { ...optimistic, status: 'FAILED', failureMessage: sent.failureMessage ?? 'The message could not be sent.' },
+              {
+                ...optimistic,
+                id: sent.id,
+                status: 'FAILED',
+                externalMessageId: sent.externalMessageId ?? null,
+                failureMessage: sent.failureMessage ?? 'The message could not be sent.',
+                failureCode: sent.failureCode ?? null,
+              },
             ]),
           );
-          toast.error(sent.failureMessage ?? 'The message could not be sent.');
+          toast.error(
+            sent.failureCode === 'OUTCOME_UNKNOWN'
+              ? 'Meta could not confirm whether this message was delivered — use Retry, which checks first.'
+              : (sent.failureMessage ?? 'The message could not be sent.'),
+          );
         } else {
           refresh();
           onActivity?.();
@@ -167,11 +184,41 @@ export function ChatPanel({
     }
   });
 
-  const handleRetry = ReactCallbackFix(async (failed: ChatMessageView & { requestId?: string }) => {
-    // Re-sending the same failed message with the SAME request id is idempotent.
-    const requestId = failed.id.startsWith('local:') ? failed.id.slice('local:'.length) : generateIdempotencyKey();
-    setMessages((current) => current.filter((message) => message.id !== failed.id));
-    await handleSend({ text: failed.text, template: null, requestId });
+  /**
+   * Retries a persisted FAILED message through the server command: definitive
+   * failures become a NEW linked attempt (same idempotency key is never reused
+   * for a second send); ambiguous outcomes are reconciled against the echo
+   * first and only resent after explicit staff confirmation.
+   */
+  const handleRetry = ReactCallbackFix(async (failed: ChatMessageView, attempt: { confirmAmbiguous?: boolean } = {}) => {
+    if (failed.id.startsWith('local:')) {
+      // The send never reached the server (transport error before a row
+      // existed): resubmitting the same attempt is still idempotent.
+      const pending = pendingRef.current.get(failed.id.slice('local:'.length));
+      setMessages((current) => current.filter((message) => message.id !== failed.id));
+      await handleSend(pending?.submit ?? { text: failed.text, template: failed.templateName ? { name: failed.templateName, language: failed.templateLanguageCode ?? 'en_US' } : null, requestId: failed.id.slice('local:'.length) });
+      return;
+    }
+    setConfirmRetry(null);
+    try {
+      const result = await retryConversationMessageAction({ messageId: failed.id, confirmAmbiguous: attempt.confirmAmbiguous ?? false });
+      if (!result.ok) {
+        toast.error(result.error ?? 'The retry could not be started.');
+        void refreshSendState();
+        return;
+      }
+      if (result.data.needsConfirmation) {
+        setConfirmRetry({ id: failed.id, detail: result.data.detail ?? 'This message may already have been delivered.' });
+        return;
+      }
+      if (result.data.detail) toast.info(result.data.detail);
+      // The new attempt (or adopted echo) is a different row — refresh from the server.
+      refresh();
+      onActivity?.();
+      void refreshSendState();
+    } catch {
+      toast.error('Network problem — the retry was not confirmed. Refresh to check the message state.');
+    }
   });
 
   const handleSync = ReactCallbackFix(async () => {
@@ -264,20 +311,46 @@ export function ChatPanel({
         syncing={syncing}
       />
 
-      {messages.some((message) => message.status === 'FAILED' && message.id.startsWith('local:')) ? (
-        <div className="border-t px-3 py-1.5">
+      {messages.some((message) => message.status === 'FAILED') ? (
+        <div className="space-y-1.5 border-t px-3 py-1.5">
           {messages
-            .filter((message) => message.status === 'FAILED' && message.id.startsWith('local:'))
+            .filter((message) => message.status === 'FAILED')
             .map((message) => (
-              <button
-                key={message.id}
-                type="button"
-                onClick={() => handleRetry(message)}
-                className="text-xs font-medium text-destructive underline-offset-2 hover:underline"
-              >
-                Retry “{(message.text ?? '').slice(0, 40)}”
-              </button>
+              <div key={message.id} className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => handleRetry(message)}
+                  className="text-xs font-medium text-destructive underline-offset-2 hover:underline"
+                >
+                  Retry “{(message.text ?? '').slice(0, 40)}”
+                </button>
+                {message.failureCode === 'OUTCOME_UNKNOWN' ? (
+                  <span className="text-[11px] text-muted-foreground">delivery unconfirmed — retry checks first</span>
+                ) : null}
+              </div>
             ))}
+        </div>
+      ) : null}
+
+      {confirmRetry ? (
+        <div className="border-t border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200" role="alertdialog" aria-label="Confirm resending an unconfirmed message">
+          <p className="font-medium">This message was never confirmed as delivered.</p>
+          <p className="mt-0.5">{confirmRetry.detail}</p>
+          <div className="mt-1.5 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const failed = messages.find((message) => message.id === confirmRetry.id);
+                if (failed) void handleRetry(failed, { confirmAmbiguous: true });
+              }}
+              className="rounded-md bg-amber-600 px-2.5 py-1 font-medium text-white hover:bg-amber-700"
+            >
+              The customer did not receive it — send again
+            </button>
+            <button type="button" onClick={() => setConfirmRetry(null)} className="rounded-md border px-2.5 py-1 font-medium">
+              Cancel
+            </button>
+          </div>
         </div>
       ) : null}
 

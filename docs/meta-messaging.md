@@ -40,13 +40,27 @@ Data lives in dedicated tables only (`CommunicationAccount`,
 | `META_APP_SECRET` | App Secret. Used for OAuth code exchange and webhook signature validation. **Never exposed to the browser.** |
 | `META_WEBHOOK_VERIFY_TOKEN` | The verify token you also enter in the Meta Developer Dashboard; the GET handshake compares it timing-safely. |
 | `META_OAUTH_REDIRECT_URI` | Optional. Defaults to `<public base URL>/api/meta/oauth/callback`. |
-| `META_GRAPH_API_VERSION` | Optional Graph API version override (default `v27.0`), centralized in `meta-config.ts` so an upgrade is one config change. |
+| `META_GRAPH_API_VERSION` | Optional Graph API version override (default `v27.0`). This is the **sole** override for every Meta Graph API call in BMS — messaging and the ecommerce Conversions API both resolve the version through `src/lib/meta-graph-version.ts`. Never hardcode a `vXX.Y` literal in a caller. |
 | `PUBLIC_BASE_URL` | The deployment's canonical public HTTPS address — the webhook callback URL shown in settings is built from it, **never** from the incoming Host header. Falls back to `BETTER_AUTH_URL`. |
+
+**Graph version upgrade procedure:** (1) confirm in Meta's official changelog
+that every endpoint BMS calls supports the target version; (2) set
+`META_GRAPH_API_VERSION` and restart; (3) run the test suite; (4) watch the
+Meta settings page (credential + webhook health) and ecommerce delivery logs.
+Meta removes old versions on its own schedule (v20.0 was removed in September
+2026), so a stale pin silently breaks API calls — which is why the version
+lives in exactly one module.
 
 Access tokens are encrypted with the existing credential encryption utility
 (`src/lib/courier-credentials.ts`, AES-256-GCM under
 `COURIER_CREDENTIALS_ENCRYPTION_KEY`) before persistence and never leave the
 server — the UI only ever shows a masked marker of whether credentials exist.
+**Encryption readiness is a hard prerequisite:** when the key is missing or
+invalid, the settings page says so explicitly and OAuth start, Page connect
+and WhatsApp connect all refuse to run — a token that cannot be stored safely
+must never look "connected". (Rotating the key requires re-encrypting stored
+ciphertext; ecommerce credentials use their own separate key and are
+unaffected.)
 
 ## Meta Developer Dashboard setup
 
@@ -58,8 +72,13 @@ server — the UI only ever shows a masked marker of whether credentials exist.
    enter the same verify token as `META_WEBHOOK_VERIFY_TOKEN`. Meta performs a
    GET handshake (`hub.mode`, `hub.verify_token`, `hub.challenge`); the settings
    page shows when it last succeeded.
-4. Subscribe the **Page** object to **`messages`** and **`message_echoes`** —
-   incoming customer messages and echoes of messages staff send from the Page.
+4. Subscribe the **Page** object to **`messages`**, **`message_echoes`**,
+   **`message_deliveries`** and **`message_reads`** — incoming customer
+   messages, echoes of messages staff send from the Page, and the
+   delivery/read receipts the inbox uses for message statuses. BMS subscribes
+   the Page to exactly these fields at connect time (Page-level
+   `subscribed_apps`) and **verifies by read-back**; the app-level webhook
+   fields above must still include them for delivery to occur.
 5. For Instagram messaging, the Instagram Professional account must be linked
    to its Facebook Page and the Instagram messaging webhooks enabled for the app
    (the linked Page subscription plus the Instagram messaging webhook fields —
@@ -74,9 +93,13 @@ Requested at OAuth start: `pages_show_list`, `pages_manage_metadata`,
 **OAuth succeeding does not mean these permissions are granted.** For users
 beyond people with a role on the app (admins/developers/test users), Meta
 requires **App Review** of the messaging permissions and usually **Business
-Verification** before webhooks deliver real customer messages. BMS records the
-real per-account outcome: a failed webhook subscription or invalid token is
-shown as a connection problem on the account, never hidden.
+Verification** before webhooks deliver real customer messages. BMS records
+credential health and webhook health as **separate axes** per account
+(`connectionStatus`/`tokenStatus` vs `webhookStatus`): a valid token with a
+failed subscription shows as "Webhook subscription incomplete" (sending still
+works; inbound may not arrive), an invalid token shows as "Credentials
+invalid". A credential test never clears an unresolved webhook failure, and
+the settings page offers a dedicated **Retry webhook subscription** action.
 
 ## Connecting accounts (multiple stores, multiple Pages)
 
@@ -92,8 +115,11 @@ shown as a connection problem on the account, never hidden.
    the **Page access token** is used for Page and linked-Instagram messaging —
    user and Page tokens are never treated as interchangeable.
 5. Tokens are encrypted and stored with status metadata; the app subscribes
-   the Page to the webhook fields and records any permission failure on the
-   account.
+   the Page to the webhook fields and **verifies the subscription by reading
+   back `/{page-id}/subscribed_apps`**. The account becomes CONNECTED on
+   credential validity alone — webhook outcome is recorded only in the
+   webhook-health fields, so a subscription failure never masquerades as a
+   credential failure (or vice versa).
 
 One store may connect **many Pages/Instagram accounts**. The same platform
 account can be connected to **exactly one store** (database unique constraint on
@@ -105,10 +131,13 @@ with its original store permanently. Every other attempt is refused with a
 clear conflict, never a silent move. Instagram Professional accounts are
 always connected through their linked Facebook Page.
 
-Account actions: **Test connection** (verifies the stored token against the
-Graph API), **Reconnect** (fresh OAuth for the same store), **Disconnect**
-(erases the token, keeps captured history), and per-account **Meta Business ID**
-editing.
+Account actions: **Test connection** (verifies the stored credential only,
+with platform-appropriate Graph fields — Page `id,name`; Instagram
+`id,username,name`; WhatsApp phone-number fields — and never resurrects a
+disconnected account or clears webhook failures), **Retry webhook
+subscription** (re-subscribes and re-verifies only the webhook setup),
+**Reconnect** (fresh OAuth for the same store), **Disconnect** (erases the
+token, keeps captured history), and per-account **Meta Business ID** editing.
 
 ## Webhook processing
 
@@ -118,13 +147,20 @@ editing.
   (HMAC-SHA256 with the App Secret, timing-safe) before parsing anything.
   Invalid signatures are rejected with 401; nothing credential-like is logged.
 - Normalizes `object: "page"` (Messenger) and `object: "instagram"` payloads
-  into one internal message shape; unsupported events (deliveries, reads,
-  reactions, deletions) are ignored safely.
+  into one internal message shape. Deliveries and reads update message
+  statuses; unsupported events (reactions, deletions) are ignored safely.
 - Resolves the connected account by the **Page/Instagram account ID in the
   payload** — a store ID claimed by a payload is never trusted.
-- Stores identity → conversation → message → attachment metadata, deduping on
-  the external message ID (duplicate deliveries are safe). Attachment **metadata
-  only**: media is never downloaded and Meta URLs may expire.
+- Processes each event in **one database transaction** (identity/conversation
+  upserts, message + attachments, conversation touch, `orderid:` matching), so
+  a failure cannot leave half-written state. Dedupes on the external message
+  ID; a duplicate delivery **repairs** denormalized state (preview, timestamp,
+  missing order link) instead of no-oping. Attachment **metadata only**: media
+  is never downloaded and Meta URLs may expire.
+- Status receipts (delivered/read/failed) that arrive **before** the send API
+  response reveals the real message ID are parked
+  (`CommunicationPendingStatus`) and applied monotonically when the ID is
+  known — a READ message is never downgraded by a late DELIVERED.
 - Messenger echo handling: for an outgoing Page message the Page is the
   sender and **the customer is the recipient** — `recipient.id` is the
   customer's PSID. Instagram echoes are detected via `is_echo` or by the
@@ -234,10 +270,15 @@ truth; roles adopt new keys through the existing seed/adoption mechanism
   verify token in the dashboard must equal `META_WEBHOOK_VERIFY_TOKEN` exactly.
 - **Webhook POSTs return 401** — the App Secret does not match the app that
   sent the payload (signature validation over raw bytes failed).
-- **Messages stop arriving for one account** — check the account's status on
-  `/settings/meta`: an `ERROR` state records Meta's own error text (expired
-  token, revoked permissions, failed subscription). Use Test connection /
-  Reconnect.
+- **Messages stop arriving for one account** — check the account's two health
+  axes on `/settings/meta`: "Credentials invalid" means the stored token failed
+  verification (Reconnect); "Webhook subscription incomplete" means
+  credentials are fine but the subscription is missing/failed — use **Retry
+  webhook subscription** after confirming the app-level webhook fields include
+  `messages, message_echoes, message_deliveries, message_reads`.
+- **Settings page says credential encryption is NOT configured** — set a valid
+  32-byte `COURIER_CREDENTIALS_ENCRYPTION_KEY` (see `.env.example`) and restart;
+  OAuth/connect are blocked until then by design.
 - **"Inbox link unavailable"** — set the account's Meta Business ID; without a
   resolvable conversation the link falls back to the asset inbox, and without
   an asset/business id no link is generated at all.

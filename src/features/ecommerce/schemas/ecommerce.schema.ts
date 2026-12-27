@@ -256,6 +256,12 @@ export const ecommerceTrackingEventSchema = z.object({
   page_url: z.string().url().max(2000).optional(),
   referrer: z.string().url().max(2000).optional(),
   search_string: z.string().trim().max(200).optional(),
+  content_ids: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+  content_name: z.string().trim().max(200).optional(),
+  content_type: z.string().trim().max(40).optional(),
+  /** Server-derived at ingest from request headers (never trusted from the body on the public path). */
+  client_ip_address: z.string().trim().max(45).optional(),
+  client_user_agent: z.string().trim().max(512).optional(),
   value: z.union([z.string(), z.number()]).refine((value) => Number.isFinite(Number(value)) && Number(value) >= 0).optional(),
   currency: z.literal('BDT').optional(),
   customer: z.object({ email: z.string().trim().email().max(191).optional(), phone: z.string().trim().max(30).optional() }).strict().optional(),
@@ -275,10 +281,12 @@ export const ecommerceTrackingBatchSchema = z.object({
 const trackingMappingFieldSchema = z.object({
   source: z.enum([
     'event.event_id', 'event.event_name', 'event.event_time', 'event.page_url', 'event.referrer', 'event.search_string',
-    'event.value', 'event.currency', 'customer.email', 'customer.phone', 'order.id', 'order.code', 'order.value',
+    'event.value', 'event.currency', 'event.content_ids', 'event.content_name', 'event.content_type',
+    'event.client_ip_address', 'event.client_user_agent',
+    'customer.email', 'customer.phone', 'order.id', 'order.code', 'order.value',
     'order.currency', 'order.items', 'site.name',
   ]),
-  transform: z.enum(['identity', 'trim', 'lowercase', 'uppercase', 'sha256', 'number', 'money', 'json']).default('identity'),
+  transform: z.enum(['identity', 'trim', 'lowercase', 'uppercase', 'sha256', 'number', 'money', 'json', 'ids', 'contents']).default('identity'),
   defaultValue: z.unknown().optional(),
 }).strict();
 

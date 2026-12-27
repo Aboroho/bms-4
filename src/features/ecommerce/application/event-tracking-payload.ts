@@ -50,7 +50,48 @@ export function readSource(source: string, event: EcommerceTrackingEventInput, s
   return value;
 }
 
-export function transformValue(value: unknown, transform: string | undefined): unknown {
+/** Extracts product/SKU ids from an order-items-shaped value. */
+export function extractItemIds(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const ids: string[] = [];
+  for (const item of value) {
+    if (typeof item === 'string' && item.trim()) ids.push(item.trim());
+    else if (item && typeof item === 'object') {
+      const record = item as Record<string, unknown>;
+      const id = record.sku ?? record.content_id ?? record.id ?? record.item_id;
+      if (typeof id === 'string' && id.trim()) ids.push(id.trim());
+      else if (typeof id === 'number' && Number.isFinite(id)) ids.push(String(id));
+    }
+  }
+  return ids.length ? ids : undefined;
+}
+
+/**
+ * Provider-shaped contents arrays from order items:
+ *  - meta: [{ id, quantity, item_price }] (custom_data.contents)
+ *  - tiktok: [{ content_id, content_type: 'product', quantity, price }]
+ */
+export function extractContents(value: unknown, platform: TrackingPlatform): Array<Record<string, unknown>> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const contents: Array<Record<string, unknown>> = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    const rawId = record.sku ?? record.content_id ?? record.id ?? record.item_id;
+    const id = typeof rawId === 'string' && rawId.trim() ? rawId.trim() : typeof rawId === 'number' && Number.isFinite(rawId) ? String(rawId) : null;
+    if (!id) continue;
+    const quantity = Number(record.quantity ?? 1);
+    const price = Number(record.price ?? record.item_price ?? 0);
+    contents.push(
+      platform === 'tiktok'
+        ? { content_id: id, content_type: 'product', quantity: Number.isFinite(quantity) ? quantity : 1, price: Number.isFinite(price) ? price : 0 }
+        : { id, quantity: Number.isFinite(quantity) ? quantity : 1, item_price: Number.isFinite(price) ? price : 0 },
+    );
+  }
+  return contents.length ? contents : undefined;
+}
+
+export function transformValue(value: unknown, transform: string | undefined, platform: TrackingPlatform = 'meta'): unknown {
   if (value === undefined || value === null) return undefined;
   if (!transform || transform === 'identity') return value;
   if (transform === 'trim') return typeof value === 'string' ? value.trim() : value;
@@ -62,9 +103,12 @@ export function transformValue(value: unknown, transform: string | undefined): u
     return Number.isFinite(number) ? number : undefined;
   }
   if (transform === 'money') {
+    // Providers expect a JSON number for value/price — never a formatted string.
     const number = Number(value);
-    return Number.isFinite(number) ? number.toFixed(2) : undefined;
+    return Number.isFinite(number) ? Number(number.toFixed(2)) : undefined;
   }
+  if (transform === 'ids') return extractItemIds(value);
+  if (transform === 'contents') return extractContents(value, platform);
   if (transform === 'json') return value;
   return undefined;
 }
@@ -98,7 +142,7 @@ export function mappingValues(platform: TrackingPlatform, event: EcommerceTracki
     const isHashedPersonalSource = platform !== 'google' &&
       (config.source === 'customer.email' || config.source === 'customer.phone');
     const personal = hashPersonalSource(selected, config.source, platform);
-    const transformed = isHashedPersonalSource ? personal : transformValue(personal, config.transform);
+    const transformed = isHashedPersonalSource ? personal : transformValue(personal, config.transform, platform);
     if (transformed === undefined) continue;
     const value = platform === 'meta' && (field === 'user_data.em' || field === 'user_data.ph') && !Array.isArray(transformed)
       ? [transformed]
@@ -126,13 +170,31 @@ export function buildTrackingPayload(input: EcommerceTrackingEventInput, siteNam
   const phoneHash = input.customer?.phone ? normalizedHashedPhone(input.customer.phone) : undefined;
 
   if (platform === 'meta') {
-    const userData = mapped.user_data && typeof mapped.user_data === 'object' ? mapped.user_data as Record<string, unknown> : {};
+    const userData = mapped.user_data && typeof mapped.user_data === 'object' && !Array.isArray(mapped.user_data) ? { ...(mapped.user_data as Record<string, unknown>) } : {};
     if (emailHash && userData.em === undefined) userData.em = [emailHash];
     if (phoneHash && userData.ph === undefined) userData.ph = [phoneHash];
-    const customData = mapped.custom_data && typeof mapped.custom_data === 'object' ? mapped.custom_data as Record<string, unknown> : {};
+    // Raw (never hashed, never fabricated): only present when derived from
+    // the ingest request headers server-side.
+    if (input.client_ip_address && userData.client_ip_address === undefined) userData.client_ip_address = input.client_ip_address;
+    if (input.client_user_agent && userData.client_user_agent === undefined) userData.client_user_agent = input.client_user_agent;
+    const customData = mapped.custom_data && typeof mapped.custom_data === 'object' && !Array.isArray(mapped.custom_data) ? { ...(mapped.custom_data as Record<string, unknown>) } : {};
     if (input.order?.value !== undefined && customData.value === undefined) customData.value = Number(input.order.value);
     if (input.value !== undefined && customData.value === undefined) customData.value = Number(input.value);
     if (customData.currency === undefined) customData.currency = input.order?.currency ?? input.currency ?? 'BDT';
+    if (customData.content_ids === undefined && input.order?.items) {
+      const ids = extractItemIds(input.order.items);
+      if (ids) customData.content_ids = ids;
+    }
+    if (customData.contents === undefined && input.order?.items) {
+      const contents = extractContents(input.order.items, 'meta');
+      if (contents) customData.contents = contents;
+    }
+    if (customData.search_string === undefined && input.event_name === 'Search' && input.search_string) {
+      customData.search_string = input.search_string;
+    }
+    // Mandatory provider fields are assembled FIRST and user mappings fill
+    // only remaining keys — a mapping can never overwrite event identity,
+    // user_data, custom_data or the source URL.
     const data: Record<string, unknown> = {
       event_name: input.event_name,
       event_time: at,
@@ -141,38 +203,46 @@ export function buildTrackingPayload(input: EcommerceTrackingEventInput, siteNam
       ...(input.page_url ? { event_source_url: input.page_url } : {}),
       ...(Object.keys(userData).length ? { user_data: userData } : {}),
       ...(Object.keys(customData).length ? { custom_data: customData } : {}),
-      ...mapped,
     };
-    // Provider-required fields are intentionally immutable in mapping settings.
-    data.event_name = input.event_name;
-    data.event_time = at;
-    data.event_id = eventId;
-    data.action_source = 'website';
+    for (const [key, value] of Object.entries(mapped)) {
+      if (!(key in data)) data[key] = value;
+    }
     return { data: [data] };
   }
 
   if (platform === 'tiktok') {
-    const user = mapped.context && typeof mapped.context === 'object' ? mapped.context as Record<string, unknown> : {};
-    const userData = user.user && typeof user.user === 'object' ? user.user as Record<string, unknown> : {};
+    // Events API 2.0 event item: { event, event_time, event_id, user, page,
+    // properties } — identifiers under user (email/phone SHA-256 hashed,
+    // ip/user_agent raw), commerce data under properties.
+    const mappedUser = mapped.user && typeof mapped.user === 'object' && !Array.isArray(mapped.user) ? { ...(mapped.user as Record<string, unknown>) } : {};
+    const userData: Record<string, unknown> = { ...mappedUser };
     if (emailHash && userData.email === undefined) userData.email = emailHash;
     if (phoneHash && userData.phone === undefined) userData.phone = phoneHash;
-    user.user = userData;
-    const properties = mapped.properties && typeof mapped.properties === 'object' ? mapped.properties as Record<string, unknown> : {};
+    if (input.client_ip_address && userData.ip === undefined) userData.ip = input.client_ip_address;
+    if (input.client_user_agent && userData.user_agent === undefined) userData.user_agent = input.client_user_agent;
+    const properties = mapped.properties && typeof mapped.properties === 'object' && !Array.isArray(mapped.properties) ? { ...(mapped.properties as Record<string, unknown>) } : {};
     const value = input.order?.value ?? input.value;
     if (value !== undefined && properties.value === undefined) properties.value = Number(value);
     if (properties.currency === undefined) properties.currency = input.order?.currency ?? input.currency ?? 'BDT';
-    const data: Record<string, unknown> = {
+    if (properties.contents === undefined && input.order?.items) {
+      const contents = extractContents(input.order.items, 'tiktok');
+      if (contents) properties.contents = contents;
+    }
+    const page: Record<string, unknown> = mapped.page && typeof mapped.page === 'object' && !Array.isArray(mapped.page) ? { ...(mapped.page as Record<string, unknown>) } : {};
+    if (input.page_url) page.url = input.page_url;
+    if (input.referrer && page.referrer === undefined) page.referrer = input.referrer;
+    const item: Record<string, unknown> = {
       event: input.event_name,
       event_time: at,
       event_id: eventId,
-      context: { ...user, ...(input.page_url ? { page: { ...(user.page as object ?? {}), url: input.page_url, ...(input.referrer ? { referrer: input.referrer } : {}) } } : {}) },
-      properties,
-      ...mapped,
+      ...(Object.keys(userData).length ? { user: userData } : {}),
+      ...(Object.keys(page).length ? { page } : {}),
+      ...(Object.keys(properties).length ? { properties } : {}),
     };
-    data.event = input.event_name;
-    data.event_time = at;
-    data.event_id = eventId;
-    return { event: data };
+    for (const [key, mappedValue] of Object.entries(mapped)) {
+      if (!(key in item)) item[key] = mappedValue;
+    }
+    return { event: item };
   }
 
   const params: Record<string, unknown> = { ...mapped };

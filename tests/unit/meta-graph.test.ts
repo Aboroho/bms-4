@@ -63,7 +63,9 @@ describe('Meta Graph client (mocked API)', () => {
       }),
     );
     const client = createMetaGraphClient('v27.0', fetchImpl);
-    const candidates = await client.fetchPageCandidates('user-token');
+    const result = await client.fetchPageCandidates('user-token');
+    expect(result.truncated).toBe(false);
+    const candidates = result.candidates;
     expect(candidates).toHaveLength(2);
     expect(candidates[0]).toMatchObject({
       pageId: '111222333',
@@ -79,7 +81,7 @@ describe('Meta Graph client (mocked API)', () => {
     const fetchImpl = vi.fn(async () => jsonResponse({ error: { message: 'Invalid OAuth access token', code: 190 } }, 400));
     const client = createMetaGraphClient('v27.0', fetchImpl);
     const error = (await client
-      .testConnection({ externalAccountId: '111222333', accessToken: 'super-secret-token' })
+      .testConnection({ platform: 'MESSENGER', externalAccountId: '111222333', accessToken: 'super-secret-token' })
       .then(() => null)
       .catch((caught: GraphTestError) => caught)) as GraphTestError | null;
     expect(error).toBeInstanceOf(Error);

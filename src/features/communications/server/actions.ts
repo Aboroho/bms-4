@@ -14,6 +14,7 @@ import {
   conversationIdSchema,
   linkIdentitySchema,
   metaAccountIdSchema,
+  retryMessageSchema,
   sendMessageSchema,
   syncConversationSchema,
   unlinkIdentitySchema,
@@ -22,6 +23,7 @@ import {
 import {
   connectMetaAccounts,
   disconnectMetaAccount,
+  retryMetaWebhookSubscription,
   testMetaAccountConnection,
   updateMetaAccountSettings,
   type ConnectAccountSelection,
@@ -30,7 +32,7 @@ import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '../appli
 import { createMetaGraphClient } from '../infrastructure/meta-graph';
 import { metaAppConfig } from '../infrastructure/meta-config';
 import { META_OAUTH_PENDING_COOKIE, openPendingConnection } from '../infrastructure/meta-oauth-state';
-import { sendConversationMessage } from '../application/commands/send-message';
+import { retryFailedMessage, sendConversationMessage, type RetryMessageResult } from '../application/commands/send-message';
 import { orderCommunicationHistory, type CommunicationHistoryView } from '../application/queries/communication-history';
 import { markConversationRead } from '../application/commands/conversation-read';
 import { syncConversationHistory, type SyncConversationResult } from '../application/commands/sync-conversation';
@@ -94,6 +96,25 @@ export const testMetaAccountAction = storeAction(
 );
 
 /**
+ * Retries ONLY the webhook subscription setup for an account (subscribe +
+ * read-back verify). Credential health is never touched by this action.
+ */
+export const retryMetaWebhookSubscriptionAction = storeAction(
+  {
+    permissions: ['meta.settings.manage'],
+    schema: metaAccountIdSchema,
+    module: 'communications',
+    action: 'META_WEBHOOK_SUBSCRIPTION_RETRY',
+    entityType: 'CommunicationAccount',
+  },
+  async ({ input, user }) => {
+    const result = await retryMetaWebhookSubscription(user, input.accountId);
+    revalidatePath('/settings/meta');
+    return result;
+  },
+);
+
+/**
  * Connects the Pages/accounts the user selected after a successful OAuth
  * round-trip. The candidate tokens come from the encrypted, httpOnly pending
  * cookie set by the OAuth callback — never from client-supplied values.
@@ -118,7 +139,7 @@ export const connectSelectedMetaAccountsAction = storeAction(
     const graph = createMetaGraphClient(config.graphApiVersion);
     // Re-fetch the candidate Pages with the pending user token so the Page
     // access tokens never travel through the browser.
-    const candidates = await graph.fetchPageCandidates(pending.userAccessToken);
+    const { candidates } = await graph.fetchPageCandidates(pending.userAccessToken);
     const selected = new Set(input.pageIds);
     const selections: ConnectAccountSelection[] = [];
     for (const candidate of candidates) {
@@ -219,7 +240,7 @@ export async function loadPendingMetaCandidates(storeId: string): Promise<Pendin
   if (!config.appId || !config.appSecret) return null;
   try {
     const graph = createMetaGraphClient(config.graphApiVersion);
-    const candidates = await graph.fetchPageCandidates(pending.userAccessToken);
+    const { candidates } = await graph.fetchPageCandidates(pending.userAccessToken);
     return candidates.map((candidate) => ({
       id: candidate.pageId,
       name: candidate.name,
@@ -242,7 +263,7 @@ export async function loadPendingMetaCandidates(storeId: string): Promise<Pendin
 
 export async function sendConversationMessageAction(
   rawInput: unknown,
-): Promise<ActionResult<{ id: string; status: string; failureMessage: string | null; duplicate: boolean }>> {
+): Promise<ActionResult<{ id: string; status: string; failureMessage: string | null; failureCode: string | null; externalMessageId: string | null; duplicate: boolean }>> {
   try {
     const user = await getPermittedUser();
     const parsed = sendMessageSchema.safeParse(rawInput);
@@ -254,6 +275,27 @@ export async function sendConversationMessageAction(
       template: parsed.data.template ?? null,
     });
     return ok({ ...result.message, duplicate: result.duplicate });
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/**
+ * Retries a failed composer send. Permission (`communications.send` in the
+ * conversation's store) is enforced inside the command against the store
+ * resolved from the message's own conversation — never from client input.
+ * Returns `needsConfirmation` for ambiguous outcomes that reconciled to no
+ * echo; the UI then asks staff to confirm before any resend.
+ */
+export async function retryConversationMessageAction(
+  rawInput: unknown,
+): Promise<ActionResult<RetryMessageResult>> {
+  try {
+    const user = await getPermittedUser();
+    const parsed = retryMessageSchema.safeParse(rawInput);
+    if (!parsed.success) throw new ValidationError('A failed message is required to retry.');
+    const result = await retryFailedMessage(user, parsed.data.messageId, { confirmAmbiguous: parsed.data.confirmAmbiguous ?? false });
+    return ok(result);
   } catch (error) {
     return toActionResult(error);
   }

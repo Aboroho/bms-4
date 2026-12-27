@@ -62,6 +62,12 @@ export async function GET(request: NextRequest) {
   const code = params.get('code');
   const config = metaAppConfig();
   const redirectUri = metaOAuthRedirectUri();
+  if (!config.encryptionReady) {
+    return backToSettings(
+      request,
+      'Credential encryption is not configured on this deployment (COURIER_CREDENTIALS_ENCRYPTION_KEY is missing or invalid), so the connection cannot be stored safely. Set a valid 32-byte key, restart the app, and start the connection again.',
+    );
+  }
   if (!code || !config.appId || !config.appSecret || !redirectUri) {
     return backToSettings(request, 'Meta did not return an authorization code, or the deployment is missing its Meta configuration.');
   }

@@ -5,10 +5,10 @@ import { createStore, createUserContext, resetDatabase, unique } from '../helper
 import type { SessionUser } from '@/lib/auth/session';
 import { connectMetaAccounts, disconnectMetaAccount } from '@/features/communications/application/commands/meta-accounts';
 import { connectWhatsAppAccount } from '@/features/communications/application/commands/whatsapp-account';
-import { sendConversationMessage, conversationSendState } from '@/features/communications/application/commands/send-message';
+import { sendConversationMessage, conversationSendState, retryFailedMessage } from '@/features/communications/application/commands/send-message';
 import { markConversationRead } from '@/features/communications/application/commands/conversation-read';
 import { syncConversationHistory } from '@/features/communications/application/commands/sync-conversation';
-import { processMetaWebhookEvents } from '@/features/communications/application/workflows/process-meta-webhook';
+import { applyPendingStatusesForMessage, processMetaWebhookEvents, processStatusEvent } from '@/features/communications/application/workflows/process-meta-webhook';
 import {
   conversationContext,
   conversationMessages,
@@ -43,13 +43,18 @@ const WABA_ID = '1029384756102938';
 function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphClient {
   return {
     exchangeCodeForToken: async () => ({ accessToken: 'mock-user-token', expiresIn: 3600 }),
-    fetchPageCandidates: async () => [],
+    fetchPageCandidates: async () => ({ candidates: [], truncated: false }),
     subscribePageWebhooks: async () => undefined,
+    fetchPageAppSubscriptions: async () => [
+      { appId: 'mock-meta-app', subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
+    ],
     testConnection: async () => ({ name: 'Verified Page' }),
     resolveConversationId: async () => 't_thread_1',
     fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801700000000', verifiedName: 'Durponia BD' }),
     subscribeWabaWebhooks: async () => undefined,
+    fetchWhatsAppPhoneNumbers: async () => ({ numbers: [{ id: WA_PHONE_ID, displayPhoneNumber: '+8801700000000', verifiedName: 'Durponia BD' }], truncated: false }),
+    fetchWabaAppSubscriptions: async () => [{ appId: 'mock-meta-app' }],
     ...overrides,
   };
 }
@@ -383,7 +388,8 @@ describe('WhatsApp Cloud API connection', () => {
       { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA', accessToken: 'wa-system-token-123' },
       { graphClient: mockGraphClient() },
     );
-    expect(result.subscribeError).toBeNull();
+    expect(result.webhookStatus).toBe('ok');
+    expect(result.webhookLastError).toBeNull();
     const account = await prisma.communicationAccount.findUniqueOrThrow({ where: { id: result.accountId } });
     expect(account.platform).toBe('WHATSAPP');
     expect(account.wabaId).toBe(WABA_ID);
@@ -532,5 +538,236 @@ describe('inbox, unread state and store isolation', () => {
     await expect(
       sendConversationMessage(senderB, { conversationId: conversation.id, requestId: 'req-perm-2', text: 'nope' }, { adapters: mockAdapters() }),
     ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+describe('send retry semantics (duplicate vs retry vs ambiguous)', () => {
+  it('resubmitting the same request id after a definitive failure returns the failed row without resending', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-retry-1');
+    const { MessagingSendError } = await import('@/features/communications/infrastructure/messaging/adapters');
+    let calls = 0;
+    const failing = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          calls += 1;
+          throw new MessagingSendError('190', 'Invalid OAuth access token');
+        },
+      },
+    });
+    const first = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-retry-dup', text: 'please retry me' }, { adapters: failing });
+    expect(first.message.status).toBe('FAILED');
+    const again = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-retry-dup', text: 'please retry me' }, { adapters: failing });
+    expect(again.duplicate).toBe(true);
+    expect(again.message.id).toBe(first.message.id);
+    expect(calls).toBe(1);
+  });
+
+  it('retries a definitive failure as a NEW linked attempt with a fresh idempotency key', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-retry-2');
+    const { MessagingSendError } = await import('@/features/communications/infrastructure/messaging/adapters');
+    const failing = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          throw new MessagingSendError('10', 'Permission denied');
+        },
+      },
+    });
+    const first = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-retry-def-1', text: 'retry this text' }, { adapters: failing });
+    expect(first.message.status).toBe('FAILED');
+
+    let platformCalls = 0;
+    const succeeding = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          platformCalls += 1;
+          return { externalMessageId: 'm_retried_1', status: 'SENT' as const };
+        },
+      },
+    });
+    const retried = await retryFailedMessage(admin, first.message.id, { adapters: succeeding });
+    expect(retried.duplicate).toBe(false);
+    expect(retried.message.status).toBe('SENT');
+    expect(platformCalls).toBe(1);
+
+    const newRow = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: retried.message.id } });
+    expect(newRow.retriedFromMessageId).toBe(first.message.id);
+    expect(newRow.requestId).not.toBe('req-retry-def-1');
+    expect(newRow.text).toBe('retry this text');
+    // The failed attempt remains as the audit trail.
+    const original = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: first.message.id } });
+    expect(original.status).toBe('FAILED');
+  });
+
+  it('marks transport-ambiguous outcomes OUTCOME_UNKNOWN and refuses to blindly resend', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-retry-3');
+    let calls = 0;
+    const flaky = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          calls += 1;
+          throw new Error('ECONNRESET');
+        },
+      },
+    });
+    const first = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-retry-amb-1', text: 'did this arrive?' }, { adapters: flaky });
+    expect(first.message.status).toBe('FAILED');
+    expect(first.message.failureCode).toBe('OUTCOME_UNKNOWN');
+
+    const attempt = await retryFailedMessage(admin, first.message.id, { adapters: flaky });
+    expect(attempt.needsConfirmation).toBe(true);
+    expect(attempt.message.id).toBe(first.message.id);
+    expect(calls).toBe(1); // never blindly resent
+  });
+
+  it('adopts the delivered echo for an ambiguous outcome instead of resending', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-retry-4');
+    const flaky = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          throw new Error('socket timeout');
+        },
+      },
+    });
+    const first = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-retry-amb-2', text: 'echo will prove it' }, { adapters: flaky });
+    expect(first.message.failureCode).toBe('OUTCOME_UNKNOWN');
+
+    // The echo of the actually-delivered message exists (no request id tie).
+    const echo = await prisma.communicationMessage.create({
+      data: {
+        conversationId: conversation.id,
+        externalMessageId: 'm_echo_real_1',
+        direction: 'OUTBOUND',
+        status: 'SENT',
+        senderExternalId: PAGE_A,
+        recipientExternalId: 'psid-retry-4',
+        text: 'echo will prove it',
+        sentAt: new Date(),
+      },
+    });
+
+    let calls = 0;
+    const succeeding = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          calls += 1;
+          return { externalMessageId: 'm_should_not_send', status: 'SENT' as const };
+        },
+      },
+    });
+    const retried = await retryFailedMessage(admin, first.message.id, { adapters: succeeding });
+    expect(retried.duplicate).toBe(true);
+    expect(retried.message.id).toBe(echo.id);
+    expect(calls).toBe(0); // reconciled, not resent
+    expect(await prisma.communicationMessage.findUnique({ where: { id: first.message.id } })).toBeNull();
+    const adopted = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: echo.id } });
+    expect(adopted.requestId).toBe('req-retry-amb-2');
+  });
+
+  it('retries a failed WhatsApp template as a structured template with stored name/language', async () => {
+    const { accountId } = await connectWhatsAppAccount(
+      admin,
+      storeA,
+      { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA', accessToken: 'wa-system-token-123' },
+      { graphClient: mockGraphClient() },
+    );
+    const identity = await prisma.communicationIdentity.create({
+      data: { accountId, externalUserId: '8801712345678', displayName: 'Karim' },
+    });
+    const conversation = await prisma.communicationConversation.create({
+      data: { accountId, identityId: identity.id, externalConversationId: 'waba-conv-1', lastInboundAt: new Date() },
+    });
+
+    const { MessagingSendError } = await import('@/features/communications/infrastructure/messaging/adapters');
+    const failing = mockAdapters({
+      WHATSAPP: {
+        sendTemplate: async () => {
+          throw new MessagingSendError('131047', 'Re-engagement message is blocked');
+        },
+      },
+    });
+    const first = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-tpl-1', template: { name: 'order_update', language: 'en_US' } },
+      { adapters: failing },
+    );
+    expect(first.message.status).toBe('FAILED');
+    const failedRow = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: first.message.id } });
+    expect(failedRow.templateName).toBe('order_update');
+    expect(failedRow.templateLanguageCode).toBe('en_US');
+    expect(failedRow.messageType).toBe('template');
+
+    const seen: Array<Record<string, unknown>> = [];
+    let textCalls = 0;
+    const succeeding = mockAdapters({
+      WHATSAPP: {
+        sendTemplate: async (params: { templateName: string; templateLanguage: string }) => {
+          seen.push(params as unknown as Record<string, unknown>);
+          return { externalMessageId: 'wamid_tpl_1', status: 'SENT' as const };
+        },
+        sendText: async () => {
+          textCalls += 1;
+          return { externalMessageId: 'wamid_should_not', status: 'SENT' as const };
+        },
+      },
+    });
+    const retried = await retryFailedMessage(admin, first.message.id, { adapters: succeeding });
+    expect(retried.message.status).toBe('SENT');
+    expect(textCalls).toBe(0); // never downgraded to free text
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ templateName: 'order_update', templateLanguage: 'en_US' });
+  });
+});
+
+describe('early status parking (out-of-order receipts)', () => {
+  it('parks a delivery status that arrives before the send response, then applies it monotonically', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-park-1');
+    const early: NormalizedStatusEvent = {
+      accountExternalId: PAGE_A,
+      platform: 'MESSENGER',
+      kind: 'DELIVERY',
+      externalMessageIds: ['m_early_1'],
+      watermark: null,
+      failureCode: null,
+      failureMessage: null,
+    };
+    const updated = await processStatusEvent(early);
+    expect(updated).toBe(0); // parked, not dropped
+    const parked = await prisma.communicationPendingStatus.findFirstOrThrow({ where: { externalMessageId: 'm_early_1' } });
+    expect(parked.kind).toBe('DELIVERED');
+
+    const adapters = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_early_1', status: 'SENT' as const }) } });
+    const sent = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-park-1', text: 'early status me' }, { adapters });
+    expect(sent.message.status).toBe('DELIVERED');
+    expect(await prisma.communicationPendingStatus.count({ where: { externalMessageId: 'm_early_1' } })).toBe(0);
+
+    // A late-parked DELIVERY must never downgrade a READ message.
+    const message = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: sent.message.id } });
+    await prisma.communicationMessage.update({ where: { id: message.id }, data: { status: 'READ', readAt: new Date() } });
+    await processStatusEvent(early);
+    const account = await prisma.communicationAccount.findFirstOrThrow({ where: { externalAccountId: PAGE_A } });
+    await applyPendingStatusesForMessage(prisma, { accountId: account.id, externalMessageId: 'm_early_1', messageId: message.id });
+    const after = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: message.id } });
+    expect(after.status).toBe('READ');
+  });
+});
+
+describe('WhatsApp WABA membership proof', () => {
+  it('refuses to store a phone number that does not belong to the supplied WABA', async () => {
+    const foreign = mockGraphClient({
+      fetchWhatsAppPhoneNumbers: async () => ({
+        numbers: [{ id: 'someone-elses-number', displayPhoneNumber: '+8801999', verifiedName: 'Other Shop' }],
+        truncated: false,
+      }),
+    });
+    await expect(
+      connectWhatsAppAccount(
+        admin,
+        storeB,
+        { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA B', accessToken: 'wa-system-token-xyz' },
+        { graphClient: foreign },
+      ),
+    ).rejects.toThrow(/does not belong/);
+    const stored = await prisma.communicationAccount.findFirst({ where: { phoneNumberId: WA_PHONE_ID, storeId: storeB } });
+    expect(stored).toBeNull();
   });
 });

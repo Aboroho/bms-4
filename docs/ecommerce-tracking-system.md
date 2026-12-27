@@ -8,9 +8,17 @@ The implementation separates three concerns: server-side provider configuration/
 
 Server-side order events are queued in `EcommerceTrackingEvent` with site/platform/event ID deduplication, then delivered by the tracking retry worker. BMS-created COD orders can enqueue Purchase events after successful order creation. A bKash Purchase is queued only after the provider payment has passed server-side verification and BMS settlement. Delivery webhooks use the existing `EcommerceTrackingLog` outbox. Provider errors are sanitized for admin-facing logs and retries are cron-triggered or manually queued by authorized admins.
 
+**Provider contract shapes (do not regress):**
+
+- **Meta Conversions API** — event-level fields are only `event_name`, `event_time`, `event_id`, `action_source`, `event_source_url`, `user_data` and `custom_data`. Commerce fields (`value`, `currency`, `content_ids`, `contents`, `search_string`, `content_name`, …) are always nested in `custom_data`; identifiers live in `user_data` (email/phone SHA-256 normalized by the builder; `client_ip_address`/`client_user_agent` raw, only when derived from ingest headers). Purchase `content_ids` are the order's product/SKU ids (never item objects); value is a JSON number; currency defaults to BDT. User mappings fill gaps only — they can never overwrite the mandatory provider fields, and legacy flat mappings stored before this contract are normalized automatically (`value` → `custom_data.value`, etc.). The Graph version comes from the shared `metaGraphApiVersion()` (`src/lib/meta-graph-version.ts`), and the access token is sent as a Bearer header.
+- **TikTok Events API 2.0** — body `{event_source: 'web', event_source_id: <pixel>, data: [event], test_event_code?}`; per-event `user` (email/phone hashed, ip/user_agent raw), `page`, and `properties` (value/currency/contents with `content_id`).
+- **Google Measurement Protocol** — `{client_id, timestamp_micros, events: [{name, params}]}` with GA4 parameter names.
+- **Delivery is judged on the response body**, not the HTTP status alone: a Meta Graph `error` object (code/message/fbtrace_id preserved), Meta `events_received: 0`, or a TikTok body `code !== 0` all count as rejection and retry; transport failures stay distinguishable (no HTTP status). Test sends use each provider's test mechanism (`test_event_code` for Meta/TikTok, `debug_mode` + `debug_test_code` for Google).
+- **Purchase identity is stable**: server Purchase events carry a deterministic event ID derived from the order (`purchase_<sha256(orderId)>` prefix) so browser/server duplicates and retries deduplicate at the provider.
+
 ## Browser client and consent
 
-`src/features/ecommerce/tracking-client.ts` exposes `createEcommerceTrackingClient` with:
+`src/features/ecommerce/ui/tracking-client.ts` exposes `createEcommerceTrackingClient` with:
 
 - `initialize(consentGranted)` — vendor scripts are initialized only after consent. Denial revokes Meta consent, sends Google analytics/ads consent as denied, and disables TikTok cookies. Provider initialization is deduplicated by ID.
 - `track(event)` — accepts browser events other than Purchase, respects the site's event toggles and the current consent flag, loads Meta/Google/TikTok pixels only when enabled, and sends a matching event to the server with a shared event ID for deduplication.
@@ -29,7 +37,8 @@ For public browser requests, the API requires the configured storefront `Origin`
 - rejects `Purchase` and any customer/order object from browser events;
 - requires a page URL, when supplied, to use the configured storefront origin and HTTPS;
 - requires supplied referrers to be HTTPS;
-- strips URL query strings and fragments from explicit page/referrer fields in both the browser client and server payload, and removes `search_string` before server-side provider delivery;
+- strips URL query strings and fragments from explicit page/referrer fields in both the browser client and server payload. `search_string` (trimmed, length-capped) is kept so Search events can populate `custom_data.search_string`; browser events may also carry `content_ids`/`content_name`/`content_type` for product/cart/checkout events — never order or customer identifiers;
+- derives the client IP and user agent **from the request headers at ingest** (`x-forwarded-for` first hop / `x-real-ip`, `user-agent`) and overwrites any body-supplied values on the public path; they are forwarded raw (never hashed, never fabricated) as Meta `user_data.client_ip_address`/`client_user_agent` and TikTok `user.ip`/`user.user_agent`;
 - accepts batches of at most 100 events.
 
 This origin check supplements but does not replace the publishable key: browser keys are visible to storefront visitors and must not be treated as provider secrets. Third-party browser SDKs may still inspect the current document location; do not put personal or secret values in storefront URL paths or query strings.

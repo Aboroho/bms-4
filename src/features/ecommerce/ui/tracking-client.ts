@@ -15,6 +15,12 @@ export type ClientTrackingEvent = {
   event_id?: string;
   page_url?: string;
   referrer?: string;
+  /** Search events: the visitor's search text (e.g. for custom_data.search_string). */
+  search_string?: string;
+  /** Product/SKU ids this event refers to (ViewContent, cart and checkout events). */
+  content_ids?: string[];
+  content_name?: string;
+  content_type?: string;
   value?: number | string;
   currency?: 'BDT';
 };
@@ -205,12 +211,22 @@ function browserTrack(platform: 'meta' | 'google' | 'tiktok', config: PublicEcom
   const properties = {
     ...(event.value !== undefined ? { value: Number(event.value) } : {}),
     ...(event.currency ? { currency: event.currency } : {}),
+    ...(event.content_ids?.length ? { content_ids: event.content_ids } : {}),
+    ...(event.content_name ? { content_name: event.content_name } : {}),
+    ...(event.content_type ? { content_type: event.content_type } : {}),
+    ...(event.search_string ? { search_string: event.search_string } : {}),
   };
   if (platform === 'meta' && config.meta.enabled && config.meta.pixelId && w.fbq) {
     w.fbq('track', event.event_name, properties, { eventID: id });
   }
   if (platform === 'google' && config.google.enabled && config.google.measurementId && w.gtag) {
-    w.gtag('event', GOOGLE_EVENT_NAMES[event.event_name], { ...properties, event_id: id, page_location: event.page_url, page_referrer: event.referrer });
+    w.gtag('event', GOOGLE_EVENT_NAMES[event.event_name], {
+      ...properties,
+      ...(event.search_string ? { search_term: event.search_string } : {}),
+      event_id: id,
+      page_location: event.page_url,
+      page_referrer: event.referrer,
+    });
   }
   if (platform === 'tiktok' && config.tiktok.enabled && config.tiktok.pixelId && w.ttq?.track) {
     w.ttq.track(event.event_name, properties, { event_id: id });
@@ -296,6 +312,10 @@ export function createEcommerceTrackingClient(options: {
             event_time: Math.floor(Date.now() / 1000),
             ...(event.page_url ? { page_url: event.page_url } : {}),
             ...(event.referrer ? { referrer: event.referrer } : {}),
+            ...(event.search_string ? { search_string: event.search_string } : {}),
+            ...(event.content_ids?.length ? { content_ids: event.content_ids } : {}),
+            ...(event.content_name ? { content_name: event.content_name } : {}),
+            ...(event.content_type ? { content_type: event.content_type } : {}),
             ...(event.value !== undefined ? { value: event.value } : {}),
             ...(event.currency ? { currency: event.currency } : {}),
           }),

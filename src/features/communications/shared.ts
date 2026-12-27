@@ -30,6 +30,32 @@ export const ACCOUNT_STATUS_LABELS: Record<CommunicationAccountStatusKey, string
   DISCONNECTED: 'Disconnected',
 };
 
+/**
+ * Overall connection readiness, derived server-side from credential validity
+ * and webhook subscription health (kept separate so one can never mask the
+ * other):
+ *  - ready: credentials valid AND webhook subscription verified;
+ *  - webhook-incomplete: credentials valid, webhook subscription failed or
+ *    never verified (sending still works; inbound may not arrive);
+ *  - credentials-invalid: stored token failed verification;
+ *  - disconnected: staff disconnected the account;
+ *  - configuration-incomplete: no credentials stored yet.
+ */
+export type CommunicationReadinessKey =
+  | 'ready'
+  | 'webhook-incomplete'
+  | 'credentials-invalid'
+  | 'disconnected'
+  | 'configuration-incomplete';
+
+export const READINESS_LABELS: Record<CommunicationReadinessKey, string> = {
+  ready: 'Ready',
+  'webhook-incomplete': 'Webhook subscription incomplete',
+  'credentials-invalid': 'Credentials invalid',
+  disconnected: 'Disconnected',
+  'configuration-incomplete': 'Configuration incomplete',
+};
+
 /** One connected account as the settings page shows it. Never carries tokens. */
 export type CommunicationAccountView = {
   id: string;
@@ -48,6 +74,12 @@ export type CommunicationAccountView = {
   credentialsMask: string | null;
   lastVerifiedAt: string | null;
   lastError: string | null;
+  /** Webhook subscription health, separate from credential validity. */
+  webhookStatus: string | null;
+  webhookLastError: string | null;
+  webhookVerifiedAt: string | null;
+  /** Derived overall readiness for the settings UI. */
+  readiness: CommunicationReadinessKey;
   createdAt: string;
 };
 
@@ -105,6 +137,12 @@ export type ChatMessageView = {
   updatedAt: string;
   sentByName: string | null;
   failureMessage: string | null;
+  /** Provider failure code (structured); drives safe-retry classification. */
+  failureCode: string | null;
+  /** WhatsApp template identity retained for faithful retries. */
+  templateName: string | null;
+  templateLanguageCode: string | null;
+  externalMessageId?: string | null;
   attachments: Array<{ id: string; type: string; filename: string | null; url: string | null; mimeType: string | null }>;
 };
 

@@ -27,6 +27,33 @@ export type MetaPageCandidate = {
   instagramUsername: string | null;
 };
 
+export type MetaPageCandidatesResult = {
+  candidates: MetaPageCandidate[];
+  /** True when the safety cap stopped pagination before Meta ran out of Pages. */
+  truncated: boolean;
+};
+
+/** One app installed on a Page and the webhook fields it subscribed to. */
+export type PageAppSubscription = {
+  appId: string;
+  subscribedFields: string[];
+};
+
+export type WhatsAppPhoneNumberInfo = {
+  id: string;
+  displayPhoneNumber: string | null;
+  verifiedName: string | null;
+};
+
+/**
+ * The Page webhook fields this integration actually processes: inbound
+ * messages, outbound echoes, delivery receipts and read receipts. Subscribing
+ * to fewer fields than the pipeline handles silently loses receipts, so this
+ * list is the single source of truth — the connect/retry flows subscribe with
+ * it and verify it by read-back.
+ */
+export const PAGE_WEBHOOK_FIELDS = ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] as const;
+
 /** One message returned by the Conversation messages API (history sync). */
 export type FetchedConversationMessage = {
   id: string;
@@ -47,12 +74,27 @@ export type FetchedConversationPage = {
 export type MetaGraphClient = {
   /** Exchanges an OAuth code for a user access token. */
   exchangeCodeForToken(params: { appId: string; appSecret: string; redirectUri: string; code: string }): Promise<{ accessToken: string; expiresIn: number | null }>;
-  /** Lists the Pages (and their linked Instagram accounts) the user can connect. */
-  fetchPageCandidates(userAccessToken: string): Promise<MetaPageCandidate[]>;
-  /** Subscribes the app to the Page's messaging webhook fields. */
+  /**
+   * Lists ALL Pages (and their linked Instagram accounts) the user can
+   * connect, following Graph pagination safely (constructed cursors only —
+   * opaque `paging.next` URLs from the response are never fetched). A Graph
+   * error on a later page throws instead of silently returning a partial list.
+   */
+  fetchPageCandidates(userAccessToken: string): Promise<MetaPageCandidatesResult>;
+  /** Subscribes the app to the Page's messaging webhook fields (PAGE_WEBHOOK_FIELDS). */
   subscribePageWebhooks(params: { pageId: string; pageAccessToken: string }): Promise<void>;
-  /** Verifies a stored Page/Instagram token still works and returns basic profile info. */
-  testConnection(params: { externalAccountId: string; accessToken: string }): Promise<{ name: string | null }>;
+  /**
+   * Reads back which apps are installed on the Page and their subscribed
+   * webhook fields (GET /{page-id}/subscribed_apps) so a subscription can be
+   * VERIFIED, not merely attempted.
+   */
+  fetchPageAppSubscriptions(params: { pageId: string; pageAccessToken: string }): Promise<PageAppSubscription[]>;
+  /**
+   * Verifies a stored credential still works, using platform-appropriate
+   * Graph fields per platform (Page: id,name — Instagram: id,username,name —
+   * WhatsApp: display_phone_number,verified_name,quality_rating).
+   */
+  testConnection(params: { platform: 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP'; externalAccountId: string; accessToken: string }): Promise<{ name: string | null }>;
   /**
    * Resolves the conversation (UnifiedThread) ID between the Page and one
    * participant through the official Page Conversations API:
@@ -80,12 +122,23 @@ export type MetaGraphClient = {
    */
   verifyWhatsAppNumber(params: { phoneNumberId: string; accessToken: string }): Promise<{ displayPhoneNumber: string | null; verifiedName: string | null }>;
   /**
+   * Lists the phone numbers owned by a WABA (GET /{waba-id}/phone_numbers).
+   * Connecting a number REQUIRES the supplied phone-number id to appear here,
+   * which proves both WABA membership and that the token can access the WABA.
+   */
+  fetchWhatsAppPhoneNumbers(params: { wabaId: string; accessToken: string }): Promise<{ numbers: WhatsAppPhoneNumberInfo[]; truncated: boolean }>;
+  /**
    * Subscribes this app to a WhatsApp Business Account's webhooks
    * (POST /{waba-id}/subscribed_apps). WABA webhook delivery still requires
    * the callback + verification to be configured on the app's WhatsApp
    * product — this call only creates the WABA-side subscription.
    */
   subscribeWabaWebhooks(params: { wabaId: string; accessToken: string }): Promise<void>;
+  /**
+   * Reads back the apps subscribed to a WABA's webhooks
+   * (GET /{waba-id}/subscribed_apps) so the subscription can be verified.
+   */
+  fetchWabaAppSubscriptions(params: { wabaId: string; accessToken: string }): Promise<Array<{ appId: string }>>;
 };
 
 const GRAPH_BASE = 'https://graph.facebook.com';
@@ -109,6 +162,42 @@ async function graphJson(fetchImpl: MetaFetch, url: string, init?: RequestInit):
   return record;
 }
 
+/** Upper bound on cursor pages followed for list endpoints (100/page). */
+const MAX_CURSOR_PAGES = 10;
+
+/**
+ * Follows Graph cursor pagination SAFELY: subsequent requests are constructed
+ * by this client from `paging.cursors.after` — opaque `paging.next` URLs from
+ * a response are never fetched (a hostile or buggy upstream could otherwise
+ * redirect credential-bearing requests). Guards: repeated cursors throw,
+ * page counts are capped, and a Graph error on any page propagates (a partial
+ * list is never silently presented as complete).
+ */
+async function collectCursorPages<T>(
+  fetchPage: (afterCursor: string | null) => Promise<{ items: T[]; afterCursor: string | null }>,
+): Promise<{ items: T[]; truncated: boolean }> {
+  const items: T[] = [];
+  const seenCursors = new Set<string>();
+  let afterCursor: string | null = null;
+  for (let page = 0; page < MAX_CURSOR_PAGES; page += 1) {
+    const result = await fetchPage(afterCursor);
+    items.push(...result.items);
+    const next = result.afterCursor;
+    if (!next) return { items, truncated: false };
+    if (next.length > 4096) throw new Error('Meta returned a malformed pagination cursor.');
+    if (seenCursors.has(next)) throw new Error('Meta pagination did not progress (repeated cursor).');
+    seenCursors.add(next);
+    afterCursor = next;
+  }
+  return { items, truncated: true };
+}
+
+function pagingAfterCursor(body: Record<string, unknown>): string | null {
+  const paging = typeof body.paging === 'object' && body.paging !== null ? (body.paging as Record<string, unknown>) : null;
+  const cursors = paging && typeof paging.cursors === 'object' && paging.cursors !== null ? (paging.cursors as Record<string, unknown>) : null;
+  return cursors && typeof cursors.after === 'string' && cursors.after.length > 0 ? cursors.after : null;
+}
+
 export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fetch): MetaGraphClient {
   const base = `${GRAPH_BASE}/${version}`;
 
@@ -122,53 +211,92 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
     },
 
     async fetchPageCandidates(userAccessToken) {
-      const params = new URLSearchParams({
-        fields: 'id,name,access_token,instagram_business_account{id,username,name}',
-        limit: '100',
-        access_token: userAccessToken,
+      const { items, truncated } = await collectCursorPages<MetaPageCandidate>(async (afterCursor) => {
+        const params = new URLSearchParams({
+          fields: 'id,name,access_token,instagram_business_account{id,username,name}',
+          limit: '100',
+          access_token: userAccessToken,
+        });
+        if (afterCursor) params.set('after', afterCursor);
+        const body = await graphJson(fetchImpl, `${base}/me/accounts?${params.toString()}`);
+        const data = Array.isArray(body.data) ? body.data : [];
+        const candidates = data
+          .map((raw): MetaPageCandidate | null => {
+            const page = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
+            if (!page) return null;
+            const pageId = typeof page.id === 'string' ? page.id : null;
+            const name = typeof page.name === 'string' ? page.name : null;
+            const accessToken = typeof page.access_token === 'string' ? page.access_token : null;
+            if (!pageId || !accessToken) return null;
+            const ig = typeof page.instagram_business_account === 'object' && page.instagram_business_account !== null
+              ? (page.instagram_business_account as Record<string, unknown>)
+              : null;
+            return {
+              pageId,
+              name: name ?? `Page ${pageId}`,
+              accessToken,
+              instagramAccountId: ig && typeof ig.id === 'string' ? ig.id : null,
+              instagramUsername: ig && typeof ig.username === 'string' ? ig.username : null,
+            };
+          })
+          .filter((candidate): candidate is MetaPageCandidate => candidate !== null);
+        return { items: candidates, afterCursor: pagingAfterCursor(body) };
       });
-      const body = await graphJson(fetchImpl, `${base}/me/accounts?${params.toString()}`);
-      const data = Array.isArray(body.data) ? body.data : [];
-      return data
-        .map((raw): MetaPageCandidate | null => {
-          const page = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
-          if (!page) return null;
-          const pageId = typeof page.id === 'string' ? page.id : null;
-          const name = typeof page.name === 'string' ? page.name : null;
-          const accessToken = typeof page.access_token === 'string' ? page.access_token : null;
-          if (!pageId || !accessToken) return null;
-          const ig = typeof page.instagram_business_account === 'object' && page.instagram_business_account !== null
-            ? (page.instagram_business_account as Record<string, unknown>)
-            : null;
-          return {
-            pageId,
-            name: name ?? `Page ${pageId}`,
-            accessToken,
-            instagramAccountId: ig && typeof ig.id === 'string' ? ig.id : null,
-            instagramUsername: ig && typeof ig.username === 'string' ? ig.username : null,
-          };
-        })
-        .filter((candidate): candidate is MetaPageCandidate => candidate !== null);
+      // Defensive dedupe: a Page must never appear twice in the picker.
+      const seen = new Set<string>();
+      const candidates = items.filter((candidate) => {
+        if (seen.has(candidate.pageId)) return false;
+        seen.add(candidate.pageId);
+        return true;
+      });
+      return { candidates, truncated };
     },
 
     async subscribePageWebhooks({ pageId, pageAccessToken }) {
-      const params = new URLSearchParams({ subscribed_fields: 'messages,message_echoes', access_token: pageAccessToken });
+      const params = new URLSearchParams({ subscribed_fields: PAGE_WEBHOOK_FIELDS.join(','), access_token: pageAccessToken });
       await graphJson(fetchImpl, `${base}/${encodeURIComponent(pageId)}/subscribed_apps`, { method: 'POST', body: params });
     },
 
-    async testConnection({ externalAccountId, accessToken }) {
-      const params = new URLSearchParams({ fields: 'id,name,username,display_phone_number,verified_name', access_token: accessToken });
+    async fetchPageAppSubscriptions({ pageId, pageAccessToken }) {
+      const params = new URLSearchParams({ access_token: pageAccessToken });
+      const body = await graphJson(fetchImpl, `${base}/${encodeURIComponent(pageId)}/subscribed_apps?${params.toString()}`);
+      const data = Array.isArray(body.data) ? body.data : [];
+      return data
+        .map((raw): PageAppSubscription | null => {
+          const app = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
+          if (!app) return null;
+          const appId = typeof app.id === 'string' ? app.id : null;
+          if (!appId) return null;
+          const fields = Array.isArray(app.subscribed_fields)
+            ? app.subscribed_fields.filter((field): field is string => typeof field === 'string')
+            : [];
+          return { appId, subscribedFields: fields };
+        })
+        .filter((subscription): subscription is PageAppSubscription => subscription !== null);
+    },
+
+    async testConnection({ platform, externalAccountId, accessToken }) {
+      // Platform-appropriate field sets — never one generic list for all three.
+      const fields =
+        platform === 'WHATSAPP'
+          ? 'display_phone_number,verified_name,quality_rating'
+          : platform === 'INSTAGRAM'
+            ? 'id,username,name'
+            : 'id,name';
+      const params = new URLSearchParams({ fields, access_token: accessToken });
       const body = await graphJson(fetchImpl, `${base}/${encodeURIComponent(externalAccountId)}?${params.toString()}`);
       const name =
-        typeof body.name === 'string'
-          ? body.name
-          : typeof body.username === 'string'
-            ? body.username
-            : typeof body.verified_name === 'string'
-              ? body.verified_name
-              : typeof body.display_phone_number === 'string'
-                ? body.display_phone_number
-                : null;
+        platform === 'WHATSAPP'
+          ? typeof body.verified_name === 'string'
+            ? body.verified_name
+            : typeof body.display_phone_number === 'string'
+              ? body.display_phone_number
+              : null
+          : typeof body.name === 'string'
+            ? body.name
+            : typeof body.username === 'string'
+              ? body.username
+              : null;
       return { name };
     },
 
@@ -237,6 +365,47 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
     async subscribeWabaWebhooks({ wabaId, accessToken }) {
       const params = new URLSearchParams({ access_token: accessToken });
       await graphJson(fetchImpl, `${base}/${encodeURIComponent(wabaId)}/subscribed_apps`, { method: 'POST', body: params });
+    },
+
+    async fetchWhatsAppPhoneNumbers({ wabaId, accessToken }) {
+      const { items, truncated } = await collectCursorPages<WhatsAppPhoneNumberInfo>(async (afterCursor) => {
+        const params = new URLSearchParams({ fields: 'id,display_phone_number,verified_name', access_token: accessToken });
+        if (afterCursor) params.set('after', afterCursor);
+        const body = await graphJson(fetchImpl, `${base}/${encodeURIComponent(wabaId)}/phone_numbers?${params.toString()}`);
+        const data = Array.isArray(body.data) ? body.data : [];
+        const numbers = data
+          .map((raw): WhatsAppPhoneNumberInfo | null => {
+            const number = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
+            if (!number || typeof number.id !== 'string') return null;
+            return {
+              id: number.id,
+              displayPhoneNumber: typeof number.display_phone_number === 'string' ? number.display_phone_number : null,
+              verifiedName: typeof number.verified_name === 'string' ? number.verified_name : null,
+            };
+          })
+          .filter((number): number is WhatsAppPhoneNumberInfo => number !== null);
+        return { items: numbers, afterCursor: pagingAfterCursor(body) };
+      });
+      return { numbers: items, truncated };
+    },
+
+    async fetchWabaAppSubscriptions({ wabaId, accessToken }) {
+      const params = new URLSearchParams({ access_token: accessToken });
+      const body = await graphJson(fetchImpl, `${base}/${encodeURIComponent(wabaId)}/subscribed_apps?${params.toString()}`);
+      const data = Array.isArray(body.data) ? body.data : [];
+      return data
+        .map((raw): { appId: string } | null => {
+          const entry = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
+          if (!entry) return null;
+          // The documented shape nests the app under whatsapp_business_api_data
+          // in some responses and exposes id directly in others — accept both.
+          const nested = typeof entry.whatsapp_business_api_data === 'object' && entry.whatsapp_business_api_data !== null
+            ? (entry.whatsapp_business_api_data as Record<string, unknown>)
+            : null;
+          const appId = typeof entry.id === 'string' ? entry.id : nested && typeof nested.id === 'string' ? nested.id : null;
+          return appId ? { appId } : null;
+        })
+        .filter((entry): entry is { appId: string } => entry !== null);
     },
 
     async resolveConversationId({ pageId, platform, participantId, pageAccessToken }) {

@@ -22,23 +22,42 @@ export async function listCommunicationAccounts(storeId: string): Promise<Commun
     where: { storeId },
     orderBy: [{ platform: 'asc' }, { createdAt: 'asc' }],
   });
-  return accounts.map((account) => ({
-    id: account.id,
-    storeId: account.storeId,
-    platform: account.platform as CommunicationPlatformKey,
-    externalAccountId: account.externalAccountId,
-    displayName: account.displayName,
-    facebookPageId: account.facebookPageId,
-    instagramAccountId: account.instagramAccountId,
-    metaBusinessId: account.metaBusinessId,
-    status: account.connectionStatus as CommunicationAccountStatusKey,
-    tokenStatus: account.tokenStatus,
-    credentialsConfigured: hasStoredToken(account.encryptedAccessToken),
-    credentialsMask: maskStoredToken(account.encryptedAccessToken),
-    lastVerifiedAt: account.lastVerifiedAt?.toISOString() ?? null,
-    lastError: account.lastError,
-    createdAt: account.createdAt.toISOString(),
-  }));
+  return accounts.map((account) => {
+    const credentialsConfigured = hasStoredToken(account.encryptedAccessToken);
+    // Readiness is DERIVED from the two independent health axes so the UI can
+    // never conflate "token works" with "webhooks configured".
+    const readiness: CommunicationAccountView['readiness'] =
+      account.connectionStatus === 'DISCONNECTED'
+        ? 'disconnected'
+        : !credentialsConfigured
+          ? 'configuration-incomplete'
+          : account.connectionStatus === 'ERROR' || account.tokenStatus === 'invalid'
+            ? 'credentials-invalid'
+            : account.webhookStatus === 'ok'
+              ? 'ready'
+              : 'webhook-incomplete';
+    return {
+      id: account.id,
+      storeId: account.storeId,
+      platform: account.platform as CommunicationPlatformKey,
+      externalAccountId: account.externalAccountId,
+      displayName: account.displayName,
+      facebookPageId: account.facebookPageId,
+      instagramAccountId: account.instagramAccountId,
+      metaBusinessId: account.metaBusinessId,
+      status: account.connectionStatus as CommunicationAccountStatusKey,
+      tokenStatus: account.tokenStatus,
+      credentialsConfigured,
+      credentialsMask: maskStoredToken(account.encryptedAccessToken),
+      lastVerifiedAt: account.lastVerifiedAt?.toISOString() ?? null,
+      lastError: account.lastError,
+      webhookStatus: account.webhookStatus,
+      webhookLastError: account.webhookLastError,
+      webhookVerifiedAt: account.webhookVerifiedAt?.toISOString() ?? null,
+      readiness,
+      createdAt: account.createdAt.toISOString(),
+    };
+  });
 }
 
 export type MetaSettingsView = {
@@ -46,7 +65,9 @@ export type MetaSettingsView = {
   appConfigured: boolean;
   missingEnv: string[];
   graphApiVersion: string;
-  /** OAuth start is possible only when app id/secret and a redirect URI exist. */
+  /** Whether stored credentials can be encrypted/decrypted on this deployment. */
+  encryptionReady: boolean;
+  /** OAuth start is possible only when app id/secret, a redirect URI, and encryption readiness exist. */
   oauthAvailable: boolean;
   webhook: MetaWebhookEndpointView;
   /** When Meta last completed the webhook GET verification handshake. */
@@ -65,7 +86,8 @@ export async function getMetaSettingsView(storeId: string): Promise<MetaSettings
     appConfigured: config.configured,
     missingEnv: config.missing,
     graphApiVersion: config.graphApiVersion,
-    oauthAvailable: Boolean(config.appId && config.appSecret && metaOAuthRedirectUri()),
+    encryptionReady: config.encryptionReady,
+    oauthAvailable: Boolean(config.appId && config.appSecret && config.encryptionReady && metaOAuthRedirectUri()),
     webhook: metaWebhookEndpointView(),
     webhookVerifiedAt: typeof verifiedValue?.verifiedAt === 'string' ? verifiedValue.verifiedAt : null,
     accounts,

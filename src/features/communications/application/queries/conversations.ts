@@ -283,6 +283,10 @@ function messageView(message: {
   updatedAt: Date;
   sentByName: string | null;
   failureMessage: string | null;
+  failureCode: string | null;
+  templateName: string | null;
+  templateLanguageCode: string | null;
+  externalMessageId: string | null;
   attachments: Array<{ id: string; type: string; filename: string | null; url: string | null; mimeType: string | null }>;
 }): ChatMessageView {
   return {
@@ -295,6 +299,10 @@ function messageView(message: {
     updatedAt: message.updatedAt.toISOString(),
     sentByName: message.sentByName,
     failureMessage: message.failureMessage,
+    failureCode: message.failureCode,
+    templateName: message.templateName,
+    templateLanguageCode: message.templateLanguageCode,
+    externalMessageId: message.externalMessageId,
     attachments: message.attachments.map((attachment) => ({
       id: attachment.id,
       type: attachment.type,

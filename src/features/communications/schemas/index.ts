@@ -50,6 +50,12 @@ export const conversationIdSchema = z.object({
   conversationId: z.string().trim().min(1).max(60),
 });
 
+export const retryMessageSchema = z.object({
+  messageId: z.string().trim().min(1).max(60),
+  /** Staff-confirmed resend after ambiguous-outcome reconciliation found no echo. */
+  confirmAmbiguous: z.boolean().optional(),
+});
+
 export const syncConversationSchema = z.object({
   conversationId: z.string().trim().min(1).max(60),
   older: z.boolean().optional(),
