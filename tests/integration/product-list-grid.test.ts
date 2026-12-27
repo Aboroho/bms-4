@@ -4,7 +4,7 @@ import { InventoryBucket, type PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique, stockIn } from '../helpers/factories';
 import { createProduct, archiveProduct, deactivateProduct } from '@/features/catalogue/server';
-import { listProductGrid, getProductCartOptions } from '@/features/catalogue/application/queries/product-grid';
+import { listProductGrid, getProductCartOptions, getProductQuickView } from '@/features/catalogue/application/queries/product-grid';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**
@@ -391,5 +391,35 @@ describe('sellable items are filtered in the database, not in Node.js', () => {
       const page = await listProductGrid({ status, page: 1, pageSize: 50 });
       expect(page.total).toBe(page.counts[status]);
     }
+  });
+});
+
+describe('product quick view read model', () => {
+  it('returns variant info without any stock figures to a viewer lacking inventory.stock.view', async () => {
+    const id = await makeProduct('Quick view gated');
+    const stockItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: id }, select: { id: true } });
+    await stockIn(prisma, { storeId, stockItemId: stockItem.id, quantity: 7 });
+    const viewer = await createUserContext(prisma, { permissions: ['products.view'], storeIds: [storeId] });
+
+    const view = await getProductQuickView(viewer, id);
+    expect(view!.variants).toHaveLength(1);
+    expect(view!.variants[0]!.stockItemId).toBe(stockItem.id);
+    // Not queried at all — never an invented zero.
+    expect(view!.availableByStockItemId).toBeNull();
+  });
+
+  it('returns Stock-page scoped Available figures only under inventory.stock.view', async () => {
+    const id = await makeProduct('Quick view scoped');
+    const stockItem = await prisma.stockItem.findFirstOrThrow({ where: { productId: id }, select: { id: true } });
+    await stockIn(prisma, { storeId, stockItemId: stockItem.id, quantity: 7 });
+    const stockViewer = await createUserContext(prisma, { permissions: ['products.view', 'inventory.stock.view'], storeIds: [storeId] });
+
+    const view = await getProductQuickView(stockViewer, id);
+    // Visible scope covers the stock-view assignment; order scope does not.
+    expect(view!.availableByStockItemId).toEqual({ [stockItem.id]: { order: 0, visible: 7 } });
+  });
+
+  it('returns null for an unknown product', async () => {
+    expect(await getProductQuickView(admin, 'does-not-exist')).toBeNull();
   });
 });

@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
@@ -197,14 +198,12 @@ export function TransferForm({
               <div className="divide-y rounded-lg border">
                 {draft.lines.map((line) => (
                   <div key={line.stockItemId} className="flex flex-wrap items-center gap-3 p-3">
-                    {line.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
-                    ) : (
-                      <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                        <Package className="size-4" aria-hidden />
-                      </span>
-                    )}
+                    <PreviewableImage
+                      src={line.imageUrl}
+                      alt={`${line.sku} image`}
+                      className="size-10 shrink-0 rounded"
+                      placeholder={<Package className="size-4" aria-hidden />}
+                    />
                     <div className="min-w-0 flex-1">
                       <p className="break-words text-sm font-medium">{line.title}</p>
                       <p className="font-mono text-xs text-muted-foreground">

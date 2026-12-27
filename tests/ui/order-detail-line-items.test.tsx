@@ -1,13 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { Tabs } from '@/components/ui/tabs';
 import { OrderDetailLineItemsTab } from '@/features/orders/ui/components/order-detail-line-items-tab';
 import type { OrderDetailTabProps } from '@/features/orders/ui/components/order-detail-tab-props';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), message: vi.fn() } }));
-vi.mock('@/features/orders/server/actions', () => ({ updateOrderAction: vi.fn(), changeOrderStatusAction: vi.fn() }));
-vi.mock('@/features/orders/server/picker.actions', () => ({ orderCatalogueFilterOptionsAction: vi.fn() }));
+vi.mock('@/features/orders/server/actions', () => ({
+  updateOrderAction: vi.fn(),
+  changeOrderStatusAction: vi.fn(),
+  updateOrderLinesAction: vi.fn(async () => ({ ok: true, data: { id: 'order-1' } })),
+}));
+vi.mock('@/features/orders/server/picker.actions', () => ({
+  orderCatalogueFilterOptionsAction: vi.fn(async () => ({ ok: true, data: { categories: [], brands: [] } })),
+  orderProductDetailAction: vi.fn(async () => ({ ok: true, data: null })),
+}));
 vi.mock('@/features/orders/ui/components//order-product-picker', () => ({ OrderProductPicker: () => null }));
 
 afterEach(() => cleanup());
@@ -280,5 +288,84 @@ describe('order detail inline line items', () => {
     // Items wrap compactly on narrow screens.
     const lists = section.querySelectorAll('ul');
     expect(lists.length).toBeGreaterThan(0);
+  });
+});
+
+describe('edit items modal and image previews', () => {
+  function editableProps() {
+    return {
+      ...tabProps(),
+      requiresEditReason: true,
+      canEditLineItems: true,
+      orderEditorLines: [
+        {
+          id: 'line-1',
+          stockItemId: 'si-1',
+          sku: 'SHOE-RED-42',
+          productTitle: 'Canvas Shoe',
+          variantLabel: 'Red · 42',
+          imageUrl: 'https://example.test/shoe.jpg',
+          quantity: 2,
+          unitPrice: '900.00',
+          listPrice: '1000.00',
+          discountType: null,
+          discountValue: null,
+          productId: 'prod-shoe',
+          attributeSelection: { colour: 'red', size: '42' },
+          attributeValues: ['Red', '42'],
+        },
+      ],
+    } as unknown as OrderDetailTabProps;
+  }
+
+  it('keeps the Edit items title, drops the description entirely, and puts Reason last', async () => {
+    const user = userEvent.setup();
+    renderTab(editableProps());
+    await user.click(screen.getByRole('button', { name: 'Edit items' }));
+
+    expect(await screen.findByRole('heading', { name: 'Edit items' })).toBeInTheDocument();
+    // Neither description variant survives — there is no replacement text.
+    expect(screen.queryByText(/re-prices the order/)).toBeNull();
+    expect(screen.queryByText(/restricted edit after dispatch/)).toBeNull();
+
+    // Reason renders after the pricing summary (Customer pays), i.e. as the
+    // last form section before the footer.
+    const reasonLabel = screen.getByText('Reason for this restricted edit (required)');
+    const customerPays = screen.getByText('Customer pays');
+    expect(customerPays.compareDocumentPosition(reasonLabel) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const textarea = reasonLabel.closest('label')!.querySelector('textarea')!;
+    expect(textarea).toHaveAttribute('maxlength', '500');
+  });
+
+  it('opens the shared viewer from a line image without navigating', async () => {
+    const user = userEvent.setup();
+    renderTab(tabProps());
+    const shoeSku = screen.getAllByText('SHOE-RED-42')[0]!;
+    const shoeLine = shoeSku.closest('.rounded-xl') as HTMLElement;
+    const preview = within(shoeLine).getByRole('button', { name: 'Preview image of SHOE-RED-42 image' });
+    expect(preview.closest('a')).toBeNull();
+
+    await user.click(preview);
+    const viewer = within(await screen.findByRole('dialog'));
+    expect(viewer.getByRole('img')).toHaveAttribute('src', 'https://example.test/shoe.jpg');
+  });
+
+  it('opens the shared viewer from exchange relationship item images too', async () => {
+    const user = userEvent.setup();
+    renderTab(tabProps());
+    const section = screen.getByTestId('exchange-relationship');
+    const preview = within(section).getAllByRole('button', { name: 'Preview image of SHOE-RED-42 image' })[0]!;
+    expect(preview.closest('a')).toBeNull();
+
+    await user.click(preview);
+    await waitFor(() => expect(screen.getByRole('dialog')).toBeInTheDocument());
+    expect(within(screen.getByRole('dialog')).getByRole('img')).toHaveAttribute('src', 'https://example.test/shoe.jpg');
+  });
+
+  it('renders the placeholder inert — no preview button where there is no photo', () => {
+    renderTab(tabProps());
+    const bagLine = screen.getAllByText('BAG-BLK-01')[0]!.closest('.rounded-xl') as HTMLElement;
+    expect(bagLine.querySelector('img')).toBeNull();
+    expect(within(bagLine).queryByRole('button', { name: /Preview image/ })).toBeNull();
   });
 });

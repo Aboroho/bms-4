@@ -1,3 +1,4 @@
+import { PreviewableImage } from '@/components/shared/image-preview';
 import type { ReactNode } from 'react';
 import { PackageSearch } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
@@ -50,20 +51,12 @@ export function OrderExpandedRow({ order }: { order: OrderListCardRow }) {
           <ul className="divide-y rounded-lg border bg-background/60">
             {order.lines.map((line) => (
               <li key={line.id} className="flex min-w-0 items-start gap-2 px-2 py-2 sm:gap-2.5 sm:px-2.5">
-                {line.stockItem?.imageUrl || line.stockItem?.product.primaryImage ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    loading="lazy"
-                    decoding="async"
-                    src={line.stockItem.imageUrl ?? line.stockItem.product.primaryImage ?? ''}
-                    alt=""
-                    className="size-8 shrink-0 rounded border object-cover sm:size-9"
-                  />
-                ) : (
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground sm:size-9">
-                    <PackageSearch className="size-3.5" aria-hidden="true" />
-                  </span>
-                )}
+                <PreviewableImage
+                  src={line.stockItem?.imageUrl ?? line.stockItem?.product.primaryImage ?? null}
+                  alt={`${line.sku} image`}
+                  className="size-8 shrink-0 rounded sm:size-9"
+                  placeholder={<PackageSearch className="size-3.5" aria-hidden="true" />}
+                />
 
                 <div className="min-w-0 flex-1">
                   <p className="break-words text-sm font-medium leading-snug text-foreground">

@@ -94,6 +94,39 @@ export type ProductCartOptions = {
   options: ProductCartOption[];
 };
 
+/**
+ * One Product List quick-view attempt: the product's real sellable variants
+ * (never synthesised combinations) with the Available figure in both Stock
+ * scopes when — and only when — the viewer holds `inventory.stock.view` in
+ * at least one assigned store. `availableByStockItemId` is null when stock
+ * was not queried at all, which the UI must render as "not shown", never as
+ * zero.
+ */
+export type ProductQuickViewVariant = {
+  stockItemId: string;
+  sku: string;
+  variantId: string | null;
+  label: string | null;
+  attributeValueIds: string[];
+  imageUrl: string | null;
+  price: string;
+  listPrice: string | null;
+};
+
+export type ProductQuickView = {
+  productId: string;
+  title: string;
+  baseSku: string;
+  productType: ProductType;
+  imageUrl: string | null;
+  sellable: boolean;
+  reason: string | null;
+  axes: ProductCartAxis[];
+  variants: ProductQuickViewVariant[];
+  /** Available as {order scope, visible scope} per stock item; null = not queried (no permission). */
+  availableByStockItemId: Record<string, { order: number; visible: number }> | null;
+};
+
 export type ProductGridFilters = {
   q?: string;
   status: ProductStatusTab;

@@ -84,6 +84,24 @@ const ORDER_DETAIL_SELECT = {
     select: {
       id: true,
       stockItemId: true,
+      // Catalogue identity behind the stock item, batched with the line read
+      // (no per-line query): the order-detail line editor needs the owning
+      // product and the variant's structured attribute selection to offer
+      // in-place attribute editing. Additive select — cache entries written
+      // before this field existed simply lack it and the editor degrades to
+      // the historical snapshot label/chips.
+      stockItem: {
+        select: {
+          productId: true,
+          variant: {
+            select: {
+              attributes: {
+                select: { attributeId: true, attributeValueId: true },
+              },
+            },
+          },
+        },
+      },
       productTitle: true,
       variantLabel: true,
       sku: true,

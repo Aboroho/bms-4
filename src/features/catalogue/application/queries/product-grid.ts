@@ -2,9 +2,13 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
+import { getStoresWithPermission } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
+import { getProductStockVisibility } from '@/features/stock/server';
 import type {
   ProductCartOption,
   ProductCartOptions,
+  ProductQuickView,
   ProductGridCard,
   ProductGridFilters,
   ProductStatusCounts,
@@ -426,5 +430,59 @@ export async function getProductCartOptions(productId: string): Promise<ProductC
     reason: options.length > 0 ? null : 'This product has no active sellable variant.',
     axes,
     options,
+  };
+}
+
+/**
+ * One product's quick view for the Product List: the same sellable-variant
+ * read the Add to Cart dialog uses (real combinations only; inactive or
+ * archived products contribute no variants, never invented ones), plus the
+ * Stock page's Available figures in both scopes when the viewer holds
+ * `inventory.stock.view` in at least one assigned store.
+ *
+ * Stock is read through `getProductStockVisibility` — the existing scoped
+ * Stock read model, which resolves the order/visible store union from the
+ * session — and ONLY under that permission. Without it the result carries
+ * `availableByStockItemId: null` (not queried), so the UI shows product and
+ * variant information without quantities instead of implying zero stock.
+ * A forged direct action call cannot widen either scope: the store union
+ * never comes from the client.
+ */
+export async function getProductQuickView(user: SessionUser, productId: string): Promise<ProductQuickView | null> {
+  const cart = await getProductCartOptions(productId);
+  if (!cart) return null;
+
+  let availableByStockItemId: ProductQuickView['availableByStockItemId'] = null;
+  const mayViewStock = user.isSuperAdmin || getStoresWithPermission(user, 'inventory.stock.view').length > 0;
+  if (mayViewStock) {
+    const visibility = await getProductStockVisibility(user, productId);
+    if (visibility) {
+      availableByStockItemId = {};
+      for (const item of visibility.items) {
+        availableByStockItemId[item.stockItemId] = item.figures.available;
+      }
+    }
+  }
+
+  return {
+    productId: cart.productId,
+    title: cart.title,
+    baseSku: cart.baseSku,
+    productType: cart.productType,
+    imageUrl: cart.imageUrl,
+    sellable: cart.sellable,
+    reason: cart.reason,
+    axes: cart.axes,
+    variants: cart.options.map((option) => ({
+      stockItemId: option.stockItemId,
+      sku: option.sku,
+      variantId: option.variantId,
+      label: option.variantLabel,
+      attributeValueIds: option.attributeValueIds,
+      imageUrl: option.imageUrl,
+      price: option.price,
+      listPrice: option.listPrice,
+    })),
+    availableByStockItemId,
   };
 }

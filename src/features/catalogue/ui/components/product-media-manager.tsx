@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { toast } from 'sonner';
@@ -211,8 +212,11 @@ export function ProductMediaManager({
           </p>
           {primaryImage ? (
             <div className="relative size-32 overflow-hidden rounded-xl border-2 border-primary bg-muted">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={primaryImage} alt={images.find((image) => image.url === primaryImage)?.alt ?? 'Primary product image'} className="size-full object-cover" />
+              <PreviewableImage
+                src={primaryImage}
+                alt={images.find((image) => image.url === primaryImage)?.alt ?? 'Primary product image'}
+                className="size-full rounded-none border-0"
+              />
               <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded-full bg-primary px-2 py-0.5 text-xs font-medium text-primary-foreground">
                 <Star className="size-3" /> Primary
               </span>

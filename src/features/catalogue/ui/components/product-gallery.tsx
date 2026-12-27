@@ -1,4 +1,5 @@
 'use client';
+import { ImagePreview } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { ChevronLeft, ChevronRight, ImageOff } from 'lucide-react';
@@ -73,13 +74,19 @@ export function ProductGallery({
   return (
     <div className="min-w-0 space-y-2">
       <div className="relative overflow-hidden rounded-xl border bg-muted/20">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img
+        <ImagePreview
           src={current.url}
           alt={current.alt ?? title}
-          className="aspect-square w-full object-contain"
-          data-testid="gallery-main-image"
-        />
+          className="block w-full focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={current.url}
+            alt={current.alt ?? title}
+            className="block aspect-square w-full object-contain"
+            data-testid="gallery-main-image"
+          />
+        </ImagePreview>
         {all.length > 1 ? (
           <>
             <button

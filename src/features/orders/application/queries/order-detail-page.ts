@@ -684,17 +684,33 @@ export async function loadOrderDetailPage(id: string) {
   const editorLinesByStock = new Map<string, {
     id: string; stockItemId: string; sku: string; productTitle: string; variantLabel: string | null; imageUrl: string | null;
     quantity: number; unitPrice: string; listPrice: string; discountType: 'FIXED' | 'PERCENT' | null; discountValue: string | null;
+    /** Owning catalogue product + the line variant's structured attribute
+     *  selection, when the cached aggregate carries them (entries written
+     *  before the stock-item identity was selected lack both — the editor
+     *  then keeps the historical snapshot only). */
+    productId: string | null; attributeSelection: Record<string, string> | null;
+    /** Historical attribute value labels from the line snapshot, shown as
+     *  chips whenever no live product detail could be loaded. */
+    attributeValues: string[];
   }>();
   for (const line of order.lines) {
     const existing = editorLinesByStock.get(line.stockItemId);
     const discountType = (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null;
     const lineDiscountValue = line.discountValue?.toString() ?? null;
     if (!existing) {
+      const selectionEntries = (line.stockItem?.variant?.attributes ?? []).map(
+        (attribute) => [attribute.attributeId, attribute.attributeValueId] as const,
+      );
       editorLinesByStock.set(line.stockItemId, {
         id: line.id, stockItemId: line.stockItemId, sku: line.sku, productTitle: line.productTitle,
         variantLabel: line.variantLabel, imageUrl: line.imageUrl ?? null, quantity: line.quantity,
         unitPrice: line.unitPrice.toString(), listPrice: (line.listPrice ?? line.unitPrice).toString(),
         discountType, discountValue: lineDiscountValue,
+        productId: line.stockItem?.productId ?? null,
+        attributeSelection: selectionEntries.length > 0 ? Object.fromEntries(selectionEntries) : null,
+        attributeValues: Array.isArray(line.attributesSnapshot)
+          ? line.attributesSnapshot.filter((value): value is string => typeof value === 'string')
+          : [],
       });
     } else {
       existing.quantity += line.quantity;

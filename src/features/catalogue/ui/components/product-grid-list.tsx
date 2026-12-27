@@ -73,7 +73,12 @@ export function ProductStatusTabs({
   );
 }
 
-/** The responsive grid itself: 1 column on a phone, growing to 4 on wide screens. */
+/**
+ * The responsive grid itself: exactly two cards per row on a phone, growing
+ * through the breakpoints to five per row on desktop. Cards stay compact at
+ * phone widths (two-up ecommerce density) without the title or SKU ever
+ * overflowing its column.
+ */
 export function ProductGrid({
   rows,
   userId,
@@ -103,7 +108,7 @@ export function ProductGrid({
     );
   }
   return (
-    <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+    <ul className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5" data-testid="product-grid">
       {rows.map((product) => (
         <ProductCard
           key={product.id}

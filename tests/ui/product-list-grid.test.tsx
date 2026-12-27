@@ -14,6 +14,7 @@ import userEvent from '@testing-library/user-event';
  */
 
 const getProductCartOptionsAction = vi.fn();
+const getProductQuickViewAction = vi.fn();
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
@@ -23,6 +24,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), message: vi.fn() } }));
 vi.mock('@/features/catalogue/server/actions', () => ({
   getProductCartOptionsAction: (...args: unknown[]) => getProductCartOptionsAction(...args),
+  getProductQuickViewAction: (...args: unknown[]) => getProductQuickViewAction(...args),
   getProductDuplicationSourceAction: vi.fn(),
   activateProductAction: vi.fn(),
   deactivateProductAction: vi.fn(),
@@ -79,6 +81,7 @@ function renderGrid(products: ProductGridCard[], options: { cartEnabled?: boolea
 beforeEach(() => {
   window.localStorage.clear();
   getProductCartOptionsAction.mockReset();
+  getProductQuickViewAction.mockReset();
 });
 
 describe('status tabs', () => {
@@ -136,13 +139,13 @@ describe('product card grid', () => {
     expect(screen.getByText(/3 sellable variants/)).toBeInTheDocument();
   });
 
-  it('uses a responsive grid rather than a table, with no expandable rows', () => {
+  it('uses exactly two columns on phones and five on desktop, rather than a table', () => {
     renderGrid([card(), card({ id: 'p2', title: 'Canvas bag' })]);
     const list = screen.getByText('Leather bag').closest('ul')!;
-    expect(list.className).toContain('grid-cols-1');
-    expect(list.className).toContain('sm:grid-cols-2');
-    expect(list.className).toContain('lg:grid-cols-3');
-    expect(list.className).toContain('xl:grid-cols-4');
+    const tokens = list.className.split(/\s+/);
+    expect(tokens).toContain('grid-cols-2');
+    expect(tokens).not.toContain('grid-cols-1');
+    expect(tokens).toContain('xl:grid-cols-5');
     // No table anywhere on the list.
     expect(document.querySelector('table')).toBeNull();
     expect(document.querySelector('[data-expand-toggle]')).toBeNull();
@@ -444,5 +447,155 @@ describe('Add to Cart dialog', () => {
     await userEvent.click(dialog.getByRole('button', { name: /Add to cart/ }));
     expect(getProductCartOptionsAction).toHaveBeenCalledTimes(1);
     expect(getProductCartOptionsAction).toHaveBeenCalledWith({ productId: 'p1' });
+  });
+});
+
+describe('product card quick view', () => {
+  const axes = [
+    {
+      attributeId: 'attr-colour',
+      name: 'Colour',
+      values: [
+        { id: 'v-red', value: 'Red', imageUrl: null },
+        { id: 'v-blue', value: 'Blue', imageUrl: null },
+      ],
+    },
+    {
+      attributeId: 'attr-size',
+      name: 'Size',
+      values: [
+        { id: 'v-m', value: 'M', imageUrl: null },
+        { id: 'v-l', value: 'L', imageUrl: null },
+      ],
+    },
+  ];
+
+  const variantQuickView = (availableByStockItemId: Record<string, { order: number; visible: number }> | null) => ({
+    ok: true,
+    data: {
+      productId: 'p1',
+      title: 'Leather bag',
+      baseSku: 'BAG-001',
+      productType: 'VARIANT',
+      imageUrl: '/bag-base.jpg',
+      sellable: true,
+      reason: null,
+      axes,
+      variants: [
+        { stockItemId: 'si-red-m', sku: 'BAG-001-RED-M', variantId: 'var-red-m', label: 'Red · M', attributeValueIds: ['v-red', 'v-m'], imageUrl: null, price: '1500.00', listPrice: '1800.00' },
+        { stockItemId: 'si-blue-l', sku: 'BAG-001-BLUE-L', variantId: 'var-blue-l', label: 'Blue · L', attributeValueIds: ['v-blue', 'v-l'], imageUrl: null, price: '1700.00', listPrice: null },
+      ],
+      availableByStockItemId,
+    },
+  });
+
+  async function openQuickView() {
+    await userEvent.click(screen.getByRole('button', { name: /Quick view Leather bag/ }));
+    return within(await screen.findByRole('dialog'));
+  }
+
+  it('is a distinct action that lazily opens the real matrix with prices and scoped stock', async () => {
+    // Red·L does not exist: the cell must stay empty, never an invented variant.
+    getProductQuickViewAction.mockResolvedValue(variantQuickView({ 'si-red-m': { order: 3, visible: 5 }, 'si-blue-l': { order: 0, visible: 2 } }));
+    renderGrid([card({ productType: 'VARIANT', sellableCount: 2 })]);
+    // Nothing is fetched for every card at list load.
+    expect(getProductQuickViewAction).not.toHaveBeenCalled();
+
+    const dialog = await openQuickView();
+    expect(getProductQuickViewAction).toHaveBeenCalledTimes(1);
+    expect(getProductQuickViewAction).toHaveBeenCalledWith({ productId: 'p1' });
+    expect(dialog.getByText('Quick view')).toBeInTheDocument();
+    expect(dialog.getByText(/Red/)).toBeInTheDocument();
+    expect(dialog.getByText(/Blue/)).toBeInTheDocument();
+    expect(dialog.getByText('৳1,500.00')).toBeInTheDocument();
+    // Available figures keep the Stock page notation: order (visible).
+    expect(dialog.getByText('Available shown as order scope (visible scope).')).toBeInTheDocument();
+    expect(dialog.getAllByText('—').length).toBeGreaterThan(0);
+    expect(dialog.queryByText('BAG-001-RED-L')).toBeNull();
+  });
+
+  it('shows product and variant info without quantities when stock was not queried', async () => {
+    getProductQuickViewAction.mockResolvedValue(variantQuickView(null));
+    renderGrid([card({ productType: 'VARIANT', sellableCount: 2 })]);
+
+    const dialog = await openQuickView();
+    expect(dialog.getByText('৳1,500.00')).toBeInTheDocument();
+    expect(dialog.getByText(/Stock quantities are hidden without stock-view permission/)).toBeInTheDocument();
+    // Unqueried stock is never presented as a zero figure.
+    expect(dialog.queryByText(/\(0\)/)).toBeNull();
+    expect(dialog.queryByText('Available shown as order scope (visible scope).')).toBeNull();
+  });
+
+  it('gives regular products a useful quick view', async () => {
+    getProductQuickViewAction.mockResolvedValue({
+      ok: true,
+      data: {
+        productId: 'p1',
+        title: 'Leather bag',
+        baseSku: 'BAG-001',
+        productType: 'REGULAR',
+        imageUrl: null,
+        sellable: true,
+        reason: null,
+        axes: [],
+        variants: [
+          { stockItemId: 'si-reg', sku: 'BAG-001-REG', variantId: null, label: null, attributeValueIds: [], imageUrl: null, price: '1500.00', listPrice: null },
+        ],
+        availableByStockItemId: { 'si-reg': { order: 7, visible: 9 } },
+      },
+    });
+    renderGrid([card()]);
+
+    const dialog = await openQuickView();
+    expect(dialog.getByText('BAG-001-REG')).toBeInTheDocument();
+    expect(dialog.getByText('৳1,500.00')).toBeInTheDocument();
+  });
+
+  it('shows a loading state, then an error with retry', async () => {
+    let resolveFirst: (value: unknown) => void = () => {};
+    const pending = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    getProductQuickViewAction.mockReturnValueOnce(pending);
+    getProductQuickViewAction.mockResolvedValueOnce(variantQuickView({ 'si-red-m': { order: 3, visible: 5 }, 'si-blue-l': { order: 0, visible: 2 } }));
+    renderGrid([card({ productType: 'VARIANT', sellableCount: 2 })]);
+
+    await userEvent.click(screen.getByRole('button', { name: /Quick view Leather bag/ }));
+    const loadingDialog = within(await screen.findByRole('dialog'));
+    expect(loadingDialog.getByRole('status')).toHaveTextContent(/Loading product/);
+    resolveFirst({ ok: false, error: 'Quick view failed.' });
+    expect(await screen.findByText('Quick view failed.')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    const retried = within(await screen.findByRole('dialog'));
+    expect(await retried.findByText('৳1,500.00')).toBeInTheDocument();
+    expect(getProductQuickViewAction).toHaveBeenCalledTimes(2);
+  });
+
+  it('caches the loaded product for the session — reopening makes no second request', async () => {
+    getProductQuickViewAction.mockResolvedValue(variantQuickView({ 'si-red-m': { order: 3, visible: 5 }, 'si-blue-l': { order: 0, visible: 2 } }));
+    renderGrid([card({ productType: 'VARIANT', sellableCount: 2 })]);
+
+    const dialog = await openQuickView();
+    expect(dialog.getByText('৳1,500.00')).toBeInTheDocument();
+    await userEvent.click(dialog.getByRole('button', { name: 'Close' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+
+    const reopened = await openQuickView();
+    expect(reopened.getByText('৳1,500.00')).toBeInTheDocument();
+    expect(getProductQuickViewAction).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens the shared image viewer from the photo instead of navigating, while the title still links', async () => {
+    renderGrid([card({ primaryImage: '/bag.jpg' })]);
+    const item = screen.getByText('Leather bag').closest('li')!;
+    const preview = within(item).getByRole('button', { name: 'Preview image of Leather bag image' });
+    expect(preview.closest('a')).toBeNull();
+    expect(within(item).getByRole('link', { name: 'Leather bag' })).toHaveAttribute('href', '/products/p1');
+    expect(within(item).getByRole('link', { name: /View Product/ })).toHaveAttribute('href', '/products/p1');
+
+    await userEvent.click(preview);
+    const viewer = within(await screen.findByRole('dialog'));
+    expect(viewer.getByRole('img')).toHaveAttribute('src', '/bag.jpg');
   });
 });

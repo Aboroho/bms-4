@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
@@ -124,14 +125,12 @@ export function SelectExchangeDialog({
                         onChange={(event) => setChecked((current) => ({ ...current, [line.id]: event.target.checked }))}
                       />
                     </label>
-                    {line.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded-md border object-cover" />
-                    ) : (
-                      <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
-                        <ArrowLeftRight className="size-4" aria-hidden />
-                      </span>
-                    )}
+                    <PreviewableImage
+                      src={line.imageUrl ?? null}
+                      alt={`${line.sku} image`}
+                      className="size-10 shrink-0 rounded-md"
+                      placeholder={<ArrowLeftRight className="size-4" aria-hidden />}
+                    />
                     <p className="min-w-0 break-all font-mono text-sm font-medium">{line.sku}</p>
                   </div>
                   <div className="flex min-w-0 flex-wrap items-center gap-2 pl-0 md:pl-11">

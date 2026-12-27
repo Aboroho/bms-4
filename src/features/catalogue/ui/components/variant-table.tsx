@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { Package } from 'lucide-react';
@@ -118,14 +119,12 @@ export function VariantTable({
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center gap-2">
-                    {variant.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img src={variant.imageUrl} alt="" className="size-8 shrink-0 rounded border object-cover" />
-                    ) : (
-                      <span className="flex size-8 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                        <Package className="size-3.5" aria-hidden />
-                      </span>
-                    )}
+                    <PreviewableImage
+                      src={variant.imageUrl}
+                      alt={`${variant.sku} image`}
+                      className="size-8 shrink-0 rounded"
+                      placeholder={<Package className="size-3.5" aria-hidden />}
+                    />
                     <div className="min-w-0">
                       <p className="whitespace-nowrap font-medium">{variant.label}</p>
                       {/* Where the price comes from stays visible, just not in a
@@ -188,14 +187,12 @@ export function VariantTable({
           >
             <div className="flex items-start justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
-                {variant.imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={variant.imageUrl} alt="" className="size-9 shrink-0 rounded border object-cover" />
-                ) : (
-                  <span className="flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                    <Package className="size-4" aria-hidden />
-                  </span>
-                )}
+                <PreviewableImage
+                  src={variant.imageUrl}
+                  alt={`${variant.sku} image`}
+                  className="size-9 shrink-0 rounded"
+                  placeholder={<Package className="size-4" aria-hidden />}
+                />
                 <div className="min-w-0">
                   <p className="truncate text-sm font-medium">{variant.label}</p>
                   <p className="truncate font-mono text-xs text-muted-foreground">{variant.sku}</p>

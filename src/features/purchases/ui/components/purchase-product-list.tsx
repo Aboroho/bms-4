@@ -1,4 +1,5 @@
 "use client";
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from "react";
 import { ChevronDown, ChevronRight, PackageSearch, Trash2 } from "lucide-react";
@@ -372,21 +373,17 @@ export function PurchaseProductList({
                           <TableRow key={variant.stockItemId}>
                             <TableCell>
                               <div className="flex flex-wrap items-center gap-1.5">
-                                {variant.imageUrl ? (
-                                  // eslint-disable-next-line @next/next/no-img-element
-                                  <img
-                                    src={variant.imageUrl}
-                                    alt=""
-                                    className="size-8 shrink-0 rounded border object-cover"
-                                  />
-                                ) : (
-                                  <span className="flex size-8 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
+                                <PreviewableImage
+                                  src={variant.imageUrl}
+                                  alt={`${variant.sku} image`}
+                                  className="size-8 shrink-0 rounded"
+                                  placeholder={
                                     <PackageSearch
                                       className="size-3.5"
                                       aria-hidden
                                     />
-                                  </span>
-                                )}
+                                  }
+                                />
                                 <span className="font-mono text-xs text-muted-foreground">
                                   {variant.sku}
                                 </span>

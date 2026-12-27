@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { Eye, ShoppingCart } from 'lucide-react';
+import { Eye, LayoutGrid, ShoppingCart } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -12,6 +12,7 @@ import { formatMoney } from '@/lib/money';
 import { useCart } from '@/features/cart/ui/cart-provider';
 import { ProductRowActions } from './product-row-actions';
 import { AddToCartDialog } from './add-to-cart-dialog';
+import { ProductQuickViewDialog } from './product-quick-view-dialog';
 import { useProductSelection } from './product-selection';
 import type { ProductGridCard } from '@/features/catalogue/domain/product-grid';
 
@@ -33,16 +34,25 @@ export function ProductCard({
   canCreate,
   canArchive,
   canRestore,
+  onQuickView,
 }: {
   product: ProductGridCard;
   userId: string;
   canCreate: boolean;
   canArchive: boolean;
   canRestore: boolean;
+  /**
+   * Optional quick-view controller (the grid). When absent the card owns its
+   * dialog and a per-card session cache; either way the button is always
+   * offered — the server decides whether stock quantities may be shown.
+   */
+  onQuickView?: (product: ProductGridCard) => void;
 }) {
   const cart = useCart();
   const selection = useProductSelection();
   const [cartOpen, setCartOpen] = React.useState(false);
+  const [quickViewOpen, setQuickViewOpen] = React.useState(false);
+  const quickViewCache = React.useRef(new Map());
   const selectable = selection.enabled;
   const selected = selection.selected.has(product.id);
 
@@ -61,22 +71,19 @@ export function ProductCard({
       )}
     >
       <div className="relative">
-        <Link
-          href={`/products/${product.id}`}
-          className="block focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          aria-label={`View ${product.title}`}
-        >
-          <PreviewableImage
-            src={product.primaryImage}
-            alt={`${product.title} image`}
-            className="aspect-[4/3] w-full rounded-none border-0 border-b"
-            placeholder={
-              <span className="text-xs font-medium">
-                {product.title.slice(0, 2).toUpperCase()}
-              </span>
-            }
-          />
-        </Link>
+        {/* The photo opens the shared image viewer; it never navigates. The
+            title link and View Product remain the navigation to the detail
+            page, and the preview button is never nested inside a link. */}
+        <PreviewableImage
+          src={product.primaryImage}
+          alt={`${product.title} image`}
+          className="aspect-[4/3] w-full rounded-none border-0 border-b"
+          placeholder={
+            <span className="text-xs font-medium">
+              {product.title.slice(0, 2).toUpperCase()}
+            </span>
+          }
+        />
         {selectable ? (
           <div className="absolute left-2 top-2 rounded-md bg-background/90 p-1 shadow-sm">
             <Checkbox
@@ -96,7 +103,7 @@ export function ProductCard({
         ) : null}
       </div>
 
-      <div className="flex flex-1 flex-col gap-2 p-3">
+      <div className="flex flex-1 flex-col gap-2 p-2.5 sm:p-3">
         <div className="min-w-0">
           <Link
             href={`/products/${product.id}`}
@@ -126,17 +133,30 @@ export function ProductCard({
             </p>
           ) : null}
 
-          <div className="flex items-center gap-1.5">
-            <Button asChild size="sm" variant="outline" className="h-9 flex-1 px-2 text-xs">
+          {/* Two cards per row on a phone leaves each card narrow, so the
+              actions wrap onto tidy rows instead of clipping: every button
+              keeps a readable minimum width and the row menu stays put. */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button asChild size="sm" variant="outline" className="h-8 min-w-24 flex-1 px-2 text-xs">
               <Link href={`/products/${product.id}`}>
                 <Eye className="size-3.5" /> View Product
               </Link>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-8 min-w-24 flex-1 px-2 text-xs"
+              onClick={() => (onQuickView ? onQuickView(product) : setQuickViewOpen(true))}
+              aria-label={`Quick view ${product.title}`}
+            >
+              <LayoutGrid className="size-3.5" /> Quick view
             </Button>
             {showAddToCart ? (
               <Button
                 type="button"
                 size="sm"
-                className="h-9 flex-1 px-2 text-xs"
+                className="h-8 min-w-24 flex-1 px-2 text-xs"
                 onClick={() => setCartOpen(true)}
                 aria-label={`Add ${product.title} to cart`}
               >
@@ -158,6 +178,13 @@ export function ProductCard({
 
       {showAddToCart ? (
         <AddToCartDialog productId={product.id} productTitle={product.title} open={cartOpen} onOpenChange={setCartOpen} />
+      ) : null}
+      {!onQuickView ? (
+        <ProductQuickViewDialog
+          product={quickViewOpen ? { id: product.id, title: product.title, baseSku: product.baseSku, primaryImage: product.primaryImage } : null}
+          cache={quickViewCache}
+          onClose={() => setQuickViewOpen(false)}
+        />
       ) : null}
     </li>
   );

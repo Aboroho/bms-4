@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import Link from 'next/link';
@@ -376,10 +377,15 @@ function itemLabelForEntry(entry: ReadyParcelEntryView, stockItemId: string): st
   return line ? line.sku : 'this product';
 }
 
-export function ProductImage({ src }: { src: string | null }) {
-  return src
-    ? <img src={src} alt="" className="size-16 shrink-0 rounded-lg border object-cover" loading="lazy" />
-    : <span className="flex size-16 shrink-0 items-center justify-center rounded-lg border bg-muted"><PackageOpen className="size-6 text-muted-foreground" aria-hidden /></span>;
+export function ProductImage({ src, alt = 'Product image' }: { src: string | null; alt?: string }) {
+  return (
+    <PreviewableImage
+      src={src}
+      alt={alt}
+      className="size-16 shrink-0 rounded-lg"
+      placeholder={<PackageOpen className="size-6 text-muted-foreground" aria-hidden />}
+    />
+  );
 }
 
 /**

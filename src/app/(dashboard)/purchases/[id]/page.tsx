@@ -1,3 +1,4 @@
+import { PreviewableImage } from '@/components/shared/image-preview';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { Package, PackageCheck, Pencil, Truck } from 'lucide-react';
@@ -154,14 +155,12 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                       <TableRow key={line.id}>
                         <TableCell className="pl-6">
                           <div className="flex min-w-0 items-center gap-2.5">
-                            {imageUrl ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img src={imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
-                            ) : (
-                              <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                                <Package className="size-4" aria-hidden />
-                              </span>
-                            )}
+                            <PreviewableImage
+                              src={imageUrl}
+                              alt={`${line.snapshotSku} image`}
+                              className="size-10 shrink-0 rounded"
+                              placeholder={<Package className="size-4" aria-hidden />}
+                            />
                             <Link href={`/products/${line.stockItem.productId}`} className="min-w-0 hover:underline">
                               <p className="break-words text-sm font-medium">{line.snapshotTitle}</p>
                               <p className="font-mono text-xs text-muted-foreground">

@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { Minus, PackageSearch, Plus, Trash2 } from 'lucide-react';
@@ -230,14 +231,12 @@ export function OrderLineTable({
           return (
             <li key={line.key} className="space-y-2 rounded-lg border bg-card p-3">
               <div className="flex items-start gap-2">
-                {line.imageUrl ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="size-12 shrink-0 rounded border object-cover" />
-                ) : (
-                  <span className="flex size-12 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                    <PackageSearch className="size-5" aria-hidden />
-                  </span>
-                )}
+                <PreviewableImage
+                  src={line.imageUrl}
+                  alt={`${line.sku} image`}
+                  className="size-12 shrink-0 rounded"
+                  placeholder={<PackageSearch className="size-5" aria-hidden />}
+                />
                 <div className="min-w-0 flex-1">
                   {/* SKU is the line's identity on this surface; the product
                       title stays in the underlying line data/snapshots but is
@@ -361,14 +360,12 @@ export function OrderLineTable({
                       (variant -> attribute -> product image). The placeholder
                       keeps titles aligned across a mixed basket.
                     */}
-                    {line.imageUrl ? (
-                      // eslint-disable-next-line @next/next/no-img-element
-                      <img loading="lazy" decoding="async" src={line.imageUrl} alt="" className="mt-0.5 size-12 shrink-0 rounded border object-cover lg:size-14" />
-                    ) : (
-                      <span className="mt-0.5 flex size-12 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground lg:size-14">
-                        <PackageSearch className="size-4" aria-hidden />
-                      </span>
-                    )}
+                    <PreviewableImage
+                      src={line.imageUrl}
+                      alt={`${line.sku} image`}
+                      className="mt-0.5 size-12 shrink-0 rounded lg:size-14"
+                      placeholder={<PackageSearch className="size-4" aria-hidden />}
+                    />
                     <div className="min-w-0">
                       {/* SKU is the line's identity here; the product title is
                           not repeated on this surface (it remains in the line

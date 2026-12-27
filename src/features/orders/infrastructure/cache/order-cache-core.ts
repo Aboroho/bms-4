@@ -275,7 +275,13 @@ function isOrderAggregate(value: unknown, expectedId: string): value is Record<s
   if (!Array.isArray(value.lines) || !value.lines.every((line) =>
     isRecord(line) && typeof line.id === 'string' && typeof line.stockItemId === 'string' &&
     typeof line.productTitle === 'string' && typeof line.sku === 'string' &&
-    typeof line.quantity === 'number' && typeof line.status === 'string' && line.unitPrice instanceof Prisma.Decimal,
+    typeof line.quantity === 'number' && typeof line.status === 'string' && line.unitPrice instanceof Prisma.Decimal &&
+    // The stock-item catalogue identity (product + variant attributes) is an
+    // additive select for the line editor: entries written before it existed
+    // lack the field entirely and stay valid — the editor just falls back to
+    // the historical snapshot. When present it must carry a product id.
+    (line.stockItem === undefined || line.stockItem === null ||
+      (isRecord(line.stockItem) && typeof line.stockItem.productId === 'string')),
   )) return false;
   if (value.customer !== null && (!isRecord(value.customer) || typeof value.customer.id !== 'string' || typeof value.customer.name !== 'string')) return false;
   if (value.consignment !== null && (!isRecord(value.consignment) || typeof value.consignment.id !== 'string' || typeof value.consignment.provider !== 'string')) return false;

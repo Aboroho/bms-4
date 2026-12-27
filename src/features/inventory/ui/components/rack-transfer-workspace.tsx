@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import Link from 'next/link';
@@ -254,7 +255,7 @@ export function RackTransferWorkspace({
                   <Card key={row.stockItemId}>
                     <CardContent className="space-y-3 p-4">
                       <div className="flex items-center gap-3">
-                        {row.imageUrl ? <img src={row.imageUrl} alt="" className="size-12 shrink-0 rounded-lg border object-cover" loading="lazy" /> : <span className="size-12 shrink-0 rounded-lg border bg-muted" aria-hidden="true" />}
+                        <PreviewableImage src={row.imageUrl} alt={`${row.title} image`} className="size-12 shrink-0 rounded-lg" />
                         <div className="min-w-0"><p className="truncate font-mono text-sm font-semibold">{row.sku}</p><p className="truncate text-xs text-muted-foreground">{row.title}{row.variantLabel ? ` · ${row.variantLabel}` : ''}</p></div>
                         {net !== 0 ? <Badge variant="secondary">Staged {net > 0 ? `+${net} to B` : `${Math.abs(net)} to A`}</Badge> : null}
                         {isStale ? <Badge variant="destructive">Stale snapshot · discard and refresh</Badge> : null}

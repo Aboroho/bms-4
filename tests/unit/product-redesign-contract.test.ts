@@ -26,9 +26,9 @@ describe('§1 product list is a card grid with three status tabs', () => {
     expect(page).not.toContain("from '@/components/shared/data-table-shell'");
     expect(card).not.toContain('<table');
     expect(card).not.toContain('ExpandToggle');
-    expect(list).toContain('grid-cols-1');
-    expect(list).toContain('sm:grid-cols-2');
-    expect(list).toContain('lg:grid-cols-3');
+    expect(list).toContain('grid-cols-2');
+    expect(list).not.toContain('grid-cols-1');
+    expect(list).toContain('xl:grid-cols-5');
   });
 
   it('has exactly three separate status tabs with Active as the default', () => {

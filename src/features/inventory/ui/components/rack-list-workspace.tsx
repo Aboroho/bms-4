@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import Link from 'next/link';
@@ -362,10 +363,12 @@ function RackCard({
             <div className="space-y-2 pb-1 pt-2">
               {details?.ok ? details.data.items.length ? details.data.items.map((item) => (
                 <div key={item.stockItemId} className="flex items-center gap-2 rounded-lg border p-2">
-                  {item.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={item.imageUrl} alt="" className="size-11 shrink-0 rounded-md border object-cover" loading="lazy" />
-                  ) : <span className="flex size-11 shrink-0 items-center justify-center rounded-md border bg-muted"><Boxes className="size-4 text-muted-foreground" /></span>}
+                  <PreviewableImage
+                    src={item.imageUrl}
+                    alt={`${item.sku} image`}
+                    className="size-11 shrink-0 rounded-md"
+                    placeholder={<Boxes className="size-4 text-muted-foreground" />}
+                  />
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium">{item.sku}</p>
                     <p className="truncate text-xs text-muted-foreground">{item.title}{item.variantLabel ? ` · ${item.variantLabel}` : ''}</p>
@@ -405,10 +408,12 @@ function VariantCard({ variant, storeId }: { variant: RackVariantSummary; storeI
     <Card className="overflow-hidden">
       <CardContent className="space-y-3 p-4">
         <div className="flex items-start gap-3">
-          {variant.imageUrl ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img src={variant.imageUrl} alt="" className="size-14 shrink-0 rounded-lg border object-cover" loading="lazy" />
-          ) : <span className="flex size-14 shrink-0 items-center justify-center rounded-lg border bg-muted"><Boxes className="size-5 text-muted-foreground" /></span>}
+          <PreviewableImage
+            src={variant.imageUrl}
+            alt={`${variant.sku} image`}
+            className="size-14 shrink-0 rounded-lg"
+            placeholder={<Boxes className="size-5 text-muted-foreground" />}
+          />
           <div className="min-w-0 flex-1">
             <p className="truncate font-mono text-sm font-semibold">{variant.sku}</p>
             <p className="mt-0.5 line-clamp-2 text-sm text-muted-foreground">{variant.title}{variant.variantLabel ? ` · ${variant.variantLabel}` : ''}</p>

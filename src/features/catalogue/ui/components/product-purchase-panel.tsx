@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { Check, Minus, Plus, ShoppingCart } from 'lucide-react';
@@ -488,8 +489,7 @@ function PreviewThumb({ src, title }: { src: string; title: string }) {
       data-title={title}
       className="block size-16 shrink-0 overflow-hidden rounded-lg border bg-muted/30"
     >
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      <img src={src} alt="" className="size-full object-cover" />
+      <PreviewableImage src={src} alt={`${title} image`} className="size-full rounded-none border-0" />
     </span>
   );
 }

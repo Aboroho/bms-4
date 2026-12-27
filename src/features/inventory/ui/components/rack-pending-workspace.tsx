@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
@@ -344,5 +345,12 @@ function ItemHeading({ row }: { row: PendingRackRow }) {
 }
 
 function ItemImage({ row }: { row: PendingRackRow }) {
-  return row.imageUrl ? <img src={row.imageUrl} alt="" className="size-12 shrink-0 rounded-lg border object-cover" loading="lazy" /> : <span className="flex size-12 shrink-0 items-center justify-center rounded-lg border bg-muted"><PackageOpen className="size-5 text-muted-foreground" /></span>;
+  return (
+    <PreviewableImage
+      src={row.imageUrl}
+      alt={`${row.title} image`}
+      className="size-12 shrink-0 rounded-lg"
+      placeholder={<PackageOpen className="size-5 text-muted-foreground" />}
+    />
+  );
 }

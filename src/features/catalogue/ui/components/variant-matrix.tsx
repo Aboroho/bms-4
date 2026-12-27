@@ -1,4 +1,5 @@
 "use client";
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import { RefreshCw, Square, SquareCheck, Trash2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
@@ -277,9 +278,8 @@ axes: AttributeOption[];
                     />
                     {!row.imageUrl && inheritedImageFor(row) ? (
                       <span className="relative" title="Inherited from the attribute or product image">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img src={inheritedImageFor(row)!} alt="" className="size-9 rounded border object-cover opacity-40" />
-                        <span className="absolute inset-0 flex items-center justify-center text-xs font-medium uppercase tracking-wide text-foreground/70">
+                        <PreviewableImage src={inheritedImageFor(row)} alt={`${row.label || DEFAULT_VARIANT_LABEL} inherited image`} className="size-9 rounded opacity-40" />
+                        <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs font-medium uppercase tracking-wide text-foreground/70">
                           auto
                         </span>
                       </span>
@@ -433,13 +433,8 @@ axes: AttributeOption[];
                             className="relative"
                             title="Inherited from the attribute or product image"
                           >
-                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                            <img
-                              src={inheritedImageFor(row)!}
-                              alt=""
-                              className="size-9 rounded border object-cover opacity-40"
-                            />
-                            <span className="absolute inset-0 flex items-center justify-center text-xs font-medium uppercase tracking-wide text-foreground/70">
+                            <PreviewableImage src={inheritedImageFor(row)} alt={`${row.label || DEFAULT_VARIANT_LABEL} inherited image`} className="size-9 rounded opacity-40" />
+                            <span className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs font-medium uppercase tracking-wide text-foreground/70">
                               auto
                             </span>
                           </span>

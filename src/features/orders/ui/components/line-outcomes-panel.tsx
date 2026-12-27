@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
@@ -521,14 +522,12 @@ export function LineOutcomesPanel({
             return (
               <article key={allocation.id} className="min-w-0 rounded-lg border bg-card p-3">
                 <div className="flex min-w-0 items-start gap-3">
-                  {allocation.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={allocation.imageUrl} alt="" className="size-12 shrink-0 rounded-md border object-cover" />
-                  ) : (
-                    <span className="flex size-12 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
-                      <PackageCheck className="size-5" aria-hidden />
-                    </span>
-                  )}
+                  <PreviewableImage
+                    src={allocation.imageUrl}
+                    alt={`${allocation.sku} image`}
+                    className="size-12 shrink-0 rounded-md"
+                    placeholder={<PackageCheck className="size-5" aria-hidden />}
+                  />
                   <div className="min-w-0 flex-1">
                     <p className="break-all font-mono text-sm font-semibold">{allocation.sku}</p>
                     {allocation.variantLabel ? <p className="break-words text-xs text-muted-foreground">{allocation.variantLabel}</p> : null}

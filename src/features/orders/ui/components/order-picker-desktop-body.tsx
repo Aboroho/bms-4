@@ -350,8 +350,9 @@ export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) 
                                   */}
                                   <PickerProductImage
                                     src={pickerPreviewImage(loaded, picked, resolved)}
-                                    alt=""
+                                    alt={`${resolved.sku} image`}
                                     className="size-10 rounded border"
+                                    previewable
                                   />
                                   <span>
                                     <span className="font-mono text-muted-foreground">{resolved.sku}</span>

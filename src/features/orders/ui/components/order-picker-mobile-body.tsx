@@ -95,6 +95,7 @@ export function renderMobileProductCard(api: OrderProductPickerApi, product: Pic
           alt={`${product.baseSku} product image`}
           className="h-full w-full"
           iconClassName="size-8"
+          previewable
         />
       </div>
 

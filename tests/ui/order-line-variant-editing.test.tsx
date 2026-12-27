@@ -71,9 +71,12 @@ vi.mock('sonner', () => ({
   toast: Object.assign(vi.fn(), { success: toastSuccess, error: toastError, warning: vi.fn(), message: vi.fn() }),
 }));
 
+const updateLinesAction = vi.hoisted(() => vi.fn(async () => ({ ok: true, data: { id: 'o1' } })));
+
 vi.mock('@/features/orders/server/actions', () => ({
   createOrderAction: vi.fn(async () => ({ ok: true, data: { id: 'o1', code: 'ORD-1' } })),
   updateOrderAction: vi.fn(async () => ({ ok: true, data: { id: 'o1' } })),
+  updateOrderLinesAction: (...args: unknown[]) => (updateLinesAction as (...a: unknown[]) => unknown)(...args),
 }));
 
 vi.mock('@/features/orders/server/picker.actions', () => ({
@@ -133,6 +136,7 @@ vi.mock('@/features/orders/ui/components//order-product-picker', () => {
 });
 
 import { OrderForm } from '@/features/orders/ui/components//order-form';
+import { OrderLineEditor, type EditableLine } from '@/features/orders/ui/components/order-line-editor';
 
 const stores = [{ id: 'store-1', name: 'Main Store' }];
 
@@ -144,6 +148,7 @@ beforeEach(() => {
   localStorage.clear();
   toastSuccess.mockClear();
   toastError.mockClear();
+  updateLinesAction.mockClear();
   availability.current = { 'item-black-38': 10, 'item-black-40': 10, 'item-red-38': 10, 'item-blue-42': 10 };
   detailAction.mockReset();
   detailAction.mockImplementation(async () => ({ ok: true, data: product }));
@@ -348,5 +353,177 @@ describe('in-place variant attribute editing', () => {
     expect(colorRestored).toHaveTextContent(/red/i);
     // Stock came back from the (mock) server for the restored store, not storage.
     await waitFor(() => expect(screen.getAllByText(/3 available at Main Store/).length).toBeGreaterThan(0));
+  });
+});
+
+describe('order-line editor in-place attribute editing', () => {
+  function shoeLine(overrides: Partial<EditableLine> = {}): EditableLine {
+    return {
+      id: 'line-1',
+      stockItemId: 'item-black-38',
+      sku: 'SHOE-BLK-38',
+      productTitle: 'Canvas Shoe',
+      variantLabel: 'Black / 38',
+      imageUrl: 'https://img/black.jpg',
+      quantity: 2,
+      unitPrice: '1000.00',
+      listPrice: '1000.00',
+      discountType: 'FIXED',
+      discountValue: '50.00',
+      productId: 'prod-1',
+      attributeSelection: { color: 'black', size: '38' },
+      attributeValues: ['Black', '38'],
+      ...overrides,
+    };
+  }
+
+  function renderEditor(lines: EditableLine[]) {
+    return render(
+      <OrderLineEditor
+        orderId="o1"
+        version={1}
+        lines={lines}
+        inStore={false}
+        deliveryCharge="60.00"
+        orderDiscountType={null}
+        orderDiscountValue={null}
+        amountPaid={null}
+        canEdit
+        storeId="store-1"
+      />,
+    );
+  }
+
+  async function openEditor(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole('button', { name: 'Edit items' }));
+  }
+
+  it('loads each distinct product detail once and shows chips only for variant lines', async () => {
+    const user = userEvent.setup();
+    renderEditor([
+      shoeLine(),
+      shoeLine({ id: 'line-2', stockItemId: 'item-black-40', sku: 'SHOE-BLK-40', quantity: 1, attributeSelection: { color: 'black', size: '40' } }),
+      shoeLine({ id: 'line-3', stockItemId: 'item-bag', sku: 'BAG-001', productTitle: 'Bag', variantLabel: null, productId: null, attributeSelection: null, attributeValues: [] }),
+    ]);
+    await openEditor(user);
+
+    const black = await screen.findByRole('button', { name: 'Color Black for SHOE-BLK-38' });
+    expect(black).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Size 38 for SHOE-BLK-38' })).toHaveAttribute('aria-pressed', 'true');
+    // One lazy detail load for the shared product; the regular line never loads one.
+    expect(detailAction.mock.calls.filter((call) => call[0] === 'prod-1')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: /for BAG-001/ })).toBeNull();
+  });
+
+  it('keeps the current value selectable-looking even when its variant retired from the detail', async () => {
+    const user = userEvent.setup();
+    detailAction.mockImplementation(async () => ({
+      ok: true,
+      data: { ...product, variants: product.variants.filter((variant) => variant.id !== 'black-38') },
+    }));
+    renderEditor([shoeLine()]);
+    await openEditor(user);
+
+    // The historical Black / 38 selection stays readable and pressed; the
+    // line is never silently swapped onto another SKU.
+    expect(await screen.findByRole('button', { name: 'Color Black for SHOE-BLK-38' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Size 38 for SHOE-BLK-38' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getAllByText('SHOE-BLK-38').length).toBeGreaterThan(0);
+  });
+
+  it('disables values no real sellable variant carries', async () => {
+    const user = userEvent.setup();
+    detailAction.mockImplementation(async () => ({
+      ok: true,
+      data: {
+        ...product,
+        axes: product.axes.map((axis) =>
+          axis.attributeId === 'color' ? { ...axis, values: [...axis.values, { id: 'green', value: 'Green', imageUrl: null }] } : axis,
+        ),
+      },
+    }));
+    renderEditor([shoeLine()]);
+    await openEditor(user);
+
+    expect(await screen.findByRole('button', { name: 'Color Green for SHOE-BLK-38' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Color Blue for SHOE-BLK-38' })).not.toBeDisabled();
+  });
+
+  it('changing an attribute updates SKU, image and price while preserving quantity and line discount', async () => {
+    const user = userEvent.setup();
+    renderEditor([shoeLine()]);
+    await openEditor(user);
+
+    await user.click(await screen.findByRole('button', { name: 'Color Red for SHOE-BLK-38' }));
+    expect((await screen.findAllByText('SHOE-RED-38')).length).toBeGreaterThan(0);
+    expect(screen.queryAllByText('SHOE-BLK-38')).toHaveLength(0);
+    expect(document.querySelector('img[src="https://img/red.jpg"]')).not.toBeNull();
+    expect(screen.getByLabelText('Quantity for SHOE-RED-38')).toHaveValue('2');
+    expect(screen.getByLabelText('Discount for SHOE-RED-38')).toHaveValue('50.00');
+    expect(screen.getByRole('button', { name: 'Color Red for SHOE-RED-38' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('repairs dependent attributes when the new combination would otherwise be empty', async () => {
+    const user = userEvent.setup();
+    renderEditor([shoeLine()]);
+    await openEditor(user);
+
+    await user.click(await screen.findByRole('button', { name: 'Color Blue for SHOE-BLK-38' }));
+    expect((await screen.findAllByText('SHOE-BLU-42')).length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: 'Size 42 for SHOE-BLU-42' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByLabelText('Quantity for SHOE-BLU-42')).toHaveValue('2');
+  });
+
+  it('merges into an existing line when the resolved variant is already on the order', async () => {
+    const user = userEvent.setup();
+    renderEditor([
+      shoeLine(),
+      shoeLine({
+        id: 'line-2',
+        stockItemId: 'item-red-38',
+        sku: 'SHOE-RED-38',
+        quantity: 1,
+        unitPrice: '1200.00',
+        listPrice: '1200.00',
+        attributeSelection: { color: 'red', size: '38' },
+      }),
+    ]);
+    await openEditor(user);
+
+    await user.click(await screen.findByRole('button', { name: 'Color Red for SHOE-BLK-38' }));
+    await waitFor(() => expect(screen.queryAllByText('SHOE-BLK-38')).toHaveLength(0));
+    expect(screen.getAllByLabelText(/Quantity for /)).toHaveLength(1);
+    expect(screen.getByLabelText('Quantity for SHOE-RED-38')).toHaveValue('3');
+    expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining('SHOE-RED-38'));
+  });
+
+  it('sends the newly resolved stock item through the focused save action', async () => {
+    const user = userEvent.setup();
+    renderEditor([shoeLine()]);
+    await openEditor(user);
+
+    await user.click(await screen.findByRole('button', { name: 'Color Red for SHOE-BLK-38' }));
+    await user.click(await screen.findByRole('button', { name: 'Save items' }));
+    await waitFor(() => expect(updateLinesAction).toHaveBeenCalledTimes(1));
+    expect(updateLinesAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lines: [expect.objectContaining({ stockItemId: 'item-red-38', quantity: 2, discountValue: '50.00' })],
+      }),
+    );
+  });
+
+  it('leaves the line unchanged and saveable when the product detail fails to load', async () => {
+    const user = userEvent.setup();
+    detailAction.mockImplementation(async () => ({ ok: false, error: 'lookup unavailable' }));
+    renderEditor([shoeLine()]);
+    await openEditor(user);
+
+    expect(await screen.findByText('Attribute editing is unavailable for this item.')).toBeInTheDocument();
+    expect(screen.getAllByText('SHOE-BLK-38').length).toBeGreaterThan(0);
+    await user.click(screen.getByRole('button', { name: 'Save items' }));
+    await waitFor(() => expect(updateLinesAction).toHaveBeenCalledTimes(1));
+    expect(updateLinesAction).toHaveBeenCalledWith(
+      expect.objectContaining({ lines: [expect.objectContaining({ stockItemId: 'item-black-38' })] }),
+    );
   });
 });

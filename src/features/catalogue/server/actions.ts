@@ -6,7 +6,7 @@ import { activateProduct, archiveProduct, deactivateProduct, restoreProduct } fr
 import { deleteProductPermanently, getProductDeletionCheck } from '@/features/catalogue/application/commands/delete-product';
 import { createProduct } from '@/features/catalogue/application/commands/create-product';
 import { getProductDuplicationSource } from '@/features/catalogue/application/queries/product-duplication-source';
-import { getProductCartOptions } from '@/features/catalogue/application/queries/product-grid';
+import { getProductCartOptions, getProductQuickView } from '@/features/catalogue/application/queries/product-grid';
 import { buildProductExport } from '@/features/catalogue/application/transfer/export-products';
 import { previewProductImport, commitProductImport } from '@/features/catalogue/application/transfer/import-workflow';
 import { serializeWorkbook } from '@/features/catalogue/domain/transfer/workbook-serializer';
@@ -234,6 +234,19 @@ export const deleteProductAction = globalAction({ permissions: ['products.delete
  */
 export const getProductCartOptionsAction = globalAction({ permissions: ['products.view'], schema: productDeletionCheckSchema, module: 'products', action: 'CART_OPTIONS', entityType: 'Product' },
   async ({ input }) => getProductCartOptions(input.productId),
+);
+
+/**
+ * Product List quick view for ONE product, loaded lazily when the dialog
+ * opens. `products.view` gates the product/variant information; the Stock
+ * scope figures are merged server-side only for a viewer holding
+ * `inventory.stock.view` in an assigned store (super admins included) and
+ * stay absent — never zeroed — for everyone else. Store scopes are resolved
+ * from the session inside the read model, so a forged direct call cannot
+ * widen them.
+ */
+export const getProductQuickViewAction = globalAction({ permissions: ['products.view'], schema: productDeletionCheckSchema, module: 'products', action: 'QUICK_VIEW', entityType: 'Product' },
+  async ({ input, user }) => getProductQuickView(user, input.productId),
 );
 
 /**

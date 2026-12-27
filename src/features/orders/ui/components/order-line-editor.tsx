@@ -10,8 +10,12 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
+import { AttributeValueOption, sellableSelectionInputFor } from '@/features/orders/ui/components/order-picker-shared';
+import { PreviewableImage } from '@/components/shared/image-preview';
 import { updateOrderLinesAction } from '@/features/orders/server/actions';
-import { orderCatalogueFilterOptionsAction } from '@/features/orders/server/picker.actions';
+import { orderCatalogueFilterOptionsAction, orderProductDetailAction } from '@/features/orders/server/picker.actions';
+import type { PickerProduct } from '@/features/orders/application/queries/picker';
+import { reachableValueIds, resolveSelectionAfterChange } from '@/features/catalogue/domain/variant-selection';
 import { actionErrorMessage } from '@/lib/forms/action-error';
 import { payableAfterAdvance, priceOrder } from '@/features/orders/domain/pricing';
 import { formatMoney } from '@/lib/money';
@@ -33,6 +37,17 @@ export type EditableLine = {
   listPrice: string;
   discountType: 'FIXED' | 'PERCENT' | null;
   discountValue: string | null;
+  /**
+   * Owning catalogue product, when the order-detail projection carries it
+   * (older cached aggregates lack it). Lets the editor load the product's
+   * axes lazily and offer in-place attribute editing on existing lines.
+   * Optional so callers that cannot supply it keep working unchanged.
+   */
+  productId?: string | null;
+  /** The line variant's structured attribute selection (attributeId → valueId). */
+  attributeSelection?: Record<string, string> | null;
+  /** Historical attribute value labels, shown as chips when no live detail loads. */
+  attributeValues?: string[];
 };
 
 /**
@@ -112,6 +127,133 @@ export function OrderLineEditor({
   // Hooks must run before the early return below: `canEdit` is decided by the
   // server-rendered tab, and a conditional hook makes React throw (or silently
   // misalign state) the moment that flag ever flips between renders.
+  /*
+   * Product detail (axes + variants) per distinct product on the open lines,
+   * loaded lazily through the picker's own detail action — once per product
+   * for the editor's mounted session, cached here so reopening the modal or
+   * switching attributes back and forth costs no requests. A failed (or
+   * no-longer-active) lookup marks the product unavailable: its lines keep
+   * their current SKU, snapshot chips and prices, stay saveable unchanged,
+   * and simply report attribute editing as unavailable.
+   */
+  const [detailByProduct, setDetailByProduct] = React.useState<Record<string, PickerProduct>>({});
+  const [unavailableProducts, setUnavailableProducts] = React.useState<ReadonlySet<string>>(new Set());
+  const detailRequestedRef = React.useRef<Set<string>>(new Set());
+  const detailIdsKey = open
+    ? [...new Set(lines.map((line) => line.productId).filter((id): id is string => Boolean(id)))].sort().join(',')
+    : '';
+  React.useEffect(() => {
+    if (!detailIdsKey) return;
+    for (const productId of detailIdsKey.split(',')) {
+      if (detailRequestedRef.current.has(productId)) continue;
+      detailRequestedRef.current.add(productId);
+      void orderProductDetailAction(productId)
+        .then((result) => {
+          if (result.ok && result.data) {
+            setDetailByProduct((current) => ({ ...current, [productId]: result.data! }));
+          } else {
+            setUnavailableProducts((current) => new Set(current).add(productId));
+          }
+        })
+        .catch(() => {
+          setUnavailableProducts((current) => new Set(current).add(productId));
+        });
+    }
+  }, [detailIdsKey]);
+
+  /**
+   * The selectable-axis selection a line currently represents: its stored
+   * selection, completed from the loaded product detail (the variant the
+   * line's stock item names one value per axis). A retired variant that no
+   * longer appears in the detail yields whatever was stored, so its values
+   * stay visible instead of being silently swapped for another SKU.
+   */
+  const selectionForLine = React.useCallback(
+    (line: PickedOrderLine): Record<string, string> => {
+      const stored = line.attributeSelection ?? {};
+      const product = line.productId ? detailByProduct[line.productId] : undefined;
+      if (!product) return stored;
+      const variant =
+        product.variants.find((candidate) => candidate.stockItemId === line.stockItemId) ??
+        product.variants.find((candidate) => candidate.id === line.variantId);
+      if (!variant) return stored;
+      const selection: Record<string, string> = { ...stored };
+      for (const axis of product.axes) {
+        if (selection[axis.attributeId]) continue;
+        const hit = axis.values.find((value) => variant.attributeValueIds.includes(value.id));
+        if (hit) selection[axis.attributeId] = hit.id;
+      }
+      return selection;
+    },
+    [detailByProduct],
+  );
+
+  /**
+   * Edits one selectable attribute of an existing editor line in place,
+   * through the exact rules the order form uses (`useOrderLineSelection`):
+   * the shared resolver repairs dependent axes, quantity and the line
+   * discount survive, and landing on a variant another line already holds
+   * merges the quantities into that line (its price/discount semantics win)
+   * instead of leaving duplicate lines. Saving still sends only the resolved
+   * stockItemId through `updateOrderLinesAction`, where the server
+   * revalidates stock, editability, version and permissions.
+   */
+  const changeLineAttribute = (key: string, attributeId: string, valueId: string) => {
+    const line = lines.find((candidate) => candidate.variantId === key);
+    if (!line?.productId) return;
+    const product = detailByProduct[line.productId];
+    if (!product || product.axes.length === 0) return;
+    const selection = selectionForLine(line);
+    if (selection[attributeId] === valueId) return;
+    const resolved = resolveSelectionAfterChange(sellableSelectionInputFor(product), selection, attributeId, valueId);
+    if (!resolved) {
+      toast.error('That combination is not available. The line was left unchanged.');
+      return;
+    }
+    const variant = product.variants.find((candidate) => candidate.id === resolved.variant.id);
+    if (!variant?.stockItemId) {
+      toast.error('That combination is not available. The line was left unchanged.');
+      return;
+    }
+    if (variant.stockItemId === line.stockItemId) return;
+
+    const duplicate = lines.find((candidate) => candidate.variantId !== key && candidate.stockItemId === variant.stockItemId);
+    if (duplicate) {
+      setLines(
+        lines
+          .filter((candidate) => candidate.variantId !== key)
+          .map((candidate) =>
+            candidate.variantId === duplicate.variantId ? { ...candidate, quantity: candidate.quantity + line.quantity } : candidate,
+          ),
+      );
+      toast.success(`${variant.sku} is already in the order — quantities combined into one line.`);
+      return;
+    }
+
+    const chips = product.axes
+      .map((axis) => axis.values.find((value) => value.id === resolved.selection[axis.attributeId])?.value)
+      .filter((value): value is string => Boolean(value));
+    setLines(
+      lines.map((candidate) =>
+        candidate.variantId === key
+          ? {
+              ...candidate,
+              variantId: variant.id,
+              stockItemId: variant.stockItemId!,
+              sku: variant.sku,
+              variantLabel: variant.label === 'Default' ? null : variant.label,
+              imageUrl: variant.imageUrl ?? product.imageUrl,
+              chips,
+              productId: product.id,
+              attributeSelection: resolved.selection,
+              listPrice: variant.sellingPrice,
+              unitPrice: variant.unitPrice,
+            }
+          : candidate,
+      ),
+    );
+  };
+
   const [filterOptions, setFilterOptions] = React.useState<{
     categories: Array<{ id: string; name: string }>;
     brands: Array<{ id: string; name: string }>;
@@ -211,9 +353,6 @@ export function OrderLineEditor({
         open={open}
         onOpenChange={setOpen}
         title="Edit items"
-        description={requiresReason
-          ? 'A reason is required for this restricted edit after dispatch, courier booking, or settlement. Line changes reconcile inventory but never rewrite the courier booking.'
-          : 'Add, remove or change the quantity. Saving re-prices the order and reconciles stock reservations.'}
         maxWidth="max-w-2xl"
         className="flex flex-col"
         footer={
@@ -243,40 +382,41 @@ export function OrderLineEditor({
             </p>
           ) : null}
 
-          {requiresReason ? (
-            <label className="block space-y-1.5 text-xs font-medium">
-              <span>Reason for this restricted edit (required)</span>
-              <Textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={2} maxLength={500} placeholder="Why are the order lines being corrected?" />
-            </label>
-          ) : null}
-
           <ul className="divide-y rounded-lg border">
-            {lines.map((line) => (
+            {lines.map((line) => {
+              const product = line.productId ? detailByProduct[line.productId] : undefined;
+              const editors = product && product.axes.length > 0 ? product : null;
+              const editorsUnavailable = Boolean(line.productId) && !product && unavailableProducts.has(line.productId!);
+              const selection = editors ? selectionForLine(line) : null;
+              return (
               <li key={line.variantId} className="space-y-2 p-2.5">
                 <div className="flex items-center gap-2.5">
-                  {line.imageUrl ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={line.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
-                  ) : (
-                    <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                      <PackageSearch className="size-4" aria-hidden />
-                    </span>
-                  )}
+                  <PreviewableImage
+                    src={line.imageUrl}
+                    alt={`${line.sku} image`}
+                    className="size-10 shrink-0 rounded border"
+                    placeholder={<PackageSearch className="size-4" aria-hidden />}
+                  />
                   <div className="min-w-0 flex-1">
                     {/* The SKU is the line's primary identifier here; the
                         product title is not shown. Variant details (label and
-                        attribute chips) stay as secondary identification. */}
+                        attribute chips) stay as secondary identification —
+                        unless live attribute editors are showing, in which
+                        case the chips below carry the same information as
+                        controls. */}
                     <p className="break-all font-mono text-sm font-semibold leading-snug">{line.sku}</p>
-                    <p className="flex flex-wrap items-center gap-1">
-                      {line.variantLabel ? (
-                        <span className="break-words text-xs text-muted-foreground">{line.variantLabel}</span>
-                      ) : null}
-                      {line.chips.map((chip) => (
-                        <Badge key={chip} variant="secondary" className="text-xs">
-                          {chip}
-                        </Badge>
-                      ))}
-                    </p>
+                    {editors ? null : (
+                      <p className="flex flex-wrap items-center gap-1">
+                        {line.variantLabel ? (
+                          <span className="break-words text-xs text-muted-foreground">{line.variantLabel}</span>
+                        ) : null}
+                        {line.chips.map((chip) => (
+                          <Badge key={chip} variant="secondary" className="text-xs">
+                            {chip}
+                          </Badge>
+                        ))}
+                      </p>
+                    )}
                   </div>
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatMoney(line.unitPrice)}</span>
                   <div className="flex shrink-0 items-center gap-1">
@@ -307,6 +447,38 @@ export function OrderLineEditor({
                     </Button>
                   </div>
                 </div>
+                {editors && selection ? (
+                  <div className="space-y-1.5 pl-12">
+                    {editors.axes.map((axis) => {
+                      // A value is offered when some real active sellable
+                      // variant carries it (the order form's in-place rule);
+                      // choosing it repairs the dependent axes through the
+                      // shared resolver, so an impossible combination can
+                      // never be landed on. Values no sellable variant
+                      // carries stay disabled, and the line's current value
+                      // always renders picked — even if its variant retired.
+                      const reachable = reachableValueIds(sellableSelectionInputFor(editors), {}, axis.attributeId);
+                      const currentId = selection[axis.attributeId] ?? '';
+                      return (
+                        <div key={axis.attributeId} className="flex flex-wrap items-center gap-1">
+                          <span className="min-w-14 text-xs font-medium text-muted-foreground">{axis.name}</span>
+                          {axis.values.map((value) => (
+                            <AttributeValueOption
+                              key={value.id}
+                              value={value}
+                              picked={value.id === currentId}
+                              reachable={reachable.has(value.id) || value.id === currentId}
+                              onSelect={() => changeLineAttribute(line.variantId, axis.attributeId, value.id)}
+                              ariaLabel={`${axis.name} ${value.value} for ${line.sku}`}
+                            />
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : editorsUnavailable ? (
+                  <p className="pl-12 text-xs text-muted-foreground">Attribute editing is unavailable for this item.</p>
+                ) : null}
                 <div className="flex flex-wrap items-center gap-2 pl-12 text-xs">
                   <label className="flex items-center gap-1 text-muted-foreground">
                     Line discount
@@ -332,7 +504,8 @@ export function OrderLineEditor({
                   </span>
                 </div>
               </li>
-            ))}
+              );
+            })}
           </ul>
 
           <div className="grid gap-2 sm:grid-cols-2">
@@ -404,6 +577,16 @@ export function OrderLineEditor({
               Lines added beyond available stock make the order a pre-order: nothing is booked until the units arrive, and it cannot advance to dispatch while a line is short.
             </p>
           ) : null}
+
+          {/* The restricted-edit reason is the LAST section of the form,
+              immediately before the dialog footer: staff finish reviewing the
+              lines and the money first, then explain the correction. */}
+          {requiresReason ? (
+            <label className="block space-y-1.5 text-xs font-medium">
+              <span>Reason for this restricted edit (required)</span>
+              <Textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={2} maxLength={500} placeholder="Why are the order lines being corrected?" />
+            </label>
+          ) : null}
         </div>
       </ResponsiveDialog>
 
@@ -423,13 +606,19 @@ export function OrderLineEditor({
 
 function toPicked(line: EditableLine): PickedOrderLine {
   return {
+    // The order line's own id keys the editor row until an attribute change
+    // re-keys it onto the catalogue variant (the order form's convention).
     variantId: line.id,
     stockItemId: line.stockItemId,
     sku: line.sku,
     productTitle: line.productTitle,
     variantLabel: line.variantLabel,
     imageUrl: line.imageUrl,
-    chips: [],
+    // Historical snapshot labels stand in as chips until (or unless) live
+    // attribute editors replace them.
+    chips: line.attributeValues ?? [],
+    productId: line.productId ?? null,
+    attributeSelection: line.attributeSelection ?? null,
     unitPrice: line.unitPrice,
     listPrice: line.listPrice,
     quantity: line.quantity,

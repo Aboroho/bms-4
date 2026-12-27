@@ -1,4 +1,5 @@
 'use client';
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import Link from 'next/link';
@@ -34,14 +35,12 @@ export function MobileProductCard({
   return (
     <div className="rounded-xl border bg-card">
       <div className="flex items-start gap-2.5 p-3">
-        {row.imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img loading="lazy" decoding="async" src={row.imageUrl} alt="" className="size-10 shrink-0 rounded border object-cover" />
-        ) : (
-          <span className="flex size-10 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-            <Package className="size-4" aria-hidden />
-          </span>
-        )}
+        <PreviewableImage
+          src={row.imageUrl}
+          alt={`${row.title} image`}
+          className="size-10 shrink-0 rounded"
+          placeholder={<Package className="size-4" aria-hidden />}
+        />
         <div className="min-w-0 flex-1">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">

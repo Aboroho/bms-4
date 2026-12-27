@@ -5,6 +5,7 @@ import { Minus, PackageSearch, Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { COMPACT_ICON_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
+import { ImagePreview } from '@/components/shared/image-preview';
 import type { PickerAxisValue, PickerProduct, PickerVariant } from '@/features/orders/application/queries/picker';
 import {
   reachableValueIds,
@@ -115,16 +116,38 @@ export function PickerProductImage({
   alt,
   className,
   iconClassName,
+  previewable = false,
 }: {
   src: string | null;
   alt: string;
   className?: string;
   iconClassName?: string;
+  /**
+   * Open the shared image viewer on click. Opt-in because some call sites
+   * render this image INSIDE the picker's expand/collapse button, where a
+   * second button would be invalid nesting; standalone usages (the mobile
+   * card header, the resolved-variant row) pass it explicitly.
+   */
+  previewable?: boolean;
 }) {
   if (src) {
-    return (
+    const img = (
       // eslint-disable-next-line @next/next/no-img-element
       <img loading="lazy" decoding="async" src={src} alt={alt} className={cn('shrink-0 object-cover', className)} />
+    );
+    return previewable ? (
+      <ImagePreview
+        src={src}
+        alt={alt}
+        // A full-bleed call site (the mobile card header) sizes its img with
+        // h-full/w-full; the preview button must carry the same box or the
+        // image stops filling its aspect container.
+        className={cn('block shrink-0 focus-visible:ring-2 focus-visible:ring-ring', className?.includes('w-full') && 'h-full w-full')}
+      >
+        {img}
+      </ImagePreview>
+    ) : (
+      img
     );
   }
   return (

@@ -1,3 +1,4 @@
+import { PreviewableImage } from '@/components/shared/image-preview';
 import type { OrderDetailTabProps } from './order-detail-tab-props';
 import type { ExchangeRelationshipItem } from '@/features/orders/domain/exchange-relationship';
 import Link from 'next/link';
@@ -22,14 +23,12 @@ function ExchangeRelationshipItemRow({ item }: { item: ExchangeRelationshipItem 
   return (
     <li className="rounded-md border bg-muted/20 px-2.5 py-2">
       <div className="flex items-start gap-2.5">
-        {item.imageUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={item.imageUrl} alt="" className="size-10 shrink-0 rounded-md border object-cover" />
-        ) : (
-          <span className="flex size-10 shrink-0 items-center justify-center rounded-md border bg-muted text-muted-foreground">
-            <PackageSearch className="size-4" aria-hidden />
-          </span>
-        )}
+        <PreviewableImage
+          src={item.imageUrl}
+          alt={`${item.sku} image`}
+          className="size-10 shrink-0 rounded-md"
+          placeholder={<PackageSearch className="size-4" aria-hidden />}
+        />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
             <p className="min-w-0 break-all font-mono text-xs font-semibold text-foreground">{item.sku}</p>
@@ -111,14 +110,12 @@ export function OrderDetailLineItemsTab({
                         sidebar leaves ~640px of content) and widen at `xl`;
                         the SKU wraps, so nothing is ever clipped. */}
                     <div className="flex min-w-0 gap-3 sm:gap-4 lg:w-40 lg:shrink-0 xl:w-72">
-                      {line.imageUrl ? (
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={line.imageUrl} alt="" className="size-16 shrink-0 rounded-lg border object-cover sm:size-20 lg:size-12" />
-                      ) : (
-                        <span className="flex size-16 shrink-0 items-center justify-center rounded-lg border bg-muted text-muted-foreground sm:size-20 lg:size-12">
-                          <PackageSearch className="size-5" aria-hidden />
-                        </span>
-                      )}
+                      <PreviewableImage
+                        src={line.imageUrl}
+                        alt={`${line.sku} image`}
+                        className="size-16 shrink-0 rounded-lg sm:size-20 lg:size-12"
+                        placeholder={<PackageSearch className="size-5" aria-hidden />}
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">

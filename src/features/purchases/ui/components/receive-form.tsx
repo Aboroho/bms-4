@@ -1,4 +1,5 @@
 "use client";
+import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from "react";
 import { useRouter } from "next/navigation";
@@ -390,18 +391,12 @@ export function ReceiveForm({
                           key={line.id}
                           className="flex flex-wrap items-center gap-3 px-3 py-2.5"
                         >
-                          {line.imageUrl ? (
-                            // eslint-disable-next-line @next/next/no-img-element
-                            <img
-                              src={line.imageUrl}
-                              alt=""
-                              className="size-9 shrink-0 rounded border object-cover"
-                            />
-                          ) : (
-                            <span className="flex size-9 shrink-0 items-center justify-center rounded border bg-muted text-muted-foreground">
-                              <PackageSearch className="size-3.5" aria-hidden />
-                            </span>
-                          )}
+                          <PreviewableImage
+                            src={line.imageUrl}
+                            alt="Received item image"
+                            className="size-9 shrink-0 rounded"
+                            placeholder={<PackageSearch className="size-3.5" aria-hidden />}
+                          />
                           <div className="min-w-0 flex-1">
                             <p className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
                               {line.snapshotVariantLabel ?? "Default"}
