@@ -282,21 +282,35 @@ export type CourierReturnRequest = {
   reason?: string | null;
 };
 
+/** One merchant-report category from a fraud check: a code and how often merchants reported it. */
+export type CourierFraudCategory = {
+  code: string;
+  count: number;
+};
+
 export type CourierFraudCheck = {
+  /** Whole percent of finished parcels delivered; null when nothing has finished. */
   deliveryRatio: number | null;
+  /** Whole percent of finished parcels cancelled; null when nothing has finished. */
   cancellationRatio: number | null;
   volumeBand: string | null;
   volumeRange: string | null;
   deliveredCount: number | null;
   cancelledCount: number | null;
   totalReports: number | null;
-  fraudCategories: unknown;
+  /**
+   * Merchant-report categories, worst-first (descending count, stable for
+   * ties). Null when the response carries none; category counts need not sum
+   * to `totalReports` (older reports may have no category).
+   */
+  fraudCategories: CourierFraudCategory[] | null;
   /** This application does not infer a merchant-specific risk score. */
   score: null;
   level: null;
   reasons: [];
   scoringDisabled: true;
-  doubtfulReports: number | null;
+  /** Provider flag: reports against this number are doubtful. False is a real answer, never null-by-default. */
+  doubtfulReports: boolean | null;
   raw: unknown;
 };
 

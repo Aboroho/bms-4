@@ -3,6 +3,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { SteadfastBody } from './steadfast-transport';
 import type {
   CourierCredentials,
+  CourierFraudCategory,
   CourierFraudCheck,
   CourierProviderStatus,
   CourierTrackingEvent,
@@ -233,6 +234,36 @@ export function normalizeSteadfastPaymentId(value: string): string {
   return value.trim();
 }
 
+/** `doubtful_reports` is a boolean flag. `false` is a real answer — never coerce it to null or 0. */
+export function asBooleanFlag(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  return null;
+}
+
+/**
+ * Validate `fraud_categories` into `{ code, count }` rows, worst-first
+ * (descending count; ties keep provider order). The category sum need not
+ * equal `total_reports` — older reports may carry no category — so nothing
+ * is reconciled or dropped to force a match.
+ */
+export function parseFraudCategories(value: unknown): CourierFraudCategory[] | null {
+  if (!Array.isArray(value)) return null;
+  const categories: CourierFraudCategory[] = [];
+  for (const entry of value) {
+    const row = asObject(entry);
+    if (!row) continue;
+    const code = asString(row.code) ?? asString(row.category) ?? asString(row.name);
+    if (!code) continue;
+    categories.push({ code, count: asFiniteNumber(row.count) ?? 0 });
+  }
+  return categories
+    .map((category, index) => ({ category, index }))
+    .sort((a, b) => b.category.count - a.category.count || a.index - b.index)
+    .map(({ category }) => category);
+}
+
 /** Interpret the documented fraud response without turning null ratios into zero. */
 export function parseFraudCheck(payload: unknown): CourierFraudCheck {
   const row = unwrapObject(asObject(payload)) ?? {};
@@ -244,13 +275,13 @@ export function parseFraudCheck(payload: unknown): CourierFraudCheck {
     deliveredCount: asFiniteNumber(row.delivered_count),
     cancelledCount: asFiniteNumber(row.cancelled_count),
     totalReports: asFiniteNumber(row.total_reports),
-    fraudCategories: row.fraud_categories ?? null,
+    fraudCategories: parseFraudCategories(row.fraud_categories),
     // The merchant-specific service has scoring disabled. Never infer a score.
     score: null,
     level: null,
     reasons: [],
     scoringDisabled: true,
-    doubtfulReports: asFiniteNumber(row.doubtful_reports),
+    doubtfulReports: asBooleanFlag(row.doubtful_reports),
     raw: payload,
   };
 }

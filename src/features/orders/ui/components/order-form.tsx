@@ -284,6 +284,8 @@ export function OrderForm(props: OrderFormProps) {
           <CardContent>
             <CustomerPanel
               detailsOptional={inStore}
+              storeId={storeId}
+              checkDeliveryHistory={!isEdit}
               name={customer.name}
               phone={customer.phone}
               altPhone={customer.altPhone}

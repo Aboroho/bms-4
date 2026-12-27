@@ -4,7 +4,7 @@
 export { CourierIntegrationError } from '@/integrations/courier/types';
 export type { SteadfastProvider } from './steadfast-transport';
 export { STEADFAST_DEFAULT_BASE_URL } from './steadfast-transport';
-export { sanitizeSteadfastPayload, normalizeSteadfastStatus, normalizeSteadfastPaymentId, parseFraudCheck } from './steadfast-normalize';
+export { sanitizeSteadfastPayload, normalizeSteadfastStatus, normalizeSteadfastPaymentId, parseFraudCheck, parseFraudCategories } from './steadfast-normalize';
 import type { SteadfastProvider } from './steadfast-transport';
 import { steadfastBookingOps } from './steadfast-booking-ops';
 import { steadfastTrackingOps } from './steadfast-tracking-ops';

@@ -1,4 +1,4 @@
-import { isValidPhone } from '@/lib/validation/phone';
+import { isValidPhone, normalizePhone } from '@/lib/validation/phone';
 import { CourierIntegrationError } from '@/integrations/courier/types';
 
 
@@ -77,8 +77,11 @@ export const steadfastMiscOps: Pick<SteadfastProvider, 'getBalance' | 'getParcel
   },
 
   async fraudCheck(credentials, phone) {
-    if (!isValidPhone(phone)) throw new CourierIntegrationError('steadfast', 'Enter a valid Bangladeshi mobile number for the Steadfast fraud check.');
-    const payload = await callJson(credentials, `/fraud_check/score/${encodeURIComponent(phone.trim())}`, 'GET');
+    // Always send the canonical national number (01XXXXXXXXX): the same
+    // customer entered as +880…, 880… or with separators is one lookup.
+    const canonical = normalizePhone(phone);
+    if (!canonical || !isValidPhone(canonical)) throw new CourierIntegrationError('steadfast', 'Enter a valid Bangladeshi mobile number for the Steadfast fraud check.');
+    const payload = await callJson(credentials, `/fraud_check/score/${encodeURIComponent(canonical)}`, 'GET');
     return parseFraudCheck(payload);
   },
 

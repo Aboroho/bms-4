@@ -32,6 +32,7 @@ import { deleteCancelledOrder } from '@/features/orders/application/commands/can
 import { recordCollectedAmount } from '@/features/orders/application/commands/order-payments';
 import { resolveDeliveryAttention } from '@/features/orders/application/commands/order-delivery-outcomes';
 import { stockShortagesFor } from '@/features/orders/application/queries/order-detail';
+import { checkPhoneDeliveryHistory } from '@/features/orders/application/queries/phone-delivery-history';
 import { bulkBookAllConfirmed, bulkBookCourier, bulkChangeStatus, bulkMarkAllConfirmed, bulkMarkAllDispatched, createStatusWideOperation, getStatusWideOperation, overridePreview, previewBulkStatus, processStatusWideOperationChunk, retryFailedStatusWideOperation, statusWideCandidates } from '@/features/orders/application/commands/order-bulk';
 import { recordReturnAwareLineChanges } from '@/features/returns/server';
 import { isWorkflowOnlyLineStatus, permissionForLineTransition, permissionForTransition } from '@/features/orders/domain/status';
@@ -713,6 +714,28 @@ export const bulkMarkAllDispatchedAction = storeAction({
 );
 
 const idInput = z.object({ orderId: z.string().min(1) });
+
+/**
+ * Steadfast delivery history + BMS's own record for a phone number, for the
+ * order-entry panel. Read-only and informational: it never blocks or alters
+ * the order being taken. The store is taken from the parsed input and
+ * authorized with the standard store guard, so the check always uses the
+ * selected store's own Steadfast account — never another store's.
+ */
+export const checkOrderPhoneDeliveryHistoryAction = storeAction(
+  {
+    permissions: ['orders.create'],
+    schema: z.object({
+      storeId: z.string().min(1),
+      phone: z.string().trim().min(1).max(30),
+    }),
+    module: 'orders',
+    action: 'PHONE_DELIVERY_HISTORY',
+    entityType: 'Order',
+    targetStoreFromInput: (input) => input.storeId,
+  },
+  async ({ input, user }) => checkPhoneDeliveryHistory(user, input),
+);
 
 /** Fetches an order's current server version so forms can detect conflicts. */
 export async function refreshOrderVersionAction(rawInput: unknown) {

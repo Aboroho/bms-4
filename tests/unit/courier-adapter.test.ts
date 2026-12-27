@@ -603,8 +603,8 @@ describe('courier status normalization', () => {
 
 describe('Steadfast fraud-check response', () => {
   it('retains documented metrics without inferring a merchant risk score', () => {
-    expect(parseFraudCheck({ data: { delivery_ratio: '0.91', cancellation_ratio: null, delivered_count: 10 } })).toMatchObject({
-      deliveryRatio: 0.91,
+    expect(parseFraudCheck({ data: { delivery_ratio: '92', cancellation_ratio: null, delivered_count: 10 } })).toMatchObject({
+      deliveryRatio: 92,
       cancellationRatio: null,
       deliveredCount: 10,
       score: null,
@@ -612,5 +612,135 @@ describe('Steadfast fraud-check response', () => {
       reasons: [],
       scoringDisabled: true,
     });
+  });
+
+  it('calls GET /fraud_check/score/{canonical} with server-side auth headers', async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValue(jsonResponse({
+      data: {
+        delivery_ratio: 92,
+        cancellation_ratio: 7,
+        volume_band: 'high',
+        volume_range: '50+',
+        delivered_count: 58,
+        cancelled_count: 5,
+        total_reports: 4,
+        fraud_categories: [
+          { code: 'no_response', count: 3 },
+          { code: 'refused', count: 1 },
+        ],
+        doubtful_reports: false,
+        score: null,
+        level: null,
+        reasons: [],
+        scoring_disabled: true,
+      },
+    }));
+
+    const result = await steadfastProvider.fraudCheck!(credentials, '+880 1712-345678');
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(String(url)).toBe('https://steadfast.example/api/v1/fraud_check/score/01712345678');
+    expect((init?.headers as Record<string, string>)['Api-Key']).toBe('api-secret-123');
+    expect((init?.headers as Record<string, string>)['Secret-Key']).toBe('secret-key-456');
+    expect(result).toMatchObject({
+      deliveryRatio: 92,
+      cancellationRatio: 7,
+      volumeBand: 'high',
+      volumeRange: '50+',
+      deliveredCount: 58,
+      cancelledCount: 5,
+      totalReports: 4,
+      doubtfulReports: false,
+      score: null,
+      level: null,
+      reasons: [],
+      scoringDisabled: true,
+    });
+    expect(result.fraudCategories).toEqual([
+      { code: 'no_response', count: 3 },
+      { code: 'refused', count: 1 },
+    ]);
+  });
+
+  it.each(['8801712345678', '017-1234-5678', '(017) 1234 5678', '01712345678'])(
+    'canonicalizes %s before sending it to Steadfast',
+    async (input) => {
+      const fetchMock = vi.mocked(fetch);
+      fetchMock.mockResolvedValue(jsonResponse({ data: { delivery_ratio: 50, cancellation_ratio: 50 } }));
+      await steadfastProvider.fraudCheck!(credentials, input);
+      expect(String(fetchMock.mock.calls[0]![0])).toContain('/fraud_check/score/01712345678');
+    },
+  );
+
+  it('rejects invalid numbers before any HTTP call', async () => {
+    const fetchMock = vi.mocked(fetch);
+    await expect(steadfastProvider.fraudCheck!(credentials, '017123')).rejects.toBeInstanceOf(CourierIntegrationError);
+    await expect(steadfastProvider.fraudCheck!(credentials, '12345')).rejects.toBeInstanceOf(CourierIntegrationError);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('preserves null ratios and null counts exactly — never zero', () => {
+    const parsed = parseFraudCheck({
+      data: {
+        delivery_ratio: null,
+        cancellation_ratio: null,
+        delivered_count: null,
+        cancelled_count: null,
+        total_reports: null,
+        fraud_categories: null,
+        doubtful_reports: null,
+      },
+    });
+    expect(parsed.deliveryRatio).toBeNull();
+    expect(parsed.cancellationRatio).toBeNull();
+    expect(parsed.deliveredCount).toBeNull();
+    expect(parsed.cancelledCount).toBeNull();
+    expect(parsed.totalReports).toBeNull();
+    expect(parsed.fraudCategories).toBeNull();
+    expect(parsed.doubtfulReports).toBeNull();
+  });
+
+  it('keeps real zeroes as zero', () => {
+    const parsed = parseFraudCheck({ data: { delivery_ratio: 0, cancellation_ratio: 100, delivered_count: 0, cancelled_count: 3, total_reports: 0 } });
+    expect(parsed.deliveryRatio).toBe(0);
+    expect(parsed.deliveredCount).toBe(0);
+    expect(parsed.totalReports).toBe(0);
+  });
+
+  it('parses doubtful_reports as a boolean flag in both directions', () => {
+    expect(parseFraudCheck({ data: { doubtful_reports: true } }).doubtfulReports).toBe(true);
+    expect(parseFraudCheck({ data: { doubtful_reports: false } }).doubtfulReports).toBe(false);
+  });
+
+  it('validates fraud categories worst-first with stable ties, without forcing the sum to match total_reports', () => {
+    const parsed = parseFraudCheck({
+      data: {
+        total_reports: 9,
+        fraud_categories: [
+          { code: 'refused', count: 1 },
+          { code: 'no_response', count: 3 },
+          { code: 'damaged', count: 1 },
+          { code: 'wrong_address', count: 2 },
+          { bogus: true },
+          'not-a-row',
+        ],
+      },
+    });
+    expect(parsed.fraudCategories).toEqual([
+      { code: 'no_response', count: 3 },
+      { code: 'wrong_address', count: 2 },
+      { code: 'refused', count: 1 },
+      { code: 'damaged', count: 1 },
+    ]);
+    expect(parsed.totalReports).toBe(9);
+  });
+
+  it('keeps score/level null, reasons empty and scoring disabled whatever the payload claims', () => {
+    const parsed = parseFraudCheck({ data: { score: 87, level: 'high', reasons: ['x'], scoring_disabled: false, delivery_ratio: 10 } });
+    expect(parsed.score).toBeNull();
+    expect(parsed.level).toBeNull();
+    expect(parsed.reasons).toEqual([]);
+    expect(parsed.scoringDisabled).toBe(true);
   });
 });

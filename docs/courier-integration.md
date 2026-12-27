@@ -119,7 +119,7 @@ Removing a match deactivates the `OrderPaymentAssociation` (never deletes it) an
 
 There is no manual order-add flow and no manual deduction allocation. Order-level profit/loss, the full money snapshot and accounting belong to **payment batches** (`/payment-batches`), which read the order records, not this reconciliation page.
 
-Some adapters may additionally expose fraud-check data, balance, parcel states, statistics, pickup requests, returns, and police-station lists. Capability support varies; the app does not infer a merchant-specific fraud score from the provider's raw response.
+Some adapters may additionally expose fraud-check data, balance, parcel states, statistics, pickup requests, returns, and police-station lists. Capability support varies; the app does not infer a merchant-specific fraud score from the provider's raw response. The Steadfast fraud check (`GET /fraud_check/score/{phone}`) is used during order entry to show a number's delivery history; its wire contract, store-scoped credential resolution, null semantics and the BMS-side history calculation are specified in [steadfast-fraud-check.md](integrations/steadfast-fraud-check.md).
 
 ## Operational limits and residual checks
 

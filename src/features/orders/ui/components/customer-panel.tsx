@@ -10,7 +10,9 @@ import { FormField } from '@/components/shared/form-field';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
 import { lookupCustomersAction, searchCustomersAction } from '@/features/customers/server/actions';
 import type { CustomerMatch } from '@/features/customers/server';
-import { formatPhone, isValidPhone } from '@/lib/validation/phone';
+import { checkOrderPhoneDeliveryHistoryAction } from '@/features/orders/server/actions';
+import { DeliveryHistory, type DeliveryHistoryView } from '@/features/orders/ui/components/delivery-history';
+import { formatPhone, isValidPhone, normalizePhone } from '@/lib/validation/phone';
 import { formatRelative } from '@/lib/dates';
 import { findDistrict } from '@/lib/geo/bd-locations';
 import { cn } from '@/lib/utils';
@@ -59,6 +61,8 @@ export function CustomerPanel({
   onSaveCustomerChange,
   canSearch = true,
   detailsOptional = false,
+  storeId = null,
+  checkDeliveryHistory = false,
 }: {
   name: string;
   phone: string;
@@ -89,6 +93,15 @@ export function CustomerPanel({
    * phone and address are conveniences rather than requirements.
    */
   detailsOptional?: boolean;
+  /** The order's selected store. Delivery-history checks use THIS store's Steadfast account. */
+  storeId?: string | null;
+  /**
+   * Run the automatic Steadfast/BMS delivery-history check for entered phone
+   * numbers. Only new orders enable this; editing an existing order must not
+   * call the fraud API merely because an old number is displayed. Even when
+   * enabled, a check fires only after the user types (or picks) a number.
+   */
+  checkDeliveryHistory?: boolean;
 }) {
   // The delivery note is accepted but never rendered as an input; the value is
   // carried straight back out to the order, so it stays untouched.
@@ -129,6 +142,88 @@ export function CustomerPanel({
     const timer = setTimeout(() => void lookupPhone(phone), 320);
     return () => clearTimeout(timer);
   }, [phone, canSearch, lookedUpPhone, lookupPhone]);
+
+  /*
+   * Delivery history (Steadfast + our own orders) for an ENTERED number.
+   *
+   * - Armed only by typing/picking: a number merely displayed (edit order,
+   *   exchange prefill) never triggers the external check on its own.
+   * - Debounced like the customer lookup, deduplicated by canonical phone +
+   *   store in a per-session cache (formatting changes, blur and re-renders
+   *   reuse the cached result), and generation-guarded so a slow response
+   *   for an older number can never overwrite the current one.
+   * - Manual retry only (button in the UI); failures are never auto-retried.
+   */
+  const [history, setHistory] = React.useState<(DeliveryHistoryView & { key: string }) | null>(null);
+  const [historyAttempt, setHistoryAttempt] = React.useState(0);
+  const historyCacheRef = React.useRef(new Map<string, Extract<DeliveryHistoryView, { status: 'done' }>['result']>());
+  const historyGenerationRef = React.useRef(0);
+  const historyInFlightRef = React.useRef<string | null>(null);
+  const phoneEnteredRef = React.useRef(false);
+  const historyKey = React.useMemo(() => {
+    if (!checkDeliveryHistory || !storeId) return null;
+    const canonical = normalizePhone(phone);
+    return canonical && isValidPhone(canonical) ? `${storeId}|${canonical}` : null;
+  }, [checkDeliveryHistory, storeId, phone]);
+
+  React.useEffect(() => {
+    if (!historyKey || !phoneEnteredRef.current) return;
+    const cached = historyCacheRef.current.get(historyKey);
+    if (cached) {
+      setHistory((current) => (current?.key === historyKey && current.status === 'done' ? current : { key: historyKey, status: 'done', result: cached }));
+      return;
+    }
+    if (historyInFlightRef.current === historyKey) return;
+    const generation = ++historyGenerationRef.current;
+    const timer = setTimeout(() => {
+      if (historyGenerationRef.current !== generation) return;
+      historyInFlightRef.current = historyKey;
+      setHistory({ key: historyKey, status: 'loading' });
+      const separator = historyKey.indexOf('|');
+      const keyStoreId = historyKey.slice(0, separator);
+      const keyPhone = historyKey.slice(separator + 1);
+      void (async () => {
+        try {
+          const result = await checkOrderPhoneDeliveryHistoryAction({ storeId: keyStoreId, phone: keyPhone });
+          if (historyGenerationRef.current !== generation) return;
+          if (result.ok) {
+            historyCacheRef.current.set(historyKey, result.data);
+            setHistory({ key: historyKey, status: 'done', result: result.data });
+          } else {
+            setHistory({
+              key: historyKey,
+              status: 'failed',
+              message: 'Delivery history could not be loaded.',
+              retryable: true,
+            });
+          }
+        } catch {
+          if (historyGenerationRef.current !== generation) return;
+          setHistory({
+            key: historyKey,
+            status: 'failed',
+            message: 'Delivery history could not be loaded.',
+            retryable: true,
+          });
+        } finally {
+          if (historyInFlightRef.current === historyKey) historyInFlightRef.current = null;
+        }
+      })();
+    }, 320);
+    return () => {
+      clearTimeout(timer);
+      // Invalidate any response still in flight for the previous key.
+      if (historyGenerationRef.current === generation) historyGenerationRef.current += 1;
+    };
+  }, [historyKey, historyAttempt]);
+
+  const retryDeliveryHistory = React.useCallback(() => {
+    if (!historyKey) return;
+    // A failed Steadfast leg inside a cached result must be re-checkable too.
+    historyCacheRef.current.delete(historyKey);
+    historyInFlightRef.current = null;
+    setHistoryAttempt((attempt) => attempt + 1);
+  }, [historyKey]);
 
   React.useEffect(() => {
     if (!canSearch || !nameSearchOpen) return;
@@ -192,7 +287,12 @@ export function CustomerPanel({
               inputMode="tel"
               autoComplete="tel"
               value={phone}
-              onChange={(event) => onChange('customerPhone', event.target.value)}
+              onChange={(event) => {
+                // Typing arms the delivery-history check; a merely displayed
+                // number (edit/exchange/prefill) never does (see above).
+                phoneEnteredRef.current = true;
+                onChange('customerPhone', event.target.value);
+              }}
               onBlur={(event) => void lookupPhone(event.target.value)}
               aria-describedby={errors.customerPhone ? 'customerPhone-error' : undefined}
               className={cn(profile && 'pr-8')}
@@ -283,6 +383,11 @@ export function CustomerPanel({
         </p>
       ) : null}
 
+      {/* ---------- Delivery history for the entered number --------------- */}
+      {historyKey && history?.key === historyKey ? (
+        <DeliveryHistory view={history.status === 'done' ? { status: 'done', result: history.result } : history} onRetry={retryDeliveryHistory} />
+      ) : null}
+
       {/* ---------- Name search: the fallback ----------------------------- */}
       {canSearch ? (
         <div className="space-y-2">
@@ -310,6 +415,8 @@ export function CustomerPanel({
                       <button
                         type="button"
                         onClick={() => {
+                          // Picking a customer by name also enters their number.
+                          phoneEnteredRef.current = true;
                           onPick(match);
                           setNameSearchOpen(false);
                           setNameQuery('');
