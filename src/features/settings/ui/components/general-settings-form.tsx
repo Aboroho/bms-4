@@ -13,6 +13,10 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { saveGeneralSettingsAction } from '@/features/settings/server/actions';
 import type { SettingsMap } from '@/lib/settings';
+import { ImagePicker } from '@/components/shared/image-picker';
+import { BrandMark } from '@/components/layout/brand-mark';
+import { SidebarNav } from '@/components/layout/sidebar';
+import { resolveBranding } from '@/lib/branding';
 import { can } from '@/lib/auth/authorize';
 
 /**
@@ -36,6 +40,8 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
         phone: general.phone,
         email: general.email,
         logoUrl: general.logoUrl,
+        dashboardIconUrl: general.dashboardIconUrl,
+        dashboardSubtitle: general.dashboardSubtitle,
         dateFormat: general.dateFormat,
         timeFormat: general.timeFormat,
         numberFormat: general.numberFormat,
@@ -53,6 +59,8 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
   };
 
   const disabled = !canManage || pending;
+  // Live preview identity, resolved exactly like the server layouts do.
+  const previewBranding = resolveBranding(general);
 
   return (
     <form onSubmit={submit} className="grid gap-4 lg:grid-cols-2">
@@ -65,6 +73,7 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
           <div className="space-y-1.5">
             <Label htmlFor="businessName">Business name</Label>
             <Input id="businessName" value={general.businessName} onChange={(event) => { fieldErrors.clear('businessName'); setGeneral({ ...general, businessName: event.target.value }); }} disabled={disabled} maxLength={100} />
+            <p className="text-xs text-muted-foreground">The dashboard name: shown in the sidebar, mobile header and sign-in screen, and used in browser page titles (for example, “Orders · {previewBranding.name}”).</p>
             <FieldError id="businessName" message={fieldErrors.errors.businessName} />
           </div>
           <div className="space-y-1.5">
@@ -84,8 +93,30 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
             </div>
           </div>
           <div className="space-y-1.5">
-            <Label htmlFor="logoUrl">Logo URL</Label>
-            <Input id="logoUrl" value={general.logoUrl} onChange={(event) => setGeneral({ ...general, logoUrl: event.target.value })} disabled={disabled} placeholder="/uploads/logo.png" maxLength={300} />
+            <Label>Business logo</Label>
+            <ImagePicker
+              label="Business logo"
+              hint="Full logo for the expanded sidebar and sign-in screen. It is never cropped — a wide logo simply renders smaller."
+              value={general.logoUrl || null}
+              onChange={(url) => { fieldErrors.clear('logoUrl'); setGeneral({ ...general, logoUrl: url ?? '' }); }}
+              disabled={disabled}
+            />
+            <FieldError id="logoUrl" message={fieldErrors.errors.logoUrl} />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Compact icon (optional)</Label>
+            <ImagePicker
+              label="Compact icon"
+              hint="Square icon for the collapsed sidebar, mobile header and browser favicon. Leave empty to use the full logo or a monogram from the business name."
+              value={general.dashboardIconUrl || null}
+              onChange={(url) => { fieldErrors.clear('dashboardIconUrl'); setGeneral({ ...general, dashboardIconUrl: url ?? '' }); }}
+              disabled={disabled}
+            />
+            <FieldError id="dashboardIconUrl" message={fieldErrors.errors.dashboardIconUrl} />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="dashboardSubtitle">Dashboard subtitle (optional)</Label>
+            <Input id="dashboardSubtitle" value={general.dashboardSubtitle} onChange={(event) => setGeneral({ ...general, dashboardSubtitle: event.target.value })} disabled={disabled} placeholder="Shown under the business name in the sidebar" maxLength={60} />
           </div>
         </CardContent>
       </Card>
@@ -178,6 +209,52 @@ export function GeneralSettingsForm({ settings, canManage }: { settings: Setting
           </CardContent>
         </Card>
       </div>
+
+      <Card className="lg:col-span-2">
+        <CardHeader>
+          <CardTitle className="text-base">Dashboard preview</CardTitle>
+          <CardDescription>
+            Live preview of the identity above, using the same components and dimensions as the dashboard. Changes apply everywhere once saved.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <div className="flex flex-wrap items-start gap-4">
+            <div className="space-y-1.5">
+              <div className="h-16 w-[260px] max-w-full overflow-hidden rounded-lg border border-sidebar-border bg-sidebar text-sidebar-foreground">
+                <SidebarNav groups={[]} collapsed={false} branding={previewBranding} />
+              </div>
+              <p className="text-xs text-muted-foreground">Expanded sidebar</p>
+            </div>
+            <div className="space-y-1.5">
+              <div className="h-16 w-[72px] overflow-hidden rounded-lg border border-sidebar-border bg-sidebar text-sidebar-foreground">
+                <SidebarNav groups={[]} collapsed branding={previewBranding} />
+              </div>
+              <p className="text-xs text-muted-foreground">Collapsed sidebar</p>
+            </div>
+            <div className="space-y-1.5">
+              <div className="flex h-16 w-[260px] max-w-full items-center gap-2 rounded-lg border bg-background px-3">
+                <BrandMark branding={previewBranding} variant="compact" imgClassName="size-8 shrink-0" monogramClassName="size-8 rounded-lg text-[11px]" />
+                <span className="min-w-0">
+                  <span className="block truncate text-sm font-semibold leading-tight tracking-tight">{previewBranding.name}</span>
+                  <span className="mt-0.5 block truncate text-xs leading-tight text-muted-foreground">Main store</span>
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">Mobile header</p>
+            </div>
+            <div className="space-y-1.5">
+              <div className="rounded-lg border bg-muted/30 px-3 py-2 text-xs leading-relaxed">
+                <p>
+                  <span className="text-muted-foreground">Browser title:</span> Overview · {previewBranding.name}
+                </p>
+                <p>
+                  <span className="text-muted-foreground">Application name:</span> {previewBranding.name}
+                </p>
+              </div>
+              <p className="text-xs text-muted-foreground">Browser tab</p>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {canManage ? (
         <div className="flex justify-end lg:col-span-2">

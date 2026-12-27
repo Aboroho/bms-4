@@ -1,14 +1,23 @@
 import type { Metadata, Viewport } from 'next';
+import { FALLBACK_BUSINESS_NAME } from '@/lib/branding';
 import { ThemeProvider } from '@/components/theme-provider';
 import { Toaster } from '@/components/ui/sonner';
 import { ActionErrorGuard } from '@/components/shared/action-error-guard';
 import { PerfProfiler } from '@/components/perf/perf-profiler';
 import './globals.css';
 
+/**
+ * Neutral root defaults only. The configured business identity (page-title
+ * template, application name, favicon) is applied by the dashboard and
+ * authentication segments via `generateMetadata`, so unrelated public
+ * routes keep their own metadata and never read branding settings.
+ */
 export const metadata: Metadata = {
-  title: { default: 'Shoes & Bags BMS', template: '%s · Shoes & Bags BMS' },
-  description: 'Multi-store business management for a shoes and bags business: catalogue, inventory, purchasing, orders, courier, returns and settlement.',
-  applicationName: 'Shoes & Bags BMS',
+  // Plain string (no template): segments that configure branding supply
+  // their own title template; everything else keeps its own titles as-is.
+  title: FALLBACK_BUSINESS_NAME,
+  description: 'Business management dashboard: catalogue, inventory, purchasing, orders, courier, returns and settlement.',
+  applicationName: FALLBACK_BUSINESS_NAME,
 };
 
 export const viewport: Viewport = {

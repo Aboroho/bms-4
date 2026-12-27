@@ -20,7 +20,8 @@ async function postUpload(request: Request) {
     // Product/media/ecommerce editors upload catalogue images; printing
     // settings managers upload the courier-label brand image through the same
     // endpoint (same session, signature, size and storage validation).
-    await requireAnyPermission('products.create', 'products.media.manage', 'ecommerce.manage', 'printing.settings.manage');
+    // General settings managers upload the business/dashboard logo here too.
+    await requireAnyPermission('products.create', 'products.media.manage', 'ecommerce.manage', 'printing.settings.manage', 'business.settings.manage');
   } catch {
     return NextResponse.json({ error: 'You do not have permission to upload images.' }, { status: 403 });
   }

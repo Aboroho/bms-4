@@ -1,16 +1,28 @@
 
-import { getSettings } from '@/lib/settings';
+import type { Metadata } from 'next';
+
+import { getDashboardBranding } from '@/lib/settings';
+import { dashboardMetadata } from '@/lib/branding';
 import { AppShell } from '@/components/layout/app-shell';
 import { visibleGroups } from '@/features/auth/ui/navigation';
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { unresolvedNotificationCount } from '@/features/notifications/server';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 
+/**
+ * Dashboard-segment metadata: page titles use the configured business name
+ * (`Orders · Tasnim`), as do the application name and favicon. Scoped to
+ * this segment so public routes never pay for the settings read.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  return dashboardMetadata(await getDashboardBranding());
+}
+
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const user = await requireUser();
-  const [context, settings, unread] = await Promise.all([
+  const [context, branding, unread] = await Promise.all([
     getStoreContext(),
-    getSettings(),
+    getDashboardBranding(),
     unresolvedNotificationCount(user),
   ]);
 
@@ -35,7 +47,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   return (
     <AppShell
       groups={groups}
-      businessName={settings.general.businessName}
+      branding={branding}
       user={{
         id: user.id,
         name: user.name,

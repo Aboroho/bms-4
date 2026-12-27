@@ -3,8 +3,10 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Package2, UserRound } from 'lucide-react';
+import { UserRound } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { BrandMark } from '@/components/layout/brand-mark';
+import type { DashboardBranding } from '@/lib/branding';
 import { NavIcon } from '@/components/layout/nav-icon';
 import type { NavGroup } from '@/features/auth/ui/navigation';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -16,14 +18,15 @@ export function SidebarNav({
   groups,
   collapsed,
   onNavigate,
-  businessName,
+  branding,
   user,
   storeSwitcher,
 }: {
   groups: NavGroup[];
   collapsed: boolean;
   onNavigate?: () => void;
-  businessName: string;
+  /** The configured business identity (General settings), shared by every surface. */
+  branding: DashboardBranding;
   /** Who is signed in, so the sidebar can offer the way to their profile. */
   user?: { name: string; roleName: string };
   /**
@@ -60,15 +63,19 @@ export function SidebarNav({
   return (
     <nav aria-label="Main navigation" className="flex h-full flex-col">
       <div className={cn('flex h-16 items-center gap-3 border-b border-sidebar-border bg-gradient-to-r from-sidebar-primary/[0.04] to-transparent px-4', collapsed && 'justify-center px-2')}>
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl bg-sidebar-primary text-sidebar-primary-foreground shadow-sm shadow-sidebar-primary/20">
-          <Package2 className="size-[18px]" aria-hidden />
-        </span>
-        {!collapsed ? (
-          <span className="min-w-0">
-            <span className="block break-words text-[13px] font-bold leading-tight tracking-tight">{businessName}</span>
-            <span className="mt-0.5 block text-xs font-medium uppercase tracking-[0.14em] text-muted-foreground">Store operations</span>
-          </span>
-        ) : null}
+        {collapsed ? (
+          <BrandMark branding={branding} variant="compact" imgClassName="size-9" monogramClassName="size-9 text-xs" />
+        ) : (
+          <>
+            <BrandMark branding={branding} variant="full" imgClassName="h-9 w-auto max-w-24" monogramClassName="size-9 text-xs" />
+            <span className="min-w-0">
+              <span className="block line-clamp-2 break-words text-[13px] font-bold leading-tight tracking-tight">{branding.name}</span>
+              {branding.subtitle ? (
+                <span className="mt-0.5 block truncate text-xs font-medium uppercase tracking-[0.14em] text-muted-foreground">{branding.subtitle}</span>
+              ) : null}
+            </span>
+          </>
+        )}
       </div>
       <div className="scrollbar-thin flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
         {storeSwitcher && !collapsed ? <div className="px-1">{storeSwitcher}</div> : null}

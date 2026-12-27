@@ -58,6 +58,8 @@ export const saveGeneralSettingsAction = globalAction({ permissions: ['business.
         phone: input.phone,
         email: input.email,
         logoUrl: input.logoUrl,
+        dashboardIconUrl: input.dashboardIconUrl,
+        dashboardSubtitle: input.dashboardSubtitle,
         dateFormat: input.dateFormat,
         timeFormat: input.timeFormat,
         numberFormat: input.numberFormat,
@@ -77,6 +79,10 @@ export const saveGeneralSettingsAction = globalAction({ permissions: ['business.
     revalidatePath('/overview');
     revalidatePath('/settings/catalog');
     revalidatePath('/catalogue/setting');
+    // The business identity renders in the dashboard and authentication
+    // layouts (and their metadata) on every route — bust the layout
+    // hierarchy so the new name/logo apply everywhere immediately.
+    revalidatePath('/', 'layout');
     return { saved: true };
   },
 );

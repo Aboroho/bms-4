@@ -8,6 +8,8 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { SidebarNav } from "@/components/layout/sidebar";
+import { BrandMark } from "@/components/layout/brand-mark";
+import type { DashboardBranding } from "@/lib/branding";
 import { NavIcon } from "@/components/layout/nav-icon";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
@@ -33,7 +35,7 @@ export function AppShell({
   user,
   stores,
   activeStoreId,
-  businessName,
+  branding,
   notificationsUnread,
   cartEnabled = false,
   children,
@@ -42,7 +44,8 @@ export function AppShell({
   user: ShellUser;
   stores: ShellStore[];
   activeStoreId: string;
-  businessName: string;
+  /** The configured business identity (General settings), shared by every surface. */
+  branding: DashboardBranding;
   notificationsUnread: number;
   /** The staff cart shows only for users with at least one eligible order store. */
   cartEnabled?: boolean;
@@ -113,7 +116,7 @@ export function AppShell({
           <SidebarNav
             groups={groups}
             collapsed={collapsed}
-            businessName={businessName}
+            branding={branding}
             user={{ name: user.name, roleName: user.roleName }}
           />
         </aside>
@@ -123,7 +126,7 @@ export function AppShell({
           open={mobileOpen}
           onOpenChange={setMobileOpen}
           groups={groups}
-          businessName={businessName}
+          branding={branding}
           user={{ name: user.name, roleName: user.roleName }}
           storeSwitcher={
             <div className="space-y-1">
@@ -161,11 +164,12 @@ export function AppShell({
                   {mobileOpen ? <X className="size-5" aria-hidden /> : <Menu className="size-5" aria-hidden />}
                 </Button>
                 <div className="flex min-w-0 flex-1 items-center gap-2 md:hidden">
-                  {/* The mark lives in the drawer header on phones; repeating it
-                      here squeezed the business name into "Shoes & Bag…". */}
+                  {/* Compact mark beside the configured name; both shrink/truncate
+                      so the store line and header controls keep their room. */}
+                  <BrandMark branding={branding} variant="compact" imgClassName="size-8 shrink-0" monogramClassName="size-8 rounded-lg text-[11px]" />
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-semibold leading-tight tracking-tight">
-                      {businessName}
+                      {branding.name}
                     </span>
                     <span className="mt-0.5 block truncate text-xs leading-tight text-muted-foreground">
                       {activeStoreId === "all"
@@ -287,14 +291,14 @@ function MobileNavDrawer({
   open,
   onOpenChange,
   groups,
-  businessName,
+  branding,
   user,
   storeSwitcher,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   groups: NavGroup[];
-  businessName: string;
+  branding: DashboardBranding;
   user: { name: string; roleName: string };
   storeSwitcher?: React.ReactNode;
 }) {
@@ -315,7 +319,7 @@ function MobileNavDrawer({
             groups={groups}
             collapsed={false}
             onNavigate={() => onOpenChange(false)}
-            businessName={businessName}
+            branding={branding}
             user={user}
             storeSwitcher={storeSwitcher}
           />

@@ -448,7 +448,7 @@ async function main() {
   await prisma.documentSequence.upsert({ where: { id: 'CUS' }, create: { id: 'CUS', current: 2 }, update: {} });
   await prisma.appSetting.upsert({
     where: { key: 'general' },
-    create: { key: 'general', value: { businessName: 'Shoes & Bags BD', phone: '01700000000', address: 'Satmatha, Bogura, Bangladesh', email: 'hello@shoesbags.local' } },
+    create: { key: 'general', value: { businessName: 'Demo Business', phone: '01700000000', address: 'Satmatha, Bogura, Bangladesh', email: 'hello@demo.local' } },
     update: {},
   });
   await prisma.appSetting.upsert({

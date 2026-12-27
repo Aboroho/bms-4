@@ -1,15 +1,33 @@
-import { Package2 } from 'lucide-react';
-import { ThemeToggle } from '@/components/theme-toggle';
+import type { Metadata } from 'next';
 
-export default function AuthLayout({ children }: { children: React.ReactNode }) {
+import { ThemeToggle } from '@/components/theme-toggle';
+import { BrandMark } from '@/components/layout/brand-mark';
+import { getDashboardBranding } from '@/lib/settings';
+import { dashboardMetadata } from '@/lib/branding';
+
+/**
+ * Authentication-segment metadata: the sign-in title, application name and
+ * favicon follow the configured business identity, and the layout below
+ * renders the same configured name/logo — all before authentication.
+ */
+export async function generateMetadata(): Promise<Metadata> {
+  return dashboardMetadata(await getDashboardBranding());
+}
+
+export default async function AuthLayout({ children }: { children: React.ReactNode }) {
+  const branding = await getDashboardBranding();
+
   return (
     <div className="grid min-h-dvh lg:grid-cols-2">
       <div className="relative hidden flex-col justify-between overflow-hidden bg-gradient-to-br from-[#A8202A] via-[#941B24] to-[#75151D] p-10 text-white dark:from-[#4B1419] dark:via-[#64171E] dark:to-[#2E1114] lg:flex">
         <div className="flex items-center gap-2 text-lg font-semibold">
-          <span className="flex size-9 items-center justify-center rounded-lg bg-white/15">
-            <Package2 className="size-5" />
-          </span>
-          Shoes &amp; Bags BMS
+          <BrandMark
+            branding={branding}
+            variant="full"
+            imgClassName="h-9 w-auto max-w-48"
+            monogramClassName="size-9 bg-white/15 text-white shadow-none"
+          />
+          <span className="min-w-0 truncate">{branding.name}</span>
         </div>
         <div className="space-y-4">
           <h2 className="text-3xl font-semibold leading-tight">Run every store, order and courier from one place.</h2>
@@ -32,11 +50,14 @@ export default function AuthLayout({ children }: { children: React.ReactNode }) 
         </div>
         <div className="w-full max-w-sm">
           <div className="mb-8 flex items-center gap-3 lg:hidden">
-            <span className="flex size-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
-              <Package2 className="size-5" />
-            </span>
-            <div>
-              <p className="text-base font-semibold leading-tight">Shoes &amp; Bags BMS</p>
+            <BrandMark
+              branding={branding}
+              variant="compact"
+              imgClassName="size-11 shrink-0"
+              monogramClassName="size-11 rounded-xl bg-primary text-sm text-primary-foreground shadow-sm"
+            />
+            <div className="min-w-0">
+              <p className="truncate text-base font-semibold leading-tight">{branding.name}</p>
               <p className="text-xs text-muted-foreground">Sign in to manage your stores</p>
             </div>
           </div>

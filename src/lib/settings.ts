@@ -2,6 +2,7 @@ import 'server-only';
 
 import { cache } from 'react';
 import { prisma } from '@/lib/db';
+import { resolveBranding, type DashboardBranding } from '@/lib/branding';
 
 /**
  * Application settings live in AppSetting as JSON documents keyed by section.
@@ -14,6 +15,10 @@ export type GeneralSettings = {
   phone: string;
   email: string;
   logoUrl: string;
+  /** Optional square icon for the collapsed sidebar, mobile header and favicon. */
+  dashboardIconUrl: string;
+  /** Optional small line under the business name in the sidebar. */
+  dashboardSubtitle: string;
   dateFormat: 'DD MMM YYYY' | 'DD/MM/YYYY' | 'YYYY-MM-DD';
   timeFormat: '12h' | '24h';
   numberFormat: 'en-IN' | 'en-US';
@@ -39,11 +44,15 @@ export type SettingsMap = {
 
 export const DEFAULT_SETTINGS: SettingsMap = {
   general: {
-    businessName: 'Shoes & Bags',
+    // No hardcoded business name: an unconfigured install resolves to the
+    // neutral fallback in `@/lib/branding` until an administrator saves one.
+    businessName: '',
     address: '',
     phone: '',
     email: '',
     logoUrl: '',
+    dashboardIconUrl: '',
+    dashboardSubtitle: '',
     dateFormat: 'DD MMM YYYY',
     timeFormat: '12h',
     numberFormat: 'en-IN',
@@ -77,6 +86,20 @@ export const getSettings = cache(async (): Promise<SettingsMap> => {
     }
   }
   return result;
+});
+
+/**
+ * The dashboard/authentication identity for this request. Branding must
+ * never take the sign-in screen or page metadata down with it, so a
+ * settings read failure resolves to the neutral defaults instead of
+ * throwing (the dashboard layout still reads full settings separately).
+ */
+export const getDashboardBranding = cache(async (): Promise<DashboardBranding> => {
+  try {
+    return resolveBranding((await getSettings()).general);
+  } catch {
+    return resolveBranding(DEFAULT_SETTINGS.general);
+  }
 });
 
 export async function saveSettings<K extends keyof SettingsMap>(key: K, value: SettingsMap[K]): Promise<void> {

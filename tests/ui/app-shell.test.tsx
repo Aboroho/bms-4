@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AppShell } from '@/components/layout/app-shell';
 import type { NavGroup } from '@/features/auth/ui/navigation';
@@ -64,14 +64,16 @@ function setViewport(width: number, height: number) {
   Object.defineProperty(window, 'innerHeight', { configurable: true, value: height });
 }
 
-function shell() {
+const branding = { name: 'Dukuria Traders', subtitle: '', logoUrl: '', iconUrl: '' };
+
+function shell(brandingOverride = branding) {
   return (
     <AppShell
       groups={groups}
       user={{ id: 'user-1', name: 'Amina Rahman', email: 'amina@example.test', roleName: 'Manager', image: null, isSuperAdmin: false }}
       stores={[{ id: 'store-1', name: 'Dukuria Main', code: 'DKM' }]}
       activeStoreId="store-1"
-      businessName="Dukuria Traders"
+      branding={brandingOverride}
       notificationsUnread={2}
     >
       <p>Page content</p>
@@ -165,5 +167,42 @@ describe('mobile app navigation', () => {
     view.rerender(shell());
     await waitFor(() => expect(bottomMenu).toHaveAttribute('aria-expanded', 'false'));
     expect(within(quickNav).getByRole('link', { name: 'Orders' })).toHaveAttribute('aria-current', 'page');
+  });
+});
+
+describe('dashboard branding in the shell', () => {
+  it('shows the configured name, its monogram and the active store in the mobile header', () => {
+    renderShell();
+    const banner = screen.getByRole('banner');
+    // No logo configured → neutral monogram from the business name, no image.
+    expect(within(banner).getByText('DT')).toBeTruthy();
+    expect(banner.querySelector('img')).toBeNull();
+    expect(within(banner).getByText('Dukuria Traders')).toBeTruthy();
+    // The active store stays visible under the business name.
+    expect(within(banner).getByText('Dukuria Main')).toBeTruthy();
+  });
+
+  it('routes an uploaded compact icon through the public branding endpoint', () => {
+    render(shell({ name: 'Dukuria Traders', subtitle: '', logoUrl: '/api/uploads/logo.png', iconUrl: '/api/uploads/icon.png' }));
+    const banner = screen.getByRole('banner');
+    const img = banner.querySelector('img');
+    expect(img).toBeTruthy();
+    expect(img?.getAttribute('src')).toBe('/api/branding/icon');
+  });
+
+  it('falls back to the monogram when the configured image fails to load', () => {
+    render(shell({ name: 'Dukuria Traders', subtitle: '', logoUrl: '', iconUrl: '/api/uploads/icon.png' }));
+    const banner = screen.getByRole('banner');
+    const img = banner.querySelector('img');
+    expect(img).toBeTruthy();
+    fireEvent.error(img!);
+    expect(banner.querySelector('img')).toBeNull();
+    expect(within(banner).getByText('DT')).toBeTruthy();
+  });
+
+  it('does not render the old hardcoded brand text', () => {
+    renderShell();
+    expect(document.body.textContent).not.toContain('Shoes & Bags');
+    expect(document.body.textContent).not.toContain('Store operations');
   });
 });

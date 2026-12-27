@@ -5,6 +5,7 @@ import { prismaAdapter } from 'better-auth/adapters/prisma';
 import { nextCookies } from 'better-auth/next-js';
 import { bearer } from 'better-auth/plugins/bearer';
 import { prisma } from '@/lib/db';
+import { FALLBACK_BUSINESS_NAME } from '@/lib/branding';
 
 /**
  * Authentication is provided by better-auth with database-backed sessions.
@@ -41,7 +42,9 @@ function trustedOrigins(): string[] {
 }
 
 export const auth = betterAuth({
-  appName: process.env.NEXT_PUBLIC_APP_NAME ?? 'Shoes & Bags BMS',
+  // Display name for auth emails/flows. The in-app identity comes from
+  // General settings; this env-overridable default stays neutral.
+  appName: process.env.NEXT_PUBLIC_APP_NAME ?? FALLBACK_BUSINESS_NAME,
   baseURL: process.env.BETTER_AUTH_URL ?? 'http://localhost:3000',
   trustedOrigins: trustedOrigins(),
   secret: process.env.BETTER_AUTH_SECRET,
