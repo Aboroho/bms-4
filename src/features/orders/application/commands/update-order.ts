@@ -20,10 +20,10 @@ import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.sche
 import {
   EDIT_REMOVED_LINE_METADATA_KEY,
   EDIT_REMOVED_LINE_REASON,
+  assertOrderNotCancelledForEdit,
   orderEditRestrictions,
 } from '@/features/orders/domain/order-editability';
 import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
-import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
 import { changeOrderStatus } from './change-order-status';
 import { holdUntilNote, resolveHoldUntil, syncCustomerAddress } from './create-order';
 import { canInStore, hasStoreAccess } from '@/lib/auth/authorize';
@@ -76,7 +76,11 @@ function editPermissionsInOrderStore(user: SessionUser, storeId: string) {
 export async function assertOrderEditable(user: SessionUser, orderId: string): Promise<void> {
   const { order, restrictions } = await loadOrderEditContext(orderId);
   if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-  assertOrderNotCancelledExchange(order);
+  // A cancelled order (normal or exchange) is never editable — not by the
+  // after-dispatch permission, not by a super administrator. Checked here so
+  // every edit entry point (full edit, line edit, note update) refuses it
+  // before any permission tier is consulted.
+  assertOrderNotCancelledForEdit(restrictions);
   const permissions = editPermissionsInOrderStore(user, order.storeId);
   if (!permissions.canEdit) {
     throw new ForbiddenError('You need the "orders.edit" permission in the store that owns this order.');
@@ -147,7 +151,24 @@ export async function updateOrder(
     });
     if (!order) throw new NotFoundError('Order');
     if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-    assertOrderNotCancelledExchange(order);
+
+    /*
+     * A cancelled order is never editable, by anyone, through any edit path.
+     * Asserted inside the transaction (not only in the action) so a direct
+     * command call cannot bypass it, and before the permission tiers so
+     * neither `orders.edit_after_dispatch` nor super-admin status can
+     * override cancellation. Restoring a cancelled order remains a
+     * lifecycle transition, not an edit.
+     */
+    const restrictions = orderEditRestrictions({
+      status: order.status,
+      courierStatus: order.courierStatus,
+      hasConsignment: Boolean(order.consignment),
+      settlementStatus: order.settlementStatus,
+      dispatchedAt: order.dispatchedAt,
+      isExchange: order.isExchange,
+    });
+    assertOrderNotCancelledForEdit(restrictions);
 
     /*
      * Authoritative authorization, in the store that owns the order. `can()`
@@ -159,14 +180,6 @@ export async function updateOrder(
     if (!permissions.canEdit) {
       throw new ForbiddenError('You need the "orders.edit" permission in the store that owns this order.');
     }
-    const restrictions = orderEditRestrictions({
-      status: order.status,
-      courierStatus: order.courierStatus,
-      hasConsignment: Boolean(order.consignment),
-      settlementStatus: order.settlementStatus,
-      dispatchedAt: order.dispatchedAt,
-      isExchange: order.isExchange,
-    });
     const canEditAfterDispatch = permissions.canEditAfterDispatch;
     if (order.version !== input.expectedVersion) throw new VersionConflictError('order');
 

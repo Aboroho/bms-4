@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
-import { signIn } from './helpers';
+import { overflowsHorizontally, signIn } from './helpers';
 import { seededIdentity } from './helpers/auth';
 import { ensureRegularProduct, grantOpeningStock } from './helpers/fixtures';
 import { seedStoresDb } from './helpers/db';
@@ -317,5 +317,80 @@ test.describe('@responsive layout geometry', () => {
       );
       expect(unsheltered, `${path} has a table outside a scroller`).toEqual([]);
     }
+  });
+
+  test('grouped setup fields pair up when the container fits them and stack full-width when it does not', async ({ page }) => {
+    const boxOf = async (fieldId: string) => {
+      const box = await page.locator(`[data-field="${fieldId}"]`).boundingBox();
+      expect(box, `${fieldId} should be laid out`).not.toBeNull();
+      return box!;
+    };
+
+    // Desktop width: Store and Channel share the row.
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openRoute(page, '/orders/new', /create order/i);
+    const wideStore = await boxOf('storeId');
+    const wideChannel = await boxOf('channel');
+    expect(Math.abs(wideStore.y - wideChannel.y), 'Store/Channel share a row at desktop width').toBeLessThanOrEqual(2);
+    expect(wideChannel.x).toBeGreaterThan(wideStore.x + wideStore.width / 2);
+
+    // Tablet width: the container (~700px of form) still fits the pair.
+    await page.setViewportSize({ width: 768, height: 900 });
+    const tabletStore = await boxOf('storeId');
+    const tabletChannel = await boxOf('channel');
+    expect(Math.abs(tabletStore.y - tabletChannel.y), 'Store/Channel still share a row at tablet width').toBeLessThanOrEqual(2);
+
+    // Phone width: the pair no longer fits comfortably, so each field takes
+    // its own row at (near enough) the full available width — no squeezing.
+    await page.setViewportSize({ width: 360, height: 800 });
+    const phoneStore = await boxOf('storeId');
+    const phoneChannel = await boxOf('channel');
+    expect(phoneChannel.y, 'Channel drops below Store on a narrow container').toBeGreaterThanOrEqual(
+      phoneStore.y + phoneStore.height - 2,
+    );
+    expect(phoneStore.width, 'Store field spans the row on a phone').toBeGreaterThanOrEqual(280);
+    expect(phoneChannel.width, 'Channel field spans the row on a phone').toBeGreaterThanOrEqual(280);
+    expect(await overflowsHorizontally(page), 'grouped fields must not push the page sideways').toBe(false);
+  });
+
+  test('bottom navigation stays anchored to the visible viewport when it shrinks (keyboard) while content scrolls', async ({ page }, testInfo) => {
+    test.skip(!testInfo.project.name.includes('mobile'), 'the fixed bottom navigation only exists on the phone project');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openRoute(page, '/orders/new', /create order/i);
+
+    const nav = page.getByRole('navigation', { name: /quick navigation/i });
+    const phoneInput = page.locator('[data-field="customerPhone"] input');
+    await phoneInput.click();
+    await expect(phoneInput).toBeFocused();
+
+    const navBefore = await nav.boundingBox();
+    expect(navBefore, 'bottom navigation is laid out').not.toBeNull();
+    expect(Math.abs(navBefore!.y + navBefore!.height - 844), 'nav sits on the viewport bottom edge').toBeLessThanOrEqual(3);
+
+    // Simulate the keyboard opening: the visible viewport shrinks.
+    await page.setViewportSize({ width: 390, height: 430 });
+    const navKeyboard = await nav.boundingBox();
+    expect(navKeyboard).not.toBeNull();
+    expect(Math.abs(navKeyboard!.y + navKeyboard!.height - 430), 'nav re-anchors to the shrunken visible bottom').toBeLessThanOrEqual(3);
+
+    // The focused field is scrollable into the visible area (what the
+    // browser does for a real keyboard), and the nav does not move with it.
+    await phoneInput.evaluate((element) => element.scrollIntoView({ block: 'center' }));
+    const inputBox = await phoneInput.boundingBox();
+    expect(inputBox).not.toBeNull();
+    expect(inputBox!.y).toBeGreaterThanOrEqual(-1);
+    expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(431);
+    const navAfterScroll = await nav.boundingBox();
+    expect(Math.abs(navAfterScroll!.y - navKeyboard!.y), 'nav is independent of content scroll position').toBeLessThanOrEqual(2);
+
+    // Closing the keyboard (restoring the viewport) restores the layout,
+    // and ordinary scrolling still works afterwards.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const navRestored = await nav.boundingBox();
+    expect(Math.abs(navRestored!.y + navRestored!.height - 844), 'nav returns to the full viewport bottom').toBeLessThanOrEqual(3);
+    await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+    const navAfterPageScroll = await nav.boundingBox();
+    expect(Math.abs(navAfterPageScroll!.y - navRestored!.y), 'nav stays fixed while the page scrolls').toBeLessThanOrEqual(2);
+    expect(await overflowsHorizontally(page), 'keyboard handling must not overflow horizontally').toBe(false);
   });
 });

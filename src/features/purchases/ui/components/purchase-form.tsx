@@ -13,7 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { FormErrorSummary } from '@/components/shared/form-error-summary';
 import { FormStages, type FormStage } from '@/components/shared/form-stages';
@@ -375,7 +375,8 @@ export function PurchaseForm({
           <CardHeader>
             <CardTitle className="text-base">1. Purchase details</CardTitle>
           </CardHeader>
-          <CardContent className="grid gap-4 sm:grid-cols-2">
+          <CardContent>
+          <FieldRow className="gap-4">
             <FormField id="storeId" label="Receiving store" required error={form.formState.errors.storeId?.message} description="Stock lands in this store when received.">
               <Select value={storeId} onValueChange={(value) => form.setValue('storeId', value, { shouldValidate: true })}>
                 <SelectTrigger id="storeId">
@@ -435,16 +436,17 @@ export function PurchaseForm({
             <FormField id="invoiceNo" label="Vendor invoice no.">
               <Input id="invoiceNo" {...form.register('invoiceNo')} />
             </FormField>
-            <FormField id="vendorEmail" label="Vendor email" className="sm:col-span-2" error={form.formState.errors.vendorEmail?.message}>
+            <FormField id="vendorEmail" label="Vendor email" className="col-span-full" error={form.formState.errors.vendorEmail?.message}>
               <Input id="vendorEmail" type="email" {...form.register('vendorEmail')} />
             </FormField>
-            <FormField id="vendorAddress" label="Vendor address" className="sm:col-span-2">
+            <FormField id="vendorAddress" label="Vendor address" className="col-span-full">
               <Input id="vendorAddress" {...form.register('vendorAddress')} />
             </FormField>
-            <FormField id="note" label="Internal note" className="sm:col-span-2">
+            <FormField id="note" label="Internal note" className="col-span-full">
               <Textarea id="note" rows={2} {...form.register('note')} />
             </FormField>
-          </CardContent>
+          </FieldRow>
+        </CardContent>
         </Card>
 
         <Card id="stage-products" className="scroll-mt-32">

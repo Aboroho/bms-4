@@ -178,6 +178,52 @@ export function FieldHelp({
   );
 }
 
+/**
+ * A row of form fields laid out by the width available to the ROW ITSELF
+ * (a CSS container query), not by the viewport:
+ *
+ * - while the container can comfortably hold two fields side by side, they
+ *   share a row — the desktop pairing every existing form expects;
+ * - below that width each field takes a row of its own at the full
+ *   available width, so nothing is squeezed, clipped or awkwardly wrapped,
+ *   and controls never overflow their parent into horizontal scrolling.
+ *
+ * Viewport breakpoints (`sm:grid-cols-2`) get both cases wrong somewhere:
+ * they squeeze fields inside narrow dialogs/drawers on a wide screen, and
+ * they stack fields that genuinely fit inside a wide panel on a narrow
+ * one. Container width is the quantity that actually decides fit, for
+ * FormFields, raw labelled controls and grouped rows alike. A child that
+ * must always own its row (a textarea, a note) uses `col-span-full`.
+ *
+ * `columnsAt="compact"` pairs up sooner (for short numeric pairs such as a
+ * discount type + amount that stay comfortable — and intentionally paired —
+ * on a phone).
+ */
+export function FieldRow({
+  children,
+  className,
+  columnsAt = 'default',
+}: {
+  children: React.ReactNode;
+  className?: string;
+  columnsAt?: 'default' | 'compact';
+}) {
+  return (
+    <div className="@container">
+      <div
+        data-field-row=""
+        className={cn(
+          'grid grid-cols-1 gap-3',
+          columnsAt === 'compact' ? '@[19rem]:grid-cols-2' : '@[26rem]:grid-cols-2',
+          className,
+        )}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 /** Inline error text for hand-rolled forms that are not wrapped in `FormField`. */
 export function FieldError({ id, message }: { id: string; message?: string | undefined }) {
   if (!message) return null;

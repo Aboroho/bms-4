@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
 import { lookupCustomersAction, searchCustomersAction } from '@/features/customers/server/actions';
 import type { CustomerMatch } from '@/features/customers/server';
@@ -271,7 +271,7 @@ export function CustomerPanel({
   return (
     <div className="space-y-4">
       {/* ---------- Phone is the key -------------------------------------- */}
-      <div className="grid gap-3 sm:grid-cols-2">
+      <FieldRow>
         <FormField
           id="customerPhone"
           label="Customer phone"
@@ -304,7 +304,7 @@ export function CustomerPanel({
         <FormField id="customerName" label="Customer name" required={!detailsOptional} optionalLabel={detailsOptional ? '(optional)' : undefined} error={errors.customerName}>
           <Input id="customerName" autoComplete="name" value={name} onChange={(event) => onChange('customerName', event.target.value)} />
         </FormField>
-      </div>
+      </FieldRow>
 
       {/* ---------- Who the number belongs to ----------------------------- */}
       {profile ? (
@@ -467,7 +467,7 @@ export function CustomerPanel({
       ) : null}
 
       {/* ---------- The delivery address itself --------------------------- */}
-      <div className="grid gap-3 sm:grid-cols-2">
+      <FieldRow>
         <FormField id="customerAltPhone" label="Alternate phone" optionalLabel="(optional)" error={errors.customerAltPhone}>
           <Input id="customerAltPhone" inputMode="tel" value={altPhone} onChange={(event) => onChange('customerAltPhone', event.target.value)} />
         </FormField>
@@ -521,7 +521,7 @@ export function CustomerPanel({
           the order form sends an existing note back unchanged, so hiding the
           input can never blank a note that is already saved on an order.
         */}
-      </div>
+      </FieldRow>
 
       {!customerId ? (
         <label className="flex items-center gap-2 text-xs text-muted-foreground">

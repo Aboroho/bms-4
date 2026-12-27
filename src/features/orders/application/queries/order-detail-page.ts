@@ -22,6 +22,7 @@ import { RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/feat
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import { can, canAny, canInStore, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
 import { canEditOrderWithPermissions, orderEditRestrictions } from '@/features/orders/domain/order-editability';
+import { buildOrderEditorLines } from '@/features/orders/application/queries/order-editor-lines';
 import { collapseDuplicateStatusEvents } from '@/features/orders/domain/activity-dedup';
 import { normalizeOrderActivityEvents, type RawActivityEvent } from '@/features/orders/domain/activity-events';
 import type { PermissionKey } from '@/lib/permissions';
@@ -292,7 +293,11 @@ export async function loadOrderDetailPage(id: string) {
     canEdit: userCan('orders.edit'),
     canEditAfterDispatch: userCan('orders.edit_after_dispatch'),
   });
-  const canEditOrder = !isCancelledExchange && canEditThisOrder;
+  // Cancellation is decided inside `canEditOrderWithPermissions` (a cancelled
+  // order — normal or exchange — is never editable, by anyone), so both edit
+  // surfaces simply follow it; the server action and command re-check the
+  // same rule, so hiding these controls is a courtesy, not the protection.
+  const canEditOrder = canEditThisOrder;
   /*
    * Line editing follows exactly the same rule as any other order edit. It used
    * to be super-admin-only the moment a courier booking existed, even though
@@ -300,7 +305,7 @@ export async function loadOrderDetailPage(id: string) {
    * that case, so a fully permitted user was shown no Edit items button and had
    * no way to correct a booked order's lines.
    */
-  const canEditLineItems = !isCancelledExchange && canEditThisOrder;
+  const canEditLineItems = canEditThisOrder;
   const canResolveAttention = !isCancelledExchange && (user.isSuperAdmin || canResolveDeliveryAttention((key) => can(user, key)));
   // Line-item outcomes each carry their own permission, checked in the order's
   // own store. `canRecordDelivery` also covers the one authorised correction
@@ -681,45 +686,9 @@ export async function loadOrderDetailPage(id: string) {
       order.consignment.provider)
     : '';
   const defaultRecipientAddress = [order.deliveryAddress, order.deliveryUpazila, order.deliveryDistrict].filter(Boolean).join(', ');
-  const editorLinesByStock = new Map<string, {
-    id: string; stockItemId: string; sku: string; productTitle: string; variantLabel: string | null; imageUrl: string | null;
-    quantity: number; unitPrice: string; listPrice: string; discountType: 'FIXED' | 'PERCENT' | null; discountValue: string | null;
-    /** Owning catalogue product + the line variant's structured attribute
-     *  selection, when the cached aggregate carries them (entries written
-     *  before the stock-item identity was selected lack both — the editor
-     *  then keeps the historical snapshot only). */
-    productId: string | null; attributeSelection: Record<string, string> | null;
-    /** Historical attribute value labels from the line snapshot, shown as
-     *  chips whenever no live product detail could be loaded. */
-    attributeValues: string[];
-  }>();
-  for (const line of order.lines) {
-    const existing = editorLinesByStock.get(line.stockItemId);
-    const discountType = (line.discountType as 'FIXED' | 'PERCENT' | null) ?? null;
-    const lineDiscountValue = line.discountValue?.toString() ?? null;
-    if (!existing) {
-      const selectionEntries = (line.stockItem?.variant?.attributes ?? []).map(
-        (attribute) => [attribute.attributeId, attribute.attributeValueId] as const,
-      );
-      editorLinesByStock.set(line.stockItemId, {
-        id: line.id, stockItemId: line.stockItemId, sku: line.sku, productTitle: line.productTitle,
-        variantLabel: line.variantLabel, imageUrl: line.imageUrl ?? null, quantity: line.quantity,
-        unitPrice: line.unitPrice.toString(), listPrice: (line.listPrice ?? line.unitPrice).toString(),
-        discountType, discountValue: lineDiscountValue,
-        productId: line.stockItem?.productId ?? null,
-        attributeSelection: selectionEntries.length > 0 ? Object.fromEntries(selectionEntries) : null,
-        attributeValues: Array.isArray(line.attributesSnapshot)
-          ? line.attributesSnapshot.filter((value): value is string => typeof value === 'string')
-          : [],
-      });
-    } else {
-      existing.quantity += line.quantity;
-      if (discountType === 'FIXED' && lineDiscountValue) {
-        existing.discountValue = (Number(existing.discountValue ?? 0) + Number(lineDiscountValue)).toFixed(2);
-      }
-    }
-  }
-  const orderEditorLines = [...editorLinesByStock.values()];
+  // The editor's editable collection excludes cancelled lines (history only);
+  // the full `order.lines` collection stays untouched for display/history.
+  const orderEditorLines = buildOrderEditorLines(order.lines);
   /*
    * One shared financial model drives every order-money figure on this page. It
    * is computed from the authoritative collection/charge/refund records and the

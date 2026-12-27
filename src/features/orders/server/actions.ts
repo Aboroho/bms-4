@@ -101,9 +101,10 @@ export const updateOrderAction = resourceStoreAction(
   async ({ input, user }) => {
     // Spec 7.7: editing is its own permission, granted separately from taking
     // orders. Staff may correct an order up to "ready to dispatch"; anything
-    // later (dispatched, delivered, returns, cancelled) additionally needs
+    // later (dispatched, delivered, returns) additionally needs
     // orders.edit_after_dispatch — also checked in the order's own store, inside
-    // the command, so the elevated permission is never super-admin-only.
+    // the command, so the elevated permission is never super-admin-only. A
+    // cancelled order is the exception: it is never editable, by anyone.
     await assertOrderEditable(user, input.orderId);
     await updateOrder(user, input);
     revalidatePath('/orders');

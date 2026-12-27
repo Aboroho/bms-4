@@ -10,7 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import {
   deleteCategoryAttributeAction,
   deleteCategorySizeGuideAction,
@@ -243,7 +243,7 @@ export function CategoryAttributesAndSizeGuide({
             {canManageAttributes ? ' Use “Manage fields” to define reusable ones like Material or Closure.' : ''}
           </p>
         ) : (
-          <div className="grid gap-4 sm:grid-cols-2">
+          <FieldRow className="gap-4">
             {fields.map((field) => (
               <FormField key={field.id} id={`catattr-${field.id}`} label={field.name} description={field.isFilterable ? 'Filterable attribute' : undefined}>
                 {field.inputType === 'SELECT' ? (
@@ -269,7 +269,7 @@ export function CategoryAttributesAndSizeGuide({
                 )}
               </FormField>
             ))}
-          </div>
+          </FieldRow>
         )}
       </div>
 
@@ -314,14 +314,14 @@ export function CategoryAttributesAndSizeGuide({
         </div>
         {sizeGuideOverride ? (
           <div className="space-y-3 rounded-lg border p-3">
-            <div className="grid gap-3 sm:grid-cols-2">
+            <FieldRow>
               <FormField id="sizeGuideTitle" label="Guide title (optional)">
                 <Input id="sizeGuideTitle" value={sizeGuideOverride.title ?? ''} maxLength={150} onChange={(event) => onSizeGuideOverrideChange({ ...sizeGuideOverride, title: event.target.value || null })} placeholder="e.g. Footwear sizes" />
               </FormField>
               <FormField id="sizeGuideNotes" label="Notes (optional)">
                 <Input id="sizeGuideNotes" value={sizeGuideOverride.notes ?? ''} maxLength={500} onChange={(event) => onSizeGuideOverrideChange({ ...sizeGuideOverride, notes: event.target.value || null })} placeholder="e.g. Measurements in cm" />
               </FormField>
-            </div>
+            </FieldRow>
             <div className="flex flex-wrap gap-2">
               <Button type="button" variant="outline" size="sm" onClick={() => onSizeGuideOverrideChange({ ...sizeGuideOverride, title: sizeGuideOverride.title ?? 'Footwear sizes', chart: FOOTWEAR_SIZE_GUIDE_PRESET })}>
                 Use footwear template (EU/UK/US/cm)
@@ -482,7 +482,7 @@ function ManageCategoryFieldsDialog({ categoryId, categoryName, onClose }: { cat
           <FormField id="catfield-name" label="Name" required>
             <Input id="catfield-name" value={draft.name} maxLength={100} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="e.g. Material" />
           </FormField>
-          <div className="grid gap-3 sm:grid-cols-2">
+          <FieldRow>
             <FormField id="catfield-type" label="Type">
               <Select value={draft.inputType} onValueChange={(value) => setDraft({ ...draft, inputType: value as 'TEXT' | 'SELECT' })}>
                 <SelectTrigger id="catfield-type"><SelectValue /></SelectTrigger>
@@ -496,7 +496,7 @@ function ManageCategoryFieldsDialog({ categoryId, categoryName, onClose }: { cat
               <p className="text-xs font-medium">Filterable on the storefront</p>
               <Switch checked={draft.isFilterable} onCheckedChange={(checked) => setDraft({ ...draft, isFilterable: checked })} aria-label="Filterable" />
             </div>
-          </div>
+          </FieldRow>
           {draft.inputType === 'SELECT' ? (
             <FormField id="catfield-options" label="Options" description="One per line. Products choose exactly one of these.">
               <Textarea id="catfield-options" rows={4} value={draft.optionsText} onChange={(event) => setDraft({ ...draft, optionsText: event.target.value })} placeholder={'Leather\nCanvas\nSuede'} />
@@ -548,14 +548,14 @@ function CategorySizeGuideDialog({ categoryId, categoryName, existing, onClose }
   return (
     <ResponsiveDialog open mobileDefaultHeight={0.8} onOpenChange={(open) => (!open ? onClose(false) : undefined)} title={`Size guide — ${categoryName ?? 'category'}`} description="Reusable chart for every product in this category. Informational only; purchasable sizes stay variant options.">
       <div className="space-y-4">
-        <div className="grid gap-3 sm:grid-cols-2">
+        <FieldRow>
           <FormField id="catguide-title" label="Title (optional)">
             <Input id="catguide-title" value={title} maxLength={150} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Footwear sizes" />
           </FormField>
           <FormField id="catguide-notes" label="Notes (optional)">
             <Input id="catguide-notes" value={notes} maxLength={500} onChange={(event) => setNotes(event.target.value)} placeholder="e.g. Measure your foot and use the length column" />
           </FormField>
-        </div>
+        </FieldRow>
         <div className="flex flex-wrap gap-2">
           <Button type="button" variant="outline" size="sm" onClick={() => { setTitle(title || 'Footwear sizes'); setChart(FOOTWEAR_SIZE_GUIDE_PRESET); }}>
             Use footwear template (EU/UK/US/cm)

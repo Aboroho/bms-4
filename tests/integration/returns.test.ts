@@ -1098,7 +1098,10 @@ describe('cancelled exchange read-only policy', () => {
 
     const replacementLine = await prisma.orderLine.findFirstOrThrow({ where: { orderId: created.orderId } });
     const cancelledReplacement = await prisma.order.findUniqueOrThrow({ where: { id: created.orderId }, select: { version: true } });
-    await expect(assertOrderEditable(admin, created.orderId)).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    // Edit paths answer with the general cancelled-order guard (a cancelled
+    // order of any kind is never editable); the workflow paths below keep
+    // the exchange-specific read-only error.
+    await expect(assertOrderEditable(admin, created.orderId)).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
     await expect(updateOrder(admin, {
       orderId: created.orderId,
       expectedVersion: cancelledReplacement.version,
@@ -1117,7 +1120,7 @@ describe('cancelled exchange read-only policy', () => {
       orderDiscountValue: null,
       reason: 'Attempt to edit cancelled exchange',
       idempotencyKey: unique('cancelled-exchange-edit'),
-    })).rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
+    })).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
     await expect(changeOrderStatus(admin, { orderId: created.orderId, status: 'PENDING', reason: 'Attempt to reinstate' }))
       .rejects.toMatchObject({ code: 'EXCHANGE_CANCELLED_READ_ONLY' });
     await expect(recordLineStatusChanges(admin, {

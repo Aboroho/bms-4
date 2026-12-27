@@ -1,4 +1,5 @@
 import type { OrderStatus } from '@prisma/client';
+import { DomainError } from '@/lib/errors';
 
 /**
  * Machine-readable marker for "this line was removed by an order edit".
@@ -55,8 +56,13 @@ export type OrderEditFacts = {
 };
 
 export type OrderEditRestrictions = {
-  /** An exchange order that was cancelled can never be edited. */
-  cancelledExchange: boolean;
+  /**
+   * The order itself is cancelled. A cancelled order can NEVER be edited —
+   * normal or exchange, regular user, elevated user or super administrator.
+   * No permission overrides this; restoring a mistakenly cancelled order is
+   * a lifecycle transition (`changeOrderStatus`), not an edit.
+   */
+  cancelled: boolean;
   /** The order is past the point where stock and money have stood still. */
   afterDispatchRestricted: boolean;
   /** A reason must be recorded with the edit. */
@@ -78,7 +84,7 @@ export function orderEditRestrictions(order: OrderEditFacts): OrderEditRestricti
   const settled = order.settlementStatus === 'SETTLED';
   const afterDispatchRestricted = statusRestricted || courierBooked || settled || Boolean(order.dispatchedAt);
   return {
-    cancelledExchange: order.isExchange && order.status === 'CANCELLED',
+    cancelled: order.status === 'CANCELLED',
     afterDispatchRestricted,
     // The same three conditions that need the elevated permission also need an
     // audited reason, so the reason box is offered exactly when the server will
@@ -96,7 +102,9 @@ export function orderEditRestrictions(order: OrderEditFacts): OrderEditRestricti
  *
  * Deliberately NOT super-admin-only: `orders.edit_after_dispatch` is the
  * existing elevated permission for editing after dispatch, and a super admin
- * simply satisfies every `canInStore` check already.
+ * simply satisfies every `canInStore` check already. Cancellation is the one
+ * exception to that generosity: a cancelled order answers "no" for every
+ * caller, permissions notwithstanding.
  */
 export function canEditOrderWithPermissions(params: {
   restrictions: OrderEditRestrictions;
@@ -104,8 +112,22 @@ export function canEditOrderWithPermissions(params: {
   canEditAfterDispatch: boolean;
 }): boolean {
   const { restrictions, canEdit, canEditAfterDispatch } = params;
-  if (restrictions.cancelledExchange) return false;
+  if (restrictions.cancelled) return false;
   if (!canEdit) return false;
   if (!restrictions.afterDispatchRestricted) return true;
   return canEditAfterDispatch;
+}
+
+/**
+ * The command-side counterpart of the cancelled check in
+ * {@link canEditOrderWithPermissions}: every write path that edits an order
+ * (full edit, line-only edit, note update) asserts this before touching a
+ * row, so a directly constructed request against a cancelled order is
+ * rejected even if a caller bypassed the UI and the server action. The
+ * elevated after-dispatch permission deliberately does NOT bypass it.
+ */
+export function assertOrderNotCancelledForEdit(restrictions: OrderEditRestrictions): void {
+  if (restrictions.cancelled) {
+    throw new DomainError('Cancelled orders cannot be edited.', 'ORDER_CANCELLED_READ_ONLY');
+  }
 }

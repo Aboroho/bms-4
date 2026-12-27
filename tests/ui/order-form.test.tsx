@@ -542,7 +542,7 @@ describe('delivery charge calculation', () => {
  * explicit rows and without the Delivery note input.
  */
 describe('order setup layout', () => {
-  it('groups Store with Channel and Order date with Hold until, in two columns at every width', () => {
+  it('groups Store with Channel and Order date with Hold until in the shared container-width FieldRow', () => {
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
 
     const store = document.querySelector('[data-field="storeId"]')!;
@@ -550,10 +550,13 @@ describe('order setup layout', () => {
     const orderDate = document.querySelector('[data-field="orderDate"]')!;
     const holdUntil = document.querySelector('[data-field="holdUntil"]')!;
 
-    // One grid holds all four, two columns wide on mobile as well as desktop.
+    // One shared FieldRow holds all four: single column until the container
+    // fits a comfortable pair, two columns from there — on a phone each
+    // field is full-width on its own row instead of squeezed into halves.
     const grid = store.parentElement!;
-    expect(grid.className).toContain('grid-cols-2');
-    expect(grid.className).not.toContain('sm:grid-cols-3');
+    expect(grid.hasAttribute('data-field-row')).toBe(true);
+    expect(grid.className).toContain('grid-cols-1');
+    expect(grid.className).toContain('@[26rem]:grid-cols-2');
     for (const field of [store, channel, orderDate, holdUntil]) {
       expect(field.parentElement).toBe(grid);
     }
@@ -561,13 +564,13 @@ describe('order setup layout', () => {
     // then Hold until.
     const order = Array.from(grid.children).map((child) => child.getAttribute('data-field'));
     expect(order.slice(0, 4)).toEqual(['storeId', 'channel', 'orderDate', 'holdUntil']);
-    // Neither row-1 field spans the grid, so they sit side by side.
-    expect(store.className).not.toContain('col-span-2');
-    expect(channel.className).not.toContain('col-span-2');
-    expect(orderDate.className).not.toContain('col-span-2');
-    // Start as sits below both rows and uses the full width.
+    // Neither row-1 field spans, so they pair up whenever the container fits them.
+    expect(store.className).not.toContain('col-span');
+    expect(channel.className).not.toContain('col-span');
+    expect(orderDate.className).not.toContain('col-span');
+    // Start as sits below both rows and always uses the full width.
     const initialStatus = document.querySelector('[data-field="initialStatus"]')!;
-    expect(initialStatus.className).toContain('col-span-2');
+    expect(initialStatus.className).toContain('col-span-full');
     expect(order[4]).toBe('initialStatus');
   });
 
@@ -576,7 +579,7 @@ describe('order setup layout', () => {
     render(<OrderForm stores={stores} activeStoreId="store-1" />);
 
     expect(document.querySelector('[data-field="holdUntil"]')).not.toBeNull();
-    expect(document.querySelector('[data-field="orderDate"]')!.className).not.toContain('col-span-2');
+    expect(document.querySelector('[data-field="orderDate"]')!.className).not.toContain('col-span-full');
 
     // Switch the channel to In store: Hold until disappears and Order date
     // spreads across the row instead of leaving an empty column beside it.
@@ -585,7 +588,7 @@ describe('order setup layout', () => {
     await user.click(await screen.findByRole('option', { name: /in store/i }));
 
     await waitFor(() => expect(document.querySelector('[data-field="holdUntil"]')).toBeNull());
-    expect(document.querySelector('[data-field="orderDate"]')!.className).toContain('col-span-2');
+    expect(document.querySelector('[data-field="orderDate"]')!.className).toContain('col-span-full');
     // The rest of the setup row is unchanged.
     expect(document.querySelector('[data-field="storeId"]')).not.toBeNull();
     expect(document.querySelector('[data-field="initialStatus"]')).toBeNull();

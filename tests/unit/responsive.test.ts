@@ -129,10 +129,49 @@ describe('responsive layout', () => {
     expect(styles).toContain('--mobile-fab-clearance');
     expect(styles).toContain('.mobile-bottom-nav');
     expect(styles).toContain('padding-bottom: env(safe-area-inset-bottom, 0px)');
-    expect(shell).toContain('mobile-bottom-nav fixed inset-x-0 bottom-0');
+    expect(shell).toContain('mobile-bottom-nav fixed inset-x-0 bottom-[calc(100dvh_-_var(--vv-height,100dvh)_-_var(--vv-top,0px))]');
+    // The shell publishes the visible viewport (shared visual-viewport hook)
+    // and sizes itself to it on mobile, so the fixed nav anchors to the
+    // visible bottom edge — above the keyboard — instead of drifting with
+    // the layout viewport.
+    expect(shell).toContain("useVisualViewport({ heightVar: '--vv-height', topVar: '--vv-top', target: 'document' })");
+    expect(shell).toContain('min-h-[var(--vv-height,100dvh)]');
+    expect(styles).toContain('min-height: var(--vv-height, 100dvh)');
     expect(shell).toContain('pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))]');
     expect(actions).toContain('bottom-[var(--mobile-bottom-nav-height)]');
     expect(actions).toContain("'pb-[6.5rem]");
+  });
+
+  it('lays grouped form fields out by container width (shared FieldRow), full-width when they do not fit', () => {
+    const formField = read('src/components/shared/form-field.tsx');
+    // One shared container-query row: single column until the CONTAINER can
+    // hold a comfortable pair, then two columns — the same rule in pages,
+    // dialogs and drawers, at every viewport.
+    expect(formField).toContain('export function FieldRow');
+    expect(formField).toContain('@container');
+    expect(formField).toContain("'@[26rem]:grid-cols-2'");
+    expect(formField).toContain("'@[19rem]:grid-cols-2'");
+
+    // The order form's setup fields and discount pair use it; the old
+    // always-two-columns squeeze on phones is gone.
+    const orderForm = read('src/features/orders/ui/components//order-form.tsx');
+    expect(orderForm).toContain('<FieldRow');
+    expect(orderForm).toContain('columnsAt="compact"');
+    expect(orderForm).not.toContain('grid-cols-2');
+
+    // The customer/delivery panels pair fields by container width too.
+    expect(read('src/features/orders/ui/components//customer-panel.tsx')).toContain('<FieldRow');
+    expect(read('src/features/orders/ui/components//order-customer-editor.tsx')).toContain('<FieldRow');
+    expect(read('src/features/customers/ui/components//customer-form.tsx')).toContain('<FieldRow');
+    expect(read('src/features/purchases/ui/components//purchase-form.tsx')).toContain('<FieldRow');
+    expect(read('src/features/catalogue/ui/components//product-form.tsx')).toContain('<FieldRow');
+
+    // The line editor's attribute selectors share a wrapping flex row whose
+    // cells grow full-width when they wrap, with stretch-fit triggers.
+    const lineEditor = read('src/features/orders/ui/components//order-line-editor.tsx');
+    expect(lineEditor).toContain('flex-[1_1_10rem]');
+    expect(lineEditor).toContain('<FieldRow');
+    expect(lineEditor).not.toContain('max-w-44');
   });
 
   it('coordinates mobile drawer and backdrop transitions without ignoring reduced-motion preferences', () => {
@@ -299,8 +338,20 @@ describe('responsive layout', () => {
   it('makes a cancelled exchange read-only in detail and list views while allowing admin deletion', () => {
     const page = readOrderDetailPage();
     expect(page).toContain("const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';");
-    expect(page).toContain('const canEditOrder = !isCancelledExchange && canEditThisOrder;');
-    expect(page).toContain('const canEditLineItems = !isCancelledExchange && canEditThisOrder;');
+    // Editing (both surfaces) follows the shared domain decision alone:
+    // cancellation is decided there for EVERY cancelled order, so the page
+    // needs no cancelled-exchange special case of its own any more.
+    expect(page).toContain('const canEditOrder = canEditThisOrder;');
+    expect(page).toContain('const canEditLineItems = canEditThisOrder;');
+    const editability = read('src/features/orders/domain/order-editability.ts');
+    expect(editability).toContain("cancelled: order.status === 'CANCELLED'");
+    expect(editability).toContain("'ORDER_CANCELLED_READ_ONLY'");
+    expect(editability).not.toContain('cancelledExchange');
+    // The Edit-items collection is built by the shared builder, which drops
+    // cancelled lines before merging (history stays in `order.lines`).
+    expect(page).toContain('buildOrderEditorLines(order.lines)');
+    const editorLines = read('src/features/orders/application/queries/order-editor-lines.ts');
+    expect(editorLines).toContain("if (line.status === 'CANCELLED') continue;");
     // Whether an order is still editable is decided by one shared rule, so the
     // page, the server action and the command cannot disagree about a cancelled
     // exchange, a settled order or a live courier booking.

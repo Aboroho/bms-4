@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
 import { applyServerFieldErrors, focusOnInvalid } from '@/lib/forms/focus';
@@ -105,7 +105,8 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
         <CardHeader>
           <CardTitle className="text-base">Customer details</CardTitle>
         </CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2">
+        <CardContent>
+          <FieldRow className="gap-4">
           <FormField id="name" label="Full name" required error={errors.name?.message}>
             <Input id="name" {...form.register('name')} />
           </FormField>
@@ -118,9 +119,10 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
           <FormField id="email" label="Email" error={errors.email?.message}>
             <Input id="email" type="email" {...form.register('email')} />
           </FormField>
-          <FormField id="notes" label="Notes" className="sm:col-span-2">
+          <FormField id="notes" label="Notes" className="col-span-full">
             <Textarea id="notes" rows={3} {...form.register('notes')} />
           </FormField>
+          </FieldRow>
         </CardContent>
       </Card>
 
@@ -154,7 +156,7 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
                     <Trash2 className="size-3.5" />
                   </Button>
                 </div>
-                <div className="grid gap-2 sm:grid-cols-2">
+                <FieldRow className="gap-2">
                   <FormField id={`label-${index}`} label="Label">
                     <Input id={`label-${index}`} placeholder="Home / Office" {...form.register(`addresses.${index}.label`)} />
                   </FormField>
@@ -170,7 +172,7 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
                       }}
                     />
                   </FormField>
-                  <FormField id={`addressLine-${index}`} label="Address" required className="sm:col-span-2" error={errors.addresses?.[index]?.addressLine?.message}>
+                  <FormField id={`addressLine-${index}`} label="Address" required className="col-span-full" error={errors.addresses?.[index]?.addressLine?.message}>
                     <Input id={`addressLine-${index}`} placeholder="House, road, area" {...form.register(`addresses.${index}.addressLine`)} />
                   </FormField>
                   <FormField
@@ -189,7 +191,7 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
                   <FormField id={`postCode-${index}`} label="Post code">
                     <Input id={`postCode-${index}`} {...form.register(`addresses.${index}.postCode`)} />
                   </FormField>
-                </div>
+                </FieldRow>
                 <label className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Switch checked={form.watch(`addresses.${index}.isDefault`)} onCheckedChange={(checked) => form.setValue(`addresses.${index}.isDefault`, checked)} aria-label={`Default address ${index + 1}`} />
                   Use as default address

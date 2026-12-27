@@ -16,7 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { FormSection } from '@/features/catalogue/ui/components/form-section';
 import { Switch } from '@/components/ui/switch';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import { FORM_ACTION_BAR_SPACE_ALWAYS, MobileFormActions } from '@/components/shared/mobile-form-actions';
 import { FormBanner } from '@/components/shared/form-banner';
 import { FormErrorSummary } from '@/components/shared/form-error-summary';
@@ -741,15 +741,15 @@ export function ProductForm({
         <div className="min-w-0 space-y-5">
           {/* 1 — Basic information */}
           <FormSection {...sectionProps('basic')}>
-            <div className="grid gap-4 sm:grid-cols-2">
-              <FormField id="title" label="Title" required error={form.formState.errors.title?.message} className="sm:col-span-2">
+            <FieldRow className="gap-4">
+              <FormField id="title" label="Title" required error={form.formState.errors.title?.message} className="col-span-full">
                 <Input id="title" {...form.register('title')} />
               </FormField>
               <FormField
                 id="slug"
                 label="Slug"
                 error={form.formState.errors.slug?.message}
-                className="sm:col-span-2"
+                className="col-span-full"
                 hint={
                   slugManuallyEdited
                     ? 'Used in product links and exports. Your manual value is kept when the title changes.'
@@ -816,7 +816,7 @@ export function ProductForm({
                   </SelectContent>
                 </Select>
               </FormField>
-              <div className="flex items-center justify-between gap-3 rounded-lg border p-3 sm:col-span-2">
+              <div className="flex items-center justify-between gap-3 rounded-lg border p-3 col-span-full">
                 <div>
                   <p className="text-sm font-medium">Featured product</p>
                   <p className="text-xs text-muted-foreground">Highlighted on reports and pickers.</p>
@@ -825,7 +825,7 @@ export function ProductForm({
                   <Switch checked={form.watch('isFeatured')} onCheckedChange={(checked) => form.setValue('isFeatured', checked)} aria-label="Featured product" />
                 </label>
               </div>
-            </div>
+            </FieldRow>
           </FormSection>
 
           {/* 2 — Primary image and gallery */}
@@ -931,7 +931,7 @@ export function ProductForm({
                     {imageCapableAxes.map((axis) => (
                       <div key={axis.id} className="space-y-2">
                         <p className="text-xs font-medium text-muted-foreground">{axis.name}</p>
-                        <div className="grid gap-2 sm:grid-cols-2">
+                        <FieldRow className="gap-2">
                           {axis.values.map((value) => (
                             <div key={value.id} className="flex items-center justify-between gap-2 rounded-md border p-2">
                               <span className="min-w-0 flex-1 break-words text-sm">{value.value}</span>
@@ -951,7 +951,7 @@ export function ProductForm({
                               />
                             </div>
                           ))}
-                        </div>
+                        </FieldRow>
                       </div>
                     ))}
                   </div>
@@ -985,7 +985,7 @@ export function ProductForm({
 
           {/* 5 — Pricing */}
           <FormSection {...sectionProps('pricing')}>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <FieldRow className="gap-4">
               <FormField id="sellingPrice" label="Selling price (৳)" required error={form.formState.errors.sellingPrice?.message}>
                 <Input id="sellingPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('sellingPrice')} />
               </FormField>
@@ -998,7 +998,7 @@ export function ProductForm({
                 <Input id="discountPrice" inputMode="decimal" className="text-right tabular-nums" {...form.register('discountPrice')} />
               </FormField>
               {initial.canEditCost ? (
-                <div className="sm:col-span-2">
+                <div className="col-span-full">
                   <AdvancedBlock title="Cost" description="Internal only — never shown on the storefront.">
                     <FormField
                       id="baseCost"
@@ -1017,9 +1017,9 @@ export function ProductForm({
                   </AdvancedBlock>
                 </div>
               ) : (
-                <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground sm:col-span-2">Cost fields are hidden for your role.</p>
+                <p className="rounded-md bg-muted/50 p-2 text-xs text-muted-foreground col-span-full">Cost fields are hidden for your role.</p>
               )}
-            </div>
+            </FieldRow>
           </FormSection>
 
           {/* 6 — Product attributes, specifications and size guide */}
@@ -1153,7 +1153,7 @@ export function ProductForm({
                   <Input id="productHeightMm" inputMode="numeric" className="text-right tabular-nums" {...form.register('productHeightMm')} />
                 </FormField>
               </div>
-              <div className="grid gap-4 sm:grid-cols-2">
+              <FieldRow className="gap-4">
                 <FormField id="capacityMl" label="Capacity (ml)" description="e.g. bag capacity. Leave empty when it does not apply.">
                   <Input id="capacityMl" inputMode="numeric" className="text-right tabular-nums" {...form.register('capacityMl')} />
                 </FormField>
@@ -1166,16 +1166,16 @@ export function ProductForm({
                 <FormField id="warrantyMonths" label="Warranty (months)" description="Optional. Leave empty when no warranty applies.">
                   <Input id="warrantyMonths" inputMode="numeric" className="text-right tabular-nums" {...form.register('warrantyMonths')} />
                 </FormField>
-                <FormField id="warrantyDetails" label="Warranty details" className="sm:col-span-2" description="What the warranty covers, in plain words.">
+                <FormField id="warrantyDetails" label="Warranty details" className="col-span-full" description="What the warranty covers, in plain words.">
                   <Textarea id="warrantyDetails" rows={2} maxLength={500} {...form.register('warrantyDetails')} />
                 </FormField>
-              </div>
+              </FieldRow>
             </AdvancedBlock>
           </FormSection>
 
           {/* 7 — SEO and social metadata with a live search + social preview */}
           <FormSection {...sectionProps('seo')}>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <FieldRow className="gap-4">
               <FormField id="seoTitle" label="SEO title">
                 <Input id="seoTitle" {...form.register('seoTitle')} />
               </FormField>
@@ -1188,10 +1188,10 @@ export function ProductForm({
               <FormField id="socialDescription" label="Social description">
                 <Textarea id="socialDescription" rows={3} maxLength={400} {...form.register('socialDescription')} />
               </FormField>
-              <FormField id="socialImage" label="Social image URL" className="sm:col-span-2">
+              <FormField id="socialImage" label="Social image URL" className="col-span-full">
                 <Input id="socialImage" className="font-mono text-xs" {...form.register('socialImage')} />
               </FormField>
-            </div>
+            </FieldRow>
             <div className="border-t pt-4">
               <SeoPreview
                 title={title}

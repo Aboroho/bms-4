@@ -102,7 +102,15 @@ describe('mobile app navigation', () => {
 
     const quickNav = screen.getByRole('navigation', { name: 'Quick navigation' });
     const main = screen.getByRole('main');
-    expect(quickNav).toHaveClass('mobile-bottom-nav', 'fixed', 'inset-x-0', 'bottom-0');
+    // Fixed to the VISIBLE viewport's bottom edge: zero offset normally,
+    // lifted by exactly the keyboard height when it shrinks the visible
+    // viewport (the app shell publishes --vv-height/--vv-top).
+    expect(quickNav).toHaveClass(
+      'mobile-bottom-nav',
+      'fixed',
+      'inset-x-0',
+      'bottom-[calc(100dvh_-_var(--vv-height,100dvh)_-_var(--vv-top,0px))]',
+    );
     expect(main).toHaveClass('pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))]');
     expect(within(quickNav).getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
 

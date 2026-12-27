@@ -11,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog } from '@/components/ui/dialog';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { focusOnInvalid, focusField } from '@/lib/forms/focus';
 import { createSupplierAction, updateSupplierAction } from '@/features/suppliers/server/actions';
@@ -120,14 +120,14 @@ export function SupplierDialog({
           <FormField id="supplier-name" label="Name" required error={fieldErrors.name}>
             <Input id="supplier-name" {...form.register('name')} />
           </FormField>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <FieldRow className="gap-4">
             <FormField id="supplier-contact" label="Contact person" error={fieldErrors.contactPerson}>
               <Input id="supplier-contact" {...form.register('contactPerson')} />
             </FormField>
             <FormField id="supplier-phone" label="Phone" error={fieldErrors.phone}>
               <Input id="supplier-phone" inputMode="tel" {...form.register('phone')} />
             </FormField>
-          </div>
+          </FieldRow>
           <FormField id="supplier-email" label="Email" error={fieldErrors.email}>
             <Input id="supplier-email" type="email" {...form.register('email')} />
           </FormField>

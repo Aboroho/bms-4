@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
+import { FieldRow } from '@/components/shared/form-field';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
 import { sellableSelectionInputFor } from '@/features/orders/ui/components/order-picker-shared';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -449,7 +450,12 @@ export function OrderLineEditor({
                   </div>
                 </div>
                 {editors && selection ? (
-                  <div className="space-y-1.5 pl-12">
+                  /* Attribute selectors share the line's row while it has room
+                     for them (each cell flexes from a comfortable minimum);
+                     a selector that wraps onto its own row grows to the full
+                     row width, with its select control stretching to match —
+                     never squeezed, clipped or intrinsic-width. */
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-12">
                     {editors.axes.map((axis) => {
                       // The order form's in-place rule, with its Select
                       // presentation: a value is offered when some real
@@ -463,14 +469,14 @@ export function OrderLineEditor({
                       const currentId = selection[axis.attributeId] ?? '';
                       const options = axis.values.filter((value) => reachable.has(value.id) || value.id === currentId);
                       return (
-                        <div key={axis.attributeId} className="flex flex-wrap items-center gap-1.5">
-                          <span className="min-w-14 text-xs font-medium text-muted-foreground">{axis.name}</span>
+                        <div key={axis.attributeId} className="flex min-w-0 flex-[1_1_10rem] items-center gap-1.5">
+                          <span className="shrink-0 text-xs font-medium text-muted-foreground">{axis.name}</span>
                           <Select
                             value={currentId}
                             onValueChange={(value) => changeLineAttribute(line.variantId, axis.attributeId, value)}
                             disabled={options.length === 0}
                           >
-                            <SelectTrigger className="h-8 w-auto min-w-16 max-w-44 px-2 text-xs" aria-label={`${axis.name} for ${line.sku}`}>
+                            <SelectTrigger className="h-8 min-w-0 flex-1 px-2 text-xs" aria-label={`${axis.name} for ${line.sku}`}>
                               <SelectValue placeholder="Select" />
                             </SelectTrigger>
                             <SelectContent>
@@ -517,7 +523,7 @@ export function OrderLineEditor({
             })}
           </ul>
 
-          <div className="grid gap-2 sm:grid-cols-2">
+          <FieldRow className="gap-2">
             {!inStore ? (
               <label className="space-y-1 text-xs">
                 <span className="font-medium">Delivery charge (৳)</span>
@@ -551,7 +557,7 @@ export function OrderLineEditor({
                 </select>
               </div>
             </label>
-          </div>
+          </FieldRow>
 
           <div className="space-y-1 rounded-lg border bg-muted/30 p-2.5 text-xs">
             <div className="flex justify-between">

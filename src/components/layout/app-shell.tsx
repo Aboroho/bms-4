@@ -12,6 +12,7 @@ import { BrandMark } from "@/components/layout/brand-mark";
 import type { DashboardBranding } from "@/lib/branding";
 import { NavIcon } from "@/components/layout/nav-icon";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
+import { useVisualViewport } from "@/components/shared/use-visual-viewport";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
 import { CartBottomNavTrigger, CartDrawer } from "@/features/cart/ui/components/cart-drawer";
 import { CartProvider } from "@/features/cart/ui/cart-provider";
@@ -93,6 +94,20 @@ export function AppShell({
 
   React.useEffect(() => setMobileOpen(false), [pathname]);
 
+  /*
+   * Mobile keyboard handling, shared with the chat shell's proven hook:
+   * publish the VISIBLE viewport's height/offset as `--vv-height`/`--vv-top`
+   * on <html> (CSS variables only — no state, rAF-coalesced). The shell root
+   * sizes itself to the visible height and the fixed bottom navigation
+   * anchors to the visible bottom edge, so when the on-screen keyboard
+   * opens the content area contracts to what is actually usable ABOVE the
+   * keyboard while the nav stays fixed independently of page scroll —
+   * instead of drifting with the layout viewport behind the keyboard.
+   * Browsers without the Visual Viewport API report the window height with
+   * a zero offset, i.e. exactly today's layout.
+   */
+  useVisualViewport({ heightVar: '--vv-height', topVar: '--vv-top', target: 'document' });
+
   return (
     <CartProvider userId={user.id} enabled={cartEnabled}>
       {/* Keyboard users can jump straight past the navigation. */}
@@ -105,7 +120,11 @@ export function AppShell({
       <React.Suspense fallback={null}>
         <NavigationProgress />
       </React.Suspense>
-      <div className="flex min-h-dvh bg-background">
+      {/* On mobile the shell is as tall as the VISIBLE viewport (see
+          useVisualViewport above): with the keyboard open the document is
+          exactly the usable height, so there is no hidden region to scroll
+          into and no second scrollbar. Desktop keeps plain 100dvh. */}
+      <div className="flex min-h-[var(--vv-height,100dvh)] bg-background md:min-h-dvh">
         {/* Desktop sidebar */}
         <aside
           className={cn(
@@ -166,7 +185,7 @@ export function AppShell({
                 <div className="flex min-w-0 flex-1 items-center gap-2 md:hidden">
                   {/* Compact mark beside the configured name; both shrink/truncate
                       so the store line and header controls keep their room. */}
-                  <BrandMark branding={branding} variant="compact" imgClassName="size-8 shrink-0" monogramClassName="size-8 rounded-lg text-[11px]" />
+                  <BrandMark branding={branding} variant="compact" imgClassName="size-8 shrink-0" monogramClassName="size-8 rounded-lg text-xs" />
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-semibold leading-tight tracking-tight">
                       {branding.name}
@@ -242,7 +261,11 @@ function MobileBottomNav({
   return (
     <nav
       aria-label="Quick navigation"
-      className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 md:hidden"
+      /* Bottom offset = layout height − visible height − visible-top offset:
+         zero in the normal layout, and exactly the keyboard height above the
+         visible bottom edge when the keyboard is open — the nav rides the
+         visible viewport's bottom, never the scrolling document's. */
+      className="mobile-bottom-nav fixed inset-x-0 bottom-[calc(100dvh_-_var(--vv-height,100dvh)_-_var(--vv-top,0px))] z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 md:hidden"
     >
       <div
         className="mx-auto grid w-full gap-1"

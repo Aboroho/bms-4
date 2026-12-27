@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { FormStages } from '@/components/shared/form-stages';
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
@@ -154,13 +154,16 @@ export function OrderForm(props: OrderFormProps) {
             <CardTitle className="text-base">1. Order setup</CardTitle>
           </CardHeader>
           {/*
-            Order setup is two explicit rows of two columns — Store with Channel,
-            then Order date with Hold until — at every width, so a phone lays the
-            fields out exactly like a desktop instead of stacking five controls.
-            A counter sale has no Hold until field, so Order date takes the whole
-            second row; Start as always sits below both rows.
+            Order setup is two explicit rows of two fields — Store with Channel,
+            then Order date with Hold until — laid out by the width available to
+            the card (FieldRow): paired while they fit comfortably, each field
+            full-width on its own row when they do not (a phone), so long store
+            names are never squeezed into half a row. A counter sale has no Hold
+            until field, so Order date takes the whole second row; Start as
+            always sits below both rows.
           */}
-          <CardContent className="grid grid-cols-2 gap-x-3 gap-y-4 sm:gap-x-4">
+          <CardContent>
+            <FieldRow className="gap-x-3 gap-y-4 sm:gap-x-4">
             <FormField
               id="storeId"
               label="Store"
@@ -213,7 +216,7 @@ export function OrderForm(props: OrderFormProps) {
               required
               // With Hold until hidden for a counter sale, Order date spans the
               // whole row rather than leaving an empty column beside it.
-              className={inStore ? 'col-span-2' : undefined}
+              className={inStore ? 'col-span-full' : undefined}
               description={isEdit ? 'The placed date is fixed after the order is created.' : 'Business date when this order was placed.'}
             >
               <DateInput id="orderDate" readOnly={isEdit} {...form.register('orderDate')} />
@@ -244,7 +247,7 @@ export function OrderForm(props: OrderFormProps) {
               <FormField
                 id="initialStatus"
                 label="Start as"
-                className="col-span-2"
+                className="col-span-full"
                 hint={combinedShort
                   ? 'Pre-order: a line cannot be covered from any store you may draw stock from. No stock is reserved.'
                   : transferResolvable
@@ -269,6 +272,7 @@ export function OrderForm(props: OrderFormProps) {
                 </Select>
               </FormField>
             ) : null}
+            </FieldRow>
           </CardContent>
           {inStore ? (
             <div className="mx-6 mb-4 rounded-md border border-info/40 bg-info/5 p-2 text-xs">
@@ -546,7 +550,7 @@ export function OrderForm(props: OrderFormProps) {
                 </p>
               </FormField>
             ) : null}
-            <div className="grid grid-cols-2 gap-2">
+            <FieldRow columnsAt="compact" className="gap-2">
               <FormField id="orderDiscountType" label="Order discount">
                 <Select
                   value={form.watch('orderDiscountType')}
@@ -569,7 +573,7 @@ export function OrderForm(props: OrderFormProps) {
                   {...form.register('orderDiscountValue')}
                 />
               </FormField>
-            </div>
+            </FieldRow>
             {totals.orderDiscountAmount.greaterThan(0) ? (
               <div className="flex justify-between text-muted-foreground">
                 <span>Order discount</span>

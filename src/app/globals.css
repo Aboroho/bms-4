@@ -160,7 +160,11 @@
   body {
     @apply bg-background text-foreground antialiased;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-    min-height: 100dvh;
+    /* Follows the visible viewport while the mobile keyboard is open
+       (--vv-height is published on <html> by the app shell's shared
+       visual-viewport hook); the 100dvh fallback covers first paint,
+       desktop, and browsers without the Visual Viewport API. */
+    min-height: var(--vv-height, 100dvh);
     text-rendering: optimizeLegibility;
   }
   /*

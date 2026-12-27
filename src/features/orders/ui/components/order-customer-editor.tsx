@@ -7,7 +7,7 @@ import { Check, UserRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import { DistrictSelect } from '@/components/shared/location-selects';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { updateOrderAction } from '@/features/orders/server/actions';
@@ -159,8 +159,8 @@ export function OrderCustomerEditor({
               <Textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={2} maxLength={500} placeholder="Why are these customer or delivery details being corrected?" />
             </label>
           ) : null}
-          <div className="grid gap-3 sm:grid-cols-2">
-            <FormField id="edit-customer-name" label="Customer name" required error={fieldErrors.customerName} className="sm:col-span-2">
+          <FieldRow>
+            <FormField id="edit-customer-name" label="Customer name" required error={fieldErrors.customerName} className="col-span-full">
               <Input id="edit-customer-name" value={form.name} onChange={(event) => set('name', event.target.value)} />
             </FormField>
             <FormField id="edit-customer-phone" label="Mobile number" required error={fieldErrors.customerPhone}>
@@ -169,7 +169,7 @@ export function OrderCustomerEditor({
             <FormField id="edit-customer-alt" label="Alternate phone" optionalLabel="(optional)">
               <Input id="edit-customer-alt" inputMode="tel" value={form.altPhone} onChange={(event) => set('altPhone', event.target.value)} />
             </FormField>
-            <FormField id="edit-address" label="Delivery address" required error={fieldErrors.deliveryAddress} className="sm:col-span-2">
+            <FormField id="edit-address" label="Delivery address" required error={fieldErrors.deliveryAddress} className="col-span-full">
               <Input id="edit-address" value={form.address} onChange={(event) => set('address', event.target.value)} />
             </FormField>
             <FormField id="edit-district" label="District" required error={fieldErrors.deliveryDistrict}>
@@ -185,10 +185,10 @@ export function OrderCustomerEditor({
             <FormField id="edit-upazila" label="Upazila / Thana" optionalLabel="(optional)">
               <Input id="edit-upazila" value={form.upazila} onChange={(event) => set('upazila', event.target.value)} />
             </FormField>
-            <FormField id="edit-note" label="Delivery note" hint="Shown to the courier." className="sm:col-span-2">
+            <FormField id="edit-note" label="Delivery note" hint="Shown to the courier." className="col-span-full">
               <Textarea id="edit-note" rows={2} value={form.note} onChange={(event) => set('note', event.target.value)} />
             </FormField>
-          </div>
+          </FieldRow>
         </div>
       </ResponsiveDialog>
     </>

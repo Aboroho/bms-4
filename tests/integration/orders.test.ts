@@ -12,7 +12,7 @@ import { withTransaction } from '@/lib/db-utils';
 import { businessDateKey, parseBusinessDate } from '@/lib/dates';
 import { bulkBookAllConfirmed, bulkChangeStatus, bulkBookCourier, commonTargets, overridePreview, previewBulkStatus } from '@/features/orders/server';
 import { canTransitionLine, deriveOrderStatusFromLines, permissionForTransition } from '@/features/orders/shared';
-import { addManualOrderLabel, assertOrderEditable, changeOrderStatus, createOrder, deleteCancelledOrder, getOrderDetail, listOrders, orderStatusCountsFor, markOrderDispatched, recordCollectedAmount, recordLineStatusChanges, removeManualOrderLabel, removeSystemOrderLabel, setCourierStatusFromProvider, upsertSystemOrderLabel, stockShortagesFor, updateOrder } from '@/features/orders/server';
+import { addManualOrderLabel, assertOrderEditable, changeOrderStatus, createOrder, deleteCancelledOrder, getOrderDetail, listOrders, orderStatusCountsFor, markOrderDispatched, recordCollectedAmount, recordLineStatusChanges, removeManualOrderLabel, removeSystemOrderLabel, setCourierStatusFromProvider, upsertSystemOrderLabel, stockShortagesFor, updateOrder, updateOrderLines } from '@/features/orders/server';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -824,41 +824,91 @@ describe('assertOrderEditable (spec 7.7)', () => {
     await expect(assertOrderEditable(plainEditor, id)).rejects.toMatchObject({ code: 'EDIT_REQUIRES_ADMIN' });
   });
 
-  it('keeps a cancelled regular order editable and restorable for users with permissions', async () => {
+  it('never allows editing a cancelled regular order — not with the after-dispatch permission, not as super admin — but still allows restoring it', async () => {
     const { id } = await createOrder(clerk, baseOrder());
     await changeOrderStatus(clerk, { orderId: id, status: 'CANCELLED', reason: 'Customer changed their mind' });
 
-    await expect(assertOrderEditable(clerk, id)).resolves.toBeUndefined();
-    const cancelled = await prisma.order.findUniqueOrThrow({ where: { id }, select: { version: true } });
-    await updateOrder(clerk, {
-      orderId: id,
-      expectedVersion: cancelled.version,
-      customerName: 'Edited Cancelled Buyer',
-      customerPhone: '01712345678',
-      customerAltPhone: null,
-      deliveryAddress: '15 Updated Road',
-      deliveryDistrict: 'Bogura',
-      deliveryUpazila: 'Sadar',
-      deliveryNote: null,
-      internalNote: 'Corrected while cancelled',
-      courierNote: null,
-      lines: [{ stockItemId, quantity: 3, unitPrice: '1000.00', discountType: null, discountValue: null }],
-      deliveryCharge: '60.00',
-      orderDiscountType: null,
-      orderDiscountValue: null,
-      reason: 'Correct cancelled order details',
-      idempotencyKey: unique('cancelled-order-edit'),
-    });
+    // `clerk` holds BOTH orders.edit and orders.edit_after_dispatch here:
+    // cancellation is not overridable by the elevated permission.
+    await expect(assertOrderEditable(clerk, id)).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
+    // ...nor by super-admin status, which satisfies every permission check.
+    await expect(assertOrderEditable(admin, id)).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
 
-    const edited = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
-    expect(edited).toMatchObject({ status: 'CANCELLED', customerName: 'Edited Cancelled Buyer', internalNote: 'Corrected while cancelled' });
-    expect(edited.lines).toHaveLength(1);
-    expect(edited.lines[0]).toMatchObject({ quantity: 3, status: 'CANCELLED' });
+    const cancelled = await prisma.order.findUniqueOrThrow({ where: { id }, select: { version: true, customerName: true } });
+    await expect(
+      updateOrder(clerk, {
+        orderId: id,
+        expectedVersion: cancelled.version,
+        customerName: 'Edited Cancelled Buyer',
+        customerPhone: '01712345678',
+        customerAltPhone: null,
+        deliveryAddress: '15 Updated Road',
+        deliveryDistrict: 'Bogura',
+        deliveryUpazila: 'Sadar',
+        deliveryNote: null,
+        internalNote: 'Corrected while cancelled',
+        courierNote: null,
+        lines: [{ stockItemId, quantity: 3, unitPrice: '1000.00', discountType: null, discountValue: null }],
+        deliveryCharge: '60.00',
+        orderDiscountType: null,
+        orderDiscountValue: null,
+        reason: 'Correct cancelled order details',
+        idempotencyKey: unique('cancelled-order-edit'),
+      }),
+    ).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
+
+    // The focused line-edit command enforces the same rule when called
+    // directly, bypassing the server action entirely.
+    await expect(
+      updateOrderLines(clerk, {
+        orderId: id,
+        expectedVersion: cancelled.version,
+        lines: [{ stockItemId, quantity: 5, unitPrice: '1000.00', discountType: null, discountValue: null }],
+        deliveryCharge: '60.00',
+        orderDiscountType: null,
+        orderDiscountValue: null,
+        reason: 'Sneaky direct line edit',
+        idempotencyKey: unique('cancelled-order-lines-edit'),
+      }),
+    ).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
+
+    // Nothing was written: header, lines and stock are exactly as cancelled.
+    const untouched = await prisma.order.findUniqueOrThrow({ where: { id }, include: { lines: true } });
+    expect(untouched).toMatchObject({ status: 'CANCELLED', customerName: cancelled.customerName });
+    expect(untouched.lines).toHaveLength(1);
+    expect(untouched.lines[0]).toMatchObject({ quantity: 2, status: 'CANCELLED' });
     expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 0 });
 
+    // Restoring a mistakenly cancelled order stays a lifecycle transition.
     await changeOrderStatus(clerk, { orderId: id, status: 'PENDING', reason: 'Customer confirmed again' });
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('PENDING');
-    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 3 });
+    expect(await balanceOf()).toMatchObject({ onHand: 10, booked: 2 });
+    await expect(assertOrderEditable(clerk, id)).resolves.toBeUndefined();
+  });
+
+  it('never allows editing a cancelled exchange order', async () => {
+    const { id } = await createOrder(clerk, baseOrder());
+    await changeOrderStatus(clerk, { orderId: id, status: 'CANCELLED', reason: 'Exchange cancelled' });
+    // Fixture shortcut for the exchange flag: the edit guard keys on the
+    // order's status + isExchange facts, and the full exchange lifecycle is
+    // covered by the returns suite.
+    await prisma.order.update({ where: { id }, data: { isExchange: true } });
+
+    await expect(assertOrderEditable(clerk, id)).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
+    await expect(assertOrderEditable(admin, id)).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
+    const cancelled = await prisma.order.findUniqueOrThrow({ where: { id }, select: { version: true } });
+    await expect(
+      updateOrderLines(clerk, {
+        orderId: id,
+        expectedVersion: cancelled.version,
+        lines: [{ stockItemId, quantity: 1, unitPrice: '1000.00', discountType: null, discountValue: null }],
+        deliveryCharge: '60.00',
+        orderDiscountType: null,
+        orderDiscountValue: null,
+        reason: 'Edit a cancelled exchange',
+        idempotencyKey: unique('cancelled-exchange-lines-edit'),
+      }),
+    ).rejects.toMatchObject({ code: 'ORDER_CANCELLED_READ_ONLY' });
   });
 
   it('rejects a user without orders.edit even on an editable order', async () => {

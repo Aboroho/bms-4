@@ -12,7 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
-import { FormField } from '@/components/shared/form-field';
+import { FieldRow, FormField } from '@/components/shared/form-field';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { DISTRICTS } from '@/lib/geo/bd-locations';
 import { formatMoney } from '@/lib/money';
@@ -351,14 +351,14 @@ export function StoreDeliveryEditor({ settings }: { settings: StoreDeliveryEdito
             <FormField id="delivery-group-name" label="Group name" required error={draftErrors.name}>
               <Input id="delivery-group-name" value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} placeholder="Dhaka metro" />
             </FormField>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <FieldRow className="gap-4">
               <FormField id="delivery-group-charge" label="Charge (BDT)" required error={draftErrors.deliveryCharge}>
                 <Input id="delivery-group-charge" inputMode="decimal" value={draft.deliveryCharge} onChange={(event) => setDraft({ ...draft, deliveryCharge: event.target.value })} placeholder="60.00" />
               </FormField>
               <FormField id="delivery-group-priority" label="Priority" required hint="Higher numbers are checked first. Must be unique per store." error={draftErrors.priority}>
                 <Input id="delivery-group-priority" inputMode="numeric" value={draft.priority} onChange={(event) => setDraft({ ...draft, priority: event.target.value })} />
               </FormField>
-            </div>
+            </FieldRow>
             <DistrictPicker
               selected={draft.districts}
               onChange={(districts) => setDraft({ ...draft, districts })}
