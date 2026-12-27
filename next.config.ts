@@ -1,5 +1,21 @@
 import type { NextConfig } from "next";
 
+/**
+ * Optional build-parallelism cap for constrained builders. Unset (the
+ * normal case) lets Next.js choose its own worker count; set
+ * `NEXT_BUILD_CPUS` (integer 1–32, Docker build arg — never a runtime
+ * setting) only when the default exhausts memory on a small builder.
+ * Invalid values are ignored with a warning rather than failing the build.
+ */
+const buildCpus = ((): number | undefined => {
+  const raw = process.env.NEXT_BUILD_CPUS?.trim();
+  if (!raw) return undefined;
+  const parsed = Number(raw);
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 32) return parsed;
+  console.warn(`[next.config] Ignoring invalid NEXT_BUILD_CPUS=${JSON.stringify(raw)} (expected an integer 1–32).`);
+  return undefined;
+})();
+
 const nextConfig: NextConfig = {
   output: "standalone",
   /**
@@ -12,7 +28,7 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/**/*": ["./node_modules/.prisma/client/**/*"],
   },
-  experimental: { cpus: 1 },
+  experimental: { ...(buildCpus !== undefined ? { cpus: buildCpus } : {}) },
   allowedDevOrigins: ["*.e2b.app", "localhost", "127.0.0.1"],
   /**
    * The performance suite can build a React profiling bundle. React strips the

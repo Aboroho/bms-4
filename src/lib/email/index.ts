@@ -14,6 +14,11 @@ import 'server-only';
  *                                    EMAIL_FROM environment variables through
  *                                    a minimal SMTP client implemented with
  *                                    node:net/node:tls (no new dependencies).
+ *                                    Port 587 upgrades via STARTTLS before
+ *                                    AUTH; credentials are refused over
+ *                                    plaintext when the server offers no
+ *                                    STARTTLS (use SMTP_SECURE=1 / port 465
+ *                                    implicit TLS there instead).
  *
  * Production deployments should configure SMTP credentials (or adapt this
  * single module to another provider) — nothing else in the codebase talks to
@@ -67,7 +72,10 @@ async function sendViaSmtp(message: EmailMessage): Promise<void> {
   const { connect } = await import('node:tls');
   const net = await import('node:net');
 
-  const socket = secure
+  // `socket` is swapped for the TLS socket after a STARTTLS upgrade; every
+  // helper below reads the current binding, so the dialog continues over
+  // the encrypted connection transparently.
+  let socket: import('node:net').Socket = secure
     ? connect({ host, port, servername: host }, () => undefined)
     : net.createConnection({ host, port });
   socket.setTimeout(15000);
@@ -77,33 +85,73 @@ async function sendViaSmtp(message: EmailMessage): Promise<void> {
   const reader = async (): Promise<string> => {
     while (!buffer.includes('\n')) {
       await new Promise<void>((resolve, reject) => {
+        const current = socket;
         const onData = (chunk: string) => { buffer += chunk; cleanup(); resolve(); };
         const onError = (error: Error) => { cleanup(); reject(error); };
         const onTimeout = () => { cleanup(); reject(new Error('SMTP timeout')); };
-        function cleanup() { socket.off('data', onData); socket.off('error', onError); socket.off('timeout', onTimeout); }
-        socket.on('data', onData); socket.on('error', onError); socket.on('timeout', onTimeout);
+        function cleanup() { current.off('data', onData); current.off('error', onError); current.off('timeout', onTimeout); }
+        current.on('data', onData); current.on('error', onError); current.on('timeout', onTimeout);
       });
     }
-    const index = buffer.lastIndexOf('\n');
+    // One line at a time: replies may arrive coalesced in a single chunk,
+    // and multi-line replies (EHLO extensions) are parsed line by line.
+    const index = buffer.indexOf('\n');
     const line = buffer.slice(0, index + 1);
     buffer = buffer.slice(index + 1);
     return line;
   };
+  /**
+   * Reads one SMTP reply, joining `250-…` continuation lines until the
+   * final `250 …` line. Returns the full reply text (EHLO extensions are
+   * inspected from it).
+   */
+  const readReply = async (expectedCode: string): Promise<string> => {
+    let text = '';
+    for (;;) {
+      const line = await reader();
+      text += line;
+      if (!/^\d{3}-/.test(line)) break;
+    }
+    if (!text.startsWith(expectedCode)) throw new Error(`SMTP expected ${expectedCode}`);
+    return text;
+  };
   const expect = async (code: string) => {
-    const line = await reader();
-    if (!line.startsWith(code)) throw new Error(`SMTP expected ${code}`);
+    await readReply(code);
   };
   const send = (line: string) => socket.write(`${line}\r\n`);
 
   try {
     await expect('220');
     send(`EHLO bms`);
-    await reader();
-    if (!secure && user) {
-      send('STARTTLS');
-      await reader();
-      // Plain-text fallback: for STARTTLS servers, prefer SMTP_SECURE with
-      // implicit TLS. We keep this client dependency-free and simple.
+    const ehloReply = await readReply('250');
+    if (!secure) {
+      const advertisesStarttls = /(?:^|\n)250[ -]STARTTLS(?:\s|$)/i.test(ehloReply);
+      if (advertisesStarttls) {
+        // RFC 3207 upgrade: STARTTLS, then wrap the *same* socket in TLS
+        // and restart the dialog (fresh EHLO) over the encrypted channel.
+        // Credentials are only ever sent after this point.
+        send('STARTTLS');
+        await expect('220');
+        buffer = '';
+        socket.setTimeout(0);
+        socket.removeAllListeners('data');
+        const tlsSocket = connect({ socket, servername: host });
+        socket = tlsSocket;
+        tlsSocket.setEncoding('utf8');
+        tlsSocket.setTimeout(15000);
+        await new Promise<void>((resolve, reject) => {
+          tlsSocket.once('secureConnect', resolve);
+          tlsSocket.once('error', reject);
+        });
+        send(`EHLO bms`);
+        await readReply('250');
+      } else if (user) {
+        // Fail closed: never put credentials on a plaintext connection.
+        throw new Error('SMTP server does not advertise STARTTLS; refusing to send credentials over plaintext. Use a port-587 STARTTLS server or SMTP_SECURE=1 with port 465.');
+      }
+      // No credentials configured: an unauthenticated plaintext relay
+      // (for example a local postmaster) remains the operator's explicit
+      // choice, exactly as before.
     }
     if (user) {
       send('AUTH LOGIN');

@@ -1,11 +1,31 @@
 services:
   app:
-    build: .
+    build:
+      context: .
+      target: runner
+      args:
+        # Build-time only (never runtime). Empty = Next.js picks its own
+        # worker count; set only on memory-constrained builders.
+        NEXT_BUILD_CPUS: ${NEXT_BUILD_CPUS:-}
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      # Database (external PostgreSQL on the shared backend network).
       DATABASE_URL: ${APP_DATABASE_URL:?Set APP_DATABASE_URL in the application environment}
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
+      DATABASE_CONNECT_TIMEOUT_MS: ${DATABASE_CONNECT_TIMEOUT_MS:-10000}
+      DATABASE_IDLE_TIMEOUT_MS: ${DATABASE_IDLE_TIMEOUT_MS:-30000}
+      DATABASE_STATEMENT_TIMEOUT_MS: ${DATABASE_STATEMENT_TIMEOUT_MS:-30000}
+      DATABASE_QUERY_TIMEOUT_MS: ${DATABASE_QUERY_TIMEOUT_MS:-35000}
+      DATABASE_IDLE_TX_TIMEOUT_MS: ${DATABASE_IDLE_TX_TIMEOUT_MS:-60000}
+      DATABASE_SCHEMA: ${DATABASE_SCHEMA:-}
+      # Database/request profiling (opt-in; defaults preserve off/built-ins).
+      DATABASE_QUERY_PROFILING: ${DATABASE_QUERY_PROFILING:-false}
+      DATABASE_SLOW_QUERY_MS: ${DATABASE_SLOW_QUERY_MS:-100}
+      DATABASE_SLOW_REQUEST_MS: ${DATABASE_SLOW_REQUEST_MS:-1500}
+      DATABASE_QUERY_PROFILE_INTERVAL_MS: ${DATABASE_QUERY_PROFILE_INTERVAL_MS:-60000}
+      REQUEST_PROFILE_LOGGING: ${REQUEST_PROFILE_LOGGING:-false}
+      # Redis-backed cache (optional; bypassed unless CACHE_ENABLED=true).
       CACHE_ENABLED: ${CACHE_ENABLED:-false}
       REDIS_URL: ${APP_REDIS_URL:-}
       CACHE_PREFIX: ${CACHE_PREFIX:-bms}
@@ -15,33 +35,83 @@ services:
       CACHE_MAX_ENTRY_BYTES: ${CACHE_MAX_ENTRY_BYTES:-262144}
       CACHE_METRICS_LOGGING: ${CACHE_METRICS_LOGGING:-false}
       CACHE_METRICS_INTERVAL_MS: ${CACHE_METRICS_INTERVAL_MS:-60000}
-      DATABASE_QUERY_PROFILING: ${DATABASE_QUERY_PROFILING:-false}
-      DATABASE_SLOW_QUERY_MS: ${DATABASE_SLOW_QUERY_MS:-100}
-      DATABASE_QUERY_PROFILE_INTERVAL_MS: ${DATABASE_QUERY_PROFILE_INTERVAL_MS:-60000}
+      CACHE_POST_COMMIT_DRAIN: ${CACHE_POST_COMMIT_DRAIN:-25}
+      ORDER_CACHE_MAX_ENTRY_BYTES: ${ORDER_CACHE_MAX_ENTRY_BYTES:-2097152}
+      ORDER_CACHE_OUTBOX_INTERVAL_MS: ${ORDER_CACHE_OUTBOX_INTERVAL_MS:-5000}
+      ORDER_CACHE_OUTBOX_OPPORTUNISTIC_MS: ${ORDER_CACHE_OUTBOX_OPPORTUNISTIC_MS:-500}
+      # Authentication. NEXT_PUBLIC_APP_NAME is the auth-email display name;
+      # the in-app dashboard name/logo come from General settings instead.
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?Set BETTER_AUTH_SECRET in the application environment}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-http://localhost:3000}
-      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Shoes & Bags BMS}
+      NEXT_PUBLIC_APP_NAME: ${NEXT_PUBLIC_APP_NAME:-Business dashboard}
       API_CORS_ORIGINS: ${API_CORS_ORIGINS:-}
       BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-}
+      # Canonical public HTTPS address of this deployment. Takes precedence
+      # over BETTER_AUTH_URL for Meta/courier callback URL construction.
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      # Outgoing email (password reset). Port 587 upgrades via STARTTLS
+      # before AUTH; set SMTP_SECURE=1 for implicit TLS (usually port 465).
+      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-console}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_SECURE: ${SMTP_SECURE:-}
+      # Meta messaging / Ecommerce tracking integrations (optional).
+      META_APP_ID: ${META_APP_ID:-}
+      META_APP_SECRET: ${META_APP_SECRET:-}
+      META_WEBHOOK_VERIFY_TOKEN: ${META_WEBHOOK_VERIFY_TOKEN:-}
+      META_OAUTH_REDIRECT_URI: ${META_OAUTH_REDIRECT_URI:-}
+      META_GRAPH_API_VERSION: ${META_GRAPH_API_VERSION:-}
+      # Credential encryption (separate keys; back both up securely).
+      ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY: ${ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY:-}
+      ECOMMERCE_CRON_SECRET: ${ECOMMERCE_CRON_SECRET:-}
+      COURIER_CREDENTIALS_ENCRYPTION_KEY: ${COURIER_CREDENTIALS_ENCRYPTION_KEY:-}
+      # Global Steadfast overrides (database-stored per-store credentials win
+      # where configured; these deliberate env overrides remain available).
+      STEADFAST_API_KEY: ${STEADFAST_API_KEY:-}
+      STEADFAST_SECRET_KEY: ${STEADFAST_SECRET_KEY:-}
+      STEADFAST_WEBHOOK_TOKEN: ${STEADFAST_WEBHOOK_TOKEN:-}
+      STEADFAST_API_BASE_URL: ${STEADFAST_API_BASE_URL:-}
+      COURIER_WEBHOOK_TRUST_PROXY: ${COURIER_WEBHOOK_TRUST_PROXY:-}
+      # Uploads live in the persistent volume (see volumes below). Fixed —
+      # never point this outside the mount or uploads would not persist.
+      UPLOAD_DIR: /app/storage
+      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-5242880}
+    ports:
+      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    volumes:
+      # The whole storage directory is persistent. The volume key/identity is
+      # unchanged from the previous uploads-only mount, and files already in
+      # the volume sit at its root — with UPLOAD_DIR=/app/storage they stay
+      # at exactly the same relative locations. See docs/deployment-docker.md.
+      - bms_uploads:/app/storage
+    networks:
+      - backend
+
+  # One-shot production maintenance (migrations, first-admin bootstrap).
+  # Not a long-running service: bootstrap secrets exist only here, never in
+  # the app container. Run with:
+  #   docker compose --profile maintenance run --rm maintenance npm run db:migrate
+  #   docker compose --profile maintenance run --rm maintenance npm run db:seed:prod
+  # After the first seed, unset SEED_ADMIN_PASSWORD (and friends) in .env.
+  maintenance:
+    build:
+      context: .
+      target: maintenance
+    profiles:
+      - maintenance
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${APP_DATABASE_URL:?Set APP_DATABASE_URL in the application environment}
+      DATABASE_SCHEMA: ${DATABASE_SCHEMA:-}
       SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
       SEED_ADMIN_NAME: ${SEED_ADMIN_NAME:-}
       SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
       SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-}
       SEED_STORE_NAME: ${SEED_STORE_NAME:-Main Store}
       SEED_STORE_CODE: ${SEED_STORE_CODE:-MAIN}
-      ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY: ${ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY:-}
-      ECOMMERCE_CRON_SECRET: ${ECOMMERCE_CRON_SECRET:-}
-      COURIER_CREDENTIALS_ENCRYPTION_KEY: ${COURIER_CREDENTIALS_ENCRYPTION_KEY:-}
-      STEADFAST_API_KEY: ${STEADFAST_API_KEY:-}
-      STEADFAST_SECRET_KEY: ${STEADFAST_SECRET_KEY:-}
-      STEADFAST_WEBHOOK_TOKEN: ${STEADFAST_WEBHOOK_TOKEN:-}
-      STEADFAST_API_BASE_URL: ${STEADFAST_API_BASE_URL:-}
-      UPLOAD_DIR: /app/storage/uploads
-      MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-5242880}
-    ports:
-      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
-    volumes:
-      - bms_uploads:/app/storage/uploads
     networks:
       - backend
 

@@ -143,17 +143,56 @@ initial administrator must change the password at sign-in.
 For a containerized app release, the root Compose file contains only the app.
 Provide `APP_DATABASE_URL`, `APP_BACKEND_NETWORK`, and the other app runtime
 settings; it has no database/cache service dependency. Build and run app schema
-steps explicitly before starting the web service:
+steps explicitly before starting the web service. Migrations and the first-admin
+seed run in the separate `maintenance` image (same app runtime plus the Prisma
+CLI/tooling), so bootstrap secrets never enter the long-running app container:
 
 ```bash
 docker compose build app
-docker compose run --rm app npm run db:migrate
-docker compose run --rm app npm run db:seed:prod  # first bootstrap only
+docker compose --profile maintenance run --rm maintenance npm run db:migrate
+docker compose --profile maintenance run --rm maintenance npm run db:seed:prod  # first bootstrap only
 docker compose up -d app
 ```
 
-Container startup does not change the schema. Use development migration
-generation only against a development database.
+After the first seed, remove `SEED_ADMIN_PASSWORD` and the other `SEED_*` values
+from your `.env`. Container startup does not change the schema. Use development
+migration generation only against a development database.
+
+Builds use BuildKit cache mounts for the npm download cache and Next.js's
+`.next/cache`, so rebuilds after small source changes reuse prior work. On a
+memory-constrained builder you may cap build parallelism with the build-only
+`NEXT_BUILD_CPUS` argument (see `.env.example`); it is never a runtime setting.
+
+#### Persistent storage (`/app/storage`)
+
+All uploaded files live under `/app/storage` in the container
+(`UPLOAD_DIR=/app/storage`, fixed by Compose — do not override it, or uploads
+would silently leave the volume). Compose mounts the named volume
+**`bms_uploads`** there. The volume key and identity are unchanged from the
+earlier uploads-only mount (`/app/storage/uploads`): existing files sit at the
+volume root and remain at the same relative locations after this change, so no
+data migration is needed — but never rename the volume, empty it, or run
+`docker compose down -v` / `docker volume prune` against it.
+
+The image creates `/app/storage` owned by the runtime user (UID/GID 1001), and
+Docker initializes a fresh named volume from that directory, so the app can
+write uploads without running as root on first boot too.
+
+Backup (stop writes first or accept a crash-consistent snapshot):
+
+```bash
+VOL=$(docker volume ls -q --filter name=bms_uploads | head -1)
+docker run --rm -v "$VOL":/data -v "$PWD/backups":/backup alpine \
+  tar czf "/backup/bms-storage-$(date +%F).tgz" -C /data .
+```
+
+Restore into an existing (or freshly created) volume the same way, in reverse —
+extract over the mount point, then start the app:
+
+```bash
+docker run --rm -v "$VOL":/data -v "$PWD/backups":/backup alpine \
+  sh -c 'tar xzf /backup/bms-storage-YYYY-MM-DD.tgz -C /data'
+```
 
 ### Optional Redis cache and query profiling
 
