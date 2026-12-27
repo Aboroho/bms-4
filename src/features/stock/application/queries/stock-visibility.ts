@@ -105,6 +105,92 @@ const SCOPED_BUCKETS = [
   'LOST_IN_AIR',
 ] as const;
 
+/**
+ * The variant-attribute rows selected for every stock read below — exactly
+ * what {@link axesFromVariants} needs: which attribute each value belongs to
+ * and its label/positions. Deliberately NOT the product's configured
+ * attributes (`ProductAttribute`/`ProductAttributeValue`) or the global
+ * active catalogue: product creation seeds every active catalogue value onto
+ * each configured axis, so configuration alone says nothing about which axes
+ * or values the generated variants actually use.
+ */
+const VARIANT_ATTRIBUTES_SELECT = {
+  orderBy: [
+    { attributeValue: { attribute: { position: 'asc' } } },
+    { attributeValue: { position: 'asc' } },
+  ],
+  select: {
+    attributeId: true,
+    attributeValueId: true,
+    attributeValue: {
+      select: {
+        value: true,
+        position: true,
+        attribute: { select: { name: true, position: true } },
+      },
+    },
+  },
+} satisfies Prisma.ProductVariant$attributesArgs;
+
+type VariantAttributeRow = {
+  attributeId: string;
+  attributeValueId: string;
+  attributeValue: { value: string; position: number; attribute: { name: string; position: number } };
+};
+
+/**
+ * The attribute axes a product's variants ACTUALLY use, derived from the
+ * `ProductVariantAttribute` rows of the variants in the read model — the
+ * generated variants are the source of truth for which dimensions exist.
+ *
+ * An axis appears only when at least one variant carries a value for it, and
+ * its options are exactly the values those variants use (labelled from the
+ * variant rows themselves, so a value deactivated in the catalogue after
+ * generation still displays and stays filterable). Configured-but-unused
+ * axes, unused catalogue values and other products' values can never appear,
+ * and a REGULAR product (no variant rows) yields no axes. Axes and values
+ * are ordered by catalogue position, then name/value.
+ */
+function axesFromVariants(
+  items: ReadonlyArray<{ variant: { attributes: VariantAttributeRow[] } | null }>,
+): StockAxis[] {
+  const byAttribute = new Map<
+    string,
+    { attributeId: string; name: string; position: number; values: Map<string, { id: string; value: string; position: number }> }
+  >();
+  for (const item of items) {
+    for (const row of item.variant?.attributes ?? []) {
+      let axis = byAttribute.get(row.attributeId);
+      if (!axis) {
+        axis = {
+          attributeId: row.attributeId,
+          name: row.attributeValue.attribute.name,
+          position: row.attributeValue.attribute.position,
+          values: new Map(),
+        };
+        byAttribute.set(row.attributeId, axis);
+      }
+      if (!axis.values.has(row.attributeValueId)) {
+        axis.values.set(row.attributeValueId, {
+          id: row.attributeValueId,
+          value: row.attributeValue.value,
+          position: row.attributeValue.position,
+        });
+      }
+    }
+  }
+  return [...byAttribute.values()]
+    .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name))
+    .map((axis) => ({
+      attributeId: axis.attributeId,
+      name: axis.name,
+      values: [...axis.values.values()]
+        .sort((a, b) => a.position - b.position || a.value.localeCompare(b.value))
+        .map(({ id, value }) => ({ id, value })),
+    }))
+    .filter((axis) => axis.values.length > 0);
+}
+
 const STOCK_SELECT = {
   id: true,
   title: true,
@@ -113,21 +199,6 @@ const STOCK_SELECT = {
   sellingPrice: true,
   discountPrice: true,
   category: { select: { name: true } },
-  attributes: {
-    orderBy: [{ attribute: { position: 'asc' } }],
-    select: {
-      attributeId: true,
-      attribute: {
-        select: {
-          name: true,
-          values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: { position: 'asc' } },
-        },
-      },
-      // The values THIS product configured, which is what keeps one product's
-      // filter chips from offering another product's options.
-      values: { select: { attributeValueId: true } },
-    },
-  },
   stockItems: {
     where: { isActive: true },
     orderBy: { sku: 'asc' },
@@ -145,13 +216,7 @@ const STOCK_SELECT = {
           imageUrl: true,
           sellingPrice: true,
           discountPrice: true,
-          attributes: {
-            orderBy: [
-              { attributeValue: { attribute: { position: 'asc' } } },
-              { attributeValue: { position: 'asc' } },
-            ],
-            select: { attributeValueId: true },
-          },
+          attributes: VARIANT_ATTRIBUTES_SELECT,
         },
       },
     },
@@ -210,26 +275,17 @@ function buildFigureIndex(
   return index;
 }
 
-function mapProduct(product: StockProductRowSource, figures: Map<string, StockBucketFigures>): StockProductRow | null {
-  const axes: StockAxis[] = product.attributes
-    .map((attribute) => {
-      const configured = new Set(attribute.values.map((value) => value.attributeValueId));
-      return {
-        attributeId: attribute.attributeId,
-        name: attribute.attribute.name,
-        values: attribute.attribute.values
-          .filter((value) => configured.has(value.id))
-          .map((value) => ({ id: value.id, value: value.value })),
-      };
-    })
-    .filter((axis) => axis.values.length > 0);
-
-  const configuredValueIds = new Set(axes.flatMap((axis) => axis.values.map((value) => value.id)));
-
+function mapProduct(
+  product: StockProductRowSource,
+  figures: Map<string, StockBucketFigures>,
+  axes: StockAxis[],
+): StockProductRow | null {
   const variants: StockVariantRow[] = [];
   for (const item of product.stockItems) {
+    // Every attribute row of the variant is kept: the axes are derived from
+    // these same rows, so filter matching and chip labels stay in agreement.
     const attributeValueIds = item.variant
-      ? item.variant.attributes.map((attribute) => attribute.attributeValueId).filter((id) => configuredValueIds.has(id))
+      ? item.variant.attributes.map((attribute) => attribute.attributeValueId)
       : [];
     // REGULAR products have no variant row: their single stock item is the
     // sellable unit, presented as one "Default" variant.
@@ -286,6 +342,48 @@ function mapProduct(product: StockProductRowSource, figures: Map<string, StockBu
     axes,
     variants,
   };
+}
+
+/**
+ * Filter axes for a page of products when the page query's item filters have
+ * already narrowed each product's variants (search / variant-attribute
+ * filters): the axes must still describe ALL of the product's active
+ * variants, or selecting a chip would make the other chips vanish. One
+ * batched query over the page's products — never per product.
+ */
+async function fetchVariantAxesByProduct(productIds: string[]): Promise<Map<string, StockAxis[]>> {
+  const byProduct = new Map<string, StockAxis[]>();
+  if (productIds.length === 0) return byProduct;
+  const rows = await prisma.productVariantAttribute.findMany({
+    where: {
+      variant: {
+        productId: { in: productIds },
+        stockItem: { is: { isActive: true } },
+      },
+    },
+    select: {
+      attributeId: true,
+      attributeValueId: true,
+      attributeValue: {
+        select: {
+          value: true,
+          position: true,
+          attribute: { select: { name: true, position: true } },
+        },
+      },
+      variant: { select: { productId: true } },
+    },
+  });
+  const rowsByProduct = new Map<string, VariantAttributeRow[]>();
+  for (const row of rows) {
+    const list = rowsByProduct.get(row.variant.productId) ?? [];
+    list.push(row);
+    rowsByProduct.set(row.variant.productId, list);
+  }
+  for (const [productId, productRows] of rowsByProduct) {
+    byProduct.set(productId, axesFromVariants([{ variant: { attributes: productRows } }]));
+  }
+  return byProduct;
 }
 
 /**
@@ -422,8 +520,17 @@ export async function getStockVisibilityPage(
     figures = buildFigureIndex(storeBalances, scopes);
   }
 
+  // Filter axes describe the product's variants as generated, not the
+  // currently narrowed subset: with no item filters they come straight from
+  // the payload; with filters, one batched query over the page's products
+  // (see fetchVariantAxesByProduct).
+  const axesByProduct =
+    itemFilters.length > 0
+      ? await fetchVariantAxesByProduct(products.map((product) => product.id))
+      : new Map(products.map((product) => [product.id, axesFromVariants(product.stockItems)]));
+
   const rows = products
-    .map((product) => mapProduct(product, figures))
+    .map((product) => mapProduct(product, figures, axesByProduct.get(product.id) ?? []))
     .filter((row): row is StockProductRow => row !== null);
 
   const union = scopes.visibleStoreIds;
@@ -476,19 +583,6 @@ const PRODUCT_STOCK_SELECT = {
   primaryImage: true,
   sellingPrice: true,
   discountPrice: true,
-  attributes: {
-    orderBy: [{ attribute: { position: 'asc' } }],
-    select: {
-      attributeId: true,
-      attribute: {
-        select: {
-          name: true,
-          values: { where: { isActive: true }, select: { id: true, value: true }, orderBy: { position: 'asc' } },
-        },
-      },
-      values: { select: { attributeValueId: true } },
-    },
-  },
   // No `isActive` filter: historical stock stays visible whatever its status.
   stockItems: {
     orderBy: [{ sku: 'asc' }],
@@ -507,36 +601,12 @@ const PRODUCT_STOCK_SELECT = {
           imageUrl: true,
           sellingPrice: true,
           discountPrice: true,
-          attributes: {
-            orderBy: [
-              { attributeValue: { attribute: { position: 'asc' } } },
-              { attributeValue: { position: 'asc' } },
-            ],
-            select: { attributeValueId: true },
-          },
+          attributes: VARIANT_ATTRIBUTES_SELECT,
         },
       },
     },
   },
 } satisfies Prisma.ProductSelect;
-
-type ProductStockSource = Prisma.ProductGetPayload<{ select: typeof PRODUCT_STOCK_SELECT }>;
-
-/** The attribute axes this product actually configures, in catalogue order. */
-function axesOf(product: ProductStockSource): StockAxis[] {
-  return product.attributes
-    .map((attribute) => {
-      const configured = new Set(attribute.values.map((value) => value.attributeValueId));
-      return {
-        attributeId: attribute.attributeId,
-        name: attribute.attribute.name,
-        values: attribute.attribute.values
-          .filter((value) => configured.has(value.id))
-          .map((value) => ({ id: value.id, value: value.value })),
-      };
-    })
-    .filter((axis) => axis.values.length > 0);
-}
 
 /**
  * One product's stock items with their figures in both scopes. Returns null
@@ -564,12 +634,11 @@ export async function getProductStockVisibility(
     figures = buildFigureIndex(storeBalances, scopes);
   }
 
-  const axes = axesOf(product);
-  const configuredValueIds = new Set(axes.flatMap((axis) => axis.values.map((value) => value.id)));
+  const axes = axesFromVariants(product.stockItems);
 
   const items: ProductStockItemRow[] = product.stockItems.map((item) => {
     const attributeValueIds = item.variant
-      ? item.variant.attributes.map((attribute) => attribute.attributeValueId).filter((id) => configuredValueIds.has(id))
+      ? item.variant.attributes.map((attribute) => attribute.attributeValueId)
       : [];
     const price = item.variant ? priceOf(item.variant, product.sellingPrice) : priceOf(item, product.sellingPrice);
     return {
@@ -768,8 +837,7 @@ export async function getProductInventoryView(
   const product = await prisma.product.findUnique({ where: { id: productId }, select: PRODUCT_STOCK_SELECT });
   if (!product) return null;
 
-  const axes = axesOf(product);
-  const configuredValueIds = new Set(axes.flatMap((axis) => axis.values.map((value) => value.id)));
+  const axes = axesFromVariants(product.stockItems);
   const storeRows = inventoryStoreIds.length
     ? await prisma.store.findMany({
         where: { id: { in: inventoryStoreIds }, deletedAt: null },
@@ -845,7 +913,7 @@ export async function getProductInventoryView(
 
   const items: ProductInventoryItemRow[] = product.stockItems.map((item) => {
     const attributeValueIds = item.variant
-      ? item.variant.attributes.map((attribute) => attribute.attributeValueId).filter((id) => configuredValueIds.has(id))
+      ? item.variant.attributes.map((attribute) => attribute.attributeValueId)
       : [];
     const price = item.variant ? priceOf(item.variant, product.sellingPrice) : priceOf(item, product.sellingPrice);
     return {

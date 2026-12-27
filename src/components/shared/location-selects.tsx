@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
-import { DISTRICTS, DIVISIONS, canonicalDistrict, findDistrict, upazilasOf } from '@/lib/geo/bd-locations';
+import { DISTRICTS, DIVISIONS, canonicalDistrict, findDistrict, searchAliasesForDistrict, upazilasOf } from '@/lib/geo/bd-locations';
 import { cn } from '@/lib/utils';
 import { can } from '@/lib/auth/authorize';
 
@@ -16,8 +16,12 @@ const BY_DIVISION = DISTRICTS.reduce<Record<string, typeof DISTRICTS>>((groups, 
 }, {});
 
 /**
- * District picker: search across all 64 districts (English or Bengali), grouped
- * by division, with the upazila count as a reminder that the next field is real.
+ * District picker: search across all 64 districts by their own English or
+ * Bengali names (plus known alternate spellings), grouped by division, with
+ * the upazila count as a reminder that the next field is real. The division
+ * is only a visual group heading — it is NOT part of the searchable text, so
+ * searching a division name matches a district of that name (e.g. "Rajshahi"
+ * finds Rajshahi district), never every district in the division.
  *
  * A free-typed value that is not one of the 64 is preserved as an option so an
  * old record still displays and can be corrected, rather than silently cleared.
@@ -63,10 +67,29 @@ export function DistrictSelect({
           <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-(--radix-popover-trigger-width) min-w-[min(280px,calc(100vw-1.5rem))] p-0" align="start">
+      {/*
+        Always opens directly below the field: side is pinned to bottom and
+        collision flipping is disabled, so scroll position or a short space
+        below the field can never flip it above. The panel height is capped
+        by Radix's available-height variable (the space below the trigger)
+        and the option list scrolls inside it instead. Radix repositions on
+        scroll/resize, keeping the panel anchored to the trigger; the width
+        follows the trigger, clamped to the viewport.
+      */}
+      <PopoverContent
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        avoidCollisions={false}
+        collisionPadding={8}
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-(--radix-popover-trigger-width) min-w-[min(280px,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
+      >
         <Command
-          // cmdk's default filter is token-based; include the Bengali name and
-          // division so typing "বগুড়া" or "rajshahi" both find Bogura.
+          // Search matches the district's own names only: English, Bengali and
+          // known alternate spellings (see the item value below). Typing
+          // "বগুড়া" finds Bogura by its Bengali name; typing "rajshahi" finds
+          // Rajshahi district by its English name — not every Rajshahi
+          // Division district via the group heading.
           filter={(itemValue, search) => {
             const haystack = itemValue.toLowerCase();
             const needle = search.trim().toLowerCase();
@@ -75,7 +98,7 @@ export function DistrictSelect({
           }}
         >
           <CommandInput placeholder="Search district — English or বাংলা" />
-          <CommandList className="max-h-[300px]">
+          <CommandList className="min-h-0 flex-1">
             <CommandEmpty>No district matches. Check the spelling.</CommandEmpty>
             {!known && canonical ? (
               <CommandGroup heading="Current value">
@@ -93,7 +116,13 @@ export function DistrictSelect({
                   .map((district) => (
                     <CommandItem
                       key={district.en}
-                      value={`${district.en} ${district.bn} ${division}`}
+                      // Searchable text is the district itself: English name,
+                      // Bengali name and alternate spellings. The division is
+                      // deliberately excluded — it is only the group heading.
+                      // The Bengali name is indexed in both its composed and
+                      // decomposed forms: the reference data uses precomposed
+                      // য়/ড় while Bengali keyboards commonly type য+় / ড+়.
+                      value={[district.en, district.bn, district.bn.normalize('NFD'), ...searchAliasesForDistrict(district.en)].join(' ')}
                       onSelect={() => {
                         onChange(district.en);
                         setOpen(false);
@@ -139,7 +168,17 @@ export function UpazilaSelect({
   const [custom, setCustom] = React.useState('');
   const [searching, setSearching] = React.useState(false);
   const query = custom.trim().toLowerCase();
-  const matches = query ? options.filter((option) => option.en.toLowerCase().includes(query) || option.bn.includes(custom.trim())) : options;
+  // Bengali is compared in both composed and decomposed form (see the
+  // district picker): keyboards may emit য+় where the data has য়.
+  const queryBn = custom.trim().normalize('NFD');
+  const matches = query
+    ? options.filter(
+        (option) =>
+          option.en.toLowerCase().includes(query) ||
+          option.bn.includes(custom.trim()) ||
+          option.bn.normalize('NFD').includes(queryBn),
+      )
+    : options;
 
   if (!district) {
     return (
@@ -186,7 +225,16 @@ export function UpazilaSelect({
           <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-(--radix-popover-trigger-width) min-w-[min(240px,calc(100vw-1.5rem))] p-0" align="start">
+      {/* Same pinned-below placement as the district picker (see above): this
+          dropdown belongs to the Thana field and never flips above it. */}
+      <PopoverContent
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        avoidCollisions={false}
+        collisionPadding={8}
+        className="flex max-h-[var(--radix-popover-content-available-height)] w-(--radix-popover-trigger-width) min-w-[min(240px,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
+      >
         <div className="flex items-center gap-2 border-b px-2.5 py-2">
           <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <Input
@@ -205,7 +253,7 @@ export function UpazilaSelect({
             aria-label={`Search upazilas in ${district}`}
           />
         </div>
-        <div className="max-h-[260px] overflow-y-auto p-1">
+        <div className="max-h-[260px] min-h-0 flex-1 overflow-y-auto p-1">
           <button
             type="button"
             onClick={() => {

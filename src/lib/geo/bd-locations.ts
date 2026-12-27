@@ -20,6 +20,7 @@ const byName = new Map(DISTRICTS.map((district) => [district.en.toLowerCase(), d
 
 /** Spellings that changed in 2018 or are commonly typed either way. */
 const DISTRICT_ALIASES: Record<string, string> = {
+  // (alias spelling -> canonical English district name)
   barisal: 'Barishal',
   chittagong: 'Chattogram',
   comilla: 'Cumilla',
@@ -39,6 +40,25 @@ const DISTRICT_ALIASES: Record<string, string> = {
   netrokona: 'Netrakona',
   joypurhat: 'Jaipurhat',
 };
+
+const aliasesByDistrict = new Map<string, string[]>(
+  DISTRICTS.map((district) => [
+    district.en.toLowerCase(),
+    Object.entries(DISTRICT_ALIASES)
+      .filter(([, canonical]) => canonical.toLowerCase() === district.en.toLowerCase())
+      .map(([alias]) => alias),
+  ]),
+);
+
+/**
+ * Alternate English spellings that should also FIND this district in search
+ * (e.g. "chittagong" finds Chattogram). District-side spellings only — a
+ * division name is never an alias, so searching a division cannot match
+ * every district in it.
+ */
+export function searchAliasesForDistrict(districtName: string): string[] {
+  return aliasesByDistrict.get(districtName.trim().toLowerCase()) ?? [];
+}
 
 /** Resolve a district by its English name, accepting old and alternate spellings. */
 export function findDistrict(name: string | null | undefined): District | undefined {

@@ -4,8 +4,8 @@ import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
-import { getStockVisibilityPage, getStockStoreBreakdown } from '@/features/stock/server';
-import { onHandFigure, stockFigureOf } from '@/features/stock/shared';
+import { getProductStockVisibility, getStockVisibilityPage, getStockStoreBreakdown } from '@/features/stock/server';
+import { onHandFigure, stockFigureOf, type StockAxis } from '@/features/stock/shared';
 import { pickerStockScopes } from '@/features/orders/application/queries/picker';
 import {
   addManualOrderLabel,
@@ -745,5 +745,245 @@ describe('Store transfer requested label', () => {
     const bystander = await scopedUser([storeA], [storeA], ['orders.view']);
     await expect(removeStoreTransferRequestedLabel(bystander, { orderId })).rejects.toMatchObject({ name: 'ForbiddenError' });
     expect((await labelsOf(orderId)).some((label) => label.text === 'Store transfer requested')).toBe(true);
+  });
+});
+
+describe('variant attribute axes follow the variants actually generated', () => {
+  // The stock filters must offer exactly the dimensions and values a
+  // product's generated variants (`ProductVariantAttribute`) use — not the
+  // product's configured attributes (which product creation seeds with EVERY
+  // active catalogue value) and not the global catalogue.
+  async function setupAttributes() {
+    const category = await createCategory(prisma);
+    const colour = await createAttribute(prisma, 'Colour', ['Black', 'Navy', 'Red']);
+    const size = await createAttribute(prisma, 'Size', ['S', 'M', 'L']);
+    const valueId = (attribute: Awaited<ReturnType<typeof createAttribute>>, value: string) =>
+      attribute.values.find((entry) => entry.value === value)!.id;
+    return { category, colour, size, valueId };
+  }
+
+  const variantInput = (attributeValueIds: Record<string, string>) => ({
+    sku: unique('AXV').toUpperCase(),
+    label: null,
+    attributeValueIds,
+    sellingPrice: '1000.00',
+    cost: '600.00',
+    isActive: true,
+  });
+
+  /** Colour{Black,Navy} x Size{S,M} matrix; Red and L stay unused but configured. */
+  async function createMatrixProduct(
+    fx: Awaited<ReturnType<typeof setupAttributes>>,
+  ): Promise<string> {
+    const { id } = await createProduct(admin, {
+      title: unique('Matrix tee'),
+      baseSku: unique('AXM').toUpperCase(),
+      productType: 'VARIANT',
+      categoryId: fx.category.id,
+      brandId: null,
+      description: null,
+      sellingPrice: '1000.00',
+      discountPrice: null,
+      lowStockThreshold: null,
+      isFeatured: false,
+      primaryImage: null,
+      images: [],
+      seoTitle: null,
+      seoDescription: null,
+      attributeIds: [fx.colour.id, fx.size.id],
+      variants: [
+        variantInput({ [fx.colour.id]: fx.valueId(fx.colour, 'Black'), [fx.size.id]: fx.valueId(fx.size, 'S') }),
+        variantInput({ [fx.colour.id]: fx.valueId(fx.colour, 'Black'), [fx.size.id]: fx.valueId(fx.size, 'M') }),
+        variantInput({ [fx.colour.id]: fx.valueId(fx.colour, 'Navy'), [fx.size.id]: fx.valueId(fx.size, 'M') }),
+      ],
+    });
+    return id;
+  }
+
+  function axisValues(axes: StockAxis[], attributeId: string): string[] | undefined {
+    return axes.find((axis) => axis.attributeId === attributeId)?.values.map((value) => value.value);
+  }
+
+  it('shows only the axes/values the variants use — per product, never configured-but-unused, inactive or another product\'s', async () => {
+    const fx = await setupAttributes();
+    const matrixId = await createMatrixProduct(fx);
+
+    // Size-only product sharing the SAME global Size attribute, using a
+    // different subset ({S, L}) than the matrix product ({S, M}).
+    const { id: sizeOnlyId } = await createProduct(admin, {
+      title: unique('Size only scarf'),
+      baseSku: unique('AXS').toUpperCase(),
+      productType: 'VARIANT',
+      categoryId: fx.category.id,
+      brandId: null,
+      description: null,
+      sellingPrice: '1000.00',
+      discountPrice: null,
+      lowStockThreshold: null,
+      isFeatured: false,
+      primaryImage: null,
+      images: [],
+      seoTitle: null,
+      seoDescription: null,
+      attributeIds: [fx.size.id],
+      variants: [
+        variantInput({ [fx.size.id]: fx.valueId(fx.size, 'S') }),
+        variantInput({ [fx.size.id]: fx.valueId(fx.size, 'L') }),
+      ],
+    });
+
+    // Colour product with Size CONFIGURED afterwards (all values attached)
+    // but no variant carrying a Size — the axis must not appear.
+    const { id: configuredOnlyId } = await createProduct(admin, {
+      title: unique('Colour with spare size'),
+      baseSku: unique('AXC').toUpperCase(),
+      productType: 'VARIANT',
+      categoryId: fx.category.id,
+      brandId: null,
+      description: null,
+      sellingPrice: '1000.00',
+      discountPrice: null,
+      lowStockThreshold: null,
+      isFeatured: false,
+      primaryImage: null,
+      images: [],
+      seoTitle: null,
+      seoDescription: null,
+      attributeIds: [fx.colour.id],
+      variants: [
+        variantInput({ [fx.colour.id]: fx.valueId(fx.colour, 'Black') }),
+        variantInput({ [fx.colour.id]: fx.valueId(fx.colour, 'Navy') }),
+      ],
+    });
+    await prisma.productAttribute.create({
+      data: {
+        productId: configuredOnlyId,
+        attributeId: fx.size.id,
+        values: { create: fx.size.values.map((value) => ({ attributeValueId: value.id })) },
+      },
+    });
+
+    // REGULAR product: no axes at all, however the catalogue is configured.
+    const { id: regularId } = await createProduct(admin, {
+      title: unique('Plain regular'),
+      baseSku: unique('AXR').toUpperCase(),
+      productType: 'REGULAR',
+      categoryId: fx.category.id,
+      brandId: null,
+      description: null,
+      sellingPrice: '1000.00',
+      discountPrice: null,
+      lowStockThreshold: null,
+      isFeatured: false,
+      primaryImage: null,
+      images: [],
+      seoTitle: null,
+      seoDescription: null,
+      attributeIds: [],
+      variants: [],
+    });
+
+    // An inactive catalogue value no variant uses must never surface either.
+    await prisma.attributeValue.update({ where: { id: fx.valueId(fx.colour, 'Red') }, data: { isActive: false } });
+
+    for (const productId of [matrixId, sizeOnlyId, configuredOnlyId, regularId]) {
+      for (const item of await itemIdsOf(productId)) await setBalance(storeA, item, 'AVAILABLE', 1);
+    }
+
+    const user = await scopedUser([storeA], []);
+    const page = await getStockVisibilityPage(user, { page: 1 });
+    const rowOf = (productId: string) => page.rows.find((entry) => entry.productId === productId)!;
+
+    const matrix = rowOf(matrixId);
+    expect(axisValues(matrix.axes, fx.colour.id)).toEqual(['Black', 'Navy']);
+    expect(axisValues(matrix.axes, fx.size.id)).toEqual(['S', 'M']);
+    expect(matrix.axes).toHaveLength(2);
+
+    const sizeOnly = rowOf(sizeOnlyId);
+    // Only the Size axis (Colour exists globally but is not used here), and
+    // its own subset: M belongs to the other product's variants, not this one's.
+    expect(sizeOnly.axes).toHaveLength(1);
+    expect(axisValues(sizeOnly.axes, fx.size.id)).toEqual(['S', 'L']);
+
+    const configuredOnly = rowOf(configuredOnlyId);
+    expect(configuredOnly.axes).toHaveLength(1);
+    expect(axisValues(configuredOnly.axes, fx.colour.id)).toEqual(['Black', 'Navy']);
+    expect(axisValues(configuredOnly.axes, fx.size.id)).toBeUndefined();
+
+    expect(rowOf(regularId).axes).toEqual([]);
+
+    // The Product Detail read model derives the same axes from the same rows.
+    const detail = await getProductStockVisibility(user, matrixId);
+    expect(axisValues(detail!.axes, fx.colour.id)).toEqual(['Black', 'Navy']);
+    expect(axisValues(detail!.axes, fx.size.id)).toEqual(['S', 'M']);
+    const regularDetail = await getProductStockVisibility(user, regularId);
+    expect(regularDetail!.axes).toEqual([]);
+  });
+
+  it('keeps OR-within/AND-across filtering, figures and pagination intact — and the axes full while filtered', async () => {
+    const fx = await setupAttributes();
+    const matrixId = await createMatrixProduct(fx);
+    const black = fx.valueId(fx.colour, 'Black');
+    const navy = fx.valueId(fx.colour, 'Navy');
+    const medium = fx.valueId(fx.size, 'M');
+    const large = fx.valueId(fx.size, 'L');
+
+    const variants = await prisma.productVariant.findMany({
+      where: { productId: matrixId },
+      select: { stockItem: { select: { id: true } }, attributes: { select: { attributeValueId: true } } },
+    });
+    const balanceByColour: Record<string, number> = { [black]: 0, [navy]: 0 };
+    for (const variant of variants) {
+      const ids = variant.attributes.map((attribute) => attribute.attributeValueId);
+      const balance = ids.includes(navy) ? 5 : ids.includes(medium) ? 4 : 3;
+      await setBalance(storeA, variant.stockItem!.id, 'AVAILABLE', balance);
+      const colourKey = ids.includes(navy) ? navy : black;
+      balanceByColour[colourKey] = (balanceByColour[colourKey] ?? 0) + balance;
+    }
+
+    const user = await scopedUser([storeA], []);
+    const rowOf = async (filters: { attributeId: string; valueIds: string[] }[], extra: { page?: number; pageSize?: number } = {}) => {
+      const result = await getStockVisibilityPage(user, { page: 1, ...extra, variantAttributeFilters: filters });
+      return { result, row: result.rows.find((entry) => entry.productId === matrixId) };
+    };
+
+    // Unfiltered: all three variants, figures summed across them.
+    const unfiltered = await getStockVisibilityPage(user, { page: 1 });
+    const all = unfiltered.rows.find((entry) => entry.productId === matrixId)!;
+    expect(all.variants).toHaveLength(3);
+    expect(all.figures.available.order).toBe(12);
+
+    // One axis narrows the variants shown AND the figures to those variants.
+    const { row: navyOnly } = await rowOf([{ attributeId: fx.colour.id, valueIds: [navy] }]);
+    expect(navyOnly!.variants).toHaveLength(1);
+    expect(navyOnly!.variants[0]!.attributeValueIds).toContain(navy);
+    expect(navyOnly!.figures.available.order).toBe(balanceByColour[navy]);
+    // ...while the filter chips still describe the product's full variant set.
+    expect(axisValues(navyOnly!.axes, fx.colour.id)).toEqual(['Black', 'Navy']);
+    expect(axisValues(navyOnly!.axes, fx.size.id)).toEqual(['S', 'M']);
+
+    // OR within one attribute keeps every listed value's variants.
+    const { row: eitherColour } = await rowOf([{ attributeId: fx.colour.id, valueIds: [black, navy] }]);
+    expect(eitherColour!.variants).toHaveLength(3);
+
+    // AND across attributes intersects.
+    const { row: blackMedium } = await rowOf([
+      { attributeId: fx.colour.id, valueIds: [black] },
+      { attributeId: fx.size.id, valueIds: [medium] },
+    ]);
+    expect(blackMedium!.variants).toHaveLength(1);
+    expect(blackMedium!.figures.available.order).toBe(4);
+
+    // A value no variant uses matches no variant of this product.
+    const { row: largeOnly } = await rowOf([{ attributeId: fx.size.id, valueIds: [large] }]);
+    expect(largeOnly).toBeUndefined();
+
+    // Pagination still counts matching products before slicing.
+    const firstPage = await rowOf([{ attributeId: fx.colour.id, valueIds: [navy] }], { pageSize: 1 });
+    expect(firstPage.result.total).toBe(1);
+    expect(firstPage.result.rows).toHaveLength(1);
+    const secondPage = await rowOf([{ attributeId: fx.colour.id, valueIds: [navy] }], { page: 2, pageSize: 1 });
+    expect(secondPage.result.total).toBe(1);
+    expect(secondPage.result.rows).toHaveLength(0);
   });
 });
