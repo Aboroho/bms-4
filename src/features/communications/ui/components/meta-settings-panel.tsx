@@ -20,10 +20,12 @@ import {
   type CommunicationReadinessKey,
 } from '@/features/communications/shared';
 import {
+  connectMetaPageManuallyAction,
   connectSelectedMetaAccountsAction,
   connectWhatsAppAccountAction,
   disconnectMetaAccountAction,
   retryMetaWebhookSubscriptionAction,
+  sendWhatsAppTestMessageAction,
   testMetaAccountAction,
   updateMetaAccountAction,
 } from '@/features/communications/server/actions';
@@ -49,6 +51,33 @@ export type PendingCandidateView = {
   name: string;
   instagramAccountId: string | null;
   instagramUsername: string | null;
+};
+
+/**
+ * Outcome of loading the post-OAuth Page picker — mirrors the server result
+ * so an API failure can never be rendered as "Meta returned no Pages".
+ */
+export type PendingCandidatesLoadView =
+  | { status: 'ready'; candidates: PendingCandidateView[]; truncated: boolean; pagesWithoutToken: number }
+  | { status: 'error'; kind: string; message: string }
+  | { status: 'unavailable'; reason: string };
+
+/** Secret-free diagnostics of the most recent webhook POST attempt. */
+export type WebhookDeliveryInfo = {
+  at: string;
+  object: string | null;
+  stage: 'signature' | 'parse' | 'processing';
+  signatureValid: boolean;
+  phoneNumberMatched: boolean | null;
+  incoming: number;
+  statuses: number;
+  ignored: number;
+  stored: number;
+  duplicates: number;
+  unknownAccounts: number;
+  statusUpdates: number;
+  persistence: 'ok' | 'failed' | 'not-attempted';
+  error: string | null;
 };
 
 const REQUIRED_WEBHOOK_FIELDS = [
@@ -86,8 +115,9 @@ export function MetaSettingsPanel({
   oauthAvailable,
   webhook,
   webhookVerifiedAt,
+  webhookDelivery,
   accounts,
-  pendingCandidates,
+  pendingLoad,
   initialError,
 }: {
   storeId: string;
@@ -99,9 +129,11 @@ export function MetaSettingsPanel({
   oauthAvailable: boolean;
   webhook: MetaWebhookInfo;
   webhookVerifiedAt: string | null;
+  /** Diagnostics of the latest webhook POST (separate from the GET handshake above). */
+  webhookDelivery: WebhookDeliveryInfo | null;
   accounts: CommunicationAccountView[];
-  /** Non-null right after OAuth succeeded: the accounts that can be connected. */
-  pendingCandidates: PendingCandidateView[] | null;
+  /** Non-null right after OAuth: the load outcome for the Page picker. */
+  pendingLoad: PendingCandidatesLoadView | null;
   initialError: string | null;
 }) {
   const router = useRouter();
@@ -147,8 +179,8 @@ export function MetaSettingsPanel({
             <Badge variant={encryptionReady ? 'success' : 'destructive'}>
               {encryptionReady ? 'Credential encryption ready' : 'Credential encryption NOT configured'}
             </Badge>
-            <Badge variant={webhookVerifiedAt ? 'success' : 'outline'}>
-              {webhookVerifiedAt ? `Webhook verified ${formatDateTime(webhookVerifiedAt)}` : 'Webhook not yet verified by Meta'}
+            <Badge variant={webhookVerifiedAt ? 'success' : 'outline'} title="Meta completed the GET verification handshake for this callback URL. This proves reachability only — it does not prove POST deliveries arrive (see “Latest webhook POST” below).">
+              {webhookVerifiedAt ? `Callback GET verified ${formatDateTime(webhookVerifiedAt)}` : 'Callback GET not yet verified by Meta'}
             </Badge>
             <Badge variant="outline">Graph API {graphApiVersion}</Badge>
           </div>
@@ -191,6 +223,67 @@ export function MetaSettingsPanel({
                 <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden /> {warning}
               </p>
             ))}
+          </div>
+
+          <div className="space-y-1.5 rounded-md border bg-muted/30 p-3">
+            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Latest webhook POST delivery</p>
+            {webhookDelivery ? (
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <p>
+                  <span className="font-medium text-foreground">{formatDateTime(webhookDelivery.at)}</span>
+                  {webhookDelivery.object ? <> · object <span className="font-mono">{webhookDelivery.object}</span></> : null}
+                  {' '}· stage {webhookDelivery.stage}
+                </p>
+                <p>
+                  Signature:{' '}
+                  {webhookDelivery.signatureValid ? (
+                    <span className="font-medium text-foreground">valid</span>
+                  ) : (
+                    <span className="font-medium text-destructive">
+                      INVALID — Meta’s deliveries are being rejected. This usually means <span className="font-mono">META_APP_SECRET</span> here differs from the
+                      secret of the app that owns this webhook callback in the Meta dashboard.
+                    </span>
+                  )}
+                  {webhookDelivery.phoneNumberMatched === null ? null : (
+                    <>
+                      {' '}· Account resolved:{' '}
+                      {webhookDelivery.phoneNumberMatched ? (
+                        <span className="font-medium text-foreground">yes</span>
+                      ) : (
+                        <span className="font-medium text-warning">
+                          no — the payload’s Page/phone number ID matches no connected account (check the connected number’s phone number ID)
+                        </span>
+                      )}
+                    </>
+                  )}
+                </p>
+                <p>
+                  Incoming {webhookDelivery.incoming} · statuses {webhookDelivery.statuses} · stored {webhookDelivery.stored} · duplicates{' '}
+                  {webhookDelivery.duplicates} · unknown accounts {webhookDelivery.unknownAccounts} · status updates {webhookDelivery.statusUpdates} ·
+                  ignored {webhookDelivery.ignored}
+                </p>
+                <p>
+                  Persistence:{' '}
+                  {webhookDelivery.persistence === 'ok' ? (
+                    <span className="font-medium text-foreground">ok</span>
+                  ) : webhookDelivery.persistence === 'failed' ? (
+                    <span className="font-medium text-destructive">
+                      FAILED — the endpoint returned 5xx so Meta will retry; check database connectivity/service logs.
+                    </span>
+                  ) : (
+                    'not attempted'
+                  )}
+                  {webhookDelivery.error ? <> · {webhookDelivery.error}</> : null}
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                No webhook POST has been received yet. The “Callback GET verified” badge above only proves Meta can reach this URL during setup —
+                it does NOT prove message deliveries arrive. After saving the callback in the Meta dashboard, send a test message to a connected
+                Page/number: a POST should appear here within seconds. If Meta shows successful deliveries but nothing appears here, check the public
+                callback URL and reverse-proxy/TLS in front of this app.
+              </p>
+            )}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -246,7 +339,23 @@ export function MetaSettingsPanel({
       </Card>
 
       {/* ---------- Page selection after OAuth -------------------------------- */}
-      {pendingCandidates !== null ? (
+      {pendingLoad !== null && pendingLoad.status !== 'ready' ? (
+        <Card className="border-destructive/40">
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <AlertTriangle className="size-4 text-destructive" aria-hidden /> Facebook connection needs attention
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2 text-sm">
+            <p role="alert">{pendingLoad.status === 'error' ? pendingLoad.message : pendingLoad.reason}</p>
+            <p className="text-xs text-muted-foreground">
+              Nothing was connected by this attempt. Start the Facebook login again, or use the manual Page connection below with a Page ID and Page
+              access token.
+            </p>
+          </CardContent>
+        </Card>
+      ) : null}
+      {pendingLoad?.status === 'ready' ? (
         <Card className="border-info/40">
           <CardHeader>
             <CardTitle className="text-base">Choose what to connect to this store</CardTitle>
@@ -256,14 +365,31 @@ export function MetaSettingsPanel({
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
-            {pendingCandidates.length === 0 ? (
-              <p className="text-sm text-muted-foreground">
-                Meta returned no Pages for this login. Make sure the account manages at least one Facebook Page (with a linked Instagram
-                Professional account for Instagram messaging).
-              </p>
+            {pendingLoad.candidates.length === 0 ? (
+              pendingLoad.pagesWithoutToken > 0 ? (
+                <p className="text-sm text-muted-foreground" role="alert">
+                  Meta DID return {pendingLoad.pagesWithoutToken} Page{pendingLoad.pagesWithoutToken === 1 ? '' : 's'} for this login, but none of{' '}
+                  {pendingLoad.pagesWithoutToken === 1 ? 'it included' : 'them included'} a usable Page access token, so there is nothing to connect
+                  yet. This happens when the login didn’t grant Page access (the <span className="font-mono text-xs">pages_show_list</span> permission
+                  or a Page admin/employee task) for those Pages. Reconnect and approve the Page permissions, or connect one manually below with its Page
+                  access token.
+                </p>
+              ) : (
+                <p className="text-sm text-muted-foreground">
+                  Meta returned no Pages for this login. Make sure the account manages at least one Facebook Page (with a linked Instagram Professional
+                  account for Instagram messaging) and has a Page access task on it.
+                </p>
+              )
             ) : (
+              <>
+                {pendingLoad.truncated ? (
+                  <p className="text-xs text-muted-foreground">
+                    Meta returned more Pages than this list shows (the list is capped for safety). Connect the Page you need, or use the manual
+                    connection below for a Page that isn’t listed.
+                  </p>
+                ) : null}
               <ul className="space-y-2">
-                {pendingCandidates.map((candidate) => (
+                {pendingLoad.candidates.map((candidate) => (
                   <li key={candidate.id} className="rounded-md border p-3">
                     <label className="flex items-center gap-2 text-sm font-medium">
                       <Checkbox
@@ -302,8 +428,9 @@ export function MetaSettingsPanel({
                   </li>
                 ))}
               </ul>
+              </>
             )}
-            {pendingCandidates.length > 0 && canManage ? (
+            {pendingLoad.candidates.length > 0 && canManage ? (
               <Button
                 type="button"
                 disabled={pending || selected.size === 0}
@@ -359,9 +486,146 @@ export function MetaSettingsPanel({
         </CardContent>
       </Card>
 
+      {/* ---------- C2. Manual Facebook Page connection ---------------------- */}
+      {canManage ? (
+        <ManualPageConnectCard
+          pending={pending}
+          runAction={runAction}
+          encryptionReady={encryptionReady}
+          appConfigured={appConfigured}
+        />
+      ) : null}
+
       {/* ---------- D. WhatsApp Cloud API ------------------------------------ */}
       {canManage ? <WhatsAppConnectCard pending={pending} runAction={runAction} /> : null}
     </div>
+  );
+}
+
+/**
+ * Manual Facebook Page connection as an alternative to the OAuth flow —
+ * for Page tokens minted outside Facebook Login (Graph API Explorer / Meta
+ * Business settings for THIS app). A PAGE access token is required (a
+ * personal user token is refused server-side). The server verifies the token
+ * against the configured Meta app (debug_token), reads the Page with it and
+ * requires an exact Page-ID match, subscribes + verifies the Page webhooks
+ * against this exact app, then encrypts and saves through the same model as
+ * OAuth. The token field clears as soon as the submit starts; the token is
+ * never displayed, persisted in the browser, or returned by the action.
+ */
+function ManualPageConnectCard({
+  pending,
+  runAction,
+  encryptionReady,
+  appConfigured,
+}: {
+  pending: boolean;
+  runAction: (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string | false) => void;
+  encryptionReady: boolean;
+  appConfigured: boolean;
+}) {
+  const [pageId, setPageId] = React.useState('');
+  const [pageToken, setPageToken] = React.useState('');
+  const [displayName, setDisplayName] = React.useState('');
+  const [connectInstagram, setConnectInstagram] = React.useState(false);
+  const blocked = !encryptionReady || !appConfigured;
+  const submit = () => {
+    const snapshot = {
+      pageId: pageId.trim(),
+      accessToken: pageToken,
+      displayName: displayName.trim() || undefined,
+      connectInstagram,
+    };
+    // Clear the token from the form immediately — it must not linger in the DOM.
+    setPageToken('');
+    if (!snapshot.pageId || !snapshot.accessToken) return;
+    runAction(async () => {
+      const result = await connectMetaPageManuallyAction(snapshot);
+      if (result.ok && result.data) {
+        setPageId('');
+        setDisplayName('');
+        setConnectInstagram(false);
+        const igNote = result.data.instagramConnected
+          ? ' Its linked Instagram Professional account was connected too.'
+          : result.data.instagramAccountId
+            ? ' (A linked Instagram Professional account exists — tick the Instagram option to also connect it.)'
+            : '';
+        if (result.data.webhookStatus === 'ok') {
+          toast.success(`Page "${result.data.displayName}" connected and webhook subscription verified.${igNote}`);
+        } else {
+          toast.warning(
+            `Credentials verified and Page "${result.data.displayName}" saved, but the webhook subscription is incomplete: ${result.data.webhookLastError ?? 'see account health'}. Use “Retry webhook subscription” on the account.${igNote}`,
+          );
+        }
+        return undefined;
+      }
+      return result.ok ? { ok: true } : { ok: false, error: result.error };
+    }, false);
+  };
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Connect a Facebook Page manually</CardTitle>
+        <CardDescription>
+          Alternative to “Connect account” (Facebook Login): connect one Page with its numeric Page ID and a{' '}
+          <span className="font-medium text-foreground">Page access token</span> minted for the configured BMS Meta app (for example from the
+          Graph API Explorer with this app selected, granting <span className="font-mono text-xs">pages_messaging</span> and{' '}
+          <span className="font-mono text-xs">pages_manage_metadata</span>). A personal user access token will be refused. BMS verifies the token
+          against Meta, reads the Page name (and any linked Instagram Professional account) from Meta itself, subscribes the Page webhooks, and stores
+          the token encrypted.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-3">
+        {blocked ? (
+          <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs" role="alert">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span>
+              {!encryptionReady
+                ? 'Credential encryption is not configured, so tokens cannot be stored safely yet.'
+                : 'The Meta app (META_APP_ID / META_APP_SECRET) is not fully configured, so manual tokens cannot be verified against this app yet.'}{' '}
+              Fix the setup above, then connect the Page.
+            </span>
+          </p>
+        ) : null}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor="manual-page-id">Facebook Page ID</Label>
+            <Input id="manual-page-id" value={pageId} onChange={(event) => setPageId(event.target.value)} placeholder="Numeric Page ID, e.g. 123456789012345" inputMode="numeric" autoComplete="off" />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor="manual-page-name">Display name (optional)</Label>
+            <Input id="manual-page-name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Defaults to the name Meta reports for the Page" />
+          </div>
+          <div className="space-y-1 sm:col-span-2">
+            <Label htmlFor="manual-page-token">Page access token</Label>
+            <Input
+              id="manual-page-token"
+              type="password"
+              value={pageToken}
+              onChange={(event) => setPageToken(event.target.value)}
+              placeholder="Page access token (not a personal user token)"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+        </div>
+        <label className="flex items-start gap-2 text-sm">
+          <Checkbox checked={connectInstagram} onCheckedChange={(checked) => setConnectInstagram(checked === true)} aria-label="Also connect the linked Instagram Professional account" />
+          <span>
+            Also connect the linked Instagram Professional account, if Meta reports one for this Page (uses the same Page token — Instagram messaging
+            here always runs through its linked Page).
+          </span>
+        </label>
+        <p className="text-xs text-muted-foreground">
+          The token is sent over this connection to the server only, verified, and stored encrypted. It is cleared from this form immediately on submit
+          and is never shown again. Webhook health (this app subscribed to the Page) is verified separately from the credential — a webhook problem
+          does not invalidate a working token.
+        </p>
+        <Button onClick={submit} disabled={pending || blocked || !pageId.trim() || !pageToken}>
+          <Link2 className="size-4" /> Connect Page manually
+        </Button>
+      </CardContent>
+    </Card>
   );
 }
 
@@ -465,6 +729,9 @@ function AccountRow({
   runAction: (fn: () => Promise<{ ok: boolean; error?: string } | undefined>, success: string | false) => void;
 }) {
   const [businessId, setBusinessId] = React.useState(account.metaBusinessId ?? '');
+  const [testRecipient, setTestRecipient] = React.useState('');
+  const [testTemplate, setTestTemplate] = React.useState('');
+  const [testLanguage, setTestLanguage] = React.useState('en');
   return (
     <li className="rounded-lg border p-3" data-communication-account={account.id}>
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -585,6 +852,67 @@ function AccountRow({
           <Button type="submit" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={pending}>
             Save
           </Button>
+        </form>
+      ) : null}
+
+      {canManage && account.platform === 'WHATSAPP' ? (
+        <form
+          className="mt-3 flex flex-wrap items-end gap-2 border-t pt-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            runAction(async () => {
+              const result = await sendWhatsAppTestMessageAction({
+                accountId: account.id,
+                recipientPhone: testRecipient.trim(),
+                templateName: testTemplate.trim(),
+                templateLanguage: testLanguage.trim() || 'en',
+              });
+              if (result.ok && result.data) {
+                toast.success(result.data.detail);
+                return undefined;
+              }
+              return result.ok ? { ok: true } : { ok: false, error: result.error };
+            }, false);
+          }}
+        >
+          <div className="min-w-0 flex-1 basis-48">
+            <Label htmlFor={`wa-test-recipient-${account.id}`} className="text-xs">
+              Test recipient phone (with country code)
+            </Label>
+            <Input
+              id={`wa-test-recipient-${account.id}`}
+              value={testRecipient}
+              onChange={(event) => setTestRecipient(event.target.value)}
+              inputMode="tel"
+              placeholder="e.g. +8801XXXXXXXXX"
+              className="mt-1 h-8"
+            />
+          </div>
+          <div className="min-w-0 flex-1 basis-40">
+            <Label htmlFor={`wa-test-template-${account.id}`} className="text-xs">
+              Approved template name
+            </Label>
+            <Input
+              id={`wa-test-template-${account.id}`}
+              value={testTemplate}
+              onChange={(event) => setTestTemplate(event.target.value)}
+              placeholder="e.g. hello_world"
+              className="mt-1 h-8"
+            />
+          </div>
+          <div className="w-20">
+            <Label htmlFor={`wa-test-lang-${account.id}`} className="text-xs">
+              Language
+            </Label>
+            <Input id={`wa-test-lang-${account.id}`} value={testLanguage} onChange={(event) => setTestLanguage(event.target.value)} className="mt-1 h-8" />
+          </div>
+          <Button type="submit" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={pending || !testRecipient.trim() || !testTemplate.trim()}>
+            Send test template
+          </Button>
+          <p className="w-full text-xs text-muted-foreground">
+            Explicit operator test only — nothing is sent automatically when a number is connected or saved. Meta accepting the send is not proof of
+            delivery; delivery/read receipts arrive via the WhatsApp webhook (see diagnostics above). The template must be approved for this number.
+          </p>
         </form>
       ) : null}
     </li>

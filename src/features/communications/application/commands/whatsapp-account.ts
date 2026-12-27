@@ -12,6 +12,12 @@ import {
 } from '../../infrastructure/credential-store';
 import { createMetaGraphClient, type MetaGraphClient } from '../../infrastructure/meta-graph';
 import { metaAppConfig, metaGraphApiVersion } from '../../infrastructure/meta-config';
+import { tryDecryptAccessToken } from './meta-accounts';
+import {
+  createWhatsAppAdapter,
+  MessagingSendError,
+  type MessagingAdapter,
+} from '../../infrastructure/messaging/adapters';
 
 /**
  * Connecting a WhatsApp Business phone number (WhatsApp Cloud API).
@@ -102,17 +108,23 @@ export async function connectWhatsAppAccount(
   }
 
   // Subscribe + verify by read-back; the outcome is webhook health only.
+  // Verification is EXACT-APP only: another app's WABA subscription proves
+  // nothing about this app's delivery, and without a configured META_APP_ID
+  // there is no trustworthy identity to verify against — both are recorded
+  // as failed webhook health, never as success (credentials stay valid).
   let webhook: { webhookStatus: 'ok' | 'failed'; webhookLastError: string | null } = { webhookStatus: 'failed', webhookLastError: null };
   try {
     await graph.subscribeWabaWebhooks({ wabaId, accessToken });
     const subscribed = await graph.fetchWabaAppSubscriptions({ wabaId, accessToken });
     const appId = metaAppConfig().appId;
-    const confirmed = appId ? subscribed.some((entry) => entry.appId === appId) : subscribed.length > 0;
+    const confirmed = Boolean(appId) && subscribed.some((entry) => entry.appId === appId);
     webhook = confirmed
       ? { webhookStatus: 'ok', webhookLastError: null }
       : {
           webhookStatus: 'failed',
-          webhookLastError: 'Meta accepted the WABA subscription call but this app does not appear in the WABA’s subscribed apps. Configure the WhatsApp product webhook in the Meta Developer Dashboard, then use “Retry webhook subscription”.',
+          webhookLastError: appId
+            ? 'Meta accepted the WABA subscription call but the configured BMS Meta app does not appear in the WABA’s subscribed apps. Configure the WhatsApp product webhook in the Meta Developer Dashboard, then use “Retry webhook subscription”.'
+            : 'META_APP_ID is not configured on this deployment, so the WABA subscription cannot be verified against the BMS Meta app. Set META_APP_ID and use “Retry webhook subscription”.',
         };
   } catch (error) {
     webhook = {
@@ -167,4 +179,101 @@ export async function connectWhatsAppAccount(
   });
 
   return { accountId: account.id, displayName: account.displayName, webhookStatus: webhook.webhookStatus, webhookLastError: webhook.webhookLastError };
+}
+
+export type SendWhatsAppTestMessageInput = {
+  accountId: string;
+  /** Customer phone number (wa_id) — normalized server-side to digits. */
+  recipientPhone: string;
+  templateName: string;
+  templateLanguage: string;
+};
+
+export type SendWhatsAppTestMessageResult = {
+  /** Meta's message id for the accepted test send (wamid). */
+  messageId: string;
+  detail: string;
+};
+
+/**
+ * Sends ONE explicit, admin-triggered WhatsApp test TEMPLATE message to a
+ * staff-supplied recipient — an operator diagnostic for a connected number,
+ * never an automatic side effect of connecting or saving.
+ *
+ * Guardrails: `meta.settings.manage` in the ACCOUNT'S store (resolved from
+ * the stored record), the account must be a connected WhatsApp account with
+ * a decryptable token, and the send always goes through the existing
+ * WhatsApp Cloud API template adapter (`messaging_product: "whatsapp"`,
+ * POST /{phone-number-id}/messages, templates never silently converted to
+ * free text). Meta acceptance is reported honestly: it means Meta accepted
+ * the message for sending — delivery/read receipts arrive later via webhook
+ * and cannot be claimed from this result.
+ */
+export async function sendWhatsAppTestMessage(
+  actor: SessionUser,
+  input: SendWhatsAppTestMessageInput,
+  options: { whatsappAdapter?: MessagingAdapter } = {},
+): Promise<SendWhatsAppTestMessageResult> {
+  const account = await prisma.communicationAccount.findUnique({ where: { id: input.accountId } });
+  if (!account) throw new NotFoundError('Connected account');
+  requireResourceStorePermission(actor, account.storeId, 'meta.settings.manage');
+  if (account.platform !== 'WHATSAPP') {
+    throw new ValidationError('The WhatsApp test send only applies to connected WhatsApp numbers. Use “Test connection” for Facebook Pages and Instagram accounts.');
+  }
+  if (account.connectionStatus === 'DISCONNECTED') {
+    throw new ValidationError('This WhatsApp number is disconnected. Reconnect it on this page before sending a test message.');
+  }
+
+  const recipientPhone = input.recipientPhone.replace(/[\s+\-()]/g, '');
+  if (!/^\d{7,15}$/.test(recipientPhone)) {
+    throw new ValidationError('Enter the recipient’s full phone number including country code (digits only, 7–15 digits).');
+  }
+  const templateName = input.templateName.trim();
+  const templateLanguage = input.templateLanguage.trim() || 'en';
+  if (!templateName) throw new ValidationError('Enter the name of an approved WhatsApp template.');
+
+  const decrypted = tryDecryptAccessToken(account.encryptedAccessToken);
+  if (decrypted.token === null && decrypted.decryptFailed) {
+    throw new ValidationError(
+      'The stored credentials could not be decrypted — the credential encryption key is missing or no longer matches. Restore the key (see server configuration) before sending, or reconnect the number.',
+    );
+  }
+  const accessToken = decrypted.token;
+  if (!accessToken) {
+    throw new ValidationError('No credentials are stored for this WhatsApp number. Reconnect it on this page to capture a fresh access token.');
+  }
+  const phoneNumberId = account.phoneNumberId ?? account.externalAccountId;
+
+  const adapter = options.whatsappAdapter ?? createWhatsAppAdapter(metaGraphApiVersion());
+  let messageId: string;
+  try {
+    const result = await adapter.sendTemplate!({
+      accountExternalId: phoneNumberId,
+      accessToken,
+      recipientExternalId: recipientPhone,
+      templateName,
+      templateLanguage,
+    });
+    messageId = result.externalMessageId;
+  } catch (error) {
+    if (error instanceof MessagingSendError) {
+      // Meta's own refusal text/code are safe to surface (never the token).
+      throw new ValidationError(`WhatsApp refused the test message: ${error.userMessage} (Meta error ${error.code}). Check that the template "${templateName}" (${templateLanguage}) is approved for this number and that the recipient number is correct.`);
+    }
+    throw error;
+  }
+
+  await recordActivity(prisma, actor, {
+    module: 'communications',
+    action: 'WHATSAPP_TEST_MESSAGE_SENT',
+    entityType: 'CommunicationAccount',
+    entityId: account.id,
+    entityRef: `WhatsApp test template "${templateName}" (${templateLanguage}) sent from "${account.displayName}" to •••${recipientPhone.slice(-4)}; Meta message id ${messageId}`,
+    storeId: account.storeId,
+  });
+
+  return {
+    messageId,
+    detail: `Meta accepted the test template (message id ${messageId}). Acceptance means Meta queued it for sending — it is NOT proof of delivery. Delivery and read receipts arrive separately via the WhatsApp webhook; if the recipient sees nothing, check the template is approved for this number and review the webhook diagnostics above.`,
+  };
 }

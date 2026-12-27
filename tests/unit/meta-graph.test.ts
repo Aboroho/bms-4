@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createMetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
+import { classifyMetaGraphError, createMetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
 
 /*
  * The Graph API adapter against MOCKED Meta responses — no network, no real
@@ -65,6 +65,10 @@ describe('Meta Graph client (mocked API)', () => {
     const client = createMetaGraphClient('v27.0', fetchImpl);
     const result = await client.fetchPageCandidates('user-token');
     expect(result.truncated).toBe(false);
+    // The tokenless Page is COUNTED, not silently dropped: the UI must be
+    // able to say "Pages exist but none had a usable token" instead of the
+    // misleading "Meta returned no Pages".
+    expect(result.pagesWithoutToken).toBe(1);
     const candidates = result.candidates;
     expect(candidates).toHaveLength(2);
     expect(candidates[0]).toMatchObject({
@@ -113,6 +117,94 @@ describe('Meta Graph client (mocked API)', () => {
     const token = await client.exchangeCodeForToken({ code: 'code-1', appId: 'app-id', appSecret: 'app-secret', redirectUri: 'https://app.example/api/meta/oauth/callback' });
     expect(token.accessToken).toBe('short-lived-user-token');
     expect(token.expiresIn).toBe(5000);
+  });
+
+  it('captures Graph error subcode/type/trace for staff diagnostics (never the token)', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ error: { message: 'Session expired', type: 'OAuthException', code: 190, error_subcode: 463, fbtrace_id: 'trace-xyz' } }, 400),
+    );
+    const client = createMetaGraphClient('v27.0', fetchImpl);
+    const error = (await client
+      .fetchPageCandidates('user-token-123')
+      .then(() => null)
+      .catch((caught: unknown) => caught)) as GraphTestError | null;
+    expect(error?.metaGraphError?.code).toBe(190);
+    expect((error?.metaGraphError as { subcode?: number } | undefined)?.subcode).toBe(463);
+    expect((error?.metaGraphError as { errorType?: string } | undefined)?.errorType).toBe('OAuthException');
+    expect((error?.metaGraphError as { fbtraceId?: string } | undefined)?.fbtraceId).toBe('trace-xyz');
+    expect(error?.message).not.toContain('user-token-123');
+  });
+
+  it('reads Page details (name + linked Instagram) for the manual connection flow', async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      expect(String(url)).toContain('/v27.0/123456789012345?');
+      expect(String(url)).toContain('instagram_business_account');
+      return jsonResponse({
+        id: '123456789012345',
+        name: 'Manual Page',
+        category: 'Shopping & retail',
+        instagram_business_account: { id: '17841400000000001', username: 'manual.page', name: 'Manual Page' },
+      });
+    });
+    const client = createMetaGraphClient('v27.0', fetchImpl);
+    const details = await client.fetchPageDetails({ pageId: '123456789012345', pageAccessToken: 'page-token' });
+    expect(details).toEqual({
+      pageId: '123456789012345',
+      name: 'Manual Page',
+      category: 'Shopping & retail',
+      instagramAccountId: '17841400000000001',
+      instagramUsername: 'manual.page',
+    });
+  });
+
+  it('debugs a token against the configured app without echoing it back', async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      expect(String(url)).toContain('/v27.0/debug_token?');
+      expect(String(url)).toContain('input_token=page-token-abc');
+      return jsonResponse({
+        data: { app_id: '999111', is_valid: true, type: 'PAGE', scopes: ['pages_messaging', 'pages_manage_metadata'], expires_at: 4102444800, user_id: '555' },
+      });
+    });
+    const client = createMetaGraphClient('v27.0', fetchImpl);
+    const info = await client.debugToken({ appAccessToken: '999111|app-secret', inputToken: 'page-token-abc' });
+    expect(info).toEqual({
+      isValid: true,
+      appId: '999111',
+      type: 'PAGE',
+      scopes: ['pages_messaging', 'pages_manage_metadata'],
+      expiresAt: 4102444800,
+      userId: '555',
+    });
+  });
+});
+
+describe('classifyMetaGraphError', () => {
+  const err = (partial: Partial<{ code: number | null; subcode: number | null; errorType: string | null }>) => ({
+    message: 'm',
+    code: null,
+    subcode: null,
+    errorType: null,
+    fbtraceId: null,
+    ...partial,
+  });
+
+  it('recognizes expired/invalid login tokens', () => {
+    expect(classifyMetaGraphError(err({ code: 190 }))).toBe('expired-token');
+    expect(classifyMetaGraphError(err({ code: 190, subcode: 467 }))).toBe('expired-token');
+    expect(classifyMetaGraphError(err({ code: 102 }))).toBe('expired-token');
+  });
+
+  it('recognizes permission refusals', () => {
+    expect(classifyMetaGraphError(err({ code: 200 }))).toBe('permission');
+    expect(classifyMetaGraphError(err({ code: 10 }))).toBe('permission');
+    expect(classifyMetaGraphError(err({ code: 294 }))).toBe('permission');
+  });
+
+  it('falls back to other (keeping Meta’s own message) for unknown errors', () => {
+    expect(classifyMetaGraphError(err({ code: 803 }))).toBe('other');
+    expect(classifyMetaGraphError(err({ code: 100, errorType: 'GraphMethodException' }))).toBe('other');
+    expect(classifyMetaGraphError(null)).toBe('other');
+    expect(classifyMetaGraphError(undefined)).toBe('other');
   });
 });
 

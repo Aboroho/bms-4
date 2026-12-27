@@ -15,7 +15,45 @@ import 'server-only';
 
 export type MetaFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
-export type MetaGraphError = { message: string; code: number | null };
+export type MetaGraphError = {
+  message: string;
+  code: number | null;
+  /** Graph `error_subcode` (e.g. 463 = access token expired) — safe to show staff. */
+  subcode: number | null;
+  /** Graph error `type` (e.g. "OAuthException") — never contains credentials. */
+  errorType: string | null;
+  /** Graph `fbtrace_id` for correlating with Meta support — not a secret. */
+  fbtraceId: string | null;
+};
+
+/**
+ * Staff-facing classification of a Graph failure, used to tell apart the
+ * causes a settings admin can actually act on: an expired/invalid login
+ * token, a missing permission/app-review gap, a deployment configuration
+ * problem, or something else Meta reported.
+ */
+export type MetaGraphErrorKind = 'expired-token' | 'permission' | 'config' | 'other';
+
+export function classifyMetaGraphError(error: MetaGraphError | null | undefined): MetaGraphErrorKind {
+  if (!error) return 'other';
+  // 190 = access token expired/invalid (subcodes 463/467 refine it); 102 =
+  // session invalid; 103 = invalid access token parameter in this flow.
+  if (error.code === 190 || error.code === 102 || error.subcode === 463 || error.subcode === 467) return 'expired-token';
+  // 200/10/294 = permission denied / missing permission; 180xx family covers
+  // further permission and business-restriction refusals.
+  if (
+    error.code === 200 ||
+    error.code === 10 ||
+    error.code === 294 ||
+    (error.code !== null && error.code >= 18000 && error.code < 18100)
+  ) {
+    return 'permission';
+  }
+  // 100 (invalid parameter) with an app/redirect flavor and plain 500s are
+  // configuration-shaped problems; everything else keeps Meta's own message.
+  if (error.code === 100 && error.errorType === 'OAuthException') return 'config';
+  return 'other';
+}
 
 export type MetaPageCandidate = {
   pageId: string;
@@ -31,6 +69,38 @@ export type MetaPageCandidatesResult = {
   candidates: MetaPageCandidate[];
   /** True when the safety cap stopped pagination before Meta ran out of Pages. */
   truncated: boolean;
+  /**
+   * Pages Meta returned that had NO usable Page access token (the login did
+   * not grant a token for them). Kept distinct from "no Pages at all" so the
+   * settings UI never claims Meta returned nothing when Pages existed but
+   * none were connectable. Optional for backwards-compatible mocks.
+   */
+  pagesWithoutToken?: number;
+};
+
+/** Details of one Page read with a Page access token (manual connection). */
+export type MetaPageDetails = {
+  /** The Page id Meta reports for the token — callers MUST compare it to the supplied id. */
+  pageId: string | null;
+  name: string | null;
+  category: string | null;
+  instagramAccountId: string | null;
+  instagramUsername: string | null;
+};
+
+/** Result of GET /debug_token for a candidate access token. */
+export type MetaTokenDebugInfo = {
+  isValid: boolean;
+  /** The Meta app that issued the token — compared to the configured META_APP_ID. */
+  appId: string | null;
+  /** Token type as reported by Meta (e.g. "PAGE", "USER", "APP"). */
+  type: string | null;
+  /** Granted scopes/permissions on the token, when Meta reports them. */
+  scopes: string[];
+  /** Expiry epoch seconds, when Meta reports one. */
+  expiresAt: number | null;
+  /** User id the token belongs to (user tokens), when applicable. */
+  userId: string | null;
 };
 
 /** One app installed on a Page and the webhook fields it subscribed to. */
@@ -81,6 +151,20 @@ export type MetaGraphClient = {
    * error on a later page throws instead of silently returning a partial list.
    */
   fetchPageCandidates(userAccessToken: string): Promise<MetaPageCandidatesResult>;
+  /**
+   * Reads one Page (id, name, category, linked Instagram Professional
+   * account) using a Page access token. Used by the MANUAL connection flow:
+   * the caller compares the returned Page id to the supplied one and never
+   * trusts client input. A token that cannot act on the Page errors here.
+   */
+  fetchPageDetails(params: { pageId: string; pageAccessToken: string }): Promise<MetaPageDetails>;
+  /**
+   * Inspects a token with GET /debug_token using the app access token
+   * (`{app-id}|{app-secret}`, built server-side by the caller). Reports
+   * validity, issuing app, token type and granted scopes WITHOUT ever
+   * echoing the token itself.
+   */
+  debugToken(params: { appAccessToken: string; inputToken: string }): Promise<MetaTokenDebugInfo>;
   /** Subscribes the app to the Page's messaging webhook fields (PAGE_WEBHOOK_FIELDS). */
   subscribePageWebhooks(params: { pageId: string; pageAccessToken: string }): Promise<void>;
   /**
@@ -156,7 +240,13 @@ async function graphJson(fetchImpl: MetaFetch, url: string, init?: RequestInit):
     const error = typeof record.error === 'object' && record.error !== null ? (record.error as Record<string, unknown>) : {};
     const message = typeof error.message === 'string' ? error.message : `Meta API request failed (HTTP ${response.status}).`;
     const err = new Error(message) as Error & { metaGraphError?: MetaGraphError };
-    err.metaGraphError = { message, code: typeof error.code === 'number' ? error.code : null };
+    err.metaGraphError = {
+      message,
+      code: typeof error.code === 'number' ? error.code : null,
+      subcode: typeof error.error_subcode === 'number' ? error.error_subcode : null,
+      errorType: typeof error.type === 'string' ? error.type : null,
+      fbtraceId: typeof error.fbtrace_id === 'string' ? error.fbtrace_id : null,
+    };
     throw err;
   }
   return record;
@@ -211,6 +301,10 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
     },
 
     async fetchPageCandidates(userAccessToken) {
+      // Pages Meta returned without a usable Page access token are counted
+      // (never silently dropped) so the UI can distinguish "no Pages" from
+      // "Pages exist but none can be connected with this login".
+      let pagesWithoutToken = 0;
       const { items, truncated } = await collectCursorPages<MetaPageCandidate>(async (afterCursor) => {
         const params = new URLSearchParams({
           fields: 'id,name,access_token,instagram_business_account{id,username,name}',
@@ -226,8 +320,13 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
             if (!page) return null;
             const pageId = typeof page.id === 'string' ? page.id : null;
             const name = typeof page.name === 'string' ? page.name : null;
-            const accessToken = typeof page.access_token === 'string' ? page.access_token : null;
-            if (!pageId || !accessToken) return null;
+            const accessToken =
+              typeof page.access_token === 'string' && page.access_token.length > 0 ? page.access_token : null;
+            if (!pageId) return null;
+            if (!accessToken) {
+              pagesWithoutToken += 1;
+              return null;
+            }
             const ig = typeof page.instagram_business_account === 'object' && page.instagram_business_account !== null
               ? (page.instagram_business_account as Record<string, unknown>)
               : null;
@@ -249,7 +348,44 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
         seen.add(candidate.pageId);
         return true;
       });
-      return { candidates, truncated };
+      return { candidates, truncated, pagesWithoutToken };
+    },
+
+    async fetchPageDetails({ pageId, pageAccessToken }) {
+      const params = new URLSearchParams({
+        fields: 'id,name,category,instagram_business_account{id,username,name}',
+        access_token: pageAccessToken,
+      });
+      const body = await graphJson(fetchImpl, `${base}/${encodeURIComponent(pageId)}?${params.toString()}`);
+      const ig =
+        typeof body.instagram_business_account === 'object' && body.instagram_business_account !== null
+          ? (body.instagram_business_account as Record<string, unknown>)
+          : null;
+      return {
+        pageId: typeof body.id === 'string' ? body.id : typeof body.id === 'number' ? String(body.id) : null,
+        name: typeof body.name === 'string' ? body.name : null,
+        category: typeof body.category === 'string' ? body.category : null,
+        instagramAccountId: ig && typeof ig.id === 'string' ? ig.id : null,
+        instagramUsername: ig && typeof ig.username === 'string' ? ig.username : null,
+      };
+    },
+
+    async debugToken({ appAccessToken, inputToken }) {
+      const params = new URLSearchParams({ input_token: inputToken, access_token: appAccessToken });
+      const body = await graphJson(fetchImpl, `${base}/debug_token?${params.toString()}`);
+      const data =
+        typeof body.data === 'object' && body.data !== null ? (body.data as Record<string, unknown>) : {};
+      const scopes = Array.isArray(data.scopes)
+        ? data.scopes.filter((scope): scope is string => typeof scope === 'string')
+        : [];
+      return {
+        isValid: data.is_valid === true,
+        appId: typeof data.app_id === 'string' ? data.app_id : typeof data.app_id === 'number' ? String(data.app_id) : null,
+        type: typeof data.type === 'string' ? data.type : null,
+        scopes,
+        expiresAt: typeof data.expires_at === 'number' ? data.expires_at : null,
+        userId: typeof data.user_id === 'string' ? data.user_id : typeof data.user_id === 'number' ? String(data.user_id) : null,
+      };
     },
 
     async subscribePageWebhooks({ pageId, pageAccessToken }) {

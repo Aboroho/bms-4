@@ -33,7 +33,7 @@ export default async function MetaSettingsPage({ searchParams }: { searchParams:
   })();
 
   const view = await getMetaSettingsView(storeId);
-  const pendingCandidates = first('connect') === '1' ? await loadPendingMetaCandidates(storeId) : null;
+  const pendingLoad = first('connect') === '1' ? await loadPendingMetaCandidates(storeId) : null;
   const metaError = first('metaError') || null;
 
   return (
@@ -66,8 +66,9 @@ export default async function MetaSettingsPage({ searchParams }: { searchParams:
         oauthAvailable={view.oauthAvailable}
         webhook={{ callbackUrl: view.webhook.callbackUrl, path: view.webhook.path, warnings: view.webhook.warnings }}
         webhookVerifiedAt={view.webhookVerifiedAt}
+        webhookDelivery={view.webhookDelivery}
         accounts={view.accounts}
-        pendingCandidates={pendingCandidates}
+        pendingLoad={pendingLoad}
         initialError={metaError}
       />
     </div>

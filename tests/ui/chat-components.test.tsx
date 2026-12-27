@@ -131,6 +131,31 @@ describe('ChatComposer', () => {
     fireEvent.click(screen.getByText('Send template'));
     expect(onSend.mock.calls[0]![0]).toMatchObject({ template: { name: 'order_update', language: 'en' }, text: null });
   });
+
+  it('offers the template form (never free text) when no customer message was captured yet — with an explanation', () => {
+    // WhatsApp with windowExpiresAt=null = no inbound ever: the server policy
+    // requires an approved template to START the conversation. The composer
+    // must expose that form (not a blocked textarea) and say why.
+    const onSend = vi.fn();
+    render(
+      <ChatComposer
+        sendState={sendState({
+          canSend: true,
+          templateRequired: true,
+          blockedReason: 'No customer message has been captured in this WhatsApp conversation yet',
+          platform: 'WHATSAPP',
+          windowExpiresAt: null,
+        })}
+        sending={false}
+        onSend={onSend}
+      />,
+    );
+    expect(screen.getByText(/No customer message has been captured in this conversation yet/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('WhatsApp approved template name'), { target: { value: 'hello_world' } });
+    fireEvent.click(screen.getByText('Send template'));
+    expect(onSend.mock.calls[0]![0]).toMatchObject({ template: { name: 'hello_world', language: 'en' }, text: null });
+  });
 });
 
 describe('ConversationList', () => {

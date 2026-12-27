@@ -4,7 +4,7 @@ import { createTestClient } from './setup';
 import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import type { SessionUser } from '@/lib/auth/session';
 import { connectMetaAccounts, disconnectMetaAccount } from '@/features/communications/application/commands/meta-accounts';
-import { connectWhatsAppAccount } from '@/features/communications/application/commands/whatsapp-account';
+import { connectWhatsAppAccount, sendWhatsAppTestMessage } from '@/features/communications/application/commands/whatsapp-account';
 import { sendConversationMessage, conversationSendState, retryFailedMessage } from '@/features/communications/application/commands/send-message';
 import { markConversationRead } from '@/features/communications/application/commands/conversation-read';
 import { syncConversationHistory } from '@/features/communications/application/commands/sync-conversation';
@@ -14,9 +14,9 @@ import {
   conversationMessages,
   inboxConversations,
 } from '@/features/communications/application/queries/conversations';
-import { ForbiddenError } from '@/lib/errors';
+import { ForbiddenError, ValidationError } from '@/lib/errors';
 import type { NormalizedMessageEvent, NormalizedStatusEvent } from '@/features/communications/domain/webhook-normalize';
-import type { MessagingAdapterSet } from '@/features/communications/infrastructure/messaging/adapters';
+import { MessagingSendError, type MessagingAdapter, type MessagingAdapterSet } from '@/features/communications/infrastructure/messaging/adapters';
 import type { MetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
 
 /*
@@ -41,12 +41,30 @@ const WA_PHONE_ID = '109876543210987';
 const WABA_ID = '1029384756102938';
 
 function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphClient {
+  // Subscriptions report the CONFIGURED app id: verification is exact-app
+  // only, so the mock must represent this deployment's own app.
+  const configuredAppId = () => process.env.META_APP_ID ?? 'mock-meta-app';
   return {
     exchangeCodeForToken: async () => ({ accessToken: 'mock-user-token', expiresIn: 3600 }),
-    fetchPageCandidates: async () => ({ candidates: [], truncated: false }),
+    fetchPageCandidates: async () => ({ candidates: [], truncated: false, pagesWithoutToken: 0 }),
+    fetchPageDetails: async ({ pageId }) => ({
+      pageId,
+      name: 'Mock Page',
+      category: null,
+      instagramAccountId: null,
+      instagramUsername: null,
+    }),
+    debugToken: async () => ({
+      isValid: true,
+      appId: configuredAppId(),
+      type: 'PAGE',
+      scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata'],
+      expiresAt: null,
+      userId: null,
+    }),
     subscribePageWebhooks: async () => undefined,
     fetchPageAppSubscriptions: async () => [
-      { appId: 'mock-meta-app', subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
+      { appId: configuredAppId(), subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
     ],
     testConnection: async () => ({ name: 'Verified Page' }),
     resolveConversationId: async () => 't_thread_1',
@@ -54,7 +72,7 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801700000000', verifiedName: 'Durponia BD' }),
     subscribeWabaWebhooks: async () => undefined,
     fetchWhatsAppPhoneNumbers: async () => ({ numbers: [{ id: WA_PHONE_ID, displayPhoneNumber: '+8801700000000', verifiedName: 'Durponia BD' }], truncated: false }),
-    fetchWabaAppSubscriptions: async () => [{ appId: 'mock-meta-app' }],
+    fetchWabaAppSubscriptions: async () => [{ appId: configuredAppId() }],
     ...overrides,
   };
 }
@@ -138,6 +156,11 @@ async function scopedUser(storeIds: string[], storePermissions: string[]): Promi
 
 beforeAll(() => {
   prisma = createTestClient();
+  // Exact-app webhook verification needs a configured app id; the mock graph
+  // client reports this same id in its subscription read-backs.
+  process.env.META_APP_ID = 'test-app-id';
+  process.env.META_APP_SECRET = 'test-app-secret';
+  process.env.META_WEBHOOK_VERIFY_TOKEN = 'test-verify-token';
 });
 
 afterAll(async () => {
@@ -413,6 +436,103 @@ describe('WhatsApp Cloud API connection', () => {
     await expect(
       connectWhatsAppAccount(admin, storeB, { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Thief', accessToken: 'other-token-1' }, { graphClient: mockGraphClient() }),
     ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('WhatsApp explicit test-template send', () => {
+  async function connectWhatsApp() {
+    const result = await connectWhatsAppAccount(
+      admin,
+      storeA,
+      { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA', accessToken: 'wa-system-token-123' },
+      { graphClient: mockGraphClient() },
+    );
+    return result.accountId;
+  }
+
+  it('sends an approved template through the Cloud API adapter and reports Meta acceptance honestly (not delivery)', async () => {
+    const accountId = await connectWhatsApp();
+    let captured: Parameters<NonNullable<MessagingAdapter['sendTemplate']>>[0] | null = null;
+    const adapter: MessagingAdapter = {
+      platform: 'WHATSAPP',
+      sendText: async () => {
+        throw new Error('test send must never use free text');
+      },
+      sendTemplate: async (params) => {
+        captured = params;
+        return { externalMessageId: 'wamid.accepted1', status: 'SENT' as const };
+      },
+    };
+    const result = await sendWhatsAppTestMessage(
+      admin,
+      { accountId, recipientPhone: '+880 1700-000000', templateName: 'order_update', templateLanguage: 'en' },
+      { whatsappAdapter: adapter },
+    );
+    expect(result.messageId).toBe('wamid.accepted1');
+    expect(result.detail).toContain('NOT proof of delivery');
+    // Endpoint identity = the phone number id; recipient normalized to wa_id digits.
+    expect(captured).toMatchObject({
+      accountExternalId: WA_PHONE_ID,
+      recipientExternalId: '8801700000000',
+      templateName: 'order_update',
+      templateLanguage: 'en',
+    });
+    // The stored token was decrypted for the call but is never in the result.
+    expect(captured!.accessToken).toBe('wa-system-token-123');
+    expect(JSON.stringify(result)).not.toContain('wa-system-token-123');
+  });
+
+  it('surfaces Meta template refusals safely (code + message, never the token)', async () => {
+    const accountId = await connectWhatsApp();
+    const adapter: MessagingAdapter = {
+      platform: 'WHATSAPP',
+      sendText: async () => {
+        throw new Error('unused');
+      },
+      sendTemplate: async () => {
+        throw new MessagingSendError('132000', '(#132000) Template not found');
+      },
+    };
+    await expect(
+      sendWhatsAppTestMessage(
+        admin,
+        { accountId, recipientPhone: '8801700000000', templateName: 'not_approved', templateLanguage: 'en' },
+        { whatsappAdapter: adapter },
+      ),
+    ).rejects.toThrow(/Template not found/);
+    await expect(
+      sendWhatsAppTestMessage(
+        admin,
+        { accountId, recipientPhone: '8801700000000', templateName: 'not_approved', templateLanguage: 'en' },
+        { whatsappAdapter: adapter },
+      ),
+    ).rejects.toThrowError(ValidationError);
+  });
+
+  it('refuses non-WhatsApp accounts, disconnected accounts, bad recipients and unauthorized users', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-1');
+    const messengerAccount = await prisma.communicationConversation.findUniqueOrThrow({
+      where: { id: conversation.id },
+      select: { accountId: true },
+    });
+    await expect(
+      sendWhatsAppTestMessage(admin, { accountId: messengerAccount.accountId, recipientPhone: '8801700000000', templateName: 'x', templateLanguage: 'en' }),
+    ).rejects.toThrow(/only applies to connected WhatsApp/);
+
+    const accountId = await connectWhatsApp();
+    await expect(
+      sendWhatsAppTestMessage(admin, { accountId, recipientPhone: '123', templateName: 'order_update', templateLanguage: 'en' }),
+    ).rejects.toThrow(/country code/);
+
+    const outsider = (await createUserContext(prisma, { storePermissions: [], storeIds: [storeA] })) as SessionUser;
+    await expect(
+      sendWhatsAppTestMessage(outsider, { accountId, recipientPhone: '8801700000000', templateName: 'order_update', templateLanguage: 'en' }),
+    ).rejects.toThrowError(ForbiddenError);
+
+    await disconnectMetaAccount(admin, accountId);
+    await expect(
+      sendWhatsAppTestMessage(admin, { accountId, recipientPhone: '8801700000000', templateName: 'order_update', templateLanguage: 'en' }),
+    ).rejects.toThrow(/disconnected/);
   });
 });
 

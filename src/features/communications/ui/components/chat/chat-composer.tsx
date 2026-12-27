@@ -76,7 +76,16 @@ export function ChatComposer({
         </p>
       ) : null}
       {showTemplateForm ? (
-        <div className="flex flex-wrap items-center gap-2">
+        <>
+          <p className="mb-2 flex items-start gap-1.5 rounded-md border border-amber-300/50 bg-amber-50 px-2.5 py-2 text-xs text-amber-900 dark:border-amber-700/40 dark:bg-amber-950/40 dark:text-amber-200">
+            <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span>
+              {sendState.windowExpiresAt
+                ? 'The 24-hour WhatsApp customer service window has closed. WhatsApp only delivers an approved template message until the customer replies — enter a template that is approved for this number.'
+                : 'No customer message has been captured in this conversation yet, so there is no open 24-hour window. WhatsApp requires an approved template message to start the conversation — enter a template that is approved for this number.'}
+            </span>
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
           <input
             type="text"
             value={templateName}
@@ -101,7 +110,8 @@ export function ChatComposer({
           >
             <SendHorizontal className="size-4" aria-hidden /> Send template
           </button>
-        </div>
+          </div>
+        </>
       ) : (
         <div className="flex items-end gap-2">
           <textarea

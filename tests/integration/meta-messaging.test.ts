@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto';
 import { createTestClient } from './setup';
 import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import type { SessionUser } from '@/lib/auth/session';
-import { connectMetaAccounts, disconnectMetaAccount, retryMetaWebhookSubscription, testMetaAccountConnection } from '@/features/communications/application/commands/meta-accounts';
+import { connectMetaAccounts, connectMetaPageManually, disconnectMetaAccount, retryMetaWebhookSubscription, testMetaAccountConnection } from '@/features/communications/application/commands/meta-accounts';
 import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '@/features/communications/application/commands/meta-identities';
 import { processMetaWebhookEvents } from '@/features/communications/application/workflows/process-meta-webhook';
 import { normalizeMetaWebhookPayload, type NormalizedMessageEvent } from '@/features/communications/domain/webhook-normalize';
@@ -16,7 +16,7 @@ import {
 import { listCommunicationAccounts } from '@/features/communications/application/queries/meta-settings';
 import { createMetaGraphClient, type MetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
 import { resolveConversationInboxLink } from '@/features/communications/infrastructure/inbox-resolver';
-import { ForbiddenError } from '@/lib/errors';
+import { ConflictError, ForbiddenError, ValidationError } from '@/lib/errors';
 import { GET as webhookGet, POST as webhookPost } from '@/app/api/webhooks/meta/messaging/route';
 import { GET as inboxLinkRouteGet } from '@/app/api/meta/inbox-link/[conversationId]/route';
 
@@ -40,14 +40,35 @@ const PAGE_A = 'page-111';
 const PAGE_B = 'page-222';
 const IG_A = 'ig-17841400';
 
-/** A graph client whose Meta calls succeed without any network. */
+/**
+ * A graph client whose Meta calls succeed without any network. Subscription
+ * read-backs report the CONFIGURED app id (META_APP_ID is set in beforeAll):
+ * verification is exact-app only, so the mock must represent THIS deployment's
+ * app — a different app id must (and now does) fail verification.
+ */
 function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphClient {
+  const configuredAppId = () => process.env.META_APP_ID ?? 'mock-meta-app';
   return {
     exchangeCodeForToken: async () => ({ accessToken: 'mock-user-token', expiresIn: 3600 }),
-    fetchPageCandidates: async () => ({ candidates: [], truncated: false }),
+    fetchPageCandidates: async () => ({ candidates: [], truncated: false, pagesWithoutToken: 0 }),
+    fetchPageDetails: async ({ pageId }) => ({
+      pageId,
+      name: 'Mock Page',
+      category: 'Shopping & retail',
+      instagramAccountId: null,
+      instagramUsername: null,
+    }),
+    debugToken: async () => ({
+      isValid: true,
+      appId: configuredAppId(),
+      type: 'PAGE',
+      scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata'],
+      expiresAt: null,
+      userId: null,
+    }),
     subscribePageWebhooks: async () => undefined,
     fetchPageAppSubscriptions: async () => [
-      { appId: 'mock-meta-app', subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
+      { appId: configuredAppId(), subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
     ],
     testConnection: async () => ({ name: 'Verified Page' }),
     resolveConversationId: async () => 't_resolved_thread',
@@ -55,7 +76,7 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801...', verifiedName: 'Verified' }),
     subscribeWabaWebhooks: async () => undefined,
     fetchWhatsAppPhoneNumbers: async () => ({ numbers: [{ id: '109876543210987', displayPhoneNumber: '+8801700000000', verifiedName: 'Store' }], truncated: false }),
-    fetchWabaAppSubscriptions: async () => [{ appId: 'mock-meta-app' }],
+    fetchWabaAppSubscriptions: async () => [{ appId: configuredAppId() }],
     ...overrides,
   };
 }
@@ -759,5 +780,277 @@ describe('credential vs webhook health separation', () => {
     expect(repaired.lastMessagePreview).toContain('First customer message');
     expect(repaired.lastMessageAt?.getTime()).toBeGreaterThan(new Date('2021-01-01T00:00:00Z').getTime());
     expect(await prisma.communicationMessage.count({ where: { conversationId: conversation.id } })).toBe(1);
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* Manual Facebook Page connection + exact-app webhook verification.          */
+/* All Graph interactions are mocked; the COMMAND logic (permission, token   */
+/* verification against the configured app, exact Page-ID match, ownership,  */
+/* encryption, subscription read-back) is the real production code.          */
+/* -------------------------------------------------------------------------- */
+
+const MANUAL_PAGE_ID = '123456789012345';
+const MANUAL_IG_ID = '17841400000000099';
+const MANUAL_TOKEN = 'manual-page-token-abc123';
+
+function manualGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphClient {
+  return mockGraphClient({
+    debugToken: async () => ({
+      isValid: true,
+      appId: process.env.META_APP_ID ?? 'test-app-id',
+      type: 'PAGE',
+      scopes: ['pages_show_list', 'pages_messaging', 'pages_manage_metadata'],
+      expiresAt: null,
+      userId: null,
+    }),
+    fetchPageDetails: async ({ pageId }) => ({
+      pageId,
+      name: 'Manually Connected Page',
+      category: 'Shopping & retail',
+      instagramAccountId: MANUAL_IG_ID,
+      instagramUsername: 'manual.page',
+    }),
+    ...overrides,
+  });
+}
+
+function graphError(message: string, code: number): Error {
+  const error = new Error(message) as Error & { metaGraphError?: unknown };
+  error.metaGraphError = { message, code, subcode: null, errorType: 'OAuthException', fbtraceId: 'trace-1' };
+  return error;
+}
+
+describe('manual Facebook Page connection', () => {
+  it('connects a verified Page plus its linked Instagram account, token encrypted and never returned', async () => {
+    const result = await connectMetaPageManually(
+      admin,
+      storeA,
+      { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN, connectInstagram: true },
+      { graphClient: manualGraphClient() },
+    );
+    expect(result.displayName).toBe('Manually Connected Page'); // from Meta, not the form
+    expect(result.webhookStatus).toBe('ok');
+    expect(result.instagramConnected).toBe(true);
+    expect(JSON.stringify(result)).not.toContain(MANUAL_TOKEN);
+
+    const messenger = await prisma.communicationAccount.findUniqueOrThrow({
+      where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: MANUAL_PAGE_ID } },
+    });
+    expect(messenger.storeId).toBe(storeA);
+    expect(messenger.connectionStatus).toBe('CONNECTED');
+    expect(messenger.encryptedAccessToken).toMatch(/^bms-courier:v1:/);
+    expect(messenger.encryptedAccessToken).not.toContain(MANUAL_TOKEN);
+    expect(messenger.instagramAccountId).toBe(MANUAL_IG_ID);
+
+    const instagram = await prisma.communicationAccount.findUniqueOrThrow({
+      where: { platform_externalAccountId: { platform: 'INSTAGRAM', externalAccountId: MANUAL_IG_ID } },
+    });
+    expect(instagram.facebookPageId).toBe(MANUAL_PAGE_ID);
+    expect(instagram.storeId).toBe(storeA);
+  });
+
+  it('connects only the Page when Instagram linking is not requested', async () => {
+    const result = await connectMetaPageManually(
+      admin,
+      storeA,
+      { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN },
+      { graphClient: manualGraphClient() },
+    );
+    expect(result.instagramConnected).toBe(false);
+    expect(await prisma.communicationAccount.count({ where: { platform: 'INSTAGRAM' } })).toBe(0);
+  });
+
+  it('refuses an expired/invalid token and saves nothing', async () => {
+    await expect(
+      connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, {
+        graphClient: manualGraphClient({
+          debugToken: async () => ({ isValid: false, appId: 'test-app-id', type: 'PAGE', scopes: [], expiresAt: null, userId: null }),
+        }),
+      }),
+    ).rejects.toThrowError(ValidationError);
+    expect(await prisma.communicationAccount.count()).toBe(0);
+  });
+
+  it('refuses a token issued by a DIFFERENT Meta app', async () => {
+    await expect(
+      connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, {
+        graphClient: manualGraphClient({
+          debugToken: async () => ({ isValid: true, appId: 'some-other-app', type: 'PAGE', scopes: ['pages_messaging'], expiresAt: null, userId: null }),
+        }),
+      }),
+    ).rejects.toThrow(/different Meta app/);
+    expect(await prisma.communicationAccount.count()).toBe(0);
+  });
+
+  it('refuses a personal USER token — a Page access token is required', async () => {
+    await expect(
+      connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, {
+        graphClient: manualGraphClient({
+          debugToken: async () => ({ isValid: true, appId: 'test-app-id', type: 'USER', scopes: ['pages_messaging'], expiresAt: null, userId: '42' }),
+        }),
+      }),
+    ).rejects.toThrow(/not a Page access token/);
+    expect(await prisma.communicationAccount.count()).toBe(0);
+  });
+
+  it('refuses a Page token without the pages_messaging permission', async () => {
+    await expect(
+      connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, {
+        graphClient: manualGraphClient({
+          debugToken: async () => ({ isValid: true, appId: 'test-app-id', type: 'PAGE', scopes: ['pages_show_list'], expiresAt: null, userId: null }),
+        }),
+      }),
+    ).rejects.toThrow(/pages_messaging/);
+    expect(await prisma.communicationAccount.count()).toBe(0);
+  });
+
+  it('maps a Graph 190 during verification to an expired-token refusal and saves nothing', async () => {
+    await expect(
+      connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, {
+        graphClient: manualGraphClient({
+          debugToken: async () => {
+            throw graphError('Invalid OAuth access token.', 190);
+          },
+        }),
+      }),
+    ).rejects.toThrow(/expired or invalid/);
+    expect(await prisma.communicationAccount.count()).toBe(0);
+  });
+
+  it('refuses when Meta returns a different Page ID than the one supplied', async () => {
+    await expect(
+      connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, {
+        graphClient: manualGraphClient({
+          fetchPageDetails: async () => ({ pageId: '999999999999999', name: 'Wrong Page', category: null, instagramAccountId: null, instagramUsername: null }),
+        }),
+      }),
+    ).rejects.toThrow(/different Page than the Page ID supplied/);
+    expect(await prisma.communicationAccount.count()).toBe(0);
+  });
+
+  it('refuses a Page owned by another store (no silent move) but reconnects in its own store', async () => {
+    await connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, { graphClient: manualGraphClient() });
+    await expect(
+      connectMetaPageManually(admin, storeB, { pageId: MANUAL_PAGE_ID, accessToken: 'manual-page-token-other' }, { graphClient: manualGraphClient() }),
+    ).rejects.toThrowError(ConflictError);
+    // Reconnecting in the owning store refreshes instead of conflicting.
+    const again = await connectMetaPageManually(
+      admin,
+      storeA,
+      { pageId: MANUAL_PAGE_ID, accessToken: 'manual-page-token-refreshed' },
+      { graphClient: manualGraphClient() },
+    );
+    expect(again.accountId).toBeTruthy();
+    expect(await prisma.communicationAccount.count({ where: { externalAccountId: MANUAL_PAGE_ID } })).toBe(1);
+  });
+
+  it('saves the verified credential as CONNECTED even when webhook subscription fails (independent health)', async () => {
+    const result = await connectMetaPageManually(
+      admin,
+      storeA,
+      { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN },
+      {
+        graphClient: manualGraphClient({
+          subscribePageWebhooks: async () => {
+            throw new Error('Page subscription refused by Meta');
+          },
+        }),
+      },
+    );
+    expect(result.webhookStatus).toBe('failed');
+    const account = await prisma.communicationAccount.findUniqueOrThrow({
+      where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: MANUAL_PAGE_ID } },
+    });
+    expect(account.connectionStatus).toBe('CONNECTED');
+    expect(account.tokenStatus).toBe('valid');
+    expect(account.webhookStatus).toBe('failed');
+  });
+
+  it('enforces meta.settings.manage in the target store before any Meta call', async () => {
+    const outsider = await scopedUser([storeA], ['communications.history.view']);
+    await expect(
+      connectMetaPageManually(outsider, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, { graphClient: manualGraphClient() }),
+    ).rejects.toThrowError(ForbiddenError);
+    expect(await prisma.communicationAccount.count()).toBe(0);
+  });
+
+  it('requires the configured Meta app (manual verification is impossible without it)', async () => {
+    const appId = process.env.META_APP_ID;
+    const appSecret = process.env.META_APP_SECRET;
+    delete process.env.META_APP_ID;
+    delete process.env.META_APP_SECRET;
+    try {
+      await expect(
+        connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, { graphClient: manualGraphClient() }),
+      ).rejects.toThrow(/not configured on this deployment/);
+      expect(await prisma.communicationAccount.count()).toBe(0);
+    } finally {
+      if (appId !== undefined) process.env.META_APP_ID = appId;
+      if (appSecret !== undefined) process.env.META_APP_SECRET = appSecret;
+    }
+  });
+});
+
+describe('exact-app webhook verification', () => {
+  it('never reports webhook ok for ANOTHER app’s Page subscription, even with every required field', async () => {
+    await connectMetaAccounts(
+      admin,
+      storeA,
+      [
+        {
+          platform: 'MESSENGER',
+          externalAccountId: PAGE_A,
+          displayName: 'Page A',
+          facebookPageId: PAGE_A,
+          instagramAccountId: null,
+          accessToken: 'page-token-a',
+        },
+      ],
+      {
+        graphClient: mockGraphClient({
+          fetchPageAppSubscriptions: async () => [
+            { appId: 'a-completely-different-app', subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
+          ],
+        }),
+      },
+    );
+    const account = await prisma.communicationAccount.findUniqueOrThrow({
+      where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: PAGE_A } },
+    });
+    expect(account.webhookStatus).toBe('failed');
+    expect(account.webhookLastError).toContain('configured BMS Meta app');
+    // Credentials remain valid — webhook health is a separate axis.
+    expect(account.connectionStatus).toBe('CONNECTED');
+    expect(account.tokenStatus).toBe('valid');
+  });
+
+  it('fails Page verification when META_APP_ID is unconfigured instead of falling back to any subscription', async () => {
+    const appId = process.env.META_APP_ID;
+    delete process.env.META_APP_ID;
+    try {
+      await connectMetaAccounts(
+        admin,
+        storeA,
+        [
+          {
+            platform: 'MESSENGER',
+            externalAccountId: PAGE_B,
+            displayName: 'Page B',
+            facebookPageId: PAGE_B,
+            instagramAccountId: null,
+            accessToken: 'page-token-b',
+          },
+        ],
+        { graphClient: mockGraphClient() },
+      );
+      const account = await prisma.communicationAccount.findUniqueOrThrow({
+        where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: PAGE_B } },
+      });
+      expect(account.webhookStatus).toBe('failed');
+      expect(account.webhookLastError).toContain('META_APP_ID is not configured');
+    } finally {
+      if (appId !== undefined) process.env.META_APP_ID = appId;
+    }
   });
 });

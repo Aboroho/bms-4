@@ -4,24 +4,27 @@ import { cookies } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 
 import { storeAction } from '@/lib/action-guard';
-import { ConflictError, ForbiddenError, ValidationError, toActionResult, ok, type ActionResult } from '@/lib/errors';
+import { ForbiddenError, ValidationError, toActionResult, ok, type ActionResult } from '@/lib/errors';
 import { getPermittedUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { hasStoreAccess, requireActiveStorePermission, requirePermission, requireResourceStorePermission } from '@/lib/auth/authorize';
 import {
   connectMetaAccountsSchema,
+  connectMetaPageManuallySchema,
   connectWhatsAppSchema,
   conversationIdSchema,
   linkIdentitySchema,
   metaAccountIdSchema,
   retryMessageSchema,
   sendMessageSchema,
+  sendWhatsAppTestMessageSchema,
   syncConversationSchema,
   unlinkIdentitySchema,
   updateMetaAccountSchema,
 } from '../schemas';
 import {
   connectMetaAccounts,
+  connectMetaPageManually,
   disconnectMetaAccount,
   retryMetaWebhookSubscription,
   testMetaAccountConnection,
@@ -29,14 +32,14 @@ import {
   type ConnectAccountSelection,
 } from '../application/commands/meta-accounts';
 import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '../application/commands/meta-identities';
-import { createMetaGraphClient } from '../infrastructure/meta-graph';
+import { classifyMetaGraphError, createMetaGraphClient, type MetaGraphError, type MetaGraphErrorKind } from '../infrastructure/meta-graph';
 import { metaAppConfig } from '../infrastructure/meta-config';
 import { META_OAUTH_PENDING_COOKIE, openPendingConnection } from '../infrastructure/meta-oauth-state';
 import { retryFailedMessage, sendConversationMessage, type RetryMessageResult } from '../application/commands/send-message';
 import { orderCommunicationHistory, type CommunicationHistoryView } from '../application/queries/communication-history';
 import { markConversationRead } from '../application/commands/conversation-read';
 import { syncConversationHistory, type SyncConversationResult } from '../application/commands/sync-conversation';
-import { connectWhatsAppAccount } from '../application/commands/whatsapp-account';
+import { connectWhatsAppAccount, sendWhatsAppTestMessage } from '../application/commands/whatsapp-account';
 
 /**
  * Server actions for the Meta messaging settings page and the identity
@@ -216,6 +219,16 @@ export async function unlinkCommunicationIdentityAction(rawInput: unknown): Prom
  * Loads the connectable Page candidates for the pending OAuth session, so the
  * settings page can render the selection step. Returns display data only —
  * Page access tokens stay on the server inside the encrypted cookie flow.
+ *
+ * The result DISTINGUISHES the failure modes staff must tell apart — an API
+ * exception is never collapsed into "Meta returned no Pages":
+ *  - `ready`     — candidates (possibly empty) plus how many Pages Meta
+ *                  returned WITHOUT a usable Page access token;
+ *  - `error`     — the Graph call failed; `kind` classifies it (expired
+ *                  login token / missing permission / app configuration /
+ *                  other) with a safe, token-free message;
+ *  - `unavailable` — no pending OAuth session, missing app configuration, or
+ *                  no manage permission: the picker simply doesn't render.
  */
 export type PendingCandidate = {
   id: string;
@@ -224,32 +237,63 @@ export type PendingCandidate = {
   instagramUsername: string | null;
 };
 
-export async function loadPendingMetaCandidates(storeId: string): Promise<PendingCandidate[] | null> {
+export type PendingCandidatesLoad =
+  | { status: 'ready'; candidates: PendingCandidate[]; truncated: boolean; pagesWithoutToken: number }
+  | { status: 'error'; kind: MetaGraphErrorKind; message: string }
+  | { status: 'unavailable'; reason: string };
+
+function pendingCandidatesErrorMessage(kind: MetaGraphErrorKind, graphError: MetaGraphError | null): string {
+  const trace = graphError?.fbtraceId ? ` (Meta trace ${graphError.fbtraceId})` : '';
+  switch (kind) {
+    case 'expired-token':
+      return 'Your Facebook login token has expired or was rejected by Meta, so BMS could not list the Pages this login can access. Choose “Connect account” again and complete the Facebook login freshly — the previous authorization is no longer usable.';
+    case 'permission':
+      return 'Meta refused to list your Pages with the permissions granted to this app. Check that the login approved the Page permissions (pages_show_list, pages_messaging, pages_manage_metadata), that your Facebook user has a Page access task (admin/employee) on the Page, and — for users who are not app admins/testers — that the app has passed Meta App Review and Business Verification. Then reconnect.';
+    case 'config':
+      return 'Meta reported a configuration problem with this app (check META_APP_ID/META_APP_SECRET and the Facebook Login redirect URI in the Meta Developer Dashboard), so the Page list could not be loaded.';
+    default:
+      return `Meta could not list your Pages${graphError?.message ? `: ${graphError.message.slice(0, 300)}` : '.'}${trace} This is a Meta API failure — not “no Pages”. Try connecting again in a few minutes.`;
+  }
+}
+
+export async function loadPendingMetaCandidates(storeId: string): Promise<PendingCandidatesLoad> {
   const user = await getPermittedUser();
   try {
     requireActiveStorePermission(user, 'meta.settings.manage');
     requireResourceStorePermission(user, storeId, 'meta.settings.manage');
   } catch (error) {
-    if (error instanceof ForbiddenError) return null;
+    if (error instanceof ForbiddenError) return { status: 'unavailable', reason: 'You do not have permission to manage Meta settings for this store.' };
     throw error;
   }
   const cookieStore = await cookies();
   const pending = openPendingConnection(cookieStore.get(META_OAUTH_PENDING_COOKIE)?.value);
-  if (!pending || pending.storeId !== storeId || pending.userId !== user.id) return null;
+  if (!pending || pending.storeId !== storeId || pending.userId !== user.id) {
+    return { status: 'unavailable', reason: 'No pending Facebook connection session was found. Start the connection again.' };
+  }
   const config = metaAppConfig();
-  if (!config.appId || !config.appSecret) return null;
+  if (!config.appId || !config.appSecret) {
+    return { status: 'unavailable', reason: 'The Meta app is not configured on this deployment (META_APP_ID / META_APP_SECRET missing).' };
+  }
   try {
     const graph = createMetaGraphClient(config.graphApiVersion);
-    const { candidates } = await graph.fetchPageCandidates(pending.userAccessToken);
-    return candidates.map((candidate) => ({
-      id: candidate.pageId,
-      name: candidate.name,
-      instagramAccountId: candidate.instagramAccountId,
-      instagramUsername: candidate.instagramUsername,
-    }));
+    const { candidates, truncated, pagesWithoutToken } = await graph.fetchPageCandidates(pending.userAccessToken);
+    return {
+      status: 'ready',
+      candidates: candidates.map((candidate) => ({
+        id: candidate.pageId,
+        name: candidate.name,
+        instagramAccountId: candidate.instagramAccountId,
+        instagramUsername: candidate.instagramUsername,
+      })),
+      truncated,
+      pagesWithoutToken: pagesWithoutToken ?? 0,
+    };
   } catch (error) {
-    if (error instanceof ConflictError) return null;
-    return null;
+    // Surface the failure honestly — never as an empty Page list. The Graph
+    // error carries only Meta's message/code diagnostics, never tokens.
+    const graphError = (error as { metaGraphError?: MetaGraphError })?.metaGraphError ?? null;
+    const kind = classifyMetaGraphError(graphError);
+    return { status: 'error', kind, message: pendingCandidatesErrorMessage(kind, graphError) };
   }
 }
 
@@ -321,6 +365,60 @@ export async function syncConversationHistoryAction(
     const parsed = syncConversationSchema.safeParse(rawInput);
     if (!parsed.success) throw new ValidationError('A conversation is required.');
     const result = await syncConversationHistory(user, parsed.data.conversationId, { older: parsed.data.older ?? false });
+    return ok(result);
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
+
+/**
+ * Connects a Facebook Page MANUALLY (Page ID + Page access token) to the
+ * ACTIVE store — the non-OAuth path. The token is verified server-side
+ * against the configured Meta app and encrypted before storage; it is never
+ * returned to the browser.
+ */
+export const connectMetaPageManuallyAction = storeAction(
+  {
+    permissions: ['meta.settings.manage'],
+    schema: connectMetaPageManuallySchema,
+    module: 'communications',
+    action: 'META_PAGE_CONNECT_MANUAL',
+    entityType: 'CommunicationAccount',
+  },
+  async ({ input, user, storeId }) => {
+    if (!storeId) throw new ValidationError('Choose an active store before connecting a Facebook Page manually.');
+    const result = await connectMetaPageManually(user, storeId, {
+      pageId: input.pageId,
+      accessToken: input.accessToken,
+      displayName: input.displayName ?? null,
+      connectInstagram: input.connectInstagram ?? false,
+    });
+    revalidatePath('/settings/meta');
+    return result;
+  },
+);
+
+/**
+ * Sends ONE explicit WhatsApp test template message for a connected number.
+ * Not a `storeAction`: the account's store is only known once the record is
+ * loaded, and the command enforces `meta.settings.manage` against that store
+ * server-side. Returns Meta's acceptance result (message id) — acceptance is
+ * not delivery; delivery/read arrive via webhook.
+ */
+export async function sendWhatsAppTestMessageAction(
+  rawInput: unknown,
+): Promise<ActionResult<{ messageId: string; detail: string }>> {
+  try {
+    const user = await getPermittedUser();
+    const parsed = sendWhatsAppTestMessageSchema.safeParse(rawInput);
+    if (!parsed.success) throw new ValidationError('Enter the recipient number and an approved template name.');
+    const result = await sendWhatsAppTestMessage(user, {
+      accountId: parsed.data.accountId,
+      recipientPhone: parsed.data.recipientPhone,
+      templateName: parsed.data.templateName,
+      templateLanguage: parsed.data.templateLanguage ?? 'en',
+    });
+    revalidatePath('/settings/meta');
     return ok(result);
   } catch (error) {
     return toActionResult(error);

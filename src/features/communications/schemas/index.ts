@@ -67,3 +67,23 @@ export const connectWhatsAppSchema = z.object({
   displayName: z.string().trim().min(1).max(120),
   accessToken: z.string().trim().min(10).max(2000),
 });
+
+/**
+ * Manual Facebook Page connection (non-OAuth path). The Page ID is numeric;
+ * the token must be a PAGE access token — both are fully re-verified
+ * server-side against the Graph API before anything is saved.
+ */
+export const connectMetaPageManuallySchema = z.object({
+  pageId: z.string().trim().regex(/^\d{5,25}$/, 'Enter the numeric Facebook Page ID.'),
+  accessToken: z.string().trim().min(10).max(2000),
+  displayName: z.string().trim().max(120).optional(),
+  connectInstagram: z.boolean().optional(),
+});
+
+/** Explicit WhatsApp test TEMPLATE send from the Meta settings page. */
+export const sendWhatsAppTestMessageSchema = z.object({
+  accountId: z.string().trim().min(1).max(60),
+  recipientPhone: z.string().trim().min(7).max(25),
+  templateName: z.string().trim().min(1).max(200),
+  templateLanguage: z.string().trim().min(2).max(20).optional(),
+});

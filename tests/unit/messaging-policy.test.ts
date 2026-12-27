@@ -34,7 +34,13 @@ describe('Messenger / Instagram 24-hour reply window', () => {
   it('blocks when no customer message was ever captured', () => {
     const decision = evaluateSendPolicy({ platform: 'INSTAGRAM', lastInboundAt: null, now: NOW });
     expect(decision.allowed).toBe(false);
-    if (!decision.allowed) expect(decision.reason).toContain('no customer message has been captured');
+    if (!decision.allowed) {
+      expect(decision.reason).toContain('no customer message has been captured');
+      expect(decision.templateRequired).toBe(false);
+    }
+    const messenger = evaluateSendPolicy({ platform: 'MESSENGER', lastInboundAt: null, now: NOW });
+    expect(messenger.allowed).toBe(false);
+    if (!messenger.allowed) expect(messenger.templateRequired).toBe(false);
   });
 });
 
@@ -50,6 +56,19 @@ describe('WhatsApp 24-hour customer service window', () => {
     if (!decision.allowed) {
       expect(decision.templateRequired).toBe(true);
       expect(decision.reason).toContain('approved template');
+    }
+  });
+
+  it('with NO customer message captured yet, an approved template may START the conversation (free text still blocked)', () => {
+    // Regression: the null-inbound branch used to hard-block every platform,
+    // which made WhatsApp templates impossible before the first inbound —
+    // yet templates are precisely how a WhatsApp conversation may begin.
+    const decision = evaluateSendPolicy({ platform: 'WHATSAPP', lastInboundAt: null, now: NOW });
+    expect(decision.allowed).toBe(false); // free text is NOT allowed
+    if (!decision.allowed) {
+      expect(decision.templateRequired).toBe(true); // ...but a template is
+      expect(decision.reason).toContain('approved template');
+      expect(decision.windowExpiresAt).toBeNull();
     }
   });
 });

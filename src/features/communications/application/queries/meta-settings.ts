@@ -6,7 +6,11 @@ import type { SessionUser } from '@/lib/auth/session';
 import type { CommunicationAccountView, CommunicationAccountStatusKey, CommunicationPlatformKey } from '../../shared';
 import { hasStoredToken, maskStoredToken } from '../../infrastructure/credential-store';
 import { metaAppConfig, metaWebhookEndpointView, metaOAuthRedirectUri, type MetaWebhookEndpointView } from '../../infrastructure/meta-config';
-import { META_WEBHOOK_VERIFIED_SETTING_KEY } from '../workflows/process-meta-webhook';
+import {
+  META_WEBHOOK_DELIVERY_SETTING_KEY,
+  META_WEBHOOK_VERIFIED_SETTING_KEY,
+  type WebhookDeliveryDiagnostics,
+} from '../workflows/process-meta-webhook';
 
 /**
  * Queries behind the dedicated Meta settings page.
@@ -72,14 +76,50 @@ export type MetaSettingsView = {
   webhook: MetaWebhookEndpointView;
   /** When Meta last completed the webhook GET verification handshake. */
   webhookVerifiedAt: string | null;
+  /**
+   * Diagnostics of the most recent webhook POST attempt (signature result,
+   * account/phone-number match, stored/ignored counts, persistence outcome).
+   * Deliberately separate from `webhookVerifiedAt`: a verified callback says
+   * nothing about whether POST deliveries actually arrive.
+   */
+  webhookDelivery: WebhookDeliveryDiagnostics | null;
   accounts: CommunicationAccountView[];
 };
 
+/** Defensive parse of the stored diagnostics record (never throws). */
+function parseWebhookDelivery(value: unknown): WebhookDeliveryDiagnostics | null {
+  if (!value || typeof value !== 'object') return null;
+  const record = value as Record<string, unknown>;
+  if (typeof record.at !== 'string') return null;
+  const boolOrNull = (v: unknown): boolean | null => (v === true || v === false ? v : null);
+  const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  const stage = record.stage === 'signature' || record.stage === 'parse' ? record.stage : 'processing';
+  const persistence =
+    record.persistence === 'ok' || record.persistence === 'failed' ? record.persistence : 'not-attempted';
+  return {
+    at: record.at,
+    object: typeof record.object === 'string' ? record.object : null,
+    stage,
+    signatureValid: record.signatureValid === true,
+    phoneNumberMatched: boolOrNull(record.phoneNumberMatched),
+    incoming: num(record.incoming),
+    statuses: num(record.statuses),
+    ignored: num(record.ignored),
+    stored: num(record.stored),
+    duplicates: num(record.duplicates),
+    unknownAccounts: num(record.unknownAccounts),
+    statusUpdates: num(record.statusUpdates),
+    persistence,
+    error: typeof record.error === 'string' ? record.error.slice(0, 300) : null,
+  };
+}
+
 export async function getMetaSettingsView(storeId: string): Promise<MetaSettingsView> {
   const config = metaAppConfig();
-  const [accounts, verifiedSetting] = await Promise.all([
+  const [accounts, verifiedSetting, deliverySetting] = await Promise.all([
     listCommunicationAccounts(storeId),
     prisma.appSetting.findUnique({ where: { key: META_WEBHOOK_VERIFIED_SETTING_KEY } }),
+    prisma.appSetting.findUnique({ where: { key: META_WEBHOOK_DELIVERY_SETTING_KEY } }),
   ]);
   const verifiedValue = verifiedSetting?.value as { verifiedAt?: string } | null;
   return {
@@ -90,6 +130,7 @@ export async function getMetaSettingsView(storeId: string): Promise<MetaSettings
     oauthAvailable: Boolean(config.appId && config.appSecret && config.encryptionReady && metaOAuthRedirectUri()),
     webhook: metaWebhookEndpointView(),
     webhookVerifiedAt: typeof verifiedValue?.verifiedAt === 'string' ? verifiedValue.verifiedAt : null,
+    webhookDelivery: parseWebhookDelivery(deliverySetting?.value),
     accounts,
   };
 }

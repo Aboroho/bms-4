@@ -5,7 +5,13 @@ import { ConflictError, DomainError, NotFoundError, ValidationError } from '@/li
 import { recordActivity } from '@/lib/activity';
 import { requireResourceStorePermission } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
-import { createMetaGraphClient, PAGE_WEBHOOK_FIELDS, type MetaGraphClient } from '../../infrastructure/meta-graph';
+import {
+  classifyMetaGraphError,
+  createMetaGraphClient,
+  PAGE_WEBHOOK_FIELDS,
+  type MetaGraphClient,
+  type MetaGraphError,
+} from '../../infrastructure/meta-graph';
 import { metaAppConfig, metaGraphApiVersion } from '../../infrastructure/meta-config';
 import {
   CREDENTIAL_ENCRYPTION_UNAVAILABLE,
@@ -58,14 +64,28 @@ async function subscribeAndVerifyPageWebhooks(
   try {
     const subscriptions = await graph.fetchPageAppSubscriptions({ pageId, pageAccessToken });
     const appId = metaAppConfig().appId;
-    const ours = appId ? subscriptions.find((entry) => entry.appId === appId) : undefined;
-    const candidate = ours ?? subscriptions.find((entry) => PAGE_WEBHOOK_FIELDS.every((field) => entry.subscribedFields.includes(field))) ?? subscriptions[0];
+    /*
+     * EXACT-APP verification only. A subscription held by ANY other app —
+     * even one covering every field — proves nothing about THIS app's
+     * webhook delivery, so it can never be reported as success here. When
+     * META_APP_ID is not configured there is no trustworthy identity to
+     * verify against, which is a failed verification (with an actionable
+     * message), never a fallback to "some app is subscribed".
+     */
+    if (!appId) {
+      return {
+        webhookStatus: 'failed',
+        webhookLastError:
+          'META_APP_ID is not configured on this deployment, so the Page subscription cannot be verified against the BMS Meta app. Set META_APP_ID (the app that owns the webhook callback) and use “Retry webhook subscription”.',
+      };
+    }
+    const candidate = subscriptions.find((entry) => entry.appId === appId);
     if (!candidate) {
-      return { webhookStatus: 'failed', webhookLastError: 'Meta accepted the subscription call but the app does not appear in the Page’s installed apps. Check Page settings and try the webhook retry.' };
+      return { webhookStatus: 'failed', webhookLastError: 'Meta accepted the subscription call but the configured BMS Meta app does not appear in the Page’s installed apps. Check that the Page subscription was made with this app’s Page token, then try the webhook retry.' };
     }
     const missing = PAGE_WEBHOOK_FIELDS.filter((field) => !candidate.subscribedFields.includes(field));
     if (missing.length > 0) {
-      return { webhookStatus: 'failed', webhookLastError: `Page subscription is missing required webhook fields: ${missing.join(', ')}.` };
+      return { webhookStatus: 'failed', webhookLastError: `The BMS Meta app’s Page subscription is missing required webhook fields: ${missing.join(', ')}.` };
     }
     return { webhookStatus: 'ok', webhookLastError: null };
   } catch (error) {
@@ -100,7 +120,7 @@ export async function connectMetaAccounts(
   actor: SessionUser,
   storeId: string,
   selections: ConnectAccountSelection[],
-  options: { graphClient?: MetaGraphClient } = {},
+  options: { graphClient?: MetaGraphClient; connectionMethod?: 'oauth' | 'manual' } = {},
 ): Promise<{ connected: number; refreshed: number }> {
   if (!storeId) throw new ValidationError('A store is required to connect Meta accounts.');
   requireResourceStorePermission(actor, storeId, 'meta.settings.manage');
@@ -188,7 +208,11 @@ export async function connectMetaAccounts(
           instagramAccountId: selection.instagramAccountId,
           encryptedAccessToken,
           ...healthData,
-          metadata: { lastConnectedById: actor.id, lastConnectedByName: actor.name },
+          metadata: {
+            lastConnectedById: actor.id,
+            lastConnectedByName: actor.name,
+            ...(options.connectionMethod ? { connectionMethod: options.connectionMethod } : {}),
+          },
         },
       });
       refreshed += 1;
@@ -203,7 +227,11 @@ export async function connectMetaAccounts(
           instagramAccountId: selection.instagramAccountId,
           encryptedAccessToken,
           ...healthData,
-          metadata: { connectedById: actor.id, connectedByName: actor.name },
+          metadata: {
+            connectedById: actor.id,
+            connectedByName: actor.name,
+            ...(options.connectionMethod ? { connectionMethod: options.connectionMethod } : {}),
+          },
         },
       });
       connected += 1;
@@ -218,6 +246,182 @@ export async function connectMetaAccounts(
     });
   }
   return { connected, refreshed };
+}
+
+export type ConnectMetaPageManuallyInput = {
+  /** Numeric Facebook Page ID supplied by the admin — never trusted without Graph verification. */
+  pageId: string;
+  /** Page access token (NOT a personal user token) — verified, encrypted, then dropped. */
+  accessToken: string;
+  /** Optional staff-supplied label; the name Meta reports for the Page wins when available. */
+  displayName?: string | null;
+  /** Also connect the Page's linked Instagram Professional account (same Page token) when Meta reports one. */
+  connectInstagram?: boolean;
+};
+
+export type ConnectMetaPageManuallyResult = {
+  accountId: string;
+  displayName: string;
+  webhookStatus: 'ok' | 'failed';
+  webhookLastError: string | null;
+  instagramAccountId: string | null;
+  instagramConnected: boolean;
+};
+
+/** Builds a staff-safe refusal for a failed manual-token verification. The token never appears in the message. */
+function manualPageTokenError(error: unknown, context: string): ValidationError {
+  const graphError = (error as { metaGraphError?: MetaGraphError })?.metaGraphError ?? null;
+  const kind = classifyMetaGraphError(graphError);
+  const trace = graphError?.fbtraceId ? ` (Meta trace ${graphError.fbtraceId})` : '';
+  if (kind === 'expired-token') {
+    return new ValidationError(
+      `${context}: Meta reports this token is expired or invalid. Copy a fresh Page access token and try again — the token was not saved.`,
+    );
+  }
+  if (kind === 'permission') {
+    return new ValidationError(
+      `${context}: Meta reports a permission problem for this token/Page combination (the token may lack Page access tasks or the required permissions such as pages_messaging, or the Page may be restricted in Meta Business settings). Check the token was generated for this Page by a Page admin. The token was not saved.`,
+    );
+  }
+  const detail = graphError?.message ?? (error instanceof Error ? error.message : 'unknown Meta error');
+  return new ValidationError(`${context}: ${detail.slice(0, 300)}${trace} The token was not saved.`);
+}
+
+/**
+ * Connects ONE Facebook Page manually from a Page ID + Page access token —
+ * the non-OAuth path for deployments where Facebook Login is awkward (Page
+ * tokens created in Meta Business settings / Graph API Explorer for the
+ * configured app). Nothing client-supplied is trusted:
+ *
+ *  1. `meta.settings.manage` in the selected active store + encryption ready;
+ *  2. debug_token proves the token is valid, was issued by the CONFIGURED
+ *     BMS Meta app, is a PAGE token, and (when Meta reports scopes) carries
+ *     `pages_messaging`;
+ *  3. the Page is read WITH the token and the returned Page ID must match
+ *     the supplied ID exactly (name + linked Instagram account come from
+ *     Meta, not the form);
+ *  4. persistence, ownership conflicts, webhook subscription + exact-app
+ *     read-back verification and encryption all reuse `connectMetaAccounts`
+ *     — the same model OAuth uses. A webhook failure there never invalidates
+ *     the (verified) credential.
+ *
+ * The token is never returned, logged or stored in plaintext.
+ */
+export async function connectMetaPageManually(
+  actor: SessionUser,
+  storeId: string,
+  input: ConnectMetaPageManuallyInput,
+  options: { graphClient?: MetaGraphClient } = {},
+): Promise<ConnectMetaPageManuallyResult> {
+  if (!storeId) throw new ValidationError('A store is required to connect a Facebook Page.');
+  requireResourceStorePermission(actor, storeId, 'meta.settings.manage');
+  if (!credentialEncryptionReady()) throw new ValidationError(CREDENTIAL_ENCRYPTION_UNAVAILABLE);
+
+  const pageId = input.pageId.trim();
+  const accessToken = input.accessToken.trim();
+  if (!/^\d{5,25}$/.test(pageId)) {
+    throw new ValidationError('Enter the numeric Facebook Page ID (from the Page’s About/settings or Meta Business Suite), not the Page name or username.');
+  }
+  if (!accessToken) {
+    throw new ValidationError('Paste the Page access token. A personal user access token cannot be used — BMS needs a Page access token for this Page.');
+  }
+
+  const store = await prisma.store.findUnique({ where: { id: storeId }, select: { id: true, isActive: true, deletedAt: true } });
+  if (!store || !store.isActive || store.deletedAt) throw new NotFoundError('Store');
+
+  const config = metaAppConfig();
+  if (!config.appId || !config.appSecret) {
+    throw new ValidationError(
+      'The Meta app is not configured on this deployment (META_APP_ID / META_APP_SECRET missing). Manual connection verifies the token against the configured BMS Meta app, so set the app configuration and restart the app before connecting a Page manually.',
+    );
+  }
+
+  const graph = options.graphClient ?? createMetaGraphClient(metaGraphApiVersion());
+
+  // 1) Token must be valid AND issued by this deployment's configured app.
+  let debug;
+  try {
+    debug = await graph.debugToken({ appAccessToken: `${config.appId}|${config.appSecret}`, inputToken: accessToken });
+  } catch (error) {
+    throw manualPageTokenError(error, 'Meta could not verify this Page access token');
+  }
+  if (!debug.isValid) {
+    throw new ValidationError(
+      'Meta rejected this Page access token — it is expired or invalid. Copy a fresh Page access token (not a personal user token) and try again. The token was not saved.',
+    );
+  }
+  if (debug.appId !== config.appId) {
+    throw new ValidationError(
+      'This token was issued by a different Meta app than the one configured for this deployment (META_APP_ID). Use a Page access token minted by the BMS Meta app — tokens from other apps cannot receive webhooks here. The token was not saved.',
+    );
+  }
+  if (debug.type && debug.type !== 'PAGE') {
+    throw new ValidationError(
+      `Meta reports this is a ${debug.type.toLowerCase()} access token, not a Page access token. BMS needs a Page access token for the Page being connected; a personal user token cannot send or receive Page messages. The token was not saved.`,
+    );
+  }
+  if (debug.scopes.length > 0 && !debug.scopes.includes('pages_messaging')) {
+    throw new ValidationError(
+      'This Page access token does not carry the pages_messaging permission, so BMS could not reply to Messenger conversations with it. Regenerate the Page token granting pages_messaging (and pages_manage_metadata so BMS can subscribe the Page webhooks). The token was not saved.',
+    );
+  }
+
+  // 2) The token must actually read THIS Page, and Meta's Page ID must match
+  //    the supplied ID exactly — a token for another Page is refused.
+  let details;
+  try {
+    details = await graph.fetchPageDetails({ pageId, pageAccessToken: accessToken });
+  } catch (error) {
+    throw manualPageTokenError(error, 'Meta refused to read this Page with the supplied token');
+  }
+  if (!details.pageId || details.pageId !== pageId) {
+    throw new ValidationError(
+      'Meta returned a different Page than the Page ID supplied, so nothing was saved. Check that the Page ID and the Page access token belong to the same Page.',
+    );
+  }
+
+  const displayName = (input.displayName?.trim() || details.name || `Page ${pageId}`).slice(0, 200);
+  const wantsInstagram = Boolean(input.connectInstagram && details.instagramAccountId);
+  const selections: ConnectAccountSelection[] = [
+    {
+      platform: 'MESSENGER',
+      externalAccountId: pageId,
+      displayName,
+      facebookPageId: pageId,
+      instagramAccountId: details.instagramAccountId,
+      accessToken,
+    },
+  ];
+  if (wantsInstagram && details.instagramAccountId) {
+    selections.push({
+      platform: 'INSTAGRAM',
+      externalAccountId: details.instagramAccountId,
+      displayName: details.instagramUsername ? `@${details.instagramUsername}` : `${displayName} (Instagram)`,
+      facebookPageId: pageId,
+      instagramAccountId: details.instagramAccountId,
+      // Instagram messaging runs through its linked Page — the Page token is
+      // the correct credential; there is no separate Instagram Login token.
+      accessToken,
+    });
+  }
+
+  // 3) Same persistence/health model as OAuth: ownership conflicts are
+  //    refused (never a silent store move), the token is encrypted, Page
+  //    webhooks are subscribed and verified against the exact configured app.
+  await connectMetaAccounts(actor, storeId, selections, { graphClient: graph, connectionMethod: 'manual' });
+
+  const saved = await prisma.communicationAccount.findUniqueOrThrow({
+    where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: pageId } },
+    select: { id: true, displayName: true, webhookStatus: true, webhookLastError: true, instagramAccountId: true },
+  });
+  return {
+    accountId: saved.id,
+    displayName: saved.displayName,
+    webhookStatus: saved.webhookStatus === 'ok' ? 'ok' : 'failed',
+    webhookLastError: saved.webhookLastError,
+    instagramAccountId: saved.instagramAccountId,
+    instagramConnected: wantsInstagram,
+  };
 }
 
 /** Loads an account and enforces `meta.settings.manage` in ITS store. */
@@ -277,8 +481,12 @@ export async function updateMetaAccountSettings(
   });
 }
 
-/** Decrypts a stored token, converting key/configuration failures to a safe null-plus-detail outcome for callers. */
-function tryDecryptAccessToken(stored: string | null): { token: string } | { token: null; decryptFailed: boolean } {
+/**
+ * Decrypts a stored token, converting key/configuration failures to a safe
+ * null-plus-detail outcome for callers. Exported for the WhatsApp test-send
+ * command, which decrypts exactly the same way.
+ */
+export function tryDecryptAccessToken(stored: string | null): { token: string } | { token: null; decryptFailed: boolean } {
   if (!stored) return { token: null, decryptFailed: false };
   try {
     return { token: decryptAccessToken(stored) ?? '' };
@@ -399,10 +607,19 @@ export async function retryMetaWebhookSubscription(
         await graph.subscribeWabaWebhooks({ wabaId, accessToken: token });
         const subscribed = await graph.fetchWabaAppSubscriptions({ wabaId, accessToken: token });
         const appId = metaAppConfig().appId;
-        const confirmed = appId ? subscribed.some((entry) => entry.appId === appId) : subscribed.length > 0;
+        // Exact-app verification only (mirrors the Page rule): another app's
+        // WABA subscription never counts as this app being subscribed, and
+        // without a configured META_APP_ID there is nothing trustworthy to
+        // verify against.
+        const confirmed = Boolean(appId) && subscribed.some((entry) => entry.appId === appId);
         outcome = confirmed
           ? { webhookStatus: 'ok', webhookLastError: null }
-          : { webhookStatus: 'failed', webhookLastError: 'Meta accepted the WABA subscription call but this app does not appear in the WABA’s subscribed apps. Check the WhatsApp product webhook configuration in the Meta Developer Dashboard.' };
+          : {
+              webhookStatus: 'failed',
+              webhookLastError: appId
+                ? 'Meta accepted the WABA subscription call but the configured BMS Meta app does not appear in the WABA’s subscribed apps. Check the WhatsApp product webhook configuration in the Meta Developer Dashboard.'
+                : 'META_APP_ID is not configured on this deployment, so the WABA subscription cannot be verified against the BMS Meta app. Set META_APP_ID and use “Retry webhook subscription”.',
+            };
       } catch (error) {
         outcome = {
           webhookStatus: 'failed',

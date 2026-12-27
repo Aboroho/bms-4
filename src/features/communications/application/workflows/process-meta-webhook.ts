@@ -645,3 +645,79 @@ export async function recordWebhookVerification(): Promise<void> {
     create: { key: META_WEBHOOK_VERIFIED_SETTING_KEY, value: { verifiedAt: now } },
   });
 }
+
+/**
+ * Structured, SECRET-FREE diagnostics for the most recent webhook POST
+ * delivery attempt, shown on the Meta settings page. A GET handshake success
+ * (recorded above) proves only that Meta can verify the callback — it never
+ * proves POST delivery. This record answers, per attempt: did Meta send
+ * anything? did the signature pass (a wrong META_APP_SECRET shows here as
+ * repeated signature failures)? did the payload's account resolve to a
+ * connected account (WhatsApp phone number id / Page id)? how much was
+ * stored vs ignored? and did persistence succeed?
+ *
+ * Message CONTENTS, access tokens and secrets are never recorded here —
+ * counts, ids of the account-object type, and timestamps only.
+ */
+export type WebhookDeliveryDiagnostics = {
+  /** ISO timestamp of the attempt (server receipt time). */
+  at: string;
+  /** Meta `object` value ("page" | "instagram" | "whatsapp_business_account"), when the payload was authenticated and parsed. */
+  object: string | null;
+  /** Which stage the attempt reached: signature check, JSON parse, or full processing. */
+  stage: 'signature' | 'parse' | 'processing';
+  /** Whether X-Hub-Signature-256 verified against META_APP_SECRET. */
+  signatureValid: boolean;
+  /** WhatsApp/Page account resolution: false when events referenced no connected account. Null when not applicable (signature/parse stage). */
+  phoneNumberMatched: boolean | null;
+  /** Inbound+persisted message events in the batch. */
+  incoming: number;
+  /** Delivery/read/failed status events in the batch. */
+  statuses: number;
+  /** Events Meta sent that this pipeline intentionally ignores. */
+  ignored: number;
+  stored: number;
+  duplicates: number;
+  /** Events whose account (Page/IG/phone number id) is not connected here. */
+  unknownAccounts: number;
+  statusUpdates: number;
+  /** 'ok' when processing persisted; 'failed' when a database error made the endpoint return 5xx for Meta retry. */
+  persistence: 'ok' | 'failed' | 'not-attempted';
+  /** Safe, truncated failure note (no payloads, no credentials). */
+  error: string | null;
+};
+
+export const META_WEBHOOK_DELIVERY_SETTING_KEY = 'meta.messaging.webhook.lastDelivery';
+
+/**
+ * True when every (platform, account) pair referenced by a batch resolves to
+ * a connected account row — for WhatsApp this is the "did the payload's
+ * phone_number_id match a connected number" diagnostic. An empty batch
+ * trivially matches. Used only for settings diagnostics; processing itself
+ * resolves accounts per event as before.
+ */
+export async function webhookAccountMatch(
+  events: NormalizedMessageEvent[],
+  statusEvents: NormalizedStatusEvent[],
+): Promise<boolean> {
+  const pairs = new Set<string>();
+  for (const event of events) pairs.add(`${event.platform}:${event.accountExternalId}`);
+  for (const event of statusEvents) pairs.add(`${event.platform}:${event.accountExternalId}`);
+  if (pairs.size === 0) return true;
+  const ids = [...new Set([...events.map((e) => e.accountExternalId), ...statusEvents.map((e) => e.accountExternalId)])];
+  const rows = await prisma.communicationAccount.findMany({
+    where: { externalAccountId: { in: ids } },
+    select: { platform: true, externalAccountId: true },
+  });
+  const known = new Set(rows.map((row) => `${row.platform}:${row.externalAccountId}`));
+  return [...pairs].every((pair) => known.has(pair));
+}
+
+/** Persists the latest POST diagnostics (best-effort bookkeeping; never blocks the webhook response). */
+export async function recordWebhookDelivery(diagnostics: WebhookDeliveryDiagnostics): Promise<void> {
+  await prisma.appSetting.upsert({
+    where: { key: META_WEBHOOK_DELIVERY_SETTING_KEY },
+    update: { value: diagnostics },
+    create: { key: META_WEBHOOK_DELIVERY_SETTING_KEY, value: diagnostics },
+  });
+}

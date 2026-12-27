@@ -57,6 +57,24 @@ export function evaluateSendPolicy(params: {
   const { platform, lastInboundAt } = params;
 
   if (!lastInboundAt) {
+    /*
+     * No customer message captured yet. Messenger/Instagram Page messaging
+     * cannot start a conversation out of the blue — blocked outright.
+     * WhatsApp is different: outside any 24-hour window (including "no
+     * window ever opened") free text is refused, but an APPROVED TEMPLATE
+     * message is exactly how a business may start the conversation, so the
+     * policy reports templateRequired instead of a hard block. The server
+     * send path and the composer both rely on this flag, and free text stays
+     * blocked.
+     */
+    if (platform === 'WHATSAPP') {
+      return {
+        allowed: false,
+        reason: `No customer message has been captured in this WhatsApp conversation yet, so there is no open 24-hour window. WhatsApp requires an approved template message to start the conversation — free text is only allowed within ${MESSAGING_WINDOW_HOURS} hours of the customer's last message.`,
+        templateRequired: true,
+        windowExpiresAt: null,
+      };
+    }
     return {
       allowed: false,
       reason: `${PLATFORM_NAMES[platform]} only allows replying within ${MESSAGING_WINDOW_HOURS} hours of the customer's last message — and no customer message has been captured in this conversation yet. Wait for the customer to write first, or reply from Meta Business Suite.`,

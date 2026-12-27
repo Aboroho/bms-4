@@ -100,6 +100,43 @@ describe('WhatsApp Cloud API adapter', () => {
     });
     expect(result.externalMessageId).toBe('wamid.tpl1');
   });
+
+  it('treats HTTP success WITHOUT a message id as a refusal, never as an accepted send', async () => {
+    const fetchImpl = vi.fn(async () => jsonResponse({ messaging_product: 'whatsapp' }));
+    const adapter = createWhatsAppAdapter('v27.0', fetchImpl);
+    const error = await adapter
+      .sendTemplate!({
+        accountExternalId: '109876543210987',
+        accessToken: 'wa-token',
+        recipientExternalId: '8801712345678',
+        templateName: 'order_update',
+        templateLanguage: 'en',
+      })
+      .then(() => null)
+      .catch((caught: unknown) => caught as MessagingSendError);
+    expect(error).toBeInstanceOf(MessagingSendError);
+    expect(error?.code).toBe('NO_MESSAGE_ID');
+  });
+
+  it('surfaces template refusals (unapproved template) with Meta’s code and message', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ error: { message: '(#132000) Template not found', code: 132000 } }, 400),
+    );
+    const adapter = createWhatsAppAdapter('v27.0', fetchImpl);
+    const error = await adapter
+      .sendTemplate!({
+        accountExternalId: '109876543210987',
+        accessToken: 'wa-token-secret',
+        recipientExternalId: '8801712345678',
+        templateName: 'not_approved',
+        templateLanguage: 'en',
+      })
+      .then(() => null)
+      .catch((caught: unknown) => caught as MessagingSendError);
+    expect(error?.code).toBe('132000');
+    expect(error?.userMessage).toContain('Template not found');
+    expect(error?.userMessage).not.toContain('wa-token-secret');
+  });
 });
 
 describe('adapter set', () => {
