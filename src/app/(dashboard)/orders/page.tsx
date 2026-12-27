@@ -293,7 +293,7 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   const storeLabel = context.isAllStores ? `All stores · ${context.stores.length}` : activeStore?.name ?? 'Active store';
 
   return (
-    <div className="space-y-4" data-compact-controls>
+    <div className="space-y-4">
       <header className="flex min-w-0 items-center justify-between gap-3 border-b border-border/70 pb-3">
         <div className="min-w-0 space-y-1.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">

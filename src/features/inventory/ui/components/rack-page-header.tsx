@@ -46,7 +46,7 @@ export function RackPageHeader({
             href={`${section.href}?store=${encodeURIComponent(storeId)}`}
             aria-current={active === section.key ? 'page' : undefined}
             className={cn(
-              'inline-flex min-h-10 shrink-0 items-center rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
+              'inline-flex shrink-0 items-center rounded-lg px-3 py-2 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50',
               active === section.key ? 'bg-primary text-primary-foreground shadow-sm' : 'text-muted-foreground hover:bg-accent hover:text-foreground',
             )}
           >

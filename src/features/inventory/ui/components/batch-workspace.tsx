@@ -113,12 +113,12 @@ export function BatchWorkspace({
             <div className="flex shrink-0 items-center gap-1.5">
               <BatchStatus status={batch.status} />
               {isActive && canUpdate ? (
-                <Button type="button" variant="ghost" className="min-h-10 px-2" aria-label="Pause batch" onClick={pauseBatch} disabled={busy}>
+                <Button type="button" variant="ghost" className="px-2" aria-label="Pause batch" onClick={pauseBatch} disabled={busy}>
                   {actionPending === 'pause' ? <Loader2 className="size-4 animate-spin" /> : <Clock3 className="size-4" />} <span className="hidden sm:inline">Pause</span>
                 </Button>
               ) : null}
               {isPaused && canUpdate ? (
-                <Button type="button" variant="outline" className="min-h-10 px-2" aria-label="Resume batch" onClick={resumeBatch} disabled={busy}>
+                <Button type="button" variant="outline" className="px-2" aria-label="Resume batch" onClick={resumeBatch} disabled={busy}>
                   {actionPending === 'resume' ? <Loader2 className="size-4 animate-spin" /> : <Clock3 className="size-4" />} <span className="hidden sm:inline">Resume</span>
                 </Button>
               ) : null}
@@ -194,7 +194,7 @@ export function BatchWorkspace({
                     <Button
                       type="button"
                       variant="outline"
-                      className="min-h-11"
+                     
                       onClick={() => onNavigate(entries.length)}
                       disabled={entries.length === 0}
                     >
@@ -202,22 +202,22 @@ export function BatchWorkspace({
                     </Button>
                   ) : null}
                   {!isReadOnly && canDiscard ? (
-                    <Button type="button" variant="destructive" className="min-h-11" onClick={openDiscard} disabled={busy}>
+                    <Button type="button" variant="destructive" onClick={openDiscard} disabled={busy}>
                       <XCircle className="size-4" /> Discard batch
                     </Button>
                   ) : null}
                   {!isReadOnly ? (
                     <DialogClose asChild>
-                      <Button type="button" variant="ghost" className="min-h-11" disabled={busy}>Cancel</Button>
+                      <Button type="button" variant="ghost" disabled={busy}>Cancel</Button>
                     </DialogClose>
                   ) : null}
                   {!isReadOnly ? (
-                    <Button type="button" className="min-h-11" onClick={openConfirm} disabled={!canConfirm || !canConfirmNow || busy || !isActive}>
+                    <Button type="button" onClick={openConfirm} disabled={!canConfirm || !canConfirmNow || busy || !isActive}>
                       {actionPending === 'confirm' ? <Loader2 className="size-4 animate-spin" /> : <CheckCircle2 className="size-4" />}
                       Confirm rack-out
                     </Button>
                   ) : (
-                    <DialogClose asChild><Button type="button" variant="outline" className="col-span-2 min-h-11 sm:col-span-1">Close</Button></DialogClose>
+                    <DialogClose asChild><Button type="button" variant="outline" className="col-span-2 sm:col-span-1">Close</Button></DialogClose>
                   )}
                 </div>
               </div>
@@ -250,7 +250,7 @@ export function BatchWorkspace({
                     <Button
                       type="button"
                       variant="outline"
-                      className="min-h-11 px-2 sm:px-3"
+                      className="px-2 sm:px-3"
                       onClick={() => onNavigate(sequence - 1)}
                       disabled={sequence <= 1}
                     >
@@ -260,7 +260,7 @@ export function BatchWorkspace({
                       <Button
                         type="button"
                         variant="outline"
-                        className="min-h-11 px-2 sm:px-3"
+                        className="px-2 sm:px-3"
                         onClick={() => saveDecision(currentEntry, 'UNPROCESSED')}
                         disabled={!canMutateCurrent || packagingPendingEntryId === currentEntry.id}
                       >Undo skip</Button>
@@ -268,14 +268,14 @@ export function BatchWorkspace({
                       <Button
                         type="button"
                         variant="outline"
-                        className="min-h-11 px-2 sm:px-3"
+                        className="px-2 sm:px-3"
                         onClick={() => requestSkip(currentEntry)}
                         disabled={!canMutateCurrent || packagingPendingEntryId !== null}
                       ><SkipForward className="size-4" /> Skip</Button>
                     )}
                     <Button
                       type="button"
-                      className="min-h-11 px-2 sm:px-3"
+                      className="px-2 sm:px-3"
                       onClick={() => onNavigate(sequence + 1)}
                       disabled={sequence > entries.length}
                     >

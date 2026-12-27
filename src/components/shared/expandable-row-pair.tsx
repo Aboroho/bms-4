@@ -100,7 +100,7 @@ export function MobileDisclosure({
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         data-mobile-compact
-        className="flex min-h-11 w-full items-center justify-between gap-2 border-t bg-muted/30 px-4 py-2.5 text-left text-xs font-semibold text-muted-foreground transition-colors hover:bg-primary/[0.04] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex w-full items-center justify-between gap-2 border-t bg-muted/30 px-4 py-2.5 text-left text-xs font-semibold text-muted-foreground transition-colors hover:bg-primary/[0.04] hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <span>{open ? 'Hide details' : label}</span>
         <ChevronDown className={cn('size-4 shrink-0 transition-transform', open && 'rotate-180')} aria-hidden />

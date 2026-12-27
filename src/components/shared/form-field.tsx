@@ -53,13 +53,13 @@ export function FormField({
   return (
     <div className={cn('space-y-1.5', className)} data-field={id} data-invalid={errorText ? 'true' : undefined}>
       {/*
-        Fixed minimum height: a label is `leading-none` (~14px) but the help
-        button is 20px, so without this a field WITH a tooltip sat 6px lower
-        than its neighbour in the same row and the inputs stopped aligning —
-        worst on phones, where these fields sit side by side.
+        The label row height comes from the label text alone: the label uses
+        `leading-4` (16px) and the help trigger is 16px, so a field with a
+        tooltip occupies exactly the same height as one without — no reserved
+        space, no `min-h-*` placeholder (measured in the browser tests).
       */}
-      <div className="flex min-h-5 items-center gap-0.5 sm:gap-1">
-        <Label htmlFor={id} className="flex items-center gap-0.5 sm:gap-1">
+      <div className="flex items-center gap-1">
+        <Label htmlFor={id} className="flex items-center gap-0.5 leading-4 sm:gap-1">
           {label}
           {required ? (
             <span className="text-destructive" aria-hidden>
@@ -117,25 +117,61 @@ export function FieldHelp({
   description: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
   const plainLabel = typeof label === 'string' ? label : 'this field';
+
+  /*
+   * Dismissal beyond Radix's hover/focus handling: a tap-opened tooltip must
+   * not linger detached from its label. Close on outside pointer-down and on
+   * ancestor scroll (but not when the tooltip's own long text is scrolled).
+   * Escape is handled by Radix via `onOpenChange`.
+   */
+  React.useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (triggerRef.current?.contains(target)) return;
+      if (document.getElementById(id)?.contains(target)) return;
+      setOpen(false);
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target as Node | null;
+      if (target instanceof Element && target.closest('[data-slot="tooltip"]')) return;
+      setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open, id]);
+
   return (
     <Tooltip open={open} onOpenChange={setOpen}>
       <TooltipTrigger
+        ref={triggerRef}
         type="button"
         aria-label={`About ${plainLabel}`}
         aria-describedby={id}
         data-testid={`field-help-${id}`}
         onClick={(event) => {
           // A tap on a phone has no hover to reveal the tooltip, so it toggles.
+          // preventDefault keeps the tap from also activating the field's label.
           event.preventDefault();
           setOpen((current) => !current);
         }}
-        className="inline-flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted-foreground outline-none transition-colors after:absolute after:-inset-1 after:content-[''] hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <Info className="size-3.5" aria-hidden />
         <span className="sr-only">{description}</span>
       </TooltipTrigger>
-      <TooltipContent id={id} side="top" className="max-w-[16rem] text-left font-normal">
+      <TooltipContent
+        id={id}
+        side="top"
+        className="max-h-[min(50vh,20rem)] w-fit max-w-[min(16rem,calc(100vw-2rem))] overflow-y-auto text-left font-normal"
+      >
         {description}
       </TooltipContent>
     </Tooltip>

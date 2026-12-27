@@ -57,7 +57,7 @@ describe('responsive list filters', () => {
     );
 
     const trigger = await screen.findByRole('button', { name: 'Filters, 2 active' });
-    expect(trigger).toHaveClass('h-11', 'w-11');
+    expect(trigger).toHaveClass('h-10', 'w-10');
     expect(screen.getByRole('textbox', { name: 'Search records' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Search' })).toBeInTheDocument();
 

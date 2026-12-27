@@ -462,13 +462,13 @@ describe('stock product list', () => {
     expect(footer.querySelector('[data-expand-toggle]')!.className).toContain('ml-auto');
   });
 
-  it('keeps the mobile product actions compact without touching the global button', () => {
+  it('keeps the mobile product actions compact at the shared small size', () => {
     render(<StockProductList rows={[twoAxisProduct]} />);
     const footer = screen.getAllByRole('listitem')[0]!.querySelector('[data-slot="product-card-footer"]')!;
     const buttons = Array.from(footer.querySelectorAll('button'));
     expect(buttons).toHaveLength(3);
     for (const button of buttons) {
-      // ~32px: the shared 44px mobile minimum is overridden here, per call site.
+      // ~32px footer actions at every width.
       expect(button.className).toContain('min-h-8');
       expect(button.className).toContain('text-xs');
     }
@@ -477,10 +477,10 @@ describe('stock product list', () => {
       expect(button.className).toContain('px-2');
       expect(button.querySelector('svg')!.getAttribute('class')).toContain('size-3.5');
     }
-    // The shared button itself is untouched, so other modules keep their sizing.
+    // The shared button carries no blanket mobile minimum; icon-sm is a true 32px square.
     const source = readFileSync(path.resolve(__dirname, '../../src/components/ui/button.tsx'), 'utf8');
-    expect(source).toContain('min-h-11');
-    expect(source).toContain('"icon-sm": "size-8 min-w-11 md:min-w-0"');
+    expect(source).not.toContain('min-h-11');
+    expect(source).toContain('"icon-sm": "size-8 min-h-8"');
   });
 
   it('puts each variant action in its own footer row and opens store quantities in the dialog', async () => {

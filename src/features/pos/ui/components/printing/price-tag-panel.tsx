@@ -52,7 +52,7 @@ export function PriceTagPanel({
           <NumberControl id="tag-variant-size" label="Variant font" value={s.variantFontSizePt} onChange={(v) => onChange({ variantFontSizePt: v })} min={4} max={18} step={0.5} suffix="pt" />
           <NumberControl id="tag-price-size" label="Price font" value={s.priceFontSizePt} onChange={(v) => onChange({ priceFontSizePt: v })} min={6} max={36} step={0.5} suffix="pt" />
           <SelectControl id="tag-price-weight" label="Price weight" value={s.priceWeight} onChange={(v) => onChange({ priceWeight: v })} options={WEIGHT_OPTIONS} />
-          <TextControl id="tag-price-prefix" label="Price prefix" value={s.pricePrefix} onChange={(v) => onChange({ pricePrefix: v })} maxLength={12} hint="e.g. ৳ or BDT" />
+          <TextControl id="tag-price-prefix" label="Price prefix" value={s.pricePrefix} onChange={(v) => onChange({ pricePrefix: v })} maxLength={12} description="e.g. ৳ or BDT" />
         </div>
         <ToggleGrid
           label="Label fields"
@@ -95,7 +95,7 @@ export function PriceTagPanel({
             onChange={(v) => onChange({ pageOrientation: v })}
             options={[{ value: 'portrait', label: 'Portrait' }, { value: 'landscape', label: 'Landscape' }]}
           />
-          <NumberControl id="tag-page-width" label="Page width" value={s.pageWidthMm} onChange={(v) => onChange({ pageWidthMm: v })} min={20} max={500} step={1} suffix="mm" hint="Portrait sheet; landscape swaps the sides." />
+          <NumberControl id="tag-page-width" label="Page width" value={s.pageWidthMm} onChange={(v) => onChange({ pageWidthMm: v })} min={20} max={500} step={1} suffix="mm" description="Portrait sheet; landscape swaps the sides." />
           <NumberControl id="tag-page-height" label="Page height" value={s.pageHeightMm} onChange={(v) => onChange({ pageHeightMm: v })} min={20} max={500} step={1} suffix="mm" />
           <NumberControl id="tag-labels-per-row" label="Labels per row" value={s.labelsPerRow} onChange={(v) => onChange({ labelsPerRow: Math.max(1, Math.round(v)) })} min={1} max={20} step={1} />
           <NumberControl id="tag-labels-per-column" label="Labels per column" value={s.labelsPerColumn} onChange={(v) => onChange({ labelsPerColumn: Math.max(1, Math.round(v)) })} min={1} max={50} step={1} />

@@ -85,7 +85,7 @@ export function FormStages({ stages, className }: { stages: FormStage[]; classNa
                 onClick={() => jump(stage.id)}
                 aria-current={stage.id === active ? 'step' : undefined}
                 aria-label={`${index + 1} of ${stages.length}: ${stage.label}${stage.error ? ', needs attention' : stage.done ? ', done' : ''}`}
-                className="group flex min-h-11 min-w-0 flex-1 items-center"
+                className="group flex min-h-9 min-w-0 flex-1 items-center"
               >
                 <span
                   aria-hidden

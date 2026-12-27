@@ -102,7 +102,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     !exchangeGoodsAlreadyReceived &&
     (PRE_DISPATCH_STATUSES.includes(order.status) || (order.status === 'CANCELLED' && hasPendingExchangeLinksAsNew));
   return (
-    <div className="space-y-5" data-compact-controls>
+    <div className="space-y-5">
       <PageHeader
         title={
           /*

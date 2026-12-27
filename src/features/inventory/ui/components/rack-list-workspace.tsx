@@ -117,7 +117,7 @@ export function RackListWorkspace({
     <div className="space-y-4">
       {view === 'racks' && canManage ? (
         <div className="flex justify-end">
-          <Button type="button" className="min-h-11" onClick={() => setCreateOpen(true)} disabled={pending}>
+          <Button type="button" onClick={() => setCreateOpen(true)} disabled={pending}>
             <Plus className="size-4" /> Add rack
           </Button>
         </div>
@@ -259,8 +259,8 @@ function RackNumberDialog({
       mobileDefaultHeight={0.5}
       footer={(
         <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-          <Button type="button" variant="outline" className="min-h-11" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
-          <Button type="submit" form="rack-number-form" className="min-h-11" disabled={pending || !valid}>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={pending}>Cancel</Button>
+          <Button type="submit" form="rack-number-form" disabled={pending || !valid}>
             {pending ? <Loader2 className="size-4 animate-spin" /> : null} {submitLabel}
           </Button>
         </div>
@@ -279,7 +279,6 @@ function RackNumberDialog({
           required
           autoFocus
           disabled={pending}
-          className="min-h-11"
         />
         {!valid && value.trim() ? <p className="text-xs text-destructive">Enter a positive whole number.</p> : null}
       </form>
@@ -356,7 +355,7 @@ function RackCard({
         {canManage && occupied ? <p className="text-xs text-muted-foreground">Empty this rack to edit or delete it.</p> : null}
         {canView ? (
           <details className="group border-t pt-2" onToggle={toggleDetails}>
-            <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-md px-1 text-sm font-medium hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-md px-1 py-2 text-sm font-medium hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
               <span>View variants in this rack</span>
               {loading ? <Loader2 className="size-4 animate-spin" /> : <ChevronDown className="size-4 transition-transform group-open:rotate-180" />}
             </summary>
@@ -372,7 +371,7 @@ function RackCard({
                     <p className="truncate text-xs text-muted-foreground">{item.title}{item.variantLabel ? ` · ${item.variantLabel}` : ''}</p>
                   </div>
                   <span className="shrink-0 text-sm font-semibold tabular-nums text-success">× {item.quantity}</span>
-                  <Button asChild size="sm" variant="outline" className="min-h-10 shrink-0 px-2">
+                  <Button asChild size="sm" variant="outline" className="shrink-0 px-2">
                     <Link href={`/products/${item.productId}`}>View product</Link>
                   </Button>
                 </div>
@@ -422,13 +421,13 @@ function VariantCard({ variant, storeId }: { variant: RackVariantSummary; storeI
           {variant.pendingOut > 0 ? <Badge className="border-warning/40 bg-warning/10 text-warning-foreground">Rack-out pending <span className="ml-1 tabular-nums">{variant.pendingOut}</span></Badge> : null}
         </div>
         <details className="group border-t pt-2" onToggle={toggleDetails}>
-          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-md px-1 text-sm font-medium hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-md px-1 py-2 text-sm font-medium hover:bg-accent/50 [&::-webkit-details-marker]:hidden">
             <span>Show rack quantities</span>
             {loading ? <Loader2 className="size-4 animate-spin" /> : <ChevronDown className="size-4 transition-transform group-open:rotate-180" />}
           </summary>
           <div className="space-y-2 pb-1 pt-2">
             {details?.ok ? details.data.racks.length ? details.data.racks.map((rack) => (
-              <div key={rack.id} className="flex min-h-11 items-center justify-between rounded-lg border px-3 py-2 text-sm">
+              <div key={rack.id} className="flex items-center justify-between rounded-lg border px-3 py-2 text-sm">
                 <span>Rack {rack.number}</span>
                 <span className="font-semibold tabular-nums text-success">{rack.quantity}</span>
               </div>

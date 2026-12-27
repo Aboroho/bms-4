@@ -387,7 +387,7 @@ export function ReadyParcelWorkspace({
             </div>
             <Button
               type="button"
-              className="min-h-11 shrink-0"
+              className="shrink-0"
               onClick={() => void openBatch(activeBatch.id)}
               disabled={loadingBatchId !== null}
             >
@@ -407,7 +407,7 @@ export function ReadyParcelWorkspace({
           <CardContent className="space-y-3">
             {readiness.blocked ? <PendingRackWorkWarning readiness={readiness} /> : null}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-end">
-              <Button className="min-h-11" onClick={() => void startBatch()} disabled={actionPending === 'start' || eligibleForStart === 0 || readiness.blocked}>
+              <Button onClick={() => void startBatch()} disabled={actionPending === 'start' || eligibleForStart === 0 || readiness.blocked}>
                 {actionPending === 'start' ? <Loader2 className="size-4 animate-spin" /> : <PackageCheck className="size-4" />}
                 Start batch
               </Button>
@@ -493,7 +493,7 @@ export function ReadyParcelWorkspace({
               Nothing is moved and the orders stay as they are. Type <strong>DISCARD</strong> to confirm.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <Input autoComplete="off" aria-label="Type DISCARD to confirm" value={discardText} onChange={(event) => setDiscardText(event.target.value)} placeholder="Type DISCARD" className="min-h-11" disabled={actionPending === 'discard'} />
+          <Input autoComplete="off" aria-label="Type DISCARD to confirm" value={discardText} onChange={(event) => setDiscardText(event.target.value)} placeholder="Type DISCARD" disabled={actionPending === 'discard'} />
           <AlertDialogFooter>
             <AlertDialogCancel disabled={actionPending === 'discard'}>Keep batch</AlertDialogCancel>
             <AlertDialogAction
@@ -550,10 +550,10 @@ export function PendingRackWorkWarning({ readiness }: { readiness: ReadyParcelPa
         </ul>
         <div className="flex flex-wrap gap-2">
           {readiness.pendingInHref ? (
-            <Button asChild variant="outline" className="min-h-10"><Link href={readiness.pendingInHref}>Open pending rack-in</Link></Button>
+            <Button asChild variant="outline"><Link href={readiness.pendingInHref}>Open pending rack-in</Link></Button>
           ) : null}
           {readiness.pendingOutHref ? (
-            <Button asChild variant="outline" className="min-h-10"><Link href={readiness.pendingOutHref}>Open pending rack-out</Link></Button>
+            <Button asChild variant="outline"><Link href={readiness.pendingOutHref}>Open pending rack-out</Link></Button>
           ) : null}
         </div>
       </AlertDescription>

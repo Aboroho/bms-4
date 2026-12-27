@@ -12,6 +12,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { CopyButton } from '@/components/shared/copy-button';
+import { FieldHelp } from '@/components/shared/form-field';
 import { CourierWebhookGuide } from './courier-webhook-guide';
 import { clearCourierAccountAction, saveCourierAccountAction, testCourierConnectionAction } from '@/features/courier/server/actions';
 import { can } from '@/lib/auth/authorize';
@@ -263,9 +264,12 @@ function ProviderCard({
         <form onSubmit={save} className="space-y-3">
           {provider.credentialFields.map((field) => (
             <div key={field.key} className="space-y-1.5">
-              <Label htmlFor={`${provider.id}-${field.key}`} className="text-xs">
-                {field.label}{field.required ? ' *' : ''}
-              </Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor={`${provider.id}-${field.key}`} className="text-xs leading-4">
+                  {field.label}{field.required ? ' *' : ''}
+                </Label>
+                {field.hint ? <FieldHelp id={`${provider.id}-${field.key}-help`} label={field.label} description={field.hint} /> : null}
+              </div>
               {field.inputType === 'select' && field.options ? (
                 <Select
                   value={fieldValues[field.key] ?? account?.fields[field.key] ?? field.options[0]?.value ?? ''}
@@ -293,7 +297,6 @@ function ProviderCard({
                   autoComplete="off"
                 />
               )}
-              {field.hint ? <p className="text-xs text-muted-foreground">{field.hint}</p> : null}
             </div>
           ))}
 

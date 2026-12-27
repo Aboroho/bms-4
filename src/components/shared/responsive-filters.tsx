@@ -58,7 +58,7 @@ export function ResponsiveFilters({
       type="button"
       variant={hasActive ? "soft" : "outline"}
       aria-label={`${triggerLabel}${hasActive ? `, ${activeCount} active` : ""}`}
-      className="h-11 w-11 min-w-11 shrink-0 rounded-xl p-0 md:h-9 md:w-auto md:min-w-0 md:gap-2 md:px-3"
+      className="h-10 w-10 min-w-10 shrink-0 rounded-xl p-0 md:h-9 md:w-auto md:min-w-0 md:gap-2 md:px-3"
       onClick={onClick}
     >
       <SlidersHorizontal className="size-4" aria-hidden="true" />

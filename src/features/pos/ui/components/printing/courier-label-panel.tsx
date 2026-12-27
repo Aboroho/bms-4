@@ -57,9 +57,9 @@ export function CourierLabelPanel({
           <NumberControl id="courier-safe-margin" label="Safe margin" value={s.safeMarginMm} onChange={(v) => onChange({ safeMarginMm: v })} min={0} max={10} step={0.5} suffix="mm" />
           <NumberControl id="courier-border-width" label="Border thickness" value={s.borderWidthMm} onChange={(v) => onChange({ borderWidthMm: v })} min={0} max={2} step={0.1} suffix="mm" />
           <ColorControl id="courier-border-color" label="Border colour" value={s.borderColor} onChange={(v) => onChange({ borderColor: v })} />
-          <NumberControl id="courier-header-ratio" label="Header share" value={s.headerRatioPercent} onChange={(v) => onChange({ headerRatioPercent: v })} min={35} max={75} step={1} suffix="%" hint="How much of the label the recipient block may use." />
+          <NumberControl id="courier-header-ratio" label="Header share" value={s.headerRatioPercent} onChange={(v) => onChange({ headerRatioPercent: v })} min={35} max={75} step={1} suffix="%" description="How much of the label the recipient block may use." />
           <NumberControl id="courier-section-spacing" label="Section spacing" value={s.sectionSpacingMm} onChange={(v) => onChange({ sectionSpacingMm: v })} min={0} max={6} step={0.1} suffix="mm" />
-          <NumberControl id="courier-items-top-gap" label="Gap before items" value={s.itemsTopGapMm} onChange={(v) => onChange({ itemsTopGapMm: v })} min={0} max={6} step={0.1} suffix="mm" hint="Space between the header and the item table." />
+          <NumberControl id="courier-items-top-gap" label="Gap before items" value={s.itemsTopGapMm} onChange={(v) => onChange({ itemsTopGapMm: v })} min={0} max={6} step={0.1} suffix="mm" description="Space between the header and the item table." />
         </div>
       </SettingsGroupItem>
 
@@ -75,7 +75,7 @@ export function CourierLabelPanel({
 
       <SettingsGroupItem value="brand" title="Brand and order number">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <TextControl id="courier-brand-name" label="Brand / business name" value={s.brandName} onChange={(v) => onChange({ brandName: v })} maxLength={120} hint="Blank uses the order's brand." className="sm:col-span-2" />
+          <TextControl id="courier-brand-name" label="Brand / business name" value={s.brandName} onChange={(v) => onChange({ brandName: v })} maxLength={120} description="Blank uses the order's brand." className="sm:col-span-2" />
           <NumberControl id="courier-brand-size" label="Brand font" value={s.brandFontSizePt} onChange={(v) => onChange({ brandFontSizePt: v })} min={6} max={20} step={0.5} suffix="pt" />
           <SelectControl id="courier-brand-weight" label="Brand weight" value={s.brandWeight} onChange={(v) => onChange({ brandWeight: v })} options={WEIGHT_OPTIONS} />
           <SelectControl id="courier-brand-align" label="Brand alignment" value={s.brandAlign} onChange={(v) => onChange({ brandAlign: v })} options={ALIGN_OPTIONS} />
@@ -86,9 +86,9 @@ export function CourierLabelPanel({
           <NumberControl id="courier-order-line-height" label="Order number line height" value={s.orderLineHeight} onChange={(v) => onChange({ orderLineHeight: v })} min={1} max={1.8} step={0.02} suffix="×" />
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <TextControl id="courier-logo-url" label="Brand image URL" value={s.logoUrl} onChange={(v) => onChange({ logoUrl: v })} maxLength={1000} hint="Blank shows no image. Aspect ratio is preserved inside the box." className="sm:col-span-2" />
+          <TextControl id="courier-logo-url" label="Brand image URL" value={s.logoUrl} onChange={(v) => onChange({ logoUrl: v })} maxLength={1000} description="Blank shows no image. Aspect ratio is preserved inside the box." className="sm:col-span-2" />
           <NumberControl id="courier-logo-width" label="Brand image width" value={s.logoWidthMm} onChange={(v) => onChange({ logoWidthMm: v })} min={8} max={90} step={1} suffix="mm" />
-          <NumberControl id="courier-logo-height" label="Brand image height" value={s.logoHeightMm} onChange={(v) => onChange({ logoHeightMm: v })} min={4} max={60} step={1} suffix="mm" hint="Reserved in the layout so the image can never overlap the details." />
+          <NumberControl id="courier-logo-height" label="Brand image height" value={s.logoHeightMm} onChange={(v) => onChange({ logoHeightMm: v })} min={4} max={60} step={1} suffix="mm" description="Reserved in the layout so the image can never overlap the details." />
         </div>
         <ToggleGrid
           label="Identity fields"
@@ -144,11 +144,11 @@ export function CourierLabelPanel({
           ]}
         />
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <TextControl id="courier-booked-label" label="Booked label" value={s.bookedLabel} onChange={(v) => onChange({ bookedLabel: v })} maxLength={20} hint="Shown under the order number." />
+          <TextControl id="courier-booked-label" label="Booked label" value={s.bookedLabel} onChange={(v) => onChange({ bookedLabel: v })} maxLength={20} description="Shown under the order number." />
           <NumberControl id="courier-booked-size" label="Booked font" value={s.bookedFontSizePt} onChange={(v) => onChange({ bookedFontSizePt: v })} min={5} max={12} step={0.25} suffix="pt" />
           <SelectControl id="courier-booked-weight" label="Booked weight" value={s.bookedWeight} onChange={(v) => onChange({ bookedWeight: v })} options={WEIGHT_OPTIONS} />
           <NumberControl id="courier-dates-line-height" label="Booked line height" value={s.datesLineHeight} onChange={(v) => onChange({ datesLineHeight: v })} min={1} max={1.8} step={0.02} suffix="×" />
-          <TextControl id="courier-printed-label" label="Printed-on label" value={s.printedLabel} onChange={(v) => onChange({ printedLabel: v })} maxLength={20} hint="Bottom-right footer of every page." />
+          <TextControl id="courier-printed-label" label="Printed-on label" value={s.printedLabel} onChange={(v) => onChange({ printedLabel: v })} maxLength={20} description="Bottom-right footer of every page." />
           <NumberControl id="courier-printed-size" label="Printed-on font" value={s.printedOnFontSizePt} onChange={(v) => onChange({ printedOnFontSizePt: v })} min={5} max={12} step={0.25} suffix="pt" />
           <SelectControl id="courier-printed-weight" label="Printed-on weight" value={s.printedOnWeight} onChange={(v) => onChange({ printedOnWeight: v })} options={WEIGHT_OPTIONS} />
           <NumberControl id="courier-printed-line-height" label="Printed-on line height" value={s.printedOnLineHeight} onChange={(v) => onChange({ printedOnLineHeight: v })} min={1} max={1.8} step={0.02} suffix="×" />
@@ -166,7 +166,7 @@ export function CourierLabelPanel({
           />
           <NumberControl id="courier-barcode-height" label="Barcode height" value={s.barcodeHeightMm} onChange={(v) => onChange({ barcodeHeightMm: v })} min={6} max={40} step={0.5} suffix="mm" />
           <NumberControl id="courier-barcode-margin" label="Barcode margin" value={s.barcodeMarginMm} onChange={(v) => onChange({ barcodeMarginMm: v })} min={0} max={6} step={0.05} suffix="mm" />
-          <NumberControl id="courier-barcode-quiet-zone" label="Quiet zone" value={s.barcodeQuietZoneMm} onChange={(v) => onChange({ barcodeQuietZoneMm: v })} min={2} max={8} step={0.5} suffix="mm" hint="Light margin required on both sides." />
+          <NumberControl id="courier-barcode-quiet-zone" label="Quiet zone" value={s.barcodeQuietZoneMm} onChange={(v) => onChange({ barcodeQuietZoneMm: v })} min={2} max={8} step={0.5} suffix="mm" description="Light margin required on both sides." />
         </div>
         <ToggleGrid
           label="Barcode fields"
@@ -205,7 +205,7 @@ export function CourierLabelPanel({
           <SelectControl id="courier-column-heading-weight" label="Column headings weight" value={s.columnHeadingWeight} onChange={(v) => onChange({ columnHeadingWeight: v })} options={WEIGHT_OPTIONS} />
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <NumberControl id="courier-sku-weight-col" label="SKU column share" value={s.skuColumnWeight} onChange={(v) => onChange({ skuColumnWeight: v })} min={0.4} max={4} step={0.05} suffix="fr" hint="Relative shares; SKU takes the flexible remainder." />
+          <NumberControl id="courier-sku-weight-col" label="SKU column share" value={s.skuColumnWeight} onChange={(v) => onChange({ skuColumnWeight: v })} min={0.4} max={4} step={0.05} suffix="fr" description="Relative shares; SKU takes the flexible remainder." />
           <NumberControl id="courier-price-weight-col" label="Price column share" value={s.priceColumnWeight} onChange={(v) => onChange({ priceColumnWeight: v })} min={0.1} max={1.2} step={0.05} suffix="fr" />
           <NumberControl id="courier-qty-weight-col" label="Quantity column share" value={s.quantityColumnWeight} onChange={(v) => onChange({ quantityColumnWeight: v })} min={0.05} max={0.8} step={0.05} suffix="fr" />
           <NumberControl id="courier-total-weight-col" label="Total column share" value={s.totalColumnWeight} onChange={(v) => onChange({ totalColumnWeight: v })} min={0.1} max={1.5} step={0.02} suffix="fr" />

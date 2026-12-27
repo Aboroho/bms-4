@@ -125,6 +125,120 @@ describe('FormField static help tooltip', () => {
   });
 });
 
+describe('FormField tooltip layout contract', () => {
+  afterEach(cleanup);
+
+  it('reserves no layout space when there is no description: no help button, no min-height on the label row', () => {
+    render(
+      <FormField id="note" label="Note">
+        <input id="note" />
+      </FormField>,
+    );
+    const label = screen.getByText('Note').closest('[data-slot="label"]')!;
+    const row = label.parentElement!;
+    expect(row.className).not.toContain('min-h-');
+    // The label carries the row height itself (16px line box) whether or not
+    // a help trigger sits beside it.
+    expect(label).toHaveClass('leading-4');
+    expect(document.querySelector('[data-testid="field-help-note-help"]')).toBeNull();
+  });
+
+  it('keeps the help trigger at 16px with no row-stretching min-height', () => {
+    render(
+      <FormField id="weight" label="Weight" description="The actual weight.">
+        <input id="weight" />
+      </FormField>,
+    );
+    const help = screen.getByRole('button', { name: 'About Weight' });
+    expect(help).toHaveClass('size-4', 'shrink-0');
+    expect(help).not.toHaveClass('size-5');
+    const row = help.parentElement!;
+    expect(row.className).not.toContain('min-h-');
+    expect(row).toContainElement(screen.getByText('Weight').closest('[data-slot="label"]')!);
+  });
+
+  it('renders required and optional markers without affecting the help trigger', () => {
+    render(
+      <>
+        <FormField id="a" label="Required field" required description="Why it is required.">
+          <input id="a" />
+        </FormField>
+        <FormField id="b" label="Optional field" optionalLabel="optional" description="Why it may be skipped.">
+          <input id="b" />
+        </FormField>
+      </>,
+    );
+    expect(screen.getByRole('button', { name: 'About Required field' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'About Optional field' })).toBeInTheDocument();
+    expect(screen.getByText('(optional)')).toBeInTheDocument();
+  });
+
+  it('supports long wrapping labels with a description', () => {
+    render(
+      <FormField id="long" label="A very long field label that wraps onto a second line on a narrow phone screen" description="Explanation text.">
+        <input id="long" />
+      </FormField>,
+    );
+    expect(screen.getByRole('button', { name: /About A very long field label/ })).toBeInTheDocument();
+  });
+
+  it('dismisses a tap-opened tooltip on outside tap and on scroll', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <FormField id="weight" label="Weight" description="The actual weight.">
+          <input id="weight" />
+        </FormField>
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    await user.click(screen.getByRole('button', { name: 'About Weight' }));
+    await waitFor(() => expect(screen.getByRole('tooltip')).toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: 'Elsewhere' }));
+    await waitFor(() => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument());
+
+    await user.click(screen.getByRole('button', { name: 'About Weight' }));
+    await waitFor(() => expect(screen.getByRole('tooltip')).toBeInTheDocument());
+    fireEvent.scroll(document);
+    await waitFor(() => expect(screen.queryByRole('tooltip')).not.toBeInTheDocument());
+  });
+
+  it('does not activate the field label when the help icon is tapped', async () => {
+    const user = userEvent.setup();
+    render(
+      <FormField id="weight" label="Weight" description="The actual weight.">
+        <input id="weight" />
+      </FormField>,
+    );
+    const input = screen.getByLabelText('Weight');
+    await user.click(screen.getByRole('button', { name: 'About Weight' }));
+    await waitFor(() => expect(screen.getByRole('tooltip')).toBeInTheDocument());
+    // The tap toggles help only — it must not focus/activate the labelled field.
+    expect(document.activeElement).not.toBe(input);
+  });
+
+  it('closes the previous tooltip when another field help is opened', async () => {
+    const user = userEvent.setup();
+    render(
+      <>
+        <FormField id="one" label="First" description="First explanation.">
+          <input id="one" />
+        </FormField>
+        <FormField id="two" label="Second" description="Second explanation.">
+          <input id="two" />
+        </FormField>
+      </>,
+    );
+    await user.click(screen.getByRole('button', { name: 'About First' }));
+    await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('First explanation.'));
+    await user.click(screen.getByRole('button', { name: 'About Second' }));
+    await waitFor(() => expect(screen.getByRole('tooltip')).toHaveTextContent('Second explanation.'));
+    // Only one tooltip is ever open at a time.
+    expect(screen.getAllByRole('tooltip')).toHaveLength(1);
+  });
+});
+
 describe('DateInput', () => {
   afterEach(cleanup);
 

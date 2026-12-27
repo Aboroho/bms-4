@@ -514,7 +514,7 @@ export function CourierInvoiceBulkPrintDialog({
               </div>
 
               <div className="space-y-2 md:hidden">
-                <label className="flex min-h-11 items-center gap-2 rounded-md border bg-muted/40 px-3 text-sm font-medium">
+                <label className="flex items-center gap-2 rounded-md border bg-muted/40 px-3 py-2.5 text-sm font-medium">
                   <input
                     ref={mobileSelectAllRef}
                     type="checkbox"

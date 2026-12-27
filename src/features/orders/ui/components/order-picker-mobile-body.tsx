@@ -409,7 +409,7 @@ export function OrderPickerMobileBody({ api }: { api: OrderProductPickerApi }) {
               <ChevronRight className="size-4" />
             </Button>
           </div>
-          <Button type="button" className="min-h-10" onClick={() => onOpenChange(false)}>
+          <Button type="button" onClick={() => onOpenChange(false)}>
             <Check className="size-4" /> Done
           </Button>
         </div>

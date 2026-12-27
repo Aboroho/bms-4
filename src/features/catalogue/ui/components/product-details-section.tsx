@@ -245,7 +245,7 @@ export function CategoryAttributesAndSizeGuide({
         ) : (
           <div className="grid gap-4 sm:grid-cols-2">
             {fields.map((field) => (
-              <FormField key={field.id} id={`catattr-${field.id}`} label={field.name} hint={field.isFilterable ? 'Filterable attribute' : undefined}>
+              <FormField key={field.id} id={`catattr-${field.id}`} label={field.name} description={field.isFilterable ? 'Filterable attribute' : undefined}>
                 {field.inputType === 'SELECT' ? (
                   <Select value={values[field.id] || 'none'} onValueChange={(value) => onValuesChange({ ...values, [field.id]: value === 'none' ? '' : value })}>
                     <SelectTrigger id={`catattr-${field.id}`}>

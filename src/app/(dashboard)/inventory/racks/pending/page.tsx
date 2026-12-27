@@ -61,7 +61,7 @@ export default async function PendingRackPage({ searchParams }: { searchParams: 
   return (
     <div className="space-y-4">
       <RackPageHeader title="Pending rack assign" description={selection.store.name} active="pending" stores={selection.stores} storeId={storeId} availableSections={availableSections} />
-      <nav aria-label="Pending rack task" role="tablist" className="flex min-h-11 w-fit max-w-full items-center gap-1 rounded-xl border bg-card p-1">
+      <nav aria-label="Pending rack task" role="tablist" className="flex w-fit max-w-full items-center gap-1 rounded-xl border bg-card p-1">
         {(canView || canRackIn) ? <Link href={taskHref('IN')} role="tab" aria-selected={task === 'IN'} className={`rounded-lg px-3 py-2 text-sm font-medium ${task === 'IN' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Rack in</Link> : null}
         {(canView || canRackOut) ? <Link href={taskHref('OUT')} role="tab" aria-selected={task === 'OUT'} className={`rounded-lg px-3 py-2 text-sm font-medium ${task === 'OUT' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Rack out</Link> : null}
       </nav>
@@ -70,8 +70,8 @@ export default async function PendingRackPage({ searchParams }: { searchParams: 
         <form method="get" action="/inventory/racks/pending" role="search" className="flex w-full items-center gap-2 sm:max-w-sm">
           <input type="hidden" name="store" value={storeId} /><input type="hidden" name="task" value={task} />
           <label htmlFor="pending-rack-search" className="sr-only">Search by SKU or variant name</label>
-          <Input id="pending-rack-search" name="q" defaultValue={q} placeholder="Search SKU or variant name" className="min-h-11" />
-          <Button type="submit" variant="outline" className="min-h-11 min-w-11 px-3" aria-label="Search pending rack work"><Search className="size-4" /><span className="sr-only sm:not-sr-only">Search</span></Button>
+          <Input id="pending-rack-search" name="q" defaultValue={q} placeholder="Search SKU or variant name" />
+          <Button type="submit" variant="outline" className="px-3" aria-label="Search pending rack work"><Search className="size-4" /><span className="sr-only sm:not-sr-only">Search</span></Button>
         </form>
       </div>
       <RackPendingWorkspace key={storeId} task={task} rows={result.rows} racks={racks} canRackIn={canRackIn} canRackOut={canRackOut} />

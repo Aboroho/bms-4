@@ -163,10 +163,14 @@
     min-height: 100dvh;
     text-rendering: optimizeLegibility;
   }
-  /* Touch targets: interactive elements stay at least 44px on touch devices */
+  /*
+   * Touch targets: controls use their compact component heights (32–40px) at
+   * every width — there is intentionally no blanket 44px inflation for
+   * buttons, inputs or selects. Only links explicitly marked
+   * `data-touch-target` (primary name links in cards/lists, where the whole
+   * row is the target) keep a 44px minimum on touch devices.
+   */
   @media (pointer: coarse) {
-    button:not([data-compact]):not([data-mobile-compact]):not([role="checkbox"]):not([role="radio"]):not([role="switch"]),
-    [role="button"]:not([data-compact]):not([data-mobile-compact]),
     a[data-touch-target="true"] {
       min-height: 44px;
     }
@@ -294,7 +298,11 @@
   animation: ready-parcel-slide-prev 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-/* Mobile controls need enough space to be reached reliably by a thumb. */
+/*
+ * Filter search fields must be able to shrink inside their flex rows on
+ * phones. Control heights themselves come from the shared components
+ * (Button/Input/Select) — no width-based height inflation here.
+ */
 @layer base {
   @media (max-width: 767px) {
     .responsive-filter-search,
@@ -306,24 +314,6 @@
     .responsive-filter-search form > div {
       min-width: 0;
       flex: 1 1 auto;
-    }
-
-    button:not([data-compact]):not([data-mobile-compact]):not([role="checkbox"]):not([role="radio"]):not([role="switch"]) {
-      min-height: 2.75rem;
-    }
-
-    button[aria-label]:not([data-compact]):not([data-mobile-compact]):not([role="checkbox"]):not([role="radio"]):not([role="switch"]) {
-      min-width: 2.75rem;
-    }
-
-    input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]),
-    select {
-      min-height: 2.75rem;
-    }
-
-    [data-slot="button"][data-size="icon"],
-    [data-slot="button"][data-size="icon-sm"] {
-      min-width: 2.75rem;
     }
   }
 }
@@ -438,28 +428,6 @@
     text-decoration: none !important;
     color: inherit !important;
   }
-}
-
-/*
- * Compact controls (order list and order detail).
- *
- * These two action-dense screens keep the desktop button geometry on phones:
- * a 44px-inflated toolbar costs a third of a phone screen and reads as a
- * different product. `data-compact-controls` opts a whole screen out of the
- * touch-inflation rules above and out of the shared Button's mobile min-height,
- * so every control keeps its compact desktop height at every width. Focus
- * rings, accessible names and hit comfort via padding are unaffected.
- */
-[data-compact-controls] button:not([role="checkbox"]):not([role="radio"]):not([role="switch"]),
-[data-compact-controls] [role="button"]:not([data-compact]):not([data-mobile-compact]) {
-  min-height: 0;
-}
-[data-compact-controls] button[aria-label]:not([role="checkbox"]):not([role="radio"]):not([role="switch"]) {
-  min-width: 0;
-}
-[data-compact-controls] button[data-slot="button"] {
-  min-height: 0;
-  min-width: 0;
 }
 
 /*

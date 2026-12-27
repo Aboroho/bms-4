@@ -716,11 +716,13 @@ describe('compact quantity controls in the order line editor', () => {
       expect(button.className).toContain('min-w-8');
     }
 
-    // The shared Input and Button keep their 44px mobile minimum for every
-    // other module — the compact sizing is applied only at these call sites.
+    // The shared Input and Button are compact at every width (no blanket
+    // 44px mobile minimum) — these call sites stay a step smaller still.
     const inputSource = readFileSync(path.resolve(__dirname, '../../src/components/ui/input.tsx'), 'utf8');
-    expect(inputSource).toContain('min-h-11');
+    expect(inputSource).not.toContain('min-h-11');
+    expect(inputSource).toContain('h-10 w-full');
     const buttonSource = readFileSync(path.resolve(__dirname, '../../src/components/ui/button.tsx'), 'utf8');
-    expect(buttonSource).toContain('min-h-11');
+    expect(buttonSource).not.toContain('min-h-11');
+    expect(buttonSource).toContain('min-h-9');
   });
 });

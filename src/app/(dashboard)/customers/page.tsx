@@ -220,7 +220,7 @@ export default async function CustomersPage({ searchParams }: { searchParams: Pr
               {/* The phone is the reason this screen is opened: call it directly. */}
               <a
                 href={`tel:${row.primaryPhone}`}
-                className="inline-flex min-h-11 items-center gap-1.5 tabular-nums underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex items-center gap-1.5 py-2 tabular-nums underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 aria-label={`Call ${row.name} on ${formatPhone(row.primaryPhone)}`}
               >
                 <Phone className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />

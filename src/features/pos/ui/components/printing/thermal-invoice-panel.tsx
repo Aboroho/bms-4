@@ -58,7 +58,7 @@ export function ThermalInvoicePanel({
             max={MAX_PAPER_MM}
             step={1}
             suffix="mm"
-            hint={`Roll width. 58 mm and 80 mm are the common sizes; custom values are ${MIN_PAPER_MM}–${MAX_PAPER_MM} mm.`}
+            description={`Roll width. 58 mm and 80 mm are the common sizes; custom values are ${MIN_PAPER_MM}–${MAX_PAPER_MM} mm.`}
           />
           <div className="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-3">
             <span className="text-xs text-muted-foreground">Common rolls:</span>
@@ -77,7 +77,7 @@ export function ThermalInvoicePanel({
               </Button>
             ))}
           </div>
-          <NumberControl id="thermal-content-width" label="Content width" value={s.contentWidthMm} onChange={(v) => onChange({ contentWidthMm: v })} min={30} max={120} suffix="mm" hint="Printable text column; it shrinks automatically when the paper gets narrower." />
+          <NumberControl id="thermal-content-width" label="Content width" value={s.contentWidthMm} onChange={(v) => onChange({ contentWidthMm: v })} min={30} max={120} suffix="mm" description="Printable text column; it shrinks automatically when the paper gets narrower." />
           <NumberControl id="thermal-margin-top" label="Top margin" value={s.marginTopMm} onChange={(v) => onChange({ marginTopMm: v })} min={0} max={20} step={0.5} suffix="mm" />
           <NumberControl id="thermal-margin-bottom" label="Bottom margin" value={s.marginBottomMm} onChange={(v) => onChange({ marginBottomMm: v })} min={0} max={30} step={0.5} suffix="mm" />
           <NumberControl
@@ -122,7 +122,7 @@ export function ThermalInvoicePanel({
 
       <SettingsGroupItem value="header" title="Business header" description="Logo dimensions are physical millimetres, so the preview matches the paper.">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <TextControl id="thermal-business-name" label="Business name" value={s.businessName} onChange={(v) => onChange({ businessName: v })} maxLength={120} hint="Blank uses the store name." className="sm:col-span-2" />
+          <TextControl id="thermal-business-name" label="Business name" value={s.businessName} onChange={(v) => onChange({ businessName: v })} maxLength={120} description="Blank uses the store name." className="sm:col-span-2" />
           <TextControl id="thermal-business-phone" label="Contact number" value={s.businessPhone} onChange={(v) => onChange({ businessPhone: v })} maxLength={60} />
           <TextControl id="thermal-business-address" label="Address" value={s.businessAddress} onChange={(v) => onChange({ businessAddress: v })} maxLength={300} className="sm:col-span-2 lg:col-span-3" />
           <TextControl id="thermal-logo-url" label="Logo URL" value={s.logoUrl} onChange={(v) => onChange({ logoUrl: v })} maxLength={1000} className="sm:col-span-2 lg:col-span-3" />

@@ -60,7 +60,7 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
       />
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <nav aria-label="Rack list view" role="tablist" className="flex min-h-11 items-center gap-1 rounded-xl border bg-card p-1">
+        <nav aria-label="Rack list view" role="tablist" className="flex items-center gap-1 rounded-xl border bg-card p-1">
           <Link href={makeViewHref(storeId, q, 'racks')} role="tab" aria-selected={view === 'racks'} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === 'racks' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Rack view</Link>
           {canView ? <Link href={makeViewHref(storeId, q, 'variants')} role="tab" aria-selected={view === 'variants'} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === 'variants' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Variant view</Link> : null}
         </nav>
@@ -68,8 +68,8 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
           <input type="hidden" name="store" value={storeId} />
           <input type="hidden" name="view" value={view} />
           <label htmlFor="rack-search" className="sr-only">{view === 'racks' ? 'Search rack number' : 'Search variants by SKU or name'}</label>
-          <Input id="rack-search" name="q" defaultValue={q} placeholder={view === 'racks' ? 'Search rack number' : 'Search SKU or variant name'} className="min-h-11" />
-          <Button type="submit" variant="outline" className="min-h-11 min-w-11 px-3" aria-label="Search racks"><Search className="size-4" /><span className="sr-only sm:not-sr-only">Search</span></Button>
+          <Input id="rack-search" name="q" defaultValue={q} placeholder={view === 'racks' ? 'Search rack number' : 'Search SKU or variant name'} />
+          <Button type="submit" variant="outline" className="px-3" aria-label="Search racks"><Search className="size-4" /><span className="sr-only sm:not-sr-only">Search</span></Button>
         </form>
       </div>
 

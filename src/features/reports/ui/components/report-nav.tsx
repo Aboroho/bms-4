@@ -48,7 +48,7 @@ export function ReportNav() {
                   <Link
                     key={report.slug}
                     href={hrefFor(report.slug)}
-                    className={cn('flex min-h-11 items-center rounded px-2 py-1.5 text-sm sm:min-h-0', report.slug === active ? 'bg-primary/10 font-medium text-primary' : 'hover:bg-muted')}
+                    className={cn('flex items-center rounded px-2 py-2 text-sm', report.slug === active ? 'bg-primary/10 font-medium text-primary' : 'hover:bg-muted')}
                   >
                     {report.title}
                   </Link>

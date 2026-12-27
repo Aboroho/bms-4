@@ -214,24 +214,24 @@ export function RackTransferWorkspace({
       />
 
       {racks.length < 2 ? (
-        <Card><CardContent className="p-6 text-center"><PackageOpen className="mx-auto size-8 text-muted-foreground" /><h2 className="mt-2 font-semibold">Two racks are needed</h2><p className="mt-1 text-sm text-muted-foreground">Add two racks before transferring stock.</p><Button asChild variant="outline" className="mt-4 min-h-11"><Link href={`/inventory/racks?store=${encodeURIComponent(store.id)}`}>Open rack list</Link></Button></CardContent></Card>
+        <Card><CardContent className="p-6 text-center"><PackageOpen className="mx-auto size-8 text-muted-foreground" /><h2 className="mt-2 font-semibold">Two racks are needed</h2><p className="mt-1 text-sm text-muted-foreground">Add two racks before transferring stock.</p><Button asChild variant="outline" className="mt-4"><Link href={`/inventory/racks?store=${encodeURIComponent(store.id)}`}>Open rack list</Link></Button></CardContent></Card>
       ) : (
         <>
           <Card><CardContent className="grid gap-3 p-4 sm:grid-cols-2">
-            <div className="space-y-1.5"><Label htmlFor="rack-transfer-a">Rack A</Label><select id="rack-transfer-a" value={rackAId} onChange={(event) => handleRackChange('A', event.target.value)} disabled={loading || saving} className="min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">{racks.filter((rack) => rack.id !== rackBId).map((rack) => <option key={rack.id} value={rack.id}>Rack {rack.number}</option>)}</select></div>
-            <div className="space-y-1.5"><Label htmlFor="rack-transfer-b">Rack B</Label><select id="rack-transfer-b" value={rackBId} onChange={(event) => handleRackChange('B', event.target.value)} disabled={loading || saving} className="min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm">{racks.filter((rack) => rack.id !== rackAId).map((rack) => <option key={rack.id} value={rack.id}>Rack {rack.number}</option>)}</select></div>
+            <div className="space-y-1.5"><Label htmlFor="rack-transfer-a">Rack A</Label><select id="rack-transfer-a" value={rackAId} onChange={(event) => handleRackChange('A', event.target.value)} disabled={loading || saving} className="h-10 w-full rounded-md border border-input bg-background px-3 py-1 text-sm">{racks.filter((rack) => rack.id !== rackBId).map((rack) => <option key={rack.id} value={rack.id}>Rack {rack.number}</option>)}</select></div>
+            <div className="space-y-1.5"><Label htmlFor="rack-transfer-b">Rack B</Label><select id="rack-transfer-b" value={rackBId} onChange={(event) => handleRackChange('B', event.target.value)} disabled={loading || saving} className="h-10 w-full rounded-md border border-input bg-background px-3 py-1 text-sm">{racks.filter((rack) => rack.id !== rackAId).map((rack) => <option key={rack.id} value={rack.id}>Rack {rack.number}</option>)}</select></div>
           </CardContent></Card>
 
           <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); void loadPage({ rackAId, rackBId, q: searchDraft.trim(), page: 1 }); }}>
             <label htmlFor="rack-transfer-search" className="sr-only">Search items by SKU or name</label>
-            <Input id="rack-transfer-search" value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} placeholder="Search SKU or variant name" className="min-h-11" />
-            <Button type="submit" variant="outline" className="min-h-11" disabled={loading}><Search className="size-4" /> Search</Button>
+            <Input id="rack-transfer-search" value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} placeholder="Search SKU or variant name" />
+            <Button type="submit" variant="outline" disabled={loading}><Search className="size-4" /> Search</Button>
           </form>
 
           {hasUnsavedChanges ? (
             <Card className="border-primary/30 bg-primary/5"><CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center">
               <div className="min-w-0 flex-1"><p className="font-semibold">{staged.size} staged variant move(s)</p><p className="text-sm text-muted-foreground">Not saved yet.</p><ul className="mt-2 flex flex-wrap gap-2">{[...staged.values()].map((move) => <li key={move.stockItemId}><Badge variant="secondary">{move.sku}: {move.netQuantity > 0 ? `${rackA?.number} → ${rackB?.number}` : `${rackB?.number} → ${rackA?.number}`} · {Math.abs(move.netQuantity)}</Badge></li>)}</ul></div>
-              <div className="flex shrink-0 gap-2"><Button type="button" variant="outline" className="min-h-11" onClick={() => { if (window.confirm('Discard all staged rack moves?')) setStaged(new Map()); }} disabled={saving}>Discard</Button><Button type="button" className="min-h-11" onClick={() => void saveMoves()} disabled={saving}>{saving ? <Loader2 className="size-4 animate-spin" /> : <ArrowLeftRight className="size-4" />} Save all</Button></div>
+              <div className="flex shrink-0 gap-2"><Button type="button" variant="outline" onClick={() => { if (window.confirm('Discard all staged rack moves?')) setStaged(new Map()); }} disabled={saving}>Discard</Button><Button type="button" onClick={() => void saveMoves()} disabled={saving}>{saving ? <Loader2 className="size-4 animate-spin" /> : <ArrowLeftRight className="size-4" />} Save all</Button></div>
             </CardContent></Card>
           ) : null}
 
@@ -262,7 +262,7 @@ export function RackTransferWorkspace({
                       <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] md:items-end">
                         <div className="grid grid-cols-[minmax(0,1fr)_6rem] items-end gap-2 rounded-xl border p-3">
                           <div><p className="text-xs text-muted-foreground">Rack {rackA?.number}</p><p className="mt-1 text-xl font-semibold tabular-nums text-success">{effectiveA}</p></div>
-                          <div className="space-y-1"><Label htmlFor={`transfer-a-${row.stockItemId}`} className="text-xs">Move to B</Label><Input id={`transfer-a-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={Math.max(0, effectiveA)} value={amounts[row.stockItemId] ?? ''} onChange={(event) => setAmounts((current) => ({ ...current, [row.stockItemId]: event.target.value }))} className="min-h-11 text-right tabular-nums" disabled={saving || isStale || effectiveA <= 0} /></div>
+                          <div className="space-y-1"><Label htmlFor={`transfer-a-${row.stockItemId}`} className="text-xs">Move to B</Label><Input id={`transfer-a-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={Math.max(0, effectiveA)} value={amounts[row.stockItemId] ?? ''} onChange={(event) => setAmounts((current) => ({ ...current, [row.stockItemId]: event.target.value }))} className="text-right tabular-nums" disabled={saving || isStale || effectiveA <= 0} /></div>
                         </div>
                         {/*
                           The arrow always points the way stock actually travels
@@ -274,18 +274,18 @@ export function RackTransferWorkspace({
                           visible direction always matches the layout.
                         */}
                         <div className="flex justify-center gap-2 md:flex-col">
-                          <Button type="button" variant="outline" className="min-h-11 min-w-11" aria-label={`Move ${row.sku} from Rack ${rackA?.number} to Rack ${rackB?.number}`} onClick={() => stageMove(row, 'A_TO_B')} disabled={saving || isStale || effectiveA <= 0}>
+                          <Button type="button" variant="outline" aria-label={`Move ${row.sku} from Rack ${rackA?.number} to Rack ${rackB?.number}`} onClick={() => stageMove(row, 'A_TO_B')} disabled={saving || isStale || effectiveA <= 0}>
                             <ArrowDown className="size-4 md:hidden" aria-hidden="true" />
                             <ArrowRight className="hidden size-4 md:block" aria-hidden="true" />
                           </Button>
-                          <Button type="button" variant="outline" className="min-h-11 min-w-11" aria-label={`Move ${row.sku} from Rack ${rackB?.number} to Rack ${rackA?.number}`} onClick={() => stageMove(row, 'B_TO_A')} disabled={saving || isStale || effectiveB <= 0}>
+                          <Button type="button" variant="outline" aria-label={`Move ${row.sku} from Rack ${rackB?.number} to Rack ${rackA?.number}`} onClick={() => stageMove(row, 'B_TO_A')} disabled={saving || isStale || effectiveB <= 0}>
                             <ArrowUp className="size-4 md:hidden" aria-hidden="true" />
                             <ArrowLeft className="hidden size-4 md:block" aria-hidden="true" />
                           </Button>
                         </div>
                         <div className="grid grid-cols-[minmax(0,1fr)_6rem] items-end gap-2 rounded-xl border p-3">
                           <div><p className="text-xs text-muted-foreground">Rack {rackB?.number}</p><p className="mt-1 text-xl font-semibold tabular-nums text-success">{effectiveB}</p></div>
-                          <div className="space-y-1"><Label htmlFor={`transfer-b-${row.stockItemId}`} className="text-xs">Move to A</Label><Input id={`transfer-b-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={Math.max(0, effectiveB)} value={amounts[row.stockItemId] ?? ''} onChange={(event) => setAmounts((current) => ({ ...current, [row.stockItemId]: event.target.value }))} className="min-h-11 text-right tabular-nums" disabled={saving || isStale || effectiveB <= 0} /></div>
+                          <div className="space-y-1"><Label htmlFor={`transfer-b-${row.stockItemId}`} className="text-xs">Move to A</Label><Input id={`transfer-b-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={Math.max(0, effectiveB)} value={amounts[row.stockItemId] ?? ''} onChange={(event) => setAmounts((current) => ({ ...current, [row.stockItemId]: event.target.value }))} className="text-right tabular-nums" disabled={saving || isStale || effectiveB <= 0} /></div>
                         </div>
                       </div>
                     </CardContent>
@@ -294,7 +294,7 @@ export function RackTransferWorkspace({
               })}
             </div>
           )}
-          {total > 0 ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2"><p className="text-xs text-muted-foreground">Showing {Math.min((page - 1) * PAGE_SIZE + 1, total)}–{Math.min(page * PAGE_SIZE, total)} of {total} variants</p><div className="flex items-center gap-2"><Button type="button" variant="outline" className="min-h-10" disabled={loading || page <= 1} onClick={() => void loadPage({ rackAId, rackBId, q: query, page: page - 1 })}>Previous</Button><span className="text-xs tabular-nums">Page {page} of {Math.max(1, Math.ceil(total / PAGE_SIZE))}</span><Button type="button" variant="outline" className="min-h-10" disabled={loading || page >= Math.ceil(total / PAGE_SIZE)} onClick={() => void loadPage({ rackAId, rackBId, q: query, page: page + 1 })}>Next</Button></div></div> : null}
+          {total > 0 ? <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2"><p className="text-xs text-muted-foreground">Showing {Math.min((page - 1) * PAGE_SIZE + 1, total)}–{Math.min(page * PAGE_SIZE, total)} of {total} variants</p><div className="flex items-center gap-2"><Button type="button" variant="outline" disabled={loading || page <= 1} onClick={() => void loadPage({ rackAId, rackBId, q: query, page: page - 1 })}>Previous</Button><span className="text-xs tabular-nums">Page {page} of {Math.max(1, Math.ceil(total / PAGE_SIZE))}</span><Button type="button" variant="outline" disabled={loading || page >= Math.ceil(total / PAGE_SIZE)} onClick={() => void loadPage({ rackAId, rackBId, q: query, page: page + 1 })}>Next</Button></div></div> : null}
         </>
       )}
     </div>

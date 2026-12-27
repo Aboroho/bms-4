@@ -16,7 +16,7 @@ export default function ReadyParcelError({ error, reset }: { error: Error & { di
         <AlertTitle>Could not load Ready Parcel</AlertTitle>
         <AlertDescription>Nothing was changed. Try again.</AlertDescription>
       </Alert>
-      <Button type="button" className="min-h-11" onClick={reset}><RefreshCw className="size-4" /> Try again</Button>
+      <Button type="button" onClick={reset}><RefreshCw className="size-4" /> Try again</Button>
     </div>
   );
 }

@@ -122,7 +122,7 @@ export function BatchOverview({
                       <Button
                         type="button"
                         variant="outline"
-                        className="min-h-10"
+                       
                         onClick={() => navigate(entry.sequence)}
                       >Review parcel {entry.sequence}</Button>
                     ) : null}
@@ -232,7 +232,7 @@ export function ParcelCard({
         <ParcelConflicts entry={entry} allocation={allocation} />
 
         {!readOnly && entry.decision !== 'SKIPPED' && !entry.savedAllocation && entry.conflicts.length > 0 && canUpdate ? (
-          <Button type="button" variant="outline" className="min-h-11" onClick={() => refreshSuggestion(entry)} disabled={pending || !canMutate}>
+          <Button type="button" variant="outline" onClick={() => refreshSuggestion(entry)} disabled={pending || !canMutate}>
             {pending ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Refresh suggestion
           </Button>
         ) : null}
@@ -245,7 +245,7 @@ export function ParcelCard({
                 : 'This rack selection is saved and will be reused if you package the parcel again.'}
             </p>
             {entry.decision !== 'PACKAGED' && canUpdate ? (
-              <Button type="button" variant="outline" className="min-h-11" onClick={() => resetAllocation(entry)} disabled={pending || !canMutate}>
+              <Button type="button" variant="outline" onClick={() => resetAllocation(entry)} disabled={pending || !canMutate}>
                 {pending ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />} Reset rack selection
               </Button>
             ) : null}
@@ -416,7 +416,7 @@ export function BatchHistory({
 
   if (state.status === 'idle') {
     return (
-      <Button type="button" variant="outline" className="min-h-11" onClick={open}>
+      <Button type="button" variant="outline" onClick={open}>
         <History className="size-4" /> Batch history
       </Button>
     );
@@ -426,7 +426,7 @@ export function BatchHistory({
     <Card data-testid="batch-history">
       <CardHeader className="flex-row items-center justify-between gap-3 space-y-0">
         <CardTitle className="flex items-center gap-2 text-base"><History className="size-4" /> Batch history</CardTitle>
-        <Button type="button" variant="ghost" className="min-h-10 px-2" onClick={() => setState({ status: 'idle' })}>Hide</Button>
+        <Button type="button" variant="ghost" className="px-2" onClick={() => setState({ status: 'idle' })}>Hide</Button>
       </CardHeader>
       <CardContent>
         {state.status === 'loading' ? (
@@ -436,7 +436,7 @@ export function BatchHistory({
         ) : state.status === 'error' ? (
           <div className="space-y-2">
             <p className="text-sm text-destructive" role="alert">{state.error}</p>
-            <Button type="button" variant="outline" className="min-h-10" onClick={open}>Try again</Button>
+            <Button type="button" variant="outline" onClick={open}>Try again</Button>
           </div>
         ) : state.batches.length === 0 ? (
           <p className="text-sm text-muted-foreground">No completed or discarded batches yet.</p>
@@ -449,9 +449,9 @@ export function BatchHistory({
                   <p className="text-xs text-muted-foreground">{formatDateTime(row.completedAt ?? row.createdAt)} · {row.packagedCount} packaged · {row.skippedCount} skipped · {row.totalOrders} total · {row.creatorName}</p>
                 </div>
                 {onView ? (
-                  <button type="button" onClick={() => onView(row.id)} aria-current={currentId === row.id ? 'page' : undefined} className="inline-flex min-h-10 items-center justify-center rounded-md border px-3 text-sm font-medium hover:bg-accent">View snapshot</button>
+                  <button type="button" onClick={() => onView(row.id)} aria-current={currentId === row.id ? 'page' : undefined} className="inline-flex items-center justify-center rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent">View snapshot</button>
                 ) : (
-                  <Link href={batchHref(storeId, row.id)} aria-current={currentId === row.id ? 'page' : undefined} className="inline-flex min-h-10 items-center justify-center rounded-md border px-3 text-sm font-medium hover:bg-accent">View snapshot</Link>
+                  <Link href={batchHref(storeId, row.id)} aria-current={currentId === row.id ? 'page' : undefined} className="inline-flex items-center justify-center rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent">View snapshot</Link>
                 )}
               </li>
             ))}

@@ -543,18 +543,24 @@ describe('responsive layout', () => {
     expect(shell).toContain('flex size-11 shrink-0');
   });
 
-  it('uses thumb-friendly touch targets for mobile controls', () => {
+  it('uses compact controls with deliberate large targets only where intended', () => {
     const button = read('src/components/ui/button.tsx');
     const input = read('src/components/ui/input.tsx');
     const select = read('src/components/ui/select.tsx');
     const globals = read('src/app/globals.css');
-    expect(button).toContain('min-h-11');
-    expect(button).toContain('min-w-11');
+    // No blanket 44px inflation: each size variant owns its height at every
+    // width (sm 32px, default/icon 36px, lg 40px; inputs/selects 40px).
+    expect(button).not.toContain('min-h-11');
+    expect(button).not.toContain('min-w-11');
     expect(button).toContain('data-size={size ??');
-    expect(input).toContain('min-h-11');
-    expect(select).toContain('min-h-11');
-    expect(globals).toContain('button:not([data-compact]):not([data-mobile-compact])');
-    expect(globals).toContain('min-height: 2.75rem');
+    expect(button).toContain('"icon-sm": "size-8 min-h-8"');
+    expect(input).not.toContain('min-h-11');
+    expect(input).toContain('flex h-10 w-full');
+    expect(select).not.toContain('min-h-11');
+    expect(globals).not.toContain('button:not([data-compact]):not([data-mobile-compact])');
+    expect(globals).not.toContain('min-height: 2.75rem');
+    // Only explicitly marked primary links keep a 44px touch minimum.
+    expect(globals).toContain('a[data-touch-target="true"]');
 
     for (const file of [
       'src/features/returns/ui/components//exchange-dialogs.tsx',

@@ -15,7 +15,8 @@ import { createShippingOrder } from './helpers/ui';
  *   - nothing pushes the page sideways (one overflow is enough to make every
  *     fixed bar scroll along with the content on iOS),
  *   - operational text never drops below 12 px,
- *   - touch targets are at least 40 px on the shorter side,
+ *   - primary controls stay compact (<=40 px tall, >=32 px tappable) and
+ *     field-help tooltips never stretch label rows or push fields,
  *   - money inside a summary card stays inside that card.
  *
  * Runs on both the desktop (1280) and mobile (390, touch) projects. Both
@@ -118,33 +119,122 @@ test.describe('@responsive layout geometry', () => {
     }
   });
 
-  test('primary controls are at least 40px on their short side', async ({ page }, testInfo) => {
-    // A mouse pointer has no finger-sized contact patch; this is a touch rule.
-    test.skip(!testInfo.project.name.includes('mobile'), 'touch-target rule applies to the phone project');
+  test('primary controls are compact (<=40px tall) yet tappable (>=32px) on phones', async ({ page }, testInfo) => {
+    // Compact density is the product rule now: shared buttons are 32px (sm/
+    // icon-sm), 36px (default/icon) or 40px (lg) at EVERY width, inputs and
+    // select triggers 40px. The old blanket 44px floor is gone.
+    test.skip(!testInfo.project.name.includes('mobile'), 'compact-control rule applies to the phone project');
     await openRoute(page, '/orders', /orders/i);
-    const small = await page.evaluate(() => {
-      const findings: string[] = [];
-      for (const el of Array.from(document.querySelectorAll('button, a')) as HTMLElement[]) {
-        const label = (el.getAttribute('aria-label') ?? el.textContent ?? '').trim();
-        // The skip link is a keyboard affordance, not a tap target.
-        if (!label || /skip to content/i.test(label)) continue;
-        // Screen-reader-only affordances have no visual box to aim at.
-        if (el.classList.contains('sr-only') || el.querySelector('.sr-only')) continue;
-        // Deliberate product exemption (globals.css): the two action-dense
-        // order screens opt out of touch inflation via [data-compact-controls]
-        // so their toolbars keep desktop geometry on phones. The exemption
-        // covers buttons/[role=button] only — links are still measured.
-        if ((el.tagName === 'BUTTON' || el.getAttribute('role') === 'button') && el.closest('[data-compact-controls]')) continue;
+    const findings = await page.evaluate(() => {
+      const problems: string[] = [];
+      const visible = (el: HTMLElement) => {
         const style = getComputedStyle(el);
-        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        if (style.display === 'none' || style.visibility === 'hidden') return null;
         const rect = el.getBoundingClientRect();
-        if (rect.width === 0 || rect.height === 0) continue;
-        if (rect.width < 40 || rect.height < 40) findings.push(`${Math.round(rect.width)}x${Math.round(rect.height)}: ${label.slice(0, 30)}`);
+        return rect.width === 0 || rect.height === 0 ? null : rect;
+      };
+      // Shared buttons: height must sit in the compact band.
+      for (const el of Array.from(document.querySelectorAll('[data-slot="button"]')) as HTMLElement[]) {
+        // Fixed floating action buttons (MobileCreateFab, 56px) are a
+        // deliberate large target, exempt from the compact band.
+        if (getComputedStyle(el).position === 'fixed') continue;
+        const rect = visible(el);
+        if (!rect) continue;
+        const label = (el.getAttribute('aria-label') ?? el.textContent ?? '').trim().slice(0, 30);
+        if (rect.height > 41) problems.push(`tall button ${Math.round(rect.height)}px: ${label}`);
+        if (rect.height < 32) problems.push(`tiny button ${Math.round(rect.height)}px: ${label}`);
+        if (rect.width < 32) problems.push(`narrow button ${Math.round(rect.width)}px: ${label}`);
       }
-      return findings.slice(0, 6);
+      // Inputs and select triggers: standard 40px (36px for size=sm triggers).
+      for (const el of Array.from(document.querySelectorAll('[data-slot="input"], [role="combobox"]')) as HTMLElement[]) {
+        const rect = visible(el);
+        if (!rect) continue;
+        const label = (el.getAttribute('aria-label') ?? el.id ?? 'control').slice(0, 30);
+        if (rect.height > 41) problems.push(`tall control ${Math.round(rect.height)}px: ${label}`);
+        if (rect.height < 36) problems.push(`short control ${Math.round(rect.height)}px: ${label}`);
+      }
+      return problems.slice(0, 8);
     });
-    expect(small, 'tap targets under 40px').toEqual([]);
+    expect(findings, 'compact-control violations on /orders').toEqual([]);
   });
+
+  const PHONE_WIDTHS = [320, 360, 375, 390];
+  for (const width of PHONE_WIDTHS) {
+    test(`field-help tooltips do not stretch label rows at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await openRoute(page, '/orders/new', /create order/i);
+      await page.evaluate(() => document.fonts.ready);
+      const measure = async () =>
+        page.evaluate(() => {
+          const out: Array<{ id: string; hasHelp: boolean; rowH: number; labelH: number }> = [];
+          for (const field of Array.from(document.querySelectorAll('[data-field]'))) {
+            const label = field.querySelector('[data-slot="label"]');
+            if (!label) continue;
+            const row = label.parentElement!;
+            out.push({
+              id: field.getAttribute('data-field') ?? '',
+              hasHelp: field.querySelector('[data-testid^="field-help-"]') !== null,
+              rowH: row.getBoundingClientRect().height,
+              labelH: label.getBoundingClientRect().height,
+            });
+          }
+          const withHelp = out.filter((r) => r.hasHelp);
+          const singleLine = out.filter((r) => r.labelH < 24).map((r) => r.rowH);
+          return {
+            helpCount: withHelp.length,
+            // The trigger never stretches the row beyond the label's own height.
+            violations: withHelp.filter((r) => r.rowH > r.labelH + 1).map((r) => `${r.id} row ${r.rowH}px vs label ${r.labelH}px`),
+            // Single-line label rows are the SAME height with and without help:
+            // a closed tooltip reserves no space beyond its 16px trigger.
+            spread: singleLine.length ? Math.max(...singleLine) - Math.min(...singleLine) : 99,
+          };
+        });
+      // Poll until layout settles (hydration can reflow rows late).
+      await expect.poll(async () => (await measure()).helpCount, { timeout: 10_000 }).toBeGreaterThan(0);
+      await expect.poll(async () => (await measure()).violations, { timeout: 10_000 }).toEqual([]);
+      await expect.poll(async () => (await measure()).spread, { timeout: 10_000 }).toBeLessThanOrEqual(1);
+      // Closed tooltips are not in the layout at all.
+      expect(await page.getByRole('tooltip').count()).toBe(0);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(1);
+    });
+
+    test(`field-help tooltip overlays without pushing fields at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 800 });
+      await openRoute(page, '/orders/new', /create order/i);
+      await page.evaluate(() => document.fonts.ready);
+      const help = page.locator('[data-testid^="field-help-"]').first();
+      await help.scrollIntoViewIfNeeded();
+      const fieldId = (await help.getAttribute('data-testid'))!.replace('field-help-', '').replace(/-help$/, '');
+      const field = page.locator(`[data-field="${fieldId}"]`);
+      await field.scrollIntoViewIfNeeded();
+
+      const before = await field.boundingBox();
+      expect(before).not.toBeNull();
+      await help.click();
+      const tooltip = page.getByRole('tooltip');
+      await expect(tooltip).toBeVisible();
+      const tip = await tooltip.boundingBox();
+      expect(tip).not.toBeNull();
+      // Viewport-contained: 256px max width, never past an edge.
+      expect(tip!.x).toBeGreaterThanOrEqual(0);
+      expect(tip!.x + tip!.width).toBeLessThanOrEqual(width + 1);
+      expect(tip!.width).toBeLessThanOrEqual(257);
+      expect(tip!.y).toBeGreaterThanOrEqual(0);
+      // Overlay only: the field does not move or resize while open.
+      const during = await field.boundingBox();
+      expect(Math.abs(during!.y - before!.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(during!.height - before!.height)).toBeLessThanOrEqual(1);
+
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('tooltip')).toHaveCount(0);
+      const after = await field.boundingBox();
+      expect(Math.abs(after!.y - before!.y)).toBeLessThanOrEqual(1);
+      expect(Math.abs(after!.height - before!.height)).toBeLessThanOrEqual(1);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(1);
+    });
+  }
 
   test('summary-card money stays inside its card', async ({ page }) => {
     await openRoute(page, '/reports', /reports/i);
@@ -180,7 +270,10 @@ test.describe('@responsive layout geometry', () => {
     if (phone) {
       await expect(main).toHaveClass(/divide-y/);
     } else {
-      await expect(main).toHaveClass(/grid-cols-2/);
+      // The desktop card lays its sections out in a container-query grid
+      // (@md:grid-cols-2, widening at @5xl) inside the main row.
+      const grid = page.locator('[data-order-list-card-ui="desktop"] [data-order-card-main] .grid').first();
+      await expect(grid).toHaveClass(/@md:grid-cols-2/);
     }
   });
 

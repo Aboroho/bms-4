@@ -977,7 +977,7 @@ export function ProductForm({
                     : 'The low-stock threshold for this product’s single stock item. Leave empty for no warning.'}
                 </p>
               </div>
-              <FormField id="lowStockThreshold" label="Default low-stock threshold" hint="Warn when available stock is at or below this many units.">
+              <FormField id="lowStockThreshold" label="Default low-stock threshold" description="Warn when available stock is at or below this many units.">
                 <Input id="lowStockThreshold" inputMode="numeric" className="text-right tabular-nums sm:max-w-40" placeholder="No warning" {...form.register('lowStockThreshold')} />
               </FormField>
             </div>

@@ -12,20 +12,29 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 afterEach(() => cleanup());
 
 describe('mobile control targets', () => {
-  it('keeps text, small and icon buttons at thumb-friendly sizes below tablet', () => {
+  it('keeps buttons compact at every width: each size owns its height, no blanket 44px floor', () => {
     render(
       <>
         <Button>Save</Button>
         <Button size="sm" variant="outline">Cancel</Button>
         <Button size="icon" aria-label="Open menu">menu</Button>
+        <Button size="icon-sm" aria-label="Close dialog">x</Button>
+        <Button size="lg">Continue</Button>
       </>,
     );
 
-    for (const name of ['Save', 'Cancel', 'Open menu']) {
-      expect(screen.getByRole('button', { name })).toHaveClass('min-h-11', 'md:min-h-0');
-    }
-    expect(screen.getByRole('button', { name: 'Open menu' })).toHaveAttribute('data-size', 'icon');
-    expect(screen.getByRole('button', { name: 'Open menu' })).toHaveClass('min-w-11', 'md:min-w-0');
+    // Default ~36px, sm ~32px, lg ~40px — the same geometry on phones and desktop.
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveClass('h-9', 'min-h-9');
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveClass('h-8', 'min-h-8');
+    expect(screen.getByRole('button', { name: 'Continue' })).toHaveClass('h-10', 'min-h-10');
+
+    const icon = screen.getByRole('button', { name: 'Open menu' });
+    expect(icon).toHaveAttribute('data-size', 'icon');
+    expect(icon).toHaveClass('size-9');
+    expect(icon).not.toHaveClass('min-w-11');
+    expect(icon).not.toHaveClass('min-h-11');
+    expect(screen.getByRole('button', { name: 'Close dialog' })).toHaveClass('size-8', 'min-h-8');
+    expect(screen.getByRole('button', { name: 'Close dialog' })).not.toHaveClass('min-w-11');
   });
 
   it('extends a small checkbox control to a thumb-sized label target', async () => {
@@ -73,24 +82,40 @@ describe('mobile control targets', () => {
 
     await user.click(screen.getByRole('button', { name: 'Open actions' }));
     const menuItem = await screen.findByRole('menuitem', { name: 'Archive record' });
-    expect(menuItem).toHaveClass('min-h-11', 'md:min-h-0');
+    // Compact (~36px) rows at every width — no forced 44px mobile minimum.
+    expect(menuItem).toHaveClass('py-2');
+    expect(menuItem).not.toHaveClass('min-h-11');
     await user.click(menuItem);
 
     await user.click(screen.getByRole('combobox', { name: 'Store' }));
-    expect(await screen.findByRole('option', { name: 'Main store' })).toHaveClass('min-h-11', 'md:min-h-0');
+    const option = await screen.findByRole('option', { name: 'Main store' });
+    expect(option).toHaveClass('py-2');
+    expect(option).not.toHaveClass('min-h-11');
   });
 
-  it('gives form fields a larger mobile hit area without changing desktop sizing', () => {
+  it('keeps inputs and select triggers at the standard 40px / 36px heights on phones too', () => {
     render(
       <>
         <Input aria-label="Search" />
         <Select value="all">
           <SelectTrigger aria-label="Status"><SelectValue /></SelectTrigger>
         </Select>
+        <Select value="all">
+          <SelectTrigger aria-label="Density" size="sm"><SelectValue /></SelectTrigger>
+        </Select>
       </>,
     );
 
-    expect(screen.getByRole('textbox', { name: 'Search' })).toHaveClass('min-h-11', 'md:min-h-0');
-    expect(screen.getByRole('combobox', { name: 'Status' })).toHaveClass('min-h-11', 'md:min-h-0');
+    const input = screen.getByRole('textbox', { name: 'Search' });
+    expect(input).toHaveClass('h-10');
+    expect(input).not.toHaveClass('min-h-11');
+
+    const trigger = screen.getByRole('combobox', { name: 'Status' });
+    expect(trigger).toHaveClass('data-[size=default]:h-10');
+    expect(trigger).not.toHaveClass('min-h-11');
+
+    const smallTrigger = screen.getByRole('combobox', { name: 'Density' });
+    expect(smallTrigger).toHaveClass('data-[size=sm]:h-9');
+    expect(smallTrigger).not.toHaveClass('min-h-11');
   });
 });

@@ -344,7 +344,7 @@ export function CustomerPanel({
                 type="button"
                 variant="outline"
                 size="sm"
-                className="h-auto min-h-11 items-start gap-1.5 whitespace-normal py-2 text-left"
+                className="h-auto min-h-10 items-start gap-1.5 whitespace-normal py-2 text-left"
                 onClick={() => setNameSearchOpen(true)}
               >
                 <UserRound className="mt-0.5 size-3.5 shrink-0" /> Customer has no phone? Search by name

@@ -5,12 +5,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
-import { FormField } from '@/components/shared/form-field';
+import { FieldHelp, FormField } from '@/components/shared/form-field';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion';
 import { cn } from '@/lib/utils';
 
-/** Numeric control with a unit suffix and inline range hint. */
+/** Numeric control with a unit suffix shown beside the input and an optional tooltip explanation. */
 export function NumberControl({
   id,
   label,
@@ -20,7 +20,7 @@ export function NumberControl({
   max,
   step = 1,
   suffix,
-  hint,
+  description,
   className,
 }: {
   id: string;
@@ -31,7 +31,7 @@ export function NumberControl({
   max?: number;
   step?: number;
   suffix?: string;
-  hint?: string;
+  description?: string;
   className?: string;
 }) {
   // The input keeps the raw text while editing, so clearing the field to type a
@@ -42,7 +42,7 @@ export function NumberControl({
   }, [value]);
 
   return (
-    <FormField id={id} label={label} hint={hint ?? suffix} className={className}>
+    <FormField id={id} label={label} description={description} className={className}>
       <div className="flex items-center gap-2">
         <Input
           id={id}
@@ -112,7 +112,7 @@ export function SelectControl<T extends string>({
   value,
   onChange,
   options,
-  hint,
+  description,
   className,
 }: {
   id: string;
@@ -120,11 +120,11 @@ export function SelectControl<T extends string>({
   value: T;
   onChange: (value: T) => void;
   options: readonly { value: T; label: string }[];
-  hint?: string;
+  description?: string;
   className?: string;
 }) {
   return (
-    <FormField id={id} label={label} hint={hint} className={className}>
+    <FormField id={id} label={label} description={description} className={className}>
       <Select value={value} onValueChange={(next) => onChange(next as T)}>
         <SelectTrigger id={id} aria-label={label}>
           <SelectValue />
@@ -146,7 +146,7 @@ export function TextControl({
   onChange,
   placeholder,
   maxLength,
-  hint,
+  description,
   className,
 }: {
   id: string;
@@ -155,11 +155,11 @@ export function TextControl({
   onChange: (value: string) => void;
   placeholder?: string;
   maxLength?: number;
-  hint?: string;
+  description?: string;
   className?: string;
 }) {
   return (
-    <FormField id={id} label={label} hint={hint} className={className}>
+    <FormField id={id} label={label} description={description} className={className}>
       <Input id={id} value={value} placeholder={placeholder} maxLength={maxLength} onChange={(event) => onChange(event.target.value)} />
     </FormField>
   );
@@ -172,7 +172,7 @@ export function TextareaControl({
   onChange,
   rows = 2,
   maxLength,
-  hint,
+  description,
   className,
 }: {
   id: string;
@@ -181,11 +181,11 @@ export function TextareaControl({
   onChange: (value: string) => void;
   rows?: number;
   maxLength?: number;
-  hint?: string;
+  description?: string;
   className?: string;
 }) {
   return (
-    <FormField id={id} label={label} hint={hint} className={className}>
+    <FormField id={id} label={label} description={description} className={className}>
       <Textarea id={id} value={value} rows={rows} maxLength={maxLength} onChange={(event) => onChange(event.target.value)} />
     </FormField>
   );
@@ -197,21 +197,21 @@ export function ToggleControl({
   label,
   checked,
   onChange,
-  hint,
+  description,
   className,
 }: {
   id: string;
   label: string;
   checked: boolean;
   onChange: (checked: boolean) => void;
-  hint?: string;
+  description?: string;
   className?: string;
 }) {
   return (
     <div className={cn('flex items-start justify-between gap-3 rounded-lg border px-3 py-2', className)}>
-      <div className="min-w-0">
+      <div className="flex min-w-0 items-center gap-1">
         <Label htmlFor={id} className="cursor-pointer text-sm font-medium">{label}</Label>
-        {hint ? <p className="mt-0.5 text-xs text-muted-foreground">{hint}</p> : null}
+        {description ? <FieldHelp id={`${id}-help`} label={label} description={description} /> : null}
       </div>
       <Switch id={id} checked={checked} onCheckedChange={onChange} aria-label={label} />
     </div>

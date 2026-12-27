@@ -14,7 +14,7 @@ import { applyRackInAction, applyRackOutAction } from '@/features/inventory/serv
 import { useFlipLayout } from '@/features/inventory/ui/hooks/use-flip-layout';
 import type { PendingRackRow, RackOption } from '@/features/inventory/application/queries/rack-queries';
 
-const selectClass = 'min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-sm';
+const selectClass = 'h-10 w-full rounded-md border border-input bg-background px-3 py-1 text-sm';
 
 /** How long a completed card fades before it is removed from the list. */
 const FADE_MS = 200;
@@ -231,9 +231,9 @@ function RackInCard({ row, racks, canRackIn, onCompleted, onPartial, onBackgroun
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={`rack-in-qty-${row.stockItemId}`}>Quantity</Label>
-              <Input id={`rack-in-qty-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={row.pendingIn} step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} disabled={pending} className="min-h-11" />
+              <Input id={`rack-in-qty-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={row.pendingIn} step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} disabled={pending} />
             </div>
-            <Button type="submit" className="min-h-11" disabled={pending || !rackId || !Number(quantity) || Number(quantity) > row.pendingIn}>
+            <Button type="submit" disabled={pending || !rackId || !Number(quantity) || Number(quantity) > row.pendingIn}>
               {pending ? <Loader2 className="size-4 animate-spin" /> : <ArrowDownToLine className="size-4" />} Assign
             </Button>
           </form>
@@ -325,9 +325,9 @@ function RackOutCard({ row, canRackOut, onCompleted, onPartial, onBackgroundRefr
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor={`rack-out-qty-${row.stockItemId}`}>Quantity</Label>
-                  <Input id={`rack-out-qty-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={manualMax || undefined} step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} disabled={pending || !selectedRack} className="min-h-11" />
+                  <Input id={`rack-out-qty-${row.stockItemId}`} type="number" inputMode="numeric" min="1" max={manualMax || undefined} step="1" value={quantity} onChange={(event) => setQuantity(event.target.value)} disabled={pending || !selectedRack} />
                 </div>
-                <Button type="submit" variant="outline" className="min-h-11" disabled={pending || !selectedRack || !Number(quantity) || Number(quantity) > manualMax}>
+                <Button type="submit" variant="outline" disabled={pending || !selectedRack || !Number(quantity) || Number(quantity) > manualMax}>
                   {pending ? <Loader2 className="size-4 animate-spin" /> : <ArrowDownToLine className="size-4" />} Remove
                 </Button>
               </form>

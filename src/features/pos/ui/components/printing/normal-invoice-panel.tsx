@@ -45,7 +45,7 @@ export function NormalInvoicePanel({
             onChange={(v) => onChange({ orientation: v })}
             options={[{ value: 'portrait', label: 'Portrait' }, { value: 'landscape', label: 'Landscape' }]}
           />
-          <NumberControl id="normal-content-width" label="Content width" value={s.contentWidthPercent} onChange={(v) => onChange({ contentWidthPercent: v })} min={40} max={100} step={1} suffix="%" hint="Share of the printable width." />
+          <NumberControl id="normal-content-width" label="Content width" value={s.contentWidthPercent} onChange={(v) => onChange({ contentWidthPercent: v })} min={40} max={100} step={1} suffix="%" description="Share of the printable width." />
           <NumberControl id="normal-margin-top" label="Top margin" value={s.marginTopMm} onChange={(v) => onChange({ marginTopMm: v })} min={0} max={60} step={1} suffix="mm" />
           <NumberControl id="normal-margin-bottom" label="Bottom margin" value={s.marginBottomMm} onChange={(v) => onChange({ marginBottomMm: v })} min={0} max={60} step={1} suffix="mm" />
           <NumberControl id="normal-margin-x" label="Left/right margin" value={s.marginXMm} onChange={(v) => onChange({ marginXMm: v })} min={0} max={60} step={1} suffix="mm" />
