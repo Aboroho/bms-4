@@ -10,7 +10,8 @@ import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
-import { AttributeValueOption, sellableSelectionInputFor } from '@/features/orders/ui/components/order-picker-shared';
+import { sellableSelectionInputFor } from '@/features/orders/ui/components/order-picker-shared';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { PreviewableImage } from '@/components/shared/image-preview';
 import { updateOrderLinesAction } from '@/features/orders/server/actions';
 import { orderCatalogueFilterOptionsAction, orderProductDetailAction } from '@/features/orders/server/picker.actions';
@@ -450,28 +451,36 @@ export function OrderLineEditor({
                 {editors && selection ? (
                   <div className="space-y-1.5 pl-12">
                     {editors.axes.map((axis) => {
-                      // A value is offered when some real active sellable
-                      // variant carries it (the order form's in-place rule);
-                      // choosing it repairs the dependent axes through the
-                      // shared resolver, so an impossible combination can
-                      // never be landed on. Values no sellable variant
-                      // carries stay disabled, and the line's current value
-                      // always renders picked — even if its variant retired.
+                      // The order form's in-place rule, with its Select
+                      // presentation: a value is offered when some real
+                      // active sellable variant carries it; choosing it
+                      // repairs the dependent axes through the shared
+                      // resolver, so an impossible combination can never be
+                      // landed on. Values no sellable variant carries are
+                      // not offered, and the line's current value always
+                      // remains an option — even if its variant retired.
                       const reachable = reachableValueIds(sellableSelectionInputFor(editors), {}, axis.attributeId);
                       const currentId = selection[axis.attributeId] ?? '';
+                      const options = axis.values.filter((value) => reachable.has(value.id) || value.id === currentId);
                       return (
-                        <div key={axis.attributeId} className="flex flex-wrap items-center gap-1">
+                        <div key={axis.attributeId} className="flex flex-wrap items-center gap-1.5">
                           <span className="min-w-14 text-xs font-medium text-muted-foreground">{axis.name}</span>
-                          {axis.values.map((value) => (
-                            <AttributeValueOption
-                              key={value.id}
-                              value={value}
-                              picked={value.id === currentId}
-                              reachable={reachable.has(value.id) || value.id === currentId}
-                              onSelect={() => changeLineAttribute(line.variantId, axis.attributeId, value.id)}
-                              ariaLabel={`${axis.name} ${value.value} for ${line.sku}`}
-                            />
-                          ))}
+                          <Select
+                            value={currentId}
+                            onValueChange={(value) => changeLineAttribute(line.variantId, axis.attributeId, value)}
+                            disabled={options.length === 0}
+                          >
+                            <SelectTrigger className="h-8 w-auto min-w-16 max-w-44 px-2 text-xs" aria-label={`${axis.name} for ${line.sku}`}>
+                              <SelectValue placeholder="Select" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {options.map((option) => (
+                                <SelectItem key={option.id} value={option.id}>
+                                  {option.value}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                         </div>
                       );
                     })}

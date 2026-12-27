@@ -6,7 +6,7 @@ import type { CourierInvoicePrintRow } from '@/features/pos/application/queries/
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
 import { printFontStack } from '@/features/pos/schemas/printing-settings.schema';
 import {
-  COURIER_LABEL_COLUMN_GAP_MM,
+  COURIER_LABEL_CELL_INSET_MM,
   COURIER_LABEL_HEADER_COLUMN_GAP_MM,
   COURIER_LABEL_LINE_HEIGHT,
   COURIER_LABEL_PRINTED_FOOTER_GAP_MM,
@@ -14,7 +14,7 @@ import {
   COURIER_LABEL_SMALL_TEXT_MIN_PT,
   courierLabelBarcodeValueLineMm,
   courierLabelBottomBarcodeBlockMm,
-  courierLabelColumnWidths,
+  courierLabelColumnPercents,
   courierLabelDatesText,
   courierLabelGeometry,
   courierLabelItemCells,
@@ -286,34 +286,36 @@ function BarcodeBlock({
 /**
  * SKU | PRICE | QTY | TOTAL PRICE — one row per line item, in printing order.
  *
- * A real semantic `<table>`: a shared `<colgroup>` fixes every column width
- * for both the header and body from the SAME `courierLabelColumnWidths`
- * calculation the layout engine measures wrapping with (configured weights,
- * inter-column gaps subtracted). The SKU column takes the flexible remainder;
- * numeric columns are right-aligned in header and body alike and never wrap.
- * Row height stays one text line plus the shared row gap (cell padding below
- * every row but the last), matching the pagination arithmetic exactly.
+ * A real semantic `<table>`: one shared `<colgroup>` fixes every column for
+ * header and body from the SAME geometry the layout engine measures with
+ * (`courierLabelColumnPercents` / `courierLabelColumnTextWidths` — full
+ * widths including padding, totalling exactly 100% of the content width).
+ * Every cell carries the same balanced horizontal inset on both sides
+ * (`COURIER_LABEL_CELL_INSET_MM`; neighbouring insets sum to the configured
+ * column gap, edges included), so text never touches a border in any border
+ * style and changing border width cannot shift a column (`border-box`).
+ * SKU is left-aligned, the numeric columns right-aligned, in header and
+ * body alike; numeric cells never wrap. Row height stays one text line plus
+ * the shared row gap (cell padding below every row but the last), matching
+ * the pagination arithmetic exactly.
  */
 export function CourierLabelItemsTable({ items, settings: s }: { items: CourierLabelItem[]; settings: CourierLabelSettings }) {
   const geometry = courierLabelGeometry(s);
   const weights = courierLabelSettingsColumnWeights(s);
   const contentWidthPx = (geometry.contentWidthMm / 25.4) * 96;
-  const columnWidths = courierLabelColumnWidths(contentWidthPx, (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96, weights);
-  const columnPercents = [
-    (columnWidths.sku / contentWidthPx) * 100,
-    (columnWidths.price / contentWidthPx) * 100,
-    (columnWidths.quantity / contentWidthPx) * 100,
-    (columnWidths.total / contentWidthPx) * 100,
-  ];
+  const columnPercents = courierLabelColumnPercents(contentWidthPx, weights);
+  const percents = [columnPercents.sku, columnPercents.price, columnPercents.quantity, columnPercents.total];
   const headings = [s.skuHeading, s.priceHeading, s.qtyHeading, s.totalHeading];
   const border = s.tableBorderStyle === 'none' ? undefined : `${s.tableBorderWidthMm}mm solid ${s.tableBorderColor}`;
   const vertical = s.tableBorderStyle === 'full' ? border : undefined;
-  const gapPadding = `${COURIER_LABEL_COLUMN_GAP_MM}mm`;
+  const inset = `${COURIER_LABEL_CELL_INSET_MM}mm`;
   const baseCell: React.CSSProperties = { boxSizing: 'border-box', padding: 0, verticalAlign: 'top' };
   const cellFor = (column: number, lastRow: boolean): React.CSSProperties => ({
     ...baseCell,
-    paddingLeft: column === 0 ? 0 : gapPadding,
+    paddingLeft: inset,
+    paddingRight: inset,
     paddingBottom: lastRow ? 0 : `${COURIER_LABEL_ROW_GAP_MM}mm`,
+    textAlign: column === 0 ? 'left' : 'right',
     borderBottom: border,
     ...(column > 0 ? { borderLeft: vertical } : {}),
     ...(column === 3 ? { borderRight: vertical } : {}),
@@ -323,6 +325,9 @@ export function CourierLabelItemsTable({ items, settings: s }: { items: CourierL
     textAlign: 'right',
     whiteSpace: 'nowrap',
   });
+  // Headings may wrap inside their column (pagination counts the wrapped
+  // header lines via `courierLabelHeadingLines`); body numerics never wrap.
+  const headingCell = (column: number): React.CSSProperties => ({ ...cellFor(column, false), overflowWrap: 'anywhere' });
   return (
     <table
       data-print-field="itemsTable"
@@ -335,16 +340,16 @@ export function CourierLabelItemsTable({ items, settings: s }: { items: CourierL
       }}
     >
       <colgroup>
-        {columnPercents.map((percent, column) => (
+        {percents.map((percent, column) => (
           <col key={column} style={{ width: `${percent}%` }} />
         ))}
       </colgroup>
       <thead>
         <tr style={{ fontWeight: Number(s.columnHeadingWeight) }}>
-          <th scope="col" style={cellFor(0, false)}>{headings[0]}</th>
-          <th scope="col" style={numericCell(1, false)}>{headings[1]}</th>
-          <th scope="col" style={numericCell(2, false)}>{headings[2]}</th>
-          <th scope="col" style={numericCell(3, false)}>{headings[3]}</th>
+          <th scope="col" style={headingCell(0)}>{headings[0]}</th>
+          <th scope="col" style={headingCell(1)}>{headings[1]}</th>
+          <th scope="col" style={headingCell(2)}>{headings[2]}</th>
+          <th scope="col" style={headingCell(3)}>{headings[3]}</th>
         </tr>
       </thead>
       <tbody>

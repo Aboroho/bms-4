@@ -51,6 +51,14 @@ export const COURIER_LABEL_LINE_HEIGHT = 1.15;
 export const COURIER_LABEL_ROW_GAP_MM = 0.2;
 /** Gap between item-table columns, matching the renderer's grid. */
 export const COURIER_LABEL_COLUMN_GAP_MM = 1.5;
+/**
+ * Horizontal inset inside every item-table cell (mm), applied to BOTH sides
+ * of EVERY cell — header and body alike. The insets of two neighbouring
+ * cells sum to the inter-column gap above, and the first/last columns carry
+ * the same inset at the table edges, so no text ever touches a border or
+ * the table edge in any border style.
+ */
+export const COURIER_LABEL_CELL_INSET_MM = COURIER_LABEL_COLUMN_GAP_MM / 2;
 /** Header column gap when the barcode sits at the right of the recipient. */
 export const COURIER_LABEL_HEADER_COLUMN_GAP_MM = 2;
 /** Top spacing before the customer name on the recipient block (mm). */
@@ -66,10 +74,10 @@ export const COURIER_LABEL_SMALL_TEXT_MIN_PT = 5;
 export const COURIER_LABEL_COLUMNS = ['SKU', 'PRICE', 'QTY', 'TOTAL PRICE'] as const;
 
 /**
- * Share of the item-table width each numeric column receives, as `fr` weights
- * over the flexible SKU remainder. The renderer's grid template and
- * `courierLabelColumnWidths` both derive from THESE numbers, so measured and
- * rendered column widths cannot drift.
+ * Share of the item-table width each column receives, as `fr` weights over
+ * the full width (padding insets included). The renderer's `<colgroup>`
+ * percentages and the wrapping/pagination measurements both derive from
+ * THESE numbers, so measured and rendered column widths cannot drift.
  */
 export const COURIER_LABEL_COLUMN_WEIGHTS = { sku: 1, price: 0.2, quantity: 0.1, total: 0.26 } as const;
 const COLUMN_WEIGHT_SUM =
@@ -93,17 +101,18 @@ export function courierLabelSettingsColumnWeights(
 }
 
 /**
- * Column widths in px for a given table width — shared with the renderer.
- * `widthPx` is the full table width; the three inter-column gaps are removed
- * before the fr weights are applied, exactly like the renderer's grid. The
- * weights default to the historical constants when not configured.
+ * Full column widths in px for a given table width — shared with the
+ * renderer. `widthPx` is the FULL table width: the configured weights split
+ * it completely (padding insets included, `box-sizing: border-box`), so the
+ * widths sum to exactly `widthPx` and the renderer's `<colgroup>`
+ * percentages total exactly 100%. The weights default to the historical
+ * constants when not configured.
  */
 export function courierLabelColumnWidths(
   widthPx: number,
-  columnGapPx = 0,
   weights: CourierLabelColumnWeights = COURIER_LABEL_COLUMN_WEIGHTS,
 ): { sku: number; price: number; quantity: number; total: number } {
-  const available = Math.max(1, widthPx - 3 * columnGapPx);
+  const available = Math.max(1, widthPx);
   const sum = weights.sku + weights.price + weights.quantity + weights.total;
   const safeSum = sum > 0 ? sum : COLUMN_WEIGHT_SUM;
   const effective = sum > 0 ? weights : COURIER_LABEL_COLUMN_WEIGHTS;
@@ -113,6 +122,46 @@ export function courierLabelColumnWidths(
     quantity: (available * effective.quantity) / safeSum,
     total: (available * effective.total) / safeSum,
   };
+}
+
+/** One cell's horizontal inset in px at CSS density (96 px/inch). */
+export function courierLabelCellInsetPx(): number {
+  return (COURIER_LABEL_CELL_INSET_MM / 25.4) * 96;
+}
+
+/**
+ * Usable TEXT width of each column: the full column width minus both cell
+ * insets. This — not the full column width — is what SKU wrapping and
+ * pagination must measure against, because it is the width the renderer
+ * actually leaves for glyphs.
+ */
+export function courierLabelColumnTextWidths(
+  widthPx: number,
+  weights: CourierLabelColumnWeights = COURIER_LABEL_COLUMN_WEIGHTS,
+): { sku: number; price: number; quantity: number; total: number } {
+  const full = courierLabelColumnWidths(widthPx, weights);
+  const insets = 2 * courierLabelCellInsetPx();
+  const text = (columnWidth: number) => Math.max(1, columnWidth - insets);
+  return { sku: text(full.sku), price: text(full.price), quantity: text(full.quantity), total: text(full.total) };
+}
+
+/**
+ * `<colgroup>` percentages for the fixed-layout table. Derived from the same
+ * full widths (`box-sizing: border-box` keeps padding inside them) with the
+ * final column absorbing the rounding remainder, so they total exactly 100%
+ * instead of leaving leftover width for the browser to distribute.
+ */
+export function courierLabelColumnPercents(
+  widthPx: number,
+  weights: CourierLabelColumnWeights = COURIER_LABEL_COLUMN_WEIGHTS,
+): { sku: number; price: number; quantity: number; total: number } {
+  const full = courierLabelColumnWidths(widthPx, weights);
+  const totalWidth = Math.max(1, widthPx);
+  const sku = (full.sku / totalWidth) * 100;
+  const price = (full.price / totalWidth) * 100;
+  const quantity = (full.quantity / totalWidth) * 100;
+  const total = 100 - sku - price - quantity;
+  return { sku, price, quantity, total };
 }
 
 /**
@@ -162,6 +211,7 @@ export type CourierLabelGeometrySettings = Pick<
   | 'showLogo' | 'logoUrl' | 'logoWidthMm' | 'logoHeightMm'
   | 'skuColumnWeight' | 'priceColumnWeight' | 'quantityColumnWeight' | 'totalColumnWeight'
   | 'tableBorderStyle' | 'tableBorderWidthMm'
+  | 'skuHeading' | 'priceHeading' | 'qtyHeading' | 'totalHeading'
 >;
 
 /** Top gap reserved above the printed-on footer line (mm). */
@@ -570,18 +620,44 @@ export function measureCourierLabelHeader(
 /* -------------------------------------------------------------------------- */
 
 /**
- * Rows the item table needs at this font size: one header row plus, per item,
- * however many lines its SKU wraps to (numeric columns never wrap — their
- * amounts are bounded digits).
+ * Lines the table header row occupies at a given font size. Headings render
+ * at the items font size in the configured heading weight and MAY wrap
+ * inside their column's text width (e.g. "TOTAL PRICE" on a narrow total
+ * column) — the renderer allows that wrap, so pagination must count it.
+ * The text measure carries no weight, so heading widths get a conservative
+ * bold allowance rather than trusting the regular-weight measurement.
+ */
+export function courierLabelHeadingLines(
+  settings: Pick<
+    CourierLabelSettings,
+    'skuHeading' | 'priceHeading' | 'qtyHeading' | 'totalHeading' | 'skuColumnWeight' | 'priceColumnWeight' | 'quantityColumnWeight' | 'totalColumnWeight'
+  >,
+  widthPx: number,
+  measureText: (value: string) => number,
+): number {
+  const widths = courierLabelColumnTextWidths(widthPx, courierLabelSettingsColumnWeights(settings));
+  const boldMeasure = (value: string) => measureText(value) * 1.15;
+  const headings = [settings.skuHeading, settings.priceHeading, settings.qtyHeading, settings.totalHeading];
+  const columnWidths = [widths.sku, widths.price, widths.quantity, widths.total];
+  return Math.max(1, ...headings.map((heading, index) => wrappedCourierTextLines(heading, columnWidths[index]!, boldMeasure)));
+}
+
+/**
+ * Rows the item table needs at this font size: the header (`headerLines`
+ * lines) plus, per item, however many lines its SKU wraps to (numeric
+ * columns never wrap — their amounts are bounded digits).
  */
 function tableRows(
   items: CourierLabelItem[],
   widthPx: number,
   measureText: (value: string) => number,
   weights: CourierLabelColumnWeights = COURIER_LABEL_COLUMN_WEIGHTS,
+  headerLines = 1,
 ): number {
-  const widths = courierLabelColumnWidths(widthPx, (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96, weights);
-  let rows = 1; // SKU | PRICE | QTY | TOTAL PRICE header
+  // Measure wrapping against the TEXT width the renderer leaves inside the
+  // cell insets — the same number `CourierLabelItemsTable` renders into.
+  const widths = courierLabelColumnTextWidths(widthPx, weights);
+  let rows = headerLines; // SKU | PRICE | QTY | TOTAL PRICE header (may wrap)
   for (const item of items) {
     rows += Math.max(1, wrappedCourierTextLines(item.sku, widths.sku, measureText));
   }
@@ -594,8 +670,9 @@ function fits(
   maxRows: number,
   measureText: (value: string) => number,
   weights: CourierLabelColumnWeights = COURIER_LABEL_COLUMN_WEIGHTS,
+  headerLines = 1,
 ): boolean {
-  return tableRows(items, widthPx, measureText, weights) <= maxRows;
+  return tableRows(items, widthPx, measureText, weights, headerLines) <= maxRows;
 }
 
 /**
@@ -647,7 +724,8 @@ export function layoutCourierLabelItems(
 
   for (const fontSizePt of sizes) {
     const maxRows = courierLabelMaxRows(areaHeightMm, fontSizePt, settings.lineHeight, borderExtraMm);
-    if (fits(items, widthPx, maxRows, measureAt(fontSizePt), weights)) {
+    const headerLines = courierLabelHeadingLines(settings, widthPx, measureAt(fontSizePt));
+    if (fits(items, widthPx, maxRows, measureAt(fontSizePt), weights, headerLines)) {
       return { pages: [items], fontSizePt, maxLines: maxRows, itemOverflow: false };
     }
   }
@@ -656,6 +734,7 @@ export function layoutCourierLabelItems(
   const fontSizePt = COURIER_LABEL_MIN_FONT_PT;
   const maxRows = Math.max(1, courierLabelMaxRows(areaHeightMm, fontSizePt, settings.lineHeight, borderExtraMm));
   const measure = measureAt(fontSizePt);
+  const headerLines = courierLabelHeadingLines(settings, widthPx, measure);
   const pages: CourierLabelItem[][] = [];
   let current: CourierLabelItem[] = [];
   let itemOverflow = false;
@@ -663,9 +742,9 @@ export function layoutCourierLabelItems(
   for (const item of items) {
     // An item that cannot fit even on an empty page is placed alone and the
     // overflow is reported — never silently dropped.
-    if (!fits([item], widthPx, Math.max(1, maxRows - 1), measure, weights)) itemOverflow = true;
+    if (!fits([item], widthPx, Math.max(1, maxRows - 1), measure, weights, headerLines)) itemOverflow = true;
     const candidate = [...current, item];
-    if (current.length > 0 && !fits(candidate, widthPx, maxRows, measure, weights)) {
+    if (current.length > 0 && !fits(candidate, widthPx, maxRows, measure, weights, headerLines)) {
       pages.push(current);
       current = [item];
     } else {

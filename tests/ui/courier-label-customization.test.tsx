@@ -8,8 +8,8 @@ import {
 } from '@/features/pos/ui/components/print-documents/courier-label-document';
 import { parsePrintDocumentSettings } from '@/features/pos/shared';
 import {
-  COURIER_LABEL_COLUMN_GAP_MM,
-  courierLabelColumnWidths,
+  COURIER_LABEL_CELL_INSET_MM,
+  courierLabelColumnPercents,
   courierLabelGeometry,
   courierLabelSettingsColumnWeights,
 } from '@/features/pos/domain/courier-label-layout';
@@ -60,7 +60,7 @@ describe('courier label customization — preview uses the print configuration',
     expect(table.querySelectorAll('tbody td')).toHaveLength(4);
     // Numeric alignment matches in header and body; SKU stays left.
     const headers = screen.getAllByRole('columnheader') as HTMLElement[];
-    expect(headers[0]!.style.textAlign).toBe('');
+    expect(headers[0]!.style.textAlign).toBe('left');
     for (const header of headers.slice(1)) expect(header.style.textAlign).toBe('right');
     const priceCell = screen.getByText('৳ 900') as HTMLElement;
     expect(priceCell.style.textAlign).toBe('right');
@@ -72,20 +72,14 @@ describe('courier label customization — preview uses the print configuration',
     const { settings } = renderLabel({ skuColumnWeight: 2 });
     const geometry = courierLabelGeometry(settings);
     const contentWidthPx = (geometry.contentWidthMm / 25.4) * 96;
-    const expected = courierLabelColumnWidths(
-      contentWidthPx,
-      (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96,
-      courierLabelSettingsColumnWeights(settings),
-    );
+    const expected = courierLabelColumnPercents(contentWidthPx, courierLabelSettingsColumnWeights(settings));
     const cols = Array.from(document.querySelectorAll('table[data-print-field="itemsTable"] col')) as HTMLElement[];
     expect(cols).toHaveLength(4);
     const percents = cols.map((col) => Number.parseFloat(col.style.width));
-    const expectedPercents = [expected.sku, expected.price, expected.quantity, expected.total].map(
-      (width) => (width / contentWidthPx) * 100,
-    );
+    const expectedPercents = [expected.sku, expected.price, expected.quantity, expected.total];
     percents.forEach((percent, index) => expect(percent).toBeCloseTo(expectedPercents[index]!, 2)); // jsdom rounds inline styles
-    // The three inter-column gaps are carved out of the 100% table width.
-    expect(percents.reduce((sum, percent) => sum + percent, 0)).toBeLessThan(100);
+    // Full widths including padding consume the table: percents total 100%.
+    expect(Math.abs(percents.reduce((sum, percent) => sum + percent, 0) - 100)).toBeLessThan(0.05);
     expect(percents[0]).toBeGreaterThan(percents[1]! * 5);
   });
 
@@ -112,6 +106,30 @@ describe('courier label customization — preview uses the print configuration',
     const lastBodyCell = document.querySelectorAll('tbody td')[3] as HTMLElement;
     expect(lastBodyCell.style.borderRight).toContain('solid');
     expect(lastBodyCell.style.borderBottom).toContain('solid');
+  });
+
+  it('gives every header and body cell the same balanced inset in all border styles', () => {
+    const inset = `${COURIER_LABEL_CELL_INSET_MM}mm`;
+    for (const tableBorderStyle of ['none', 'horizontal', 'full'] as const) {
+      renderLabel({ tableBorderStyle });
+      const headers = screen.getAllByRole('columnheader') as HTMLElement[];
+      const cells = Array.from(document.querySelectorAll('tbody td')) as HTMLElement[];
+      expect(headers).toHaveLength(4);
+      expect(cells).toHaveLength(4);
+      headers.forEach((cell, column) => {
+        expect(cell.style.paddingLeft).toBe(inset);
+        expect(cell.style.paddingRight).toBe(inset);
+        // Header and its body column share alignment exactly.
+        expect(cell.style.textAlign).toBe(cells[column]!.style.textAlign);
+        expect(cells[column]!.style.paddingLeft).toBe(inset);
+        expect(cells[column]!.style.paddingRight).toBe(inset);
+      });
+      expect(headers[0]!.style.textAlign).toBe('left');
+      headers.slice(1).forEach((cell) => expect(cell.style.textAlign).toBe('right'));
+      // The final total-price cell keeps right-side spacing from its border.
+      expect(cells[3]!.style.paddingRight).toBe(inset);
+      cleanup();
+    }
   });
 
   it('shows the brand image grayscaled when configured and nothing when the URL is blank', () => {

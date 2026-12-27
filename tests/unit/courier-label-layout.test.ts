@@ -2,14 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_PRINTING_SETTINGS, parsePrintDocumentSettings, printDocumentSchemas } from '@/features/pos/shared';
 import {
   COURIER_LABEL_COLUMNS,
+  COURIER_LABEL_CELL_INSET_MM,
   COURIER_LABEL_COLUMN_GAP_MM,
   COURIER_LABEL_MIN_FONT_PT,
-  COURIER_LABEL_ROW_GAP_MM,
   clampItemFont,
   courierLabelBarcodeValueLineMm,
   courierLabelBottomBarcodeBlockMm,
+  courierLabelCellInsetPx,
+  courierLabelColumnPercents,
+  courierLabelColumnTextWidths,
   courierLabelColumnWidths,
   courierLabelGeometry,
+  courierLabelHeadingLines,
   courierLabelItemCells,
   courierLabelItemsAreaHeightMm,
   courierLabelLogoBlockMm,
@@ -154,17 +158,37 @@ describe('courier label geometry — one source for engine and renderer', () => 
   });
 
   it('shares one column-width calculation between layout and renderer', () => {
+    // Full widths (padding insets included) consume the ENTIRE table width.
     const widths = courierLabelColumnWidths(100);
     expect(widths.sku + widths.price + widths.quantity + widths.total).toBeCloseTo(100, 5);
     expect(widths.sku).toBeGreaterThan(widths.price);
-    // With the renderer's real inter-column gap, the fr weights apply to the remainder.
-    const gapped = courierLabelColumnWidths(100, (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96);
-    expect(gapped.sku + gapped.price + gapped.quantity + gapped.total).toBeCloseTo(
-      100 - 3 * ((COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96),
-      5,
-    );
-    // The renderer's fr template (1 / 0.2 / 0.1 / 0.26) and the weights agree.
-    expect(gapped.sku / gapped.price).toBeCloseTo(1 / 0.2, 5);
+    // The weights (1 / 0.2 / 0.1 / 0.26) split the full width directly.
+    expect(widths.sku / widths.price).toBeCloseTo(1 / 0.2, 5);
+    // Colgroup percentages total exactly 100 — no leftover for the browser.
+    const percents = courierLabelColumnPercents(100);
+    expect(percents.sku + percents.price + percents.quantity + percents.total).toBeCloseTo(100, 6);
+    expect(percents.sku).toBeCloseTo((widths.sku / 100) * 100, 5);
+    expect(percents.total).toBeCloseTo((widths.total / 100) * 100, 4);
+    // Usable text width = full width minus BOTH cell insets, per column.
+    expect(COURIER_LABEL_CELL_INSET_MM * 2).toBeCloseTo(COURIER_LABEL_COLUMN_GAP_MM, 5);
+    const wide = courierLabelColumnWidths(1000);
+    const text = courierLabelColumnTextWidths(1000);
+    const insetsPx = 2 * courierLabelCellInsetPx();
+    expect(text.sku).toBeCloseTo(wide.sku - insetsPx, 5);
+    expect(text.price).toBeCloseTo(wide.price - insetsPx, 5);
+    expect(text.quantity).toBeCloseTo(wide.quantity - insetsPx, 5);
+    expect(text.total).toBeCloseTo(wide.total - insetsPx, 5);
+  });
+
+  it('counts a wrapped heading as extra header rows for pagination', () => {
+    // At 7pt the fake measure puts "TOTAL PRICE" (bold-adjusted) beyond the
+    // total column's text width on a narrow 76mm label, so the header
+    // occupies two rows; at 5pt it fits on one.
+    const widthPx = ((76 - base.safeMarginMm * 2) / 25.4) * 96;
+    const at7 = courierLabelHeadingLines(base, widthPx, (value) => measure(value, 7));
+    const at5 = courierLabelHeadingLines(base, widthPx, (value) => measure(value, 5));
+    expect(at7).toBe(2);
+    expect(at5).toBe(1);
   });
 });
 
@@ -368,7 +392,7 @@ describe('courier label printed-on footer, brand image and table borders (geomet
     const borderless = courierLabelMaxRows(area, 7, base.lineHeight, 0);
     expect(bordered).toBeLessThanOrEqual(borderless);
 
-    const widths = courierLabelColumnWidths(300, 10, { sku: 3, price: 0.2, quantity: 0.1, total: 0.26 });
+    const widths = courierLabelColumnWidths(300, { sku: 3, price: 0.2, quantity: 0.1, total: 0.26 });
     expect(widths.sku).toBeGreaterThan(widths.price * 10);
   });
 

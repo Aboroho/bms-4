@@ -398,7 +398,14 @@ describe('order-line editor in-place attribute editing', () => {
     await user.click(screen.getByRole('button', { name: 'Edit items' }));
   }
 
-  it('loads each distinct product detail once and shows chips only for variant lines', async () => {
+  /** Drives a Radix Select the way the order-form tests do. */
+  async function chooseSelectOption(user: ReturnType<typeof userEvent.setup>, comboboxName: RegExp, option: RegExp) {
+    const trigger = screen.getAllByRole('combobox', { name: comboboxName })[0]!;
+    await user.click(trigger);
+    await user.click(await screen.findByRole('option', { name: option }));
+  }
+
+  it('renders one Select per attribute (no pill buttons), loaded once per distinct product', async () => {
     const user = userEvent.setup();
     renderEditor([
       shoeLine(),
@@ -407,15 +414,18 @@ describe('order-line editor in-place attribute editing', () => {
     ]);
     await openEditor(user);
 
-    const black = await screen.findByRole('button', { name: 'Color Black for SHOE-BLK-38' });
-    expect(black).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Size 38 for SHOE-BLK-38' })).toHaveAttribute('aria-pressed', 'true');
+    const color = await screen.findByRole('combobox', { name: 'Color for SHOE-BLK-38' });
+    expect(color).toHaveTextContent('Black');
+    expect(screen.getByRole('combobox', { name: 'Size for SHOE-BLK-38' })).toHaveTextContent('38');
+    // The ecommerce-style pill controls are gone from this internal form.
+    expect(screen.queryByRole('button', { name: /Color Black for/ })).toBeNull();
+    expect(document.querySelector('[data-attribute-value-option]')).toBeNull();
     // One lazy detail load for the shared product; the regular line never loads one.
     expect(detailAction.mock.calls.filter((call) => call[0] === 'prod-1')).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: /for BAG-001/ })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /for BAG-001/ })).toBeNull();
   });
 
-  it('keeps the current value selectable-looking even when its variant retired from the detail', async () => {
+  it('keeps the current value represented when its variant retired from the detail', async () => {
     const user = userEvent.setup();
     detailAction.mockImplementation(async () => ({
       ok: true,
@@ -424,14 +434,17 @@ describe('order-line editor in-place attribute editing', () => {
     renderEditor([shoeLine()]);
     await openEditor(user);
 
-    // The historical Black / 38 selection stays readable and pressed; the
-    // line is never silently swapped onto another SKU.
-    expect(await screen.findByRole('button', { name: 'Color Black for SHOE-BLK-38' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Size 38 for SHOE-BLK-38' })).toHaveAttribute('aria-pressed', 'true');
+    // The historical Black / 38 selection stays selected; the line is never
+    // silently swapped onto another SKU.
+    expect(await screen.findByRole('combobox', { name: 'Color for SHOE-BLK-38' })).toHaveTextContent('Black');
+    expect(screen.getByRole('combobox', { name: 'Size for SHOE-BLK-38' })).toHaveTextContent('38');
     expect(screen.getAllByText('SHOE-BLK-38').length).toBeGreaterThan(0);
+    // And Black remains a selectable option inside the dropdown.
+    await user.click(screen.getByRole('combobox', { name: 'Color for SHOE-BLK-38' }));
+    expect(await screen.findByRole('option', { name: 'Black' })).toBeInTheDocument();
   });
 
-  it('disables values no real sellable variant carries', async () => {
+  it('offers only values a real sellable variant carries — unavailable values cannot be selected', async () => {
     const user = userEvent.setup();
     detailAction.mockImplementation(async () => ({
       ok: true,
@@ -445,32 +458,35 @@ describe('order-line editor in-place attribute editing', () => {
     renderEditor([shoeLine()]);
     await openEditor(user);
 
-    expect(await screen.findByRole('button', { name: 'Color Green for SHOE-BLK-38' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Color Blue for SHOE-BLK-38' })).not.toBeDisabled();
+    await user.click(await screen.findByRole('combobox', { name: 'Color for SHOE-BLK-38' }));
+    expect(await screen.findByRole('option', { name: 'Blue' })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Green' })).toBeNull();
   });
 
-  it('changing an attribute updates SKU, image and price while preserving quantity and line discount', async () => {
+  it('changing a select updates SKU, image and price while preserving quantity and line discount', async () => {
     const user = userEvent.setup();
     renderEditor([shoeLine()]);
     await openEditor(user);
+    await screen.findByRole('combobox', { name: 'Color for SHOE-BLK-38' });
 
-    await user.click(await screen.findByRole('button', { name: 'Color Red for SHOE-BLK-38' }));
+    await chooseSelectOption(user, /color for SHOE-BLK-38/i, /^red$/i);
     expect((await screen.findAllByText('SHOE-RED-38')).length).toBeGreaterThan(0);
     expect(screen.queryAllByText('SHOE-BLK-38')).toHaveLength(0);
     expect(document.querySelector('img[src="https://img/red.jpg"]')).not.toBeNull();
     expect(screen.getByLabelText('Quantity for SHOE-RED-38')).toHaveValue('2');
     expect(screen.getByLabelText('Discount for SHOE-RED-38')).toHaveValue('50.00');
-    expect(screen.getByRole('button', { name: 'Color Red for SHOE-RED-38' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('combobox', { name: 'Color for SHOE-RED-38' })).toHaveTextContent('Red');
   });
 
   it('repairs dependent attributes when the new combination would otherwise be empty', async () => {
     const user = userEvent.setup();
     renderEditor([shoeLine()]);
     await openEditor(user);
+    await screen.findByRole('combobox', { name: 'Color for SHOE-BLK-38' });
 
-    await user.click(await screen.findByRole('button', { name: 'Color Blue for SHOE-BLK-38' }));
+    await chooseSelectOption(user, /color for SHOE-BLK-38/i, /^blue$/i);
     expect((await screen.findAllByText('SHOE-BLU-42')).length).toBeGreaterThan(0);
-    expect(screen.getByRole('button', { name: 'Size 42 for SHOE-BLU-42' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('combobox', { name: 'Size for SHOE-BLU-42' })).toHaveTextContent('42');
     expect(screen.getByLabelText('Quantity for SHOE-BLU-42')).toHaveValue('2');
   });
 
@@ -489,8 +505,9 @@ describe('order-line editor in-place attribute editing', () => {
       }),
     ]);
     await openEditor(user);
+    await screen.findByRole('combobox', { name: 'Color for SHOE-BLK-38' });
 
-    await user.click(await screen.findByRole('button', { name: 'Color Red for SHOE-BLK-38' }));
+    await chooseSelectOption(user, /color for SHOE-BLK-38/i, /^red$/i);
     await waitFor(() => expect(screen.queryAllByText('SHOE-BLK-38')).toHaveLength(0));
     expect(screen.getAllByLabelText(/Quantity for /)).toHaveLength(1);
     expect(screen.getByLabelText('Quantity for SHOE-RED-38')).toHaveValue('3');
@@ -501,8 +518,9 @@ describe('order-line editor in-place attribute editing', () => {
     const user = userEvent.setup();
     renderEditor([shoeLine()]);
     await openEditor(user);
+    await screen.findByRole('combobox', { name: 'Color for SHOE-BLK-38' });
 
-    await user.click(await screen.findByRole('button', { name: 'Color Red for SHOE-BLK-38' }));
+    await chooseSelectOption(user, /color for SHOE-BLK-38/i, /^red$/i);
     await user.click(await screen.findByRole('button', { name: 'Save items' }));
     await waitFor(() => expect(updateLinesAction).toHaveBeenCalledTimes(1));
     expect(updateLinesAction).toHaveBeenCalledWith(
@@ -520,6 +538,7 @@ describe('order-line editor in-place attribute editing', () => {
 
     expect(await screen.findByText('Attribute editing is unavailable for this item.')).toBeInTheDocument();
     expect(screen.getAllByText('SHOE-BLK-38').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('combobox', { name: /for SHOE-BLK-38/ })).toBeNull();
     await user.click(screen.getByRole('button', { name: 'Save items' }));
     await waitFor(() => expect(updateLinesAction).toHaveBeenCalledTimes(1));
     expect(updateLinesAction).toHaveBeenCalledWith(
