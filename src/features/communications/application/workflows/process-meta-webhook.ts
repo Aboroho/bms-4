@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { parseOrderReference } from '../../domain/order-reference';
 import type { NormalizedMessageEvent, NormalizedStatusEvent } from '../../domain/webhook-normalize';
+import { hydrateAttachmentsForMessage } from '../commands/attachments';
 
 /**
  * Persistence pipeline for normalized Meta messaging webhook events.
@@ -374,8 +375,9 @@ export async function processSingleEvent(
     return { outcome: 'UNKNOWN_ACCOUNT', orderMatched: false };
   }
 
+  let storedMessageId: string | null = null;
   try {
-    return await prisma.$transaction(
+    const outcome = await prisma.$transaction(
       async (tx) => {
         // 2. Find or create the customer-side identity, matched strictly by
         //    (accountId, externalUserId) — never by display name or username.
@@ -488,6 +490,8 @@ export async function processSingleEvent(
           select: { id: true },
         });
 
+        storedMessageId = created.id;
+
         // 6. Conversation preview/timestamp + messaging-window anchor.
         await touchConversation(tx, conversation, event);
 
@@ -507,6 +511,14 @@ export async function processSingleEvent(
       },
       { timeout: 15_000 },
     );
+    // Attachment binaries are downloaded AFTER the metadata transaction
+    // commits (network I/O never runs inside it). Best-effort: the protected
+    // media endpoint lazily hydrates anything still missing on first view,
+    // and platform media references stay resolvable for days.
+    if (outcome.outcome === 'STORED' && storedMessageId && event.attachments.length > 0) {
+      void hydrateAttachmentsForMessage(storedMessageId).catch(() => undefined);
+    }
+    return outcome;
   } catch (error) {
     if (isUniqueViolation(error)) {
       // A concurrent delivery committed first and our transaction rolled back.

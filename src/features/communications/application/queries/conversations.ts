@@ -287,7 +287,15 @@ function messageView(message: {
   templateName: string | null;
   templateLanguageCode: string | null;
   externalMessageId: string | null;
-  attachments: Array<{ id: string; type: string; filename: string | null; url: string | null; mimeType: string | null }>;
+  attachments: Array<{
+    id: string;
+    type: string;
+    filename: string | null;
+    url: string | null;
+    mimeType: string | null;
+    sizeBytes: number | null;
+    storageKey: string | null;
+  }>;
 }): ChatMessageView {
   return {
     id: message.id,
@@ -307,8 +315,13 @@ function messageView(message: {
       id: attachment.id,
       type: attachment.type,
       filename: attachment.filename,
-      url: attachment.url,
+      // Clients only ever receive the protected internal media endpoint —
+      // never a temporary Meta URL, access token or filesystem path. The
+      // endpoint streams the durable file, lazily hydrating it from the
+      // platform reference when storageKey is still null.
+      url: `/api/communications/attachments/${attachment.id}`,
       mimeType: attachment.mimeType,
+      sizeBytes: attachment.sizeBytes,
     })),
   };
 }

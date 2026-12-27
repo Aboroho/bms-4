@@ -39,7 +39,7 @@ function conversation(overrides: Partial<CommunicationConversationView> = {}): C
         messageType: 'text_with_attachments',
         text: 'Yes — here is the receipt.',
         sentAt: '2026-12-20T09:30:00.000Z',
-        attachments: [{ id: 'att-1', type: 'image', filename: 'receipt.jpg', url: 'https://cdn.example/r.jpg', mimeType: 'image/jpeg' }],
+        attachments: [{ id: 'att-1', type: 'image', filename: 'receipt.jpg', url: 'https://cdn.example/r.jpg', mimeType: 'image/jpeg', sizeBytes: 2048 }],
       },
     ],
     ...overrides,
@@ -64,7 +64,8 @@ describe('CommunicationHistoryList', () => {
     expect(screen.getByText('Yes — here is the receipt.')).toBeInTheDocument();
     expect(screen.getByText(/Customer ·/)).toBeInTheDocument();
     expect(screen.getByText(/Page ·/)).toBeInTheDocument();
-    expect(screen.getByText(/image · receipt\.jpg/)).toBeInTheDocument();
+    // Attachments now render as real media (image with its filename as alt).
+    expect(screen.getByAltText('receipt.jpg')).toBeInTheDocument();
   });
 
   it('opens the Meta inbox in a new tab with a safe rel', () => {
@@ -93,7 +94,7 @@ describe('CommunicationHistoryList', () => {
                 messageType: 'attachment',
                 text: null,
                 sentAt: '2026-12-20T11:00:00.000Z',
-                attachments: [{ id: 'att-2', type: 'image', filename: null, url: null, mimeType: null }],
+                attachments: [{ id: 'att-2', type: 'image', filename: null, url: null, mimeType: null, sizeBytes: null }],
               },
             ],
           }),

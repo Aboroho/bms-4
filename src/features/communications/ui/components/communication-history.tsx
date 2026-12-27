@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { ExternalLink, Inbox, MessageCircle, Paperclip } from 'lucide-react';
+import { ExternalLink, Inbox, MessageCircle } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/dates';
@@ -7,6 +7,7 @@ import {
   PLATFORM_SHORT_LABELS,
   type CommunicationConversationView,
 } from '@/features/communications/shared';
+import { ChatAttachment } from './chat/chat-attachment';
 
 /**
  * Compact, responsive communication history for customer and order pages.
@@ -91,15 +92,11 @@ export function CommunicationHistoryList({
                     {message.text ?? <span className="text-muted-foreground italic">[{message.messageType}]</span>}
                   </p>
                   {message.attachments.length > 0 ? (
-                    <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                      <Paperclip className="size-3" aria-hidden />
+                    <div className="mt-1.5 space-y-1.5">
                       {message.attachments.map((attachment) => (
-                        <span key={attachment.id} className="break-all">
-                          {attachment.type}
-                          {attachment.filename ? ` · ${attachment.filename}` : ''}
-                        </span>
+                        <ChatAttachment key={attachment.id} attachment={attachment} />
                       ))}
-                    </p>
+                    </div>
                   ) : null}
                   <p className="mt-0.5 text-[10px] uppercase tracking-wide text-muted-foreground">
                     {message.direction === 'INBOUND' ? 'Customer' : 'Page'} · {formatDateTime(message.sentAt)}

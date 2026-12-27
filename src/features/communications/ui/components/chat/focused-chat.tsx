@@ -2,19 +2,24 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { ArrowLeft } from 'lucide-react';
 import type { ChatMessageView, ChatSendState, ConversationContextView } from '../../../shared';
-import { PLATFORM_SHORT_LABELS } from '../../../shared';
 import { ChatPanel } from './chat-panel';
+import { MobileChatShell } from './mobile-chat-shell';
 import { ConversationContextPanel } from './conversation-context-panel';
+import { useIsMobile } from '../../hooks/use-is-mobile';
 
 /**
  * The contextual chat: ONE conversation, no global list, a clear back action
- * to the originating customer/order page, and a compact context strip. On
- * phones it is a dedicated full-screen chat (dvh height, composer pinned,
- * messages independently scrollable). It reuses the exact same ChatPanel,
- * data and send pipeline as the global inbox — contextual access never
- * creates duplicate conversation records.
+ * to the originating customer/order page.
+ *
+ * Desktop keeps the dashboard card with the context panel on the right and
+ * exactly one header (the panel’s own, with a labelled back button). On
+ * phones it becomes the same genuine full-screen surface as the inbox chat
+ * (`MobileChatShell` over all dashboard chrome, composer above the
+ * keyboard); customer/order details move into the header’s context sheet
+ * instead of a permanent strip. It reuses the exact same ChatPanel, data
+ * and send pipeline as the global inbox — contextual access never creates
+ * duplicate conversation records.
  */
 export function FocusedChat({
   context,
@@ -32,54 +37,38 @@ export function FocusedChat({
   backLabel: string;
 }) {
   const router = useRouter();
-  return (
-    <div className="flex h-[calc(100dvh-7.5rem)] min-h-[420px] flex-col overflow-hidden rounded-lg border bg-card lg:h-[calc(100dvh-8.5rem)]" data-focused-chat={context.id}>
-      <div className="flex items-center gap-2 border-b px-2 py-1.5">
-        <button
-          type="button"
-          onClick={() => router.push(backHref)}
-          className="inline-flex min-h-10 items-center gap-1.5 rounded-md px-2 text-sm font-medium hover:bg-muted"
-          data-focused-chat-back
-        >
-          <ArrowLeft className="size-4" aria-hidden />
-          <span className="truncate">{backLabel}</span>
-        </button>
-        <div className="min-w-0 flex-1 text-right">
-          <p className="truncate text-sm font-semibold">{context.identityName ?? context.identityUsername ?? context.externalUserId}</p>
-          <p className="truncate text-[11px] text-muted-foreground">
-            {PLATFORM_SHORT_LABELS[context.platform]} · {context.accountDisplayName} · {context.storeName}
-          </p>
-        </div>
+  const isMobile = useIsMobile();
+  const goBack = React.useCallback(() => {
+    router.push(backHref);
+  }, [router, backHref]);
+
+  const panel = (
+    <ChatPanel
+      context={context}
+      initialMessages={initialMessages}
+      initialHasOlderLocally={initialHasOlderLocally}
+      initialSendState={initialSendState}
+      onBack={goBack}
+      backLabel={backLabel}
+      backLabelVisible
+      showContextButton={isMobile}
+    />
+  );
+
+  if (isMobile) {
+    return (
+      <div data-focused-chat={context.id}>
+        <MobileChatShell>{panel}</MobileChatShell>
       </div>
+    );
+  }
+
+  return (
+    <div className="flex h-[calc(100dvh-8.5rem)] min-h-[420px] flex-col overflow-hidden rounded-lg border bg-card" data-focused-chat={context.id}>
       <div className="flex min-h-0 flex-1">
-        <div className="min-h-0 flex-1">
-          <ChatPanel
-            context={context}
-            initialMessages={initialMessages}
-            initialHasOlderLocally={initialHasOlderLocally}
-            initialSendState={initialSendState}
-            compact
-          />
-        </div>
+        <div className="min-h-0 flex-1">{panel}</div>
         <div className="hidden w-[260px] shrink-0 overflow-y-auto border-l p-3 lg:block">
           <ConversationContextPanel context={context} compact />
-        </div>
-      </div>
-      {/* Compact context strip on small screens — customer/order links stay reachable. */}
-      <div className="border-t px-3 py-1.5 lg:hidden">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
-          {context.customer ? (
-            <button type="button" onClick={() => router.push(`/customers/${context.customer!.id}`)} className="font-medium text-primary underline-offset-2 hover:underline">
-              {context.customer.name}
-            </button>
-          ) : (
-            <span>Not linked to a customer</span>
-          )}
-          {context.order ? (
-            <button type="button" onClick={() => router.push(`/orders/${context.order!.id}`)} className="font-medium text-primary underline-offset-2 hover:underline">
-              Order {context.order.code}
-            </button>
-          ) : null}
         </div>
       </div>
     </div>

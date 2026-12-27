@@ -15,6 +15,16 @@ import {
   type MessagingAdapterSet,
 } from '../../infrastructure/messaging/adapters';
 import { evaluateSendPolicy, type SendPolicyDecision } from '../../domain/messaging-policy';
+import {
+  attachmentKindOf,
+  extensionForMime,
+  MAX_ATTACHMENTS_PER_SEND,
+  platformSupportsMediaCaption,
+  sniffAttachment,
+  validateAttachmentForPlatform,
+  type AttachmentKind,
+} from '../../domain/attachment-policy';
+import { loadStagedUpload, promoteStagedUpload, readStorageFile } from '../../infrastructure/media-storage';
 import { applyPendingStatusesForMessage } from '../workflows/process-meta-webhook';
 import type { ChatSendState } from '../../shared';
 
@@ -68,6 +78,26 @@ export type SendMessageInput = {
   text?: string | null;
   /** WhatsApp only: send an approved template instead of free text. */
   template?: { name: string; language: string } | null;
+  /**
+   * Staged uploads from the communications upload endpoint (opaque upload
+   * ids). Each attachment becomes its own platform message (providers send
+   * exactly one attachment per message) under a derived unit request id
+   * (`<requestId>#<index>`), so resubmitting the same attempt never
+   * duplicates a unit that already went out.
+   */
+  attachments?: Array<{ uploadId: string }> | null;
+};
+
+/** A server-resolved attachment ready for one send unit (fresh staged upload or a retry’s stored file). */
+type ResolvedAttachment = {
+  /** Present for fresh sends: promote this staged upload at persist time. */
+  stagedUploadId?: string;
+  /** Present for retries: the durable storageKey of the original file. */
+  storageKey?: string;
+  filename: string;
+  mimeType: string;
+  kind: AttachmentKind;
+  sizeBytes: number;
 };
 
 export type SentMessageView = {
@@ -78,7 +108,12 @@ export type SentMessageView = {
   failureCode: string | null;
 };
 
-export type SendMessageResult = { message: SentMessageView; duplicate: boolean };
+export type SendMessageResult = {
+  message: SentMessageView;
+  duplicate: boolean;
+  /** Every unit row when the send carried attachments (text unit first when present). */
+  messages?: SentMessageView[];
+};
 
 export type RetryMessageResult = {
   message: SentMessageView;
@@ -206,6 +241,13 @@ export async function sendConversationMessage(
   // 1. Sending permission, in the account's store — separate from viewing.
   requireResourceStorePermission(actor, conversation.account.storeId, 'communications.send');
 
+  // Attachment sends fan out into one lifecycle unit per attachment (plus a
+  // text unit when the caption cannot ride on a media message).
+  if (input.attachments && input.attachments.length > 0) {
+    if (input.template) throw new ValidationError('A template message cannot carry attachments. Send the template on its own, or attach files without a template.');
+    return sendMessageWithAttachments(actor, conversation, { requestId, text: input.text ?? null, attachments: input.attachments }, options);
+  }
+
   // 2. Idempotency: resubmitting the SAME attempt (double-click, client
   //    retry of the HTTP call) returns the existing row and never resends.
   //    Deliberately retrying a FAILED attempt is a different operation —
@@ -219,6 +261,131 @@ export async function sendConversationMessage(
   }
 
   return { message: await executeConfirmedSend(actor, conversation, { requestId, text: input.text ?? null, template: input.template ?? null, retriedFromMessageId: null }, options), duplicate: false };
+}
+
+/**
+ * Validates staged uploads server-side and resolves them into send units.
+ * The manifest written by the upload endpoint binds each file to the
+ * uploading user/conversation/store; anything else (unknown id, another
+ * user’s upload, a file staged for a different conversation) is refused.
+ * Content is re-sniffed and re-validated against the platform rules — the
+ * client’s claims are never trusted.
+ */
+async function resolveStagedAttachments(
+  actor: SessionUser,
+  conversation: LoadedConversation,
+  refs: Array<{ uploadId: string }>,
+): Promise<ResolvedAttachment[]> {
+  if (refs.length > MAX_ATTACHMENTS_PER_SEND) {
+    throw new ValidationError(`You can attach at most ${MAX_ATTACHMENTS_PER_SEND} files to one message.`);
+  }
+  const platform = conversation.account.platform as 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP';
+  const seen = new Set<string>();
+  const resolved: ResolvedAttachment[] = [];
+  for (const ref of refs) {
+    const uploadId = ref.uploadId.trim();
+    if (!uploadId || seen.has(uploadId)) throw new ValidationError('Each file can only be attached once per message.');
+    seen.add(uploadId);
+    const staged = await loadStagedUpload(uploadId);
+    if (!staged) {
+      throw new ValidationError('One of the selected files is no longer available. Please attach it again.');
+    }
+    if (staged.userId !== actor.id || staged.conversationId !== conversation.id || staged.storeId !== conversation.account.storeId) {
+      throw new ValidationError('A selected file does not belong to this conversation. Remove it and attach it again.');
+    }
+    const sniffed = sniffAttachment(staged.bytes, staged.filename);
+    if (!sniffed || sniffed.mimeType !== staged.mimeType) {
+      throw new ValidationError(`The file "${staged.filename}" could not be verified. Please attach it again.`);
+    }
+    const validation = validateAttachmentForPlatform(platform, sniffed, staged.bytes.length);
+    if (!validation.ok) throw new ValidationError(validation.reason);
+    resolved.push({
+      stagedUploadId: uploadId,
+      filename: staged.filename,
+      mimeType: validation.mimeType,
+      kind: validation.kind,
+      sizeBytes: staged.bytes.length,
+    });
+  }
+  return resolved;
+}
+
+/**
+ * Attachment send orchestration. Providers attach exactly one file per
+ * message, so each attachment is its own lifecycle unit (provisional row →
+ * platform upload/send → SENT/FAILED) with a derived request id
+ * (`<base>#<index>`). Resubmitting the same attempt returns the units that
+ * already exist and sends only the missing ones — a retry after a partial
+ * failure can never duplicate a unit that already went out.
+ *
+ * Caption placement: WhatsApp captions ride on the first caption-capable
+ * media (image/video/document); everywhere else the caption is sent as its
+ * own text message first. Attachments obey the same 24-hour policy as free
+ * text (enforced per unit in executeConfirmedSend).
+ */
+async function sendMessageWithAttachments(
+  actor: SessionUser,
+  conversation: LoadedConversation,
+  input: { requestId: string; text: string | null; attachments: Array<{ uploadId: string }> },
+  options: { adapters?: MessagingAdapterSet },
+): Promise<SendMessageResult> {
+  const platform = conversation.account.platform as 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP';
+  const caption = input.text?.trim() || null;
+  if (caption && caption.length > MAX_MESSAGE_LENGTH) {
+    throw new ValidationError(`Messages are limited to ${MAX_MESSAGE_LENGTH} characters on this integration.`);
+  }
+  const resolved = await resolveStagedAttachments(actor, conversation, input.attachments);
+
+  // Build the unit plan: each unit is either the caption text or one attachment.
+  type Unit = { text: string | null; attachment: ResolvedAttachment | null };
+  const units: Unit[] = [];
+  let captionPlaced = false;
+  if (platform === 'WHATSAPP' && caption) {
+    const captionIndex = resolved.findIndex((a) => platformSupportsMediaCaption(platform, a.kind));
+    resolved.forEach((attachment, index) => {
+      if (index === captionIndex) {
+        units.push({ text: caption, attachment });
+        captionPlaced = true;
+      } else {
+        units.push({ text: null, attachment });
+      }
+    });
+    if (!captionPlaced) units.unshift({ text: caption, attachment: null });
+  } else {
+    if (caption) units.push({ text: caption, attachment: null });
+    for (const attachment of resolved) units.push({ text: null, attachment });
+  }
+
+  const unitRequestId = (index: number) => `${input.requestId}#${index}`.slice(0, 64);
+  const existingRows = await prisma.communicationMessage.findMany({
+    where: { conversationId: conversation.id, requestId: { in: units.map((_, i) => unitRequestId(i)) } },
+    select: { ...SENT_MESSAGE_SELECT, requestId: true },
+  });
+  const existingByUnit = new Map<string, SentMessageView>();
+  for (const row of existingRows) {
+    if (row.requestId) existingByUnit.set(row.requestId, row);
+  }
+
+  const views: SentMessageView[] = [];
+  let sentAnyNew = false;
+  for (let i = 0; i < units.length; i += 1) {
+    const unit = units[i]!;
+    const rid = unitRequestId(i);
+    const already = existingByUnit.get(rid);
+    if (already) {
+      views.push(already);
+      continue;
+    }
+    const view = await executeConfirmedSend(
+      actor,
+      conversation,
+      { requestId: rid, text: unit.text, template: null, retriedFromMessageId: null, attachment: unit.attachment },
+      options,
+    );
+    views.push(view);
+    sentAnyNew = true;
+  }
+  return { message: views[0]!, messages: views, duplicate: !sentAnyNew };
 }
 
 /**
@@ -237,6 +404,7 @@ async function executeConfirmedSend(
     text: string | null;
     template: { name: string; language: string } | null;
     retriedFromMessageId: string | null;
+    attachment?: ResolvedAttachment | null;
   },
   options: { adapters?: MessagingAdapterSet } = {},
 ): Promise<SentMessageView> {
@@ -246,13 +414,18 @@ async function executeConfirmedSend(
   }
   const accessToken = decryptAccountToken(conversation.account.encryptedAccessToken);
 
-  // Platform messaging rules.
+  // Platform messaging rules. Attachments follow the free-form rules: they
+  // are allowed only inside the open 24-hour window — an approved WhatsApp
+  // template is the ONLY thing allowed outside it, and an attachment can
+  // never bypass the window.
   const text = attempt.text?.trim() || null;
   const template = attempt.template ? { name: attempt.template.name.trim(), language: attempt.template.language.trim() } : null;
-  if (!text && !template) throw new ValidationError('Type a message before sending.');
+  const attachment = attempt.attachment ?? null;
+  if (!attachment && !text && !template) throw new ValidationError('Type a message before sending.');
   if (text && text.length > MAX_MESSAGE_LENGTH) {
     throw new ValidationError(`Messages are limited to ${MAX_MESSAGE_LENGTH} characters on this integration.`);
   }
+  if (attachment && template) throw new ValidationError('A template message cannot carry attachments.');
   if (template && platform !== 'WHATSAPP') {
     throw new ValidationError('Template messages only exist on WhatsApp.');
   }
@@ -261,10 +434,22 @@ async function executeConfirmedSend(
   }
   const policy = evaluateSendPolicy({ platform, lastInboundAt: conversation.lastInboundAt });
   if (!policy.allowed) {
-    if (policy.templateRequired && template) {
+    if (!attachment && policy.templateRequired && template) {
       // WhatsApp outside the 24h window with an approved template — allowed.
     } else {
       throw new ValidationError(policy.reason);
+    }
+  }
+  if (attachment) {
+    const validation = validateAttachmentForPlatform(platform, { mimeType: attachment.mimeType, kind: attachment.kind }, attachment.sizeBytes);
+    if (!validation.ok) throw new ValidationError(validation.reason);
+    // A retry re-reads the stored original file — if it is gone, fail BEFORE
+    // creating a provisional row that could never be sent.
+    if (!attachment.stagedUploadId) {
+      const existing = attachment.storageKey ? await readStorageFile(attachment.storageKey) : null;
+      if (!existing) {
+        throw new ValidationError('The stored file for this attachment is no longer available, so it cannot be resent. Attach the file again instead.');
+      }
     }
   }
 
@@ -278,8 +463,8 @@ async function executeConfirmedSend(
       status: 'SENDING',
       senderExternalId: conversation.account.externalAccountId,
       recipientExternalId: conversation.identity.externalUserId,
-      messageType: template ? 'template' : 'text',
-      text: text ?? `[template: ${template!.name}]`,
+      messageType: attachment ? attachment.kind : template ? 'template' : 'text',
+      text: attachment ? text : (text ?? `[template: ${template!.name}]`),
       templateName: template?.name ?? null,
       templateLanguageCode: template?.language ?? null,
       retriedFromMessageId: attempt.retriedFromMessageId,
@@ -291,6 +476,42 @@ async function executeConfirmedSend(
     select: { id: true },
   });
   const pendingMessageId = created.id;
+
+  // Attachment units persist their attachment row NOW (before the platform
+  // call) so a definitive failure keeps the stored file for a safe retry,
+  // and an ambiguous failure keeps exactly what may have been sent.
+  let attachmentRowId: string | null = null;
+  let attachmentBytes: Buffer | null = null;
+  if (attachment) {
+    try {
+      let storageKey = attachment.storageKey;
+      if (attachment.stagedUploadId && !storageKey) {
+        storageKey = await promoteStagedUpload(attachment.stagedUploadId, pendingMessageId, extensionForMime(attachment.mimeType));
+      }
+      if (!storageKey) throw new Error('attachment storage unavailable');
+      attachmentBytes = await readStorageFile(storageKey);
+      if (!attachmentBytes) throw new Error('attachment file missing after promotion');
+      const row = await prisma.communicationAttachment.create({
+        data: {
+          messageId: pendingMessageId,
+          storageKey,
+          type: attachment.kind,
+          mimeType: attachment.mimeType,
+          filename: attachment.filename,
+          sizeBytes: attachmentBytes.length,
+        },
+        select: { id: true },
+      });
+      attachmentRowId = row.id;
+    } catch {
+      await failMessage(
+        pendingMessageId,
+        'ATTACHMENT_UNAVAILABLE',
+        'The selected file could not be stored for sending. Attach it again and retry.',
+      );
+      return prisma.communicationMessage.findUniqueOrThrow({ where: { id: pendingMessageId }, select: SENT_MESSAGE_SELECT });
+    }
+  }
 
   const adapters = options.adapters ?? createMessagingAdapters(metaGraphApiVersion());
   const adapter = adapters[platform];
@@ -308,8 +529,21 @@ async function executeConfirmedSend(
   }
 
   try {
-    const result =
-      template && adapter.sendTemplate
+    if (attachment && !adapter.sendAttachment) {
+      throw new MessagingSendError('ATTACHMENT_UNSUPPORTED', 'Sending attachments is not supported for this platform in this integration.');
+    }
+    const result = attachment
+      ? await adapter.sendAttachment!({
+          accountExternalId,
+          accessToken,
+          recipientExternalId: conversation.identity.externalUserId,
+          bytes: attachmentBytes!,
+          filename: attachment.filename,
+          mimeType: attachment.mimeType,
+          kind: attachment.kind,
+          caption: text,
+        })
+      : template && adapter.sendTemplate
         ? await adapter.sendTemplate({
             accountExternalId,
             accessToken,
@@ -333,6 +567,12 @@ async function executeConfirmedSend(
           where: { id: pendingMessageId },
           data: { externalMessageId: result.externalMessageId, status: 'SENT', sentAt: new Date() },
         });
+        if (attachmentRowId && result.providerAttachmentId) {
+          await tx.communicationAttachment.update({
+            where: { id: attachmentRowId },
+            data: { externalAttachmentId: result.providerAttachmentId },
+          });
+        }
         await applyPendingStatusesForMessage(tx, {
           accountId: conversation.account.id,
           externalMessageId: result.externalMessageId,
@@ -369,9 +609,10 @@ async function executeConfirmedSend(
     }
 
     // Refresh the conversation preview after our own outgoing activity.
+    const previewText = attachment ? (text ?? attachment.filename) : (text ?? `[template: ${template!.name}]`);
     await prisma.communicationConversation.update({
       where: { id: conversation.id },
-      data: { lastMessageAt: new Date(), lastMessagePreview: (text ?? `[template: ${template!.name}]`).slice(0, 300) },
+      data: { lastMessageAt: new Date(), lastMessagePreview: previewText.slice(0, 300) },
     });
 
     return prisma.communicationMessage.findUniqueOrThrow({ where: { id: pendingMessageId }, select: SENT_MESSAGE_SELECT });
@@ -469,7 +710,9 @@ export async function retryFailedMessage(
   }
 
   // Rebuild the exact original payload: structured template when the failed
-  // attempt was a template, otherwise the original text.
+  // attempt was a template, otherwise the original text. Attachment units
+  // are rebuilt from the STORED files of the failed attempt — never from a
+  // new client upload — so a retry sends exactly what was attempted.
   let text: string | null = failed.text;
   let template: { name: string; language: string } | null = null;
   if (failed.messageType === 'template') {
@@ -483,28 +726,77 @@ export async function retryFailedMessage(
     template = { name, language };
     text = null;
   }
-  if (!template && !(text?.trim())) {
-    throw new ValidationError('This failed message has no content left to retry.');
+
+  const storedAttachments = await prisma.communicationAttachment.findMany({
+    where: { messageId: failed.id },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  if (storedAttachments.length === 0) {
+    if (!template && !(text?.trim())) {
+      throw new ValidationError('This failed message has no content left to retry.');
+    }
+    const conversation = await loadConversation(failed.conversationId);
+    if (!conversation) throw new NotFoundError('Conversation');
+    const message = await executeConfirmedSend(
+      actor,
+      conversation,
+      { requestId: randomUUID(), text, template, retriedFromMessageId: failed.id },
+      options,
+    );
+    await recordActivity(prisma, actor, {
+      module: 'communications',
+      action: 'MESSAGE_RETRIED',
+      entityType: 'CommunicationMessage',
+      entityId: message.id,
+      entityRef: `Failed ${failed.messageType === 'template' ? 'template' : 'message'} retried as a new attempt${ambiguous ? ' after staff confirmed the ambiguous outcome' : ''}`,
+      storeId: account.storeId,
+      afterData: { retriedFromMessageId: failed.id, newStatus: message.status, ambiguous },
+    });
+    return { message, duplicate: false, needsConfirmation: false, detail: null };
   }
 
+  // Attachment retry: every failed unit carries at most one attachment row
+  // (units are per-attachment). The stored file must still exist — a
+  // metadata-only row cannot be resent safely.
+  const stored = storedAttachments[0]!;
+  if (!stored.storageKey) {
+    throw new ValidationError('The original file for this attachment is no longer stored, so it cannot be resent safely. Attach the file again instead.');
+  }
   const conversation = await loadConversation(failed.conversationId);
   if (!conversation) throw new NotFoundError('Conversation');
-  const message = await executeConfirmedSend(
+  const caption = text?.trim() || null;
+  const resolvedAttachment: ResolvedAttachment = {
+    storageKey: stored.storageKey,
+    filename: stored.filename ?? `file.${extensionForMime(stored.mimeType ?? '')}`,
+    mimeType: stored.mimeType ?? 'application/octet-stream',
+    kind: attachmentKindOf(stored.mimeType, stored.type) as AttachmentKind,
+    sizeBytes: stored.sizeBytes ?? 0,
+  };
+  const sendsCaption =
+    caption !== null && platformSupportsMediaCaption(account.platform as 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP', resolvedAttachment.kind);
+  const view = await executeConfirmedSend(
     actor,
     conversation,
-    { requestId: randomUUID(), text, template, retriedFromMessageId: failed.id },
+    {
+      requestId: randomUUID(),
+      text: sendsCaption ? caption : null,
+      template: null,
+      retriedFromMessageId: failed.id,
+      attachment: resolvedAttachment,
+    },
     options,
   );
   await recordActivity(prisma, actor, {
     module: 'communications',
     action: 'MESSAGE_RETRIED',
     entityType: 'CommunicationMessage',
-    entityId: message.id,
-    entityRef: `Failed ${failed.messageType === 'template' ? 'template' : 'message'} retried as a new attempt${ambiguous ? ' after staff confirmed the ambiguous outcome' : ''}`,
+    entityId: view.id,
+    entityRef: `Failed attachment retried as a new attempt${ambiguous ? ' after staff confirmed the ambiguous outcome' : ''}`,
     storeId: account.storeId,
-    afterData: { retriedFromMessageId: failed.id, newStatus: message.status, ambiguous },
+    afterData: { retriedFromMessageId: failed.id, newStatus: view.status, ambiguous },
   });
-  return { message, duplicate: false, needsConfirmation: false, detail: null };
+  return { message: view, duplicate: false, needsConfirmation: false, detail: null };
 }
 
 /**

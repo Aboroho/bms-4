@@ -305,9 +305,17 @@ export async function loadPendingMetaCandidates(storeId: string): Promise<Pendin
  * never supplies a store id.
  */
 
+type SendActionRow = {
+  id: string;
+  status: string;
+  failureMessage: string | null;
+  failureCode: string | null;
+  externalMessageId: string | null;
+};
+
 export async function sendConversationMessageAction(
   rawInput: unknown,
-): Promise<ActionResult<{ id: string; status: string; failureMessage: string | null; failureCode: string | null; externalMessageId: string | null; duplicate: boolean }>> {
+): Promise<ActionResult<{ id: string; status: string; failureMessage: string | null; failureCode: string | null; externalMessageId: string | null; duplicate: boolean; messages?: SendActionRow[] }>> {
   try {
     const user = await getPermittedUser();
     const parsed = sendMessageSchema.safeParse(rawInput);
@@ -317,8 +325,13 @@ export async function sendConversationMessageAction(
       requestId: parsed.data.requestId,
       text: parsed.data.text ?? null,
       template: parsed.data.template ?? null,
+      attachments: parsed.data.attachments ?? null,
     });
-    return ok({ ...result.message, duplicate: result.duplicate });
+    return ok({
+      ...result.message,
+      duplicate: result.duplicate,
+      ...(result.messages ? { messages: result.messages.map((m) => ({ id: m.id, status: m.status, failureMessage: m.failureMessage, failureCode: m.failureCode, externalMessageId: m.externalMessageId })) } : {}),
+    });
   } catch (error) {
     return toActionResult(error);
   }

@@ -117,8 +117,10 @@ async function conversationViews(params: {
             id: attachment.id,
             type: attachment.type,
             filename: attachment.filename,
-            url: attachment.url,
+            // Protected media endpoint only — never temporary Meta URLs.
+            url: `/api/communications/attachments/${attachment.id}`,
             mimeType: attachment.mimeType,
+            sizeBytes: attachment.sizeBytes,
           })),
         }))
         .reverse(),

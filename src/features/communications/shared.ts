@@ -90,7 +90,14 @@ export type CommunicationMessageView = {
   messageType: string;
   text: string | null;
   sentAt: string;
-  attachments: Array<{ id: string; type: string; filename: string | null; url: string | null; mimeType: string | null }>;
+  attachments: Array<{
+    id: string;
+    type: string;
+    filename: string | null;
+    url: string | null;
+    mimeType: string | null;
+    sizeBytes: number | null;
+  }>;
 };
 
 /** One conversation as customer/order history shows it. */
@@ -143,7 +150,20 @@ export type ChatMessageView = {
   templateName: string | null;
   templateLanguageCode: string | null;
   externalMessageId?: string | null;
-  attachments: Array<{ id: string; type: string; filename: string | null; url: string | null; mimeType: string | null }>;
+  /**
+   * Media on this message. `url` is ALWAYS the protected internal media
+   * endpoint URL when the binary is stored (never a temporary Meta URL or
+   * a filesystem path); it is null while no binary has been persisted yet
+   * (the endpoint lazily hydrates it).
+   */
+  attachments: Array<{
+    id: string;
+    type: string;
+    filename: string | null;
+    url: string | null;
+    mimeType: string | null;
+    sizeBytes: number | null;
+  }>;
 };
 
 /** One row in the global/contextual conversation list. */

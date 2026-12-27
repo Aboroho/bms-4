@@ -1,14 +1,15 @@
 'use client';
 
 import * as React from 'react';
-import { AlertTriangle, History, RefreshCcw, Unplug } from 'lucide-react';
+import { AlertTriangle, History, RefreshCcw, Unplug, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { ChatMessageView, ChatSendState, ConversationContextView } from '../../../shared';
-import { PLATFORM_SHORT_LABELS } from '../../../shared';
 import { retryConversationMessageAction, sendConversationMessageAction, syncConversationHistoryAction } from '../../../server/actions';
 import { useConversationPolling } from '../../hooks/use-conversation-polling';
 import { ChatMessageList } from './chat-message-list';
 import { ChatComposer, type ComposerSubmit } from './chat-composer';
+import { ChatHeader } from './chat-header';
+import { ConversationContextPanel } from './conversation-context-panel';
 
 /**
  * One open conversation: history, composer, live updates.
@@ -16,9 +17,10 @@ import { ChatComposer, type ComposerSubmit } from './chat-composer';
  * The SAME component serves the global inbox and the contextual customer/order
  * chat — there is no second implementation. Live updates come from the
  * database-backed 5-second poll (never Meta APIs); sends go through the
- * server action with an idempotency request id, an optimistic "Sending…"
- * bubble and a clear failed state with retry. "orderid:" reference messages
- * never reach this component — they are excluded server-side.
+ * server action with an idempotency request id, an optimistic bubble
+ * (including local attachment previews) and a clear failed state with retry.
+ * Attachment sends fan out server-side into one lifecycle unit per file;
+ * the poll then delivers the authoritative rows.
  */
 
 function mergeMessages(current: ChatMessageView[], incoming: ChatMessageView[]): ChatMessageView[] {
@@ -28,20 +30,33 @@ function mergeMessages(current: ChatMessageView[], incoming: ChatMessageView[]):
   return [...byId.values()].sort((a, b) => (a.sentAt === b.sentAt ? a.id.localeCompare(b.id) : a.sentAt.localeCompare(b.sentAt)));
 }
 
+function revokeSubmitPreviews(submit: ComposerSubmit | undefined): void {
+  for (const attachment of submit?.attachments ?? []) {
+    if (attachment.previewUrl) URL.revokeObjectURL(attachment.previewUrl);
+  }
+}
+
 export function ChatPanel({
   context,
   initialMessages,
   initialHasOlderLocally,
   initialSendState,
-  compact = false,
+  onBack,
+  backLabel,
+  backLabelVisible = false,
+  showContextButton = false,
   onActivity,
 }: {
   context: ConversationContextView;
   initialMessages: ChatMessageView[];
   initialHasOlderLocally: boolean;
   initialSendState: ChatSendState;
-  /** Contextual mode renders a tighter header (no room to waste). */
-  compact?: boolean;
+  /** Shows the header back button (mobile inbox pane / contextual origin). */
+  onBack?: () => void;
+  backLabel?: string;
+  backLabelVisible?: boolean;
+  /** Shows the header info button opening the mobile context sheet. */
+  showContextButton?: boolean;
   /** Notifies the inbox so list previews/unread can refresh. */
   onActivity?: () => void;
 }) {
@@ -53,6 +68,7 @@ export function ChatPanel({
   const [hasOlderLocally, setHasOlderLocally] = React.useState(initialHasOlderLocally);
   const [pollError, setPollError] = React.useState(false);
   const [confirmRetry, setConfirmRetry] = React.useState<{ id: string; detail: string } | null>(null);
+  const [contextOpen, setContextOpen] = React.useState(false);
   const pendingRef = React.useRef(new Map<string, { optimisticId: string; submit: ComposerSubmit }>()); // requestId -> optimistic attempt
   const readMarkedAtRef = React.useRef(0);
 
@@ -61,10 +77,21 @@ export function ChatPanel({
     setMessages(initialMessages);
     setSendState(initialSendState);
     setHasOlderLocally(initialHasOlderLocally);
+    for (const pending of pendingRef.current.values()) revokeSubmitPreviews(pending.submit);
     pendingRef.current.clear();
     readMarkedAtRef.current = 0;
+    setContextOpen(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [context.id]);
+
+  // Revoke any still-pending local preview URLs on unmount.
+  React.useEffect(() => {
+    const pending = pendingRef.current;
+    return () => {
+      for (const entry of pending.values()) revokeSubmitPreviews(entry.submit);
+      pending.clear();
+    };
+  }, []);
 
   const markRead = React.useCallback(() => {
     const now = Date.now();
@@ -112,12 +139,13 @@ export function ChatPanel({
     setSending(true);
     const optimisticId = `local:${submit.requestId}`;
     pendingRef.current.set(submit.requestId, { optimisticId, submit });
+    const attachments = submit.attachments ?? [];
     const optimistic: ChatMessageView = {
       id: optimisticId,
       direction: 'OUTBOUND',
       status: 'SENDING',
-      messageType: submit.template ? 'template' : 'text',
-      text: submit.text ?? `[template: ${submit.template!.name}]`,
+      messageType: submit.template ? 'template' : (attachments[0]?.kind ?? 'text'),
+      text: submit.text ?? (submit.template ? `[template: ${submit.template.name}]` : null),
       sentAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       sentByName: 'You',
@@ -125,7 +153,14 @@ export function ChatPanel({
       failureCode: null,
       templateName: submit.template?.name ?? null,
       templateLanguageCode: submit.template?.language ?? null,
-      attachments: [],
+      attachments: attachments.map((attachment, index) => ({
+        id: `local-att:${submit.requestId}:${index}`,
+        type: attachment.kind,
+        filename: attachment.filename,
+        url: attachment.previewUrl,
+        mimeType: attachment.mimeType,
+        sizeBytes: attachment.sizeBytes,
+      })),
     };
     setMessages((current) => mergeMessages(current, [optimistic]));
     try {
@@ -134,13 +169,27 @@ export function ChatPanel({
         requestId: submit.requestId,
         text: submit.text,
         template: submit.template,
+        ...(attachments.length > 0 ? { attachments: attachments.map((attachment) => ({ uploadId: attachment.uploadId })) } : {}),
       });
       if (result.ok) {
         const sent = result.data;
-        // Drop the optimistic bubble — the real row arrives via the refresh poll.
+        // Drop the optimistic bubble — authoritative rows arrive via refresh.
         setMessages((current) => current.filter((message) => message.id !== optimisticId));
         pendingRef.current.delete(submit.requestId);
-        if (sent.status === 'FAILED') {
+        revokeSubmitPreviews(submit);
+        if (attachments.length > 0) {
+          const units = sent.messages ?? [sent];
+          const failedUnit = units.find((unit) => unit.status === 'FAILED');
+          if (failedUnit) {
+            toast.error(
+              failedUnit.failureCode === 'OUTCOME_UNKNOWN'
+                ? 'Meta could not confirm whether an attachment was delivered — Retry checks first.'
+                : (failedUnit.failureMessage ?? 'An attachment could not be sent.'),
+            );
+          }
+          refresh();
+          onActivity?.();
+        } else if (sent.status === 'FAILED') {
           // Adopt the SERVER row id so Retry goes through the server-side
           // retry command (definitive-failure new attempt / ambiguous
           // reconciliation), never a blind client resend.
@@ -153,6 +202,7 @@ export function ChatPanel({
                 externalMessageId: sent.externalMessageId ?? null,
                 failureMessage: sent.failureMessage ?? 'The message could not be sent.',
                 failureCode: sent.failureCode ?? null,
+                attachments: [],
               },
             ]),
           );
@@ -185,10 +235,10 @@ export function ChatPanel({
   });
 
   /**
-   * Retries a persisted FAILED message through the server command: definitive
-   * failures become a NEW linked attempt (same idempotency key is never reused
-   * for a second send); ambiguous outcomes are reconciled against the echo
-   * first and only resent after explicit staff confirmation.
+   * Retries a failed message through the server command: definitive failures
+   * become a NEW linked attempt (same idempotency key is never reused for a
+   * second send); ambiguous outcomes are reconciled against the echo first
+   * and only resent after explicit staff confirmation.
    */
   const handleRetry = ReactCallbackFix(async (failed: ChatMessageView, attempt: { confirmAmbiguous?: boolean } = {}) => {
     if (failed.id.startsWith('local:')) {
@@ -255,25 +305,27 @@ export function ChatPanel({
     }
   });
 
+  const title = context.identityName ?? context.identityUsername ?? context.externalUserId;
+
   return (
     <div className="flex h-full min-h-0 flex-col" data-chat-panel={context.id}>
-      {!compact ? (
-        <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold">
-              {context.identityName ?? context.identityUsername ?? context.externalUserId}
-            </p>
-            <p className="truncate text-xs text-muted-foreground">
-              {PLATFORM_SHORT_LABELS[context.platform]} · {context.accountDisplayName} ({context.storeName})
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
+      <ChatHeader
+        title={title}
+        subtitle={`${context.accountDisplayName} · ${context.storeName}`}
+        platform={context.platform}
+        accountConnected={context.accountConnected}
+        onBack={onBack}
+        backLabel={backLabel}
+        backLabelVisible={backLabelVisible}
+        onInfo={showContextButton ? () => setContextOpen(true) : undefined}
+        actions={
+          <>
             <button
               type="button"
               onClick={handleSync}
               disabled={syncing || context.platform === 'WHATSAPP'}
               title={context.platform === 'WHATSAPP' ? 'The WhatsApp Cloud API provides no chat history' : 'Pull recent history from Meta'}
-              className="inline-flex min-h-9 items-center gap-1 rounded-md border px-2 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted disabled:opacity-50"
+              className="inline-flex min-h-9 items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted disabled:opacity-50"
             >
               <History className="size-3.5" aria-hidden />
               <span className="hidden sm:inline">{syncing ? 'Syncing…' : 'Sync history'}</span>
@@ -281,23 +333,23 @@ export function ChatPanel({
             <button
               type="button"
               onClick={refresh}
-              className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md border text-muted-foreground hover:bg-muted"
+              className="inline-flex min-h-9 min-w-9 items-center justify-center rounded-md text-muted-foreground hover:bg-muted"
               aria-label="Refresh conversation"
             >
               <RefreshCcw className="size-3.5" aria-hidden />
             </button>
-          </div>
-        </div>
-      ) : null}
+          </>
+        }
+      />
 
       {!context.accountConnected ? (
-        <p className="flex items-start gap-1.5 border-b bg-destructive/10 px-3 py-2 text-xs text-destructive" data-chat-disconnected>
+        <p className="flex shrink-0 items-start gap-1.5 border-b bg-destructive/10 px-3 py-2 text-xs text-destructive" data-chat-disconnected>
           <Unplug className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           <span>This conversation’s connected account is disconnected — history stays readable, but sending and syncing are disabled until it is reconnected on the Meta settings page.</span>
         </p>
       ) : null}
       {pollError ? (
-        <p className="flex items-center gap-1.5 border-b bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+        <p className="flex shrink-0 items-center gap-1.5 border-b bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
           <AlertTriangle className="size-3" aria-hidden /> Live updates are retrying…
         </p>
       ) : null}
@@ -307,12 +359,13 @@ export function ChatPanel({
         hasOlderLocally={hasOlderLocally}
         loadingOlder={loadingOlder}
         onLoadOlder={handleLoadOlder}
+        onRetry={handleRetry}
         platform={context.platform}
         syncing={syncing}
       />
 
       {messages.some((message) => message.status === 'FAILED') ? (
-        <div className="space-y-1.5 border-t px-3 py-1.5">
+        <div className="shrink-0 space-y-1.5 border-t px-3 py-1.5">
           {messages
             .filter((message) => message.status === 'FAILED')
             .map((message) => (
@@ -322,7 +375,7 @@ export function ChatPanel({
                   onClick={() => handleRetry(message)}
                   className="text-xs font-medium text-destructive underline-offset-2 hover:underline"
                 >
-                  Retry “{(message.text ?? '').slice(0, 40)}”
+                  Retry “{(message.text?.trim() ? message.text.slice(0, 40) : message.attachments[0]?.filename ?? 'attachment')}”
                 </button>
                 {message.failureCode === 'OUTCOME_UNKNOWN' ? (
                   <span className="text-[11px] text-muted-foreground">delivery unconfirmed — retry checks first</span>
@@ -333,7 +386,7 @@ export function ChatPanel({
       ) : null}
 
       {confirmRetry ? (
-        <div className="border-t border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200" role="alertdialog" aria-label="Confirm resending an unconfirmed message">
+        <div className="shrink-0 border-t border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200" role="alertdialog" aria-label="Confirm resending an unconfirmed message">
           <p className="font-medium">This message was never confirmed as delivered.</p>
           <p className="mt-0.5">{confirmRetry.detail}</p>
           <div className="mt-1.5 flex gap-2">
@@ -354,7 +407,63 @@ export function ChatPanel({
         </div>
       ) : null}
 
-      <ChatComposer sendState={sendState} sending={sending} onSend={handleSend} />
+      <ChatComposer conversationId={context.id} sendState={sendState} sending={sending} onSend={handleSend} />
+
+      {contextOpen && showContextButton ? (
+        <ContextSheet context={context} onClose={() => setContextOpen(false)} />
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Mobile context sheet: customer/order details and links, kept OFF the
+ * permanent chat chrome and reached via the header info button.
+ */
+function ContextSheet({ context, onClose }: { context: ConversationContextView; onClose: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  React.useEffect(() => {
+    const frame = requestAnimationFrame(() => setOpen(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const close = React.useCallback(() => {
+    setOpen(false);
+    window.setTimeout(onClose, 180);
+  }, [onClose]);
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') close();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [close]);
+
+  return (
+    <div className="fixed inset-0 z-[55] lg:hidden" role="dialog" aria-modal="true" aria-label="Conversation details" data-chat-context-sheet>
+      <button
+        type="button"
+        aria-label="Close conversation details"
+        onClick={close}
+        className={`absolute inset-0 bg-black/40 transition-opacity duration-200 motion-reduce:transition-none ${open ? 'opacity-100' : 'opacity-0'}`}
+      />
+      <div
+        className={`absolute inset-x-0 bottom-0 max-h-[78%] overflow-y-auto rounded-t-2xl bg-background p-4 pb-[max(1rem,env(safe-area-inset-bottom))] shadow-xl transition-transform duration-200 ease-out motion-reduce:transition-none ${
+          open ? 'translate-y-0' : 'translate-y-full'
+        }`}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <p className="text-sm font-semibold">Conversation details</p>
+          <button
+            type="button"
+            onClick={close}
+            className="inline-flex size-9 items-center justify-center rounded-md hover:bg-muted"
+            aria-label="Close conversation details"
+          >
+            <X className="size-4" aria-hidden />
+          </button>
+        </div>
+        <ConversationContextPanel context={context} />
+      </div>
     </div>
   );
 }

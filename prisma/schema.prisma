@@ -3477,9 +3477,16 @@ model CommunicationAttachment {
   externalAttachmentId String? @db.VarChar(128)
   /// image, video, audio, file, share, … as reported by the platform.
   type                 String  @db.VarChar(40)
-  /// The platform's attachment URL. Meta URLs may expire; media is never
-  /// downloaded or stored — this is metadata only.
+  /// The platform's attachment URL as reported by Meta. TEMPORARY: Meta media
+  /// URLs expire (WhatsApp media ids/URLs especially), so rendering must go
+  /// through the protected internal media endpoint, never this URL directly.
   url                  String? @db.VarChar(2000)
+  /// Durable internal storage reference (relative path under UPLOAD_DIR, e.g.
+  /// "communications/messages/<messageId>/<file>") once the binary has been
+  /// downloaded (inbound) or staged by staff (outbound). Null means the binary
+  /// has not been persisted yet — the media endpoint lazily hydrates it from
+  /// `url`/`externalAttachmentId` as a recovery path. Never an absolute path.
+  storageKey           String? @db.VarChar(500)
   mimeType             String? @db.VarChar(120)
   filename             String? @db.VarChar(255)
   sizeBytes            Int?

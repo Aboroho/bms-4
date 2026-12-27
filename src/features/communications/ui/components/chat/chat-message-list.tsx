@@ -1,39 +1,25 @@
 'use client';
 
 import * as React from 'react';
-import { AlertTriangle, Check, CheckCheck, Clock3, Paperclip, WifiOff } from 'lucide-react';
+import { ArrowDown } from 'lucide-react';
 import type { ChatMessageView } from '../../../shared';
-import { MESSAGE_STATUS_LABELS } from '../../../shared';
-import { formatDateTime } from '@/lib/dates';
+import { ChatMessageBubble } from './chat-message-bubble';
 
 /**
- * The scrollable message history of one conversation.
+ * The chat’s own scroll container — the dashboard page never scrolls while a
+ * conversation is open.
  *
- * Compact bubbles (customer left, Page/staff right), timestamps, sender names,
- * attachment indicators where the platform only exposes metadata, and clear
- * delivery state for outgoing messages: sending clock → sent check → delivered
- * double check → read (blue) → failed with the understandable reason inline.
- * No dense table, no horizontal scrolling.
+ * Scroll rules:
+ *  - opens pinned to the LATEST message;
+ *  - auto-scrolls on new messages ONLY while the reader is at the bottom;
+ *    reading older history is never interrupted (a “jump to latest” button
+ *    appears instead);
+ *  - loading older messages preserves the reading position (scroll anchoring
+ *    by height delta);
+ *  - keyboard open/close resizes the visual viewport: when sticking, the
+ *    latest message stays visible; otherwise the scroll position is kept.
+ * Only the container scrolls — no page-level scrollIntoView anywhere.
  */
-
-function StatusIcon({ message }: { message: ChatMessageView }) {
-  if (message.direction !== 'OUTBOUND') return null;
-  switch (message.status) {
-    case 'PENDING':
-    case 'SENDING':
-      return <Clock3 className="size-3" aria-label={MESSAGE_STATUS_LABELS[message.status]} />;
-    case 'SENT':
-      return <Check className="size-3" aria-label="Sent" />;
-    case 'DELIVERED':
-      return <CheckCheck className="size-3" aria-label="Delivered" />;
-    case 'READ':
-      return <CheckCheck className="size-3 text-blue-500" aria-label="Read" />;
-    case 'FAILED':
-      return <AlertTriangle className="size-3 text-destructive" aria-label="Failed" />;
-    default:
-      return null;
-  }
-}
 
 function dayLabel(iso: string): string {
   const date = new Date(iso);
@@ -41,11 +27,18 @@ function dayLabel(iso: string): string {
   return date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+function senderLabelOf(message: ChatMessageView): string {
+  return message.direction === 'OUTBOUND' ? (message.sentByName ?? 'Page') : 'Customer';
+}
+
+const STICK_THRESHOLD_PX = 80;
+
 export function ChatMessageList({
   messages,
   hasOlderLocally,
   loadingOlder,
   onLoadOlder,
+  onRetry,
   platform,
   syncing,
 }: {
@@ -53,28 +46,74 @@ export function ChatMessageList({
   hasOlderLocally: boolean;
   loadingOlder: boolean;
   onLoadOlder: () => void;
+  onRetry?: (message: ChatMessageView) => void;
   platform: 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP';
   syncing: boolean;
 }) {
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
-  const bottomAnchorRef = React.useRef<HTMLDivElement | null>(null);
   const stickToBottomRef = React.useRef(true);
-  const lastMessageKeyRef = React.useRef<string | null>(null);
+  const olderAnchorRef = React.useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const [showJumpToLatest, setShowJumpToLatest] = React.useState(false);
 
-  // Auto-scroll to the newest message unless the user scrolled up to read.
-  React.useEffect(() => {
-    const last = messages[messages.length - 1];
-    const key = last ? `${last.id}:${last.status}` : null;
-    if (key !== lastMessageKeyRef.current && stickToBottomRef.current) {
-      bottomAnchorRef.current?.scrollIntoView({ block: 'end' });
+  const scrollToLatest = React.useCallback((behavior: ScrollBehavior = 'auto') => {
+    const element = scrollRef.current;
+    if (!element) return;
+    if (behavior === 'auto') {
+      element.scrollTop = element.scrollHeight;
+    } else {
+      element.scrollTo({ top: element.scrollHeight, behavior });
     }
-    lastMessageKeyRef.current = key;
+    stickToBottomRef.current = true;
+    setShowJumpToLatest(false);
+  }, []);
+
+  // After render: honour older-load anchoring, else stick to latest if asked.
+  React.useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    const anchor = olderAnchorRef.current;
+    if (anchor) {
+      olderAnchorRef.current = null;
+      element.scrollTop = anchor.scrollTop + Math.max(0, element.scrollHeight - anchor.scrollHeight);
+      return;
+    }
+    if (stickToBottomRef.current) {
+      element.scrollTop = element.scrollHeight;
+    }
   }, [messages]);
+
+  // Keyboard/viewport resizes: keep the latest visible only when sticking.
+  React.useEffect(() => {
+    const element = scrollRef.current;
+    if (!element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) {
+        element.scrollTop = element.scrollHeight;
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const onScroll = () => {
     const element = scrollRef.current;
     if (!element) return;
-    stickToBottomRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+    const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < STICK_THRESHOLD_PX;
+    stickToBottomRef.current = atBottom;
+    setShowJumpToLatest(!atBottom && messages.length > 0);
+  };
+
+  const handleLoadOlder = () => {
+    const element = scrollRef.current;
+    if (element) {
+      olderAnchorRef.current = { scrollHeight: element.scrollHeight, scrollTop: element.scrollTop };
+    }
+    onLoadOlder();
+  };
+
+  const jumpToLatest = () => {
+    const reduceMotion = typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    scrollToLatest(reduceMotion ? 'auto' : 'smooth');
   };
 
   if (messages.length === 0) {
@@ -95,75 +134,54 @@ export function ChatMessageList({
   }
 
   let lastDay = '';
+  let lastSender = '';
   return (
-    <div
-      ref={scrollRef}
-      onScroll={onScroll}
-      className="flex-1 space-y-1.5 overflow-y-auto overscroll-contain px-3 py-3"
-      data-chat-message-list
-    >
-      {hasOlderLocally ? (
-        <div className="flex justify-center pb-1">
-          <button
-            type="button"
-            onClick={onLoadOlder}
-            disabled={loadingOlder || syncing}
-            className="rounded-full border bg-background px-3 py-1 text-xs font-medium text-muted-foreground hover:bg-muted disabled:opacity-50"
-          >
-            {loadingOlder ? 'Loading…' : 'Load older messages'}
-          </button>
-        </div>
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scrollRef}
+        onScroll={onScroll}
+        className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2.5 py-3 [overflow-anchor:auto] sm:px-3"
+        data-chat-message-list
+      >
+        {hasOlderLocally ? (
+          <div className="flex justify-center pb-1">
+            <button
+              type="button"
+              onClick={handleLoadOlder}
+              disabled={loadingOlder || syncing}
+              className="rounded-full border bg-background px-3 py-1 text-xs font-medium text-muted-foreground hover:bg-muted disabled:opacity-50"
+            >
+              {loadingOlder ? 'Loading…' : 'Load older messages'}
+            </button>
+          </div>
+        ) : null}
+        {messages.map((message) => {
+          const day = dayLabel(message.sentAt);
+          const showDay = day !== lastDay;
+          lastDay = day;
+          const sender = senderLabelOf(message);
+          const showSender = sender !== lastSender;
+          lastSender = sender;
+          return (
+            <React.Fragment key={message.id}>
+              {showDay ? (
+                <p className="py-1 text-center text-[11px] font-medium text-muted-foreground" data-chat-day>{day}</p>
+              ) : null}
+              <ChatMessageBubble message={message} showSender={showSender} onRetry={onRetry} />
+            </React.Fragment>
+          );
+        })}
+      </div>
+      {showJumpToLatest ? (
+        <button
+          type="button"
+          onClick={jumpToLatest}
+          className="absolute bottom-3 left-1/2 inline-flex -translate-x-1/2 items-center gap-1 rounded-full bg-foreground px-3 py-1.5 text-xs font-medium text-background shadow-md"
+          data-chat-jump-latest
+        >
+          <ArrowDown className="size-3.5" aria-hidden /> Latest messages
+        </button>
       ) : null}
-      {messages.map((message) => {
-        const day = dayLabel(message.sentAt);
-        const showDay = day !== lastDay;
-        lastDay = day;
-        const outbound = message.direction === 'OUTBOUND';
-        return (
-          <React.Fragment key={message.id}>
-            {showDay ? (
-              <p className="py-1 text-center text-[11px] font-medium text-muted-foreground">{day}</p>
-            ) : null}
-            <div className={`flex ${outbound ? 'justify-end' : 'justify-start'}`}>
-              <div
-                className={`max-w-[85%] rounded-2xl px-3 py-2 text-sm shadow-sm ${
-                  outbound ? 'rounded-br-md bg-primary/10' : 'rounded-bl-md bg-muted/60'
-                } ${message.status === 'FAILED' ? 'border border-destructive/40' : ''}`}
-                data-chat-message={message.id}
-                data-chat-message-direction={message.direction}
-              >
-                <p className="whitespace-pre-wrap break-words">
-                  {message.text ?? <span className="italic text-muted-foreground">[{message.messageType}]</span>}
-                </p>
-                {message.attachments.length > 0 ? (
-                  <p className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                    <Paperclip className="size-3" aria-hidden />
-                    {message.attachments.map((attachment) => (
-                      <span key={attachment.id} className="break-all">
-                        {attachment.type}
-                        {attachment.filename ? ` · ${attachment.filename}` : ''}
-                      </span>
-                    ))}
-                  </p>
-                ) : null}
-                <p className="mt-1 flex items-center justify-end gap-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  <span>
-                    {outbound ? (message.sentByName ? message.sentByName : 'Page') : 'Customer'} · {formatDateTime(message.sentAt)}
-                  </span>
-                  <StatusIcon message={message} />
-                </p>
-                {message.status === 'FAILED' && message.failureMessage ? (
-                  <p className="mt-1 flex items-start gap-1 text-xs text-destructive">
-                    <WifiOff className="mt-0.5 size-3 shrink-0" aria-hidden />
-                    <span>{message.failureMessage}</span>
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          </React.Fragment>
-        );
-      })}
-      <div ref={bottomAnchorRef} />
     </div>
   );
 }

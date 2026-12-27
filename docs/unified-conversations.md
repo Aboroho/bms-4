@@ -17,17 +17,35 @@ security, `orderid:` convention, identity linking, inbox links).
 
 - **Global inbox — `/communications`** (People → Conversations): desktop shows
   three panels — conversation list (search + store/platform/account/unread
-  filters), the active chat, and a customer/order context panel. On phones it
-  is a dedicated full-screen master–detail view: the list fills the screen,
-  selecting a conversation slides the chat in horizontally (a lightweight CSS
-  transition that honours `prefers-reduced-motion`), and back slides it out.
+  filters), the active chat, and a customer/order context panel. On phones,
+  opening a conversation mounts a genuine full-screen chat surface
+  (`MobileChatShell`): a fixed layer above ALL dashboard chrome (Topbar,
+  mobile bottom navigation, page card/padding) that fills the visual
+  viewport, locks background scroll, and respects safe-area insets. The
+  conversation list underneath keeps its DOM, scroll position and filters
+  untouched, so Back returns to the preserved list state. Selection pushes a
+  history entry, so the mobile browser Back button also closes the chat.
 - **Contextual chat — `/communications/c/<conversationId>?from=…`**: opened
   from the Communication history cards on customer and order pages ("Open
   chat" per conversation). It shows ONLY the selected conversation with a clear
   back action to the originating page (`from` is validated as an internal
-  path). Customers with several conversations get the list in the history card
+  path). On phones it uses the same full-screen shell as the inbox; on
+  desktop it keeps the dashboard card with the context panel on the right.
+  Customers with several conversations get the list in the history card
   as the selector. Contextual access reuses the same components, permissions
   and send pipeline — it never creates duplicate conversation records.
+- **One header per layout**: the chat renders exactly one compact header
+  (back on mobile/contextual, initials avatar, customer name, platform
+  indicator, connected account/store line, compact actions). Customer/order
+  details live in the context panel (desktop) or a bottom context sheet
+  behind the header info button (mobile) — never as permanent chrome.
+- **Keyboard behaviour**: a lightweight `useVisualViewport` hook tracks
+  `window.visualViewport` (resize/scroll) and writes `--chat-vv-height` /
+  `--chat-vv-top` CSS variables on the shell, coalesced through
+  `requestAnimationFrame` and without React state, so the composer rides
+  the visible bottom edge as the Android/iOS keyboard opens and closes
+  while the header stays put and the message list scrolls independently.
+  (`100dvh` remains the fallback where the API is unavailable.)
 - The existing "Open in Meta Inbox" link remains as an optional EXTERNAL
   action next to the in-app chat; nothing about the in-app chat fabricates
   Business Suite deep links.
@@ -41,7 +59,7 @@ The composer sends through isolated platform adapters
 | --- | --- | --- |
 | Messenger | `POST /{page-id}/messages` (Page Send API) | Page access token, PSID recipient |
 | Instagram | `POST /{linked-page-id}/messages` (Facebook Login path) | Page access token, IGSID recipient — never the separate Instagram Login API |
-| WhatsApp | `POST /{phone-number-id}/messages` (Cloud API) | WhatsApp access token, wa_id recipient; text + approved templates only |
+| WhatsApp | `POST /{phone-number-id}/messages` (Cloud API) | WhatsApp access token, wa_id recipient; text, approved templates, and media (upload to `/{phone-number-id}/media` first) |
 
 Rules enforced server-side on every send:
 
@@ -78,6 +96,86 @@ Rules enforced server-side on every send:
   with the retry affordance described above. A webhook failure alone never
   blocks sending — only credential/connection state and platform windows do.
 
+## Attachments (images, video, audio, files)
+
+Chat attachments are real pixels/files end-to-end — inbound, outbound,
+stored, retried — across all three platforms, using the same lifecycle as
+text (no parallel messaging system, no new server, no Socket.IO):
+
+- **Rendering**: images render inline (lazy-loaded, natural aspect, tap to
+  open a lightbox with save); video/audio use native controls with
+  metadata-only preload (opening a chat never downloads every binary);
+  PDFs get Open + Save actions; other files get a card with name, type and
+  size. Multiple attachments share one bubble with the text, timestamp,
+  sender label and delivery/failure state. Unavailable bytes degrade to a
+  clear "Attachment unavailable" state — never a broken image.
+- **Dedicated upload flow** (`POST /api/communications/conversations/<id>/attachments`):
+  deliberately NOT the generic `/api/uploads` endpoint. The conversation
+  and its account/store are resolved server-side (`communications.send` in
+  the account's own store; a client-supplied store id is never read), the
+  real content type is sniffed from magic bytes (the browser-declared MIME
+  is ignored; executables, markup/scripts and unrecognised content are
+  rejected), platform format/size limits apply, and the file is staged
+  under `UPLOAD_DIR/communications/staging/` with a manifest binding it to
+  the uploading user + conversation + store. Staged copies are pruned after
+  an hour when new uploads arrive. The send command re-checks the binding
+  and re-validates before dispatch, so handles cannot be replayed across
+  conversations, users or stores.
+- **Outbound fan-out**: providers send exactly one attachment per message,
+  so each attachment is its own lifecycle unit (provisional row → platform
+  upload/send → SENT/FAILED) under a derived request id
+  (`<requestId>#<index>`) — resubmitting the same attempt returns the units
+  that already exist and never duplicates one. The staged file is promoted
+  to durable storage and its `CommunicationAttachment` row persisted BEFORE
+  the platform call, so a definitive failure keeps the stored original for
+  a safe retry (retry re-uploads the stored file, never a metadata-only
+  row) and an ambiguous failure keeps exactly what may have been sent.
+  Captions: WhatsApp captions ride on the first caption-capable media
+  (image/video/document, with the filename on documents); on
+  Messenger/Instagram the caption is sent as its own text message first.
+  Templates cannot carry attachments, and attachments obey the same
+  24-hour messaging-window policy as free text.
+- **Outbound per platform** (central Graph version, tokens server-side):
+  Messenger and Instagram upload via `POST /{page-id}/message_attachments`
+  (reusable attachment, then send by `attachment_id`) — Instagram always
+  through its LINKED PAGE, never the Instagram Login API. WhatsApp uploads
+  to `POST /{phone-number-id}/media`, then sends one media message
+  referencing the uploaded media id (caption/filename where supported).
+  The provider attachment/media id is stored on the row
+  (`externalAttachmentId`).
+- **Limits**: a BMS operational cap of 25MB per file applies to staging and
+  outbound sends (and at most 10 attachments per message). Platform caps
+  tighten it per kind — WhatsApp: image (JPEG/PNG) 5MB, video 16MB, audio
+  16MB, document 25MB (BMS cap under Meta's 100MB), sticker (WEBP) 500KB.
+  Messenger/Instagram: 25MB across image/audio/video/file, with
+  platform-specific type allowlists (e.g. GIF images on Messenger only).
+  The exact rules live in `domain/attachment-policy.ts` (pure, shared by
+  picker accept list, staging, send validation and inbound checks).
+- **Inbound persistence & hydration**: the webhook stores attachment
+  metadata in the message transaction (no network I/O inside it). After
+  commit, binaries are downloaded best-effort in the background, and the
+  protected media endpoint lazily hydrates anything still missing on first
+  view — so pre-existing media-id-only rows recover automatically.
+  WhatsApp: the media id is resolved with the conversation account's own
+  decrypted token (`GET /{media-id}` → temporary URL → authorised binary
+  download); Messenger/Instagram: the signed CDN URL is fetched from
+  trusted Meta hosts only (`.fbcdn.net`, `.facebook.com`, `.fbsbx.com`,
+  `.cdninstagram.com`, `.instagram.com`) and no token is sent to the CDN.
+  Downloads are bounded (30s timeout, 3 attempts, 100MB hard streaming
+  cap) and the sniffed content is validated before persisting. Temporary
+  Meta URLs and tokens never reach the browser.
+- **Durable storage & protected serving**: binaries live under
+  `UPLOAD_DIR/communications/messages/<messageId>/<uuid>.<ext>` (same
+  `bms_uploads` volume in Docker). Rows carry a relative `storageKey`
+  (migration `20261228120000_communication_attachment_storage_key`); no
+  absolute paths appear in browser payloads. Clients only ever receive
+  `/api/communications/attachments/<attachmentId>`, which checks
+  `communications.history.view` in the account's store, resolves the key
+  traversal-safely, and streams the bytes with the correct content type,
+  safe disposition, `Cache-Control: private, no-store` and `nosniff`.
+  Chat queries map every attachment URL to this endpoint, never to a
+  stored temporary Meta URL.
+
 ## Live updates (polling)
 
 - The open chat polls `/api/communications/conversations/<id>/messages?since=…`
@@ -86,7 +184,8 @@ Rules enforced server-side on every send:
   chat → polling stops; returning to the tab refreshes immediately. Requests
   never overlap, stale responses are discarded, errors back the interval off
   (5s → … capped 60s). All of this is database-backed — Meta APIs are never
-  polled.
+  polled. On mobile the chat panel mounts only while the full-screen pane is
+  open, so returning to the list stops its polling entirely.
 - The inbox list refreshes every ~45 seconds and after relevant actions
   (sends, reads), also database-backed and paginated.
 
@@ -161,6 +260,11 @@ Baseline schema additions (in `20261226120000_init`):
   `retriedFromMessageId` (retry-attempt lineage); new
   `CommunicationPendingStatus` table parking delivery/read/failed receipts
   that arrive before the platform message ID is known.
+- Attachment migration (`20261228120000_communication_attachment_storage_key`):
+  nullable `CommunicationAttachment.storageKey` — the durable relative
+  storage reference under `UPLOAD_DIR`. Null means the binary has not been
+  persisted yet (the media endpoint hydrates it lazily from the platform
+  reference). Existing rows are unaffected.
 
 No columns were added to Store, Customer or Order.
 
@@ -168,8 +272,8 @@ No columns were added to Store, Customer or Order.
 
 | Key | Scope | Purpose |
 | --- | --- | --- |
-| `communications.history.view` | assigned stores | Read conversations, use the inbox and chat, mark read. |
-| `communications.send` | account's store (resource) | Reply from the composer — checked SEPARATELY from viewing; viewers without it get a readable reason instead of the composer. |
+| `communications.history.view` | assigned stores | Read conversations, use the inbox and chat, mark read, and stream attachment binaries from `/api/communications/attachments/<id>` (store resolved from the attachment's own conversation/account, never from client input). |
+| `communications.send` | account's store (resource) | Reply from the composer and stage chat attachments — checked SEPARATELY from viewing; viewers without it get a readable reason instead of the composer. |
 | `communications.identity.manage` | account's store | Link/unlink identities (unchanged). |
 | `meta.settings.*` | active store | Connect/manage accounts incl. WhatsApp numbers (unchanged). |
 
@@ -193,9 +297,16 @@ watch health/delivery. See `docs/meta-messaging.md`.
   Business Verification for real customers) and correctly configured
   webhooks.
 - WhatsApp history before connection is unavailable by API design; WhatsApp
-  media is stored as metadata only (authenticated download not implemented);
-  WhatsApp template MANAGEMENT (creating/approving templates) happens in the
-  Meta Business dashboard — the app only sends approved ones by name.
+  template MANAGEMENT (creating/approving templates) happens in the Meta
+  Business dashboard — the app only sends approved ones by name.
+- Inbound media hydration is lazy by design: a just-received attachment may
+  show as temporarily unavailable until its first background/lazy download
+  completes (WhatsApp media ids stay resolvable for days, so the recovery
+  path remains available). Inbound downloads are capped at 100MB; outbound
+  staging/sends are capped at the 25MB BMS operational limit.
+- Mobile keyboard behaviour is verified in emulated Chromium (visual
+  viewport resize simulation); a physical Android/iOS device check is still
+  recommended before relying on it in production.
 - Instagram sending always goes through the linked Facebook Page (Facebook
   Login path). The separate Instagram Login API is deliberately not used.
 - Historical sync imports are conservative: `orderid:` references found in

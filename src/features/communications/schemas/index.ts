@@ -44,6 +44,12 @@ export const sendMessageSchema = z.object({
     })
     .optional()
     .nullable(),
+  /** Staged upload ids from the communications upload endpoint (opaque handles, server-bound). */
+  attachments: z
+    .array(z.object({ uploadId: z.string().trim().min(8).max(64) }))
+    .max(10)
+    .optional()
+    .nullable(),
 });
 
 export const conversationIdSchema = z.object({

@@ -8,6 +8,7 @@ export * from './application/queries/meta-settings';
 export * from './application/queries/communication-history';
 export * from './application/queries/conversations';
 export * from './application/commands/send-message';
+export * from './application/commands/attachments';
 export * from './application/commands/conversation-read';
 export * from './application/commands/sync-conversation';
 export * from './application/commands/whatsapp-account';

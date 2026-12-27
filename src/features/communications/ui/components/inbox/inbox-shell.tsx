@@ -1,22 +1,28 @@
 'use client';
 
 import * as React from 'react';
-import { ArrowLeft } from 'lucide-react';
 import type { ChatMessageView, ChatSendState, ConversationContextView, InboxConversationItem } from '../../../shared';
 import { ConversationList, type InboxFilterState } from './conversation-list';
 import { ChatPanel } from '../chat/chat-panel';
+import { MobileChatShell } from '../chat/mobile-chat-shell';
 import { ConversationContextPanel } from '../chat/conversation-context-panel';
+import { useIsMobile } from '../../hooks/use-is-mobile';
 
 /**
  * The responsive inbox.
  *
  * Desktop: three panels — conversation list | active chat | customer/order
- * context. Phone: a dedicated full-screen experience, not a squeezed desktop
- * layout — the list fills the screen, selecting a conversation slides the
- * chat in horizontally over it, and back slides it out again. Transitions are
- * a lightweight CSS transform that honours prefers-reduced-motion
- * (motion-reduce:transition-none). Only ONE chat panel is ever mounted, so
- * polling never runs twice.
+ * context, all inside the dashboard chrome.
+ *
+ * Phone: the list fills the dashboard area as before, but OPENING a
+ * conversation mounts `MobileChatShell` — a genuine full-screen fixed
+ * surface over the dashboard chrome (Topbar, bottom nav, page padding all
+ * hidden), glued to the visual viewport so the composer rides above the
+ * keyboard. The list underneath keeps its DOM/scroll/filters untouched, so
+ * Back returns to the preserved list state. The chat panel mounts only
+ * while its pane is active — polling never runs for a hidden chat, and
+ * only ONE panel exists at any time. Selecting a conversation pushes a
+ * history entry, so the browser Back button closes the chat on mobile.
  */
 
 const LIST_REFRESH_MS = 45_000; // 30–60s band from the spec
@@ -27,18 +33,6 @@ export type SelectedConversation = {
   hasOlderLocally: boolean;
   sendState: ChatSendState;
 };
-
-function useIsMobile(): boolean {
-  const [isMobile, setIsMobile] = React.useState(false);
-  React.useEffect(() => {
-    const query = window.matchMedia('(max-width: 1023px)');
-    const update = () => setIsMobile(query.matches);
-    update();
-    query.addEventListener('change', update);
-    return () => query.removeEventListener('change', update);
-  }, []);
-  return isMobile;
-}
 
 export function InboxShell({
   initialItems,
@@ -101,9 +95,15 @@ export function InboxShell({
   const selectConversation = React.useCallback(async (conversationId: string) => {
     const seq = ++selectionRequestSeq.current;
     setSelectionLoading(true);
+    // Open the mobile pane immediately so the full-screen shell shows its
+    // loading state instead of leaving the list apparently unresponsive.
+    setMobilePane('chat');
     try {
       const response = await fetch(`/api/communications/conversations/${conversationId}/messages`, { cache: 'no-store' });
-      if (!response.ok) return;
+      if (!response.ok) {
+        if (seq === selectionRequestSeq.current) setMobilePane('list');
+        return;
+      }
       const body = (await response.json()) as {
         ok: boolean;
         messages: ChatMessageView[];
@@ -111,17 +111,22 @@ export function InboxShell({
         context: ConversationContextView | null;
         sendState: ChatSendState | null;
       };
-      if (seq !== selectionRequestSeq.current || !body.context || !body.sendState) return;
+      if (seq !== selectionRequestSeq.current) return;
+      if (!body.context || !body.sendState) {
+        setMobilePane('list');
+        return;
+      }
       setSelected({
         context: body.context,
         messages: body.messages ?? [],
         hasOlderLocally: body.hasOlderLocally,
         sendState: body.sendState,
       });
-      // Reflect the selection in the URL without a navigation (deep-linkable).
+      // Reflect the selection in the URL (deep-linkable). A pushState entry
+      // lets the mobile browser Back button close the full-screen chat.
       const url = new URL(window.location.href);
       url.searchParams.set('c', conversationId);
-      window.history.replaceState(null, '', url.toString());
+      window.history.pushState(null, '', url.toString());
       setMobilePane('chat');
     } finally {
       if (seq === selectionRequestSeq.current) setSelectionLoading(false);
@@ -134,6 +139,29 @@ export function InboxShell({
     url.searchParams.delete('c');
     window.history.replaceState(null, '', url.toString());
   }, []);
+
+  const selectedIdRef = React.useRef<string | null>(selected?.context.id ?? null);
+  selectedIdRef.current = selected?.context.id ?? null;
+
+  // Mobile browser Back: closes the full-screen chat (no ?c= in the URL);
+  // Forward / another ?c= reopens that conversation. Desktop selection is
+  // unaffected (the pane concept does not exist there).
+  React.useEffect(() => {
+    const onPopState = () => {
+      const query = window.matchMedia('(max-width: 1023px)');
+      if (!query.matches) return;
+      const id = new URL(window.location.href).searchParams.get('c');
+      if (!id) {
+        setMobilePane('list');
+      } else if (id !== selectedIdRef.current) {
+        void selectConversation(id);
+      } else {
+        setMobilePane('chat');
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [selectConversation]);
 
   const onChatActivity = React.useCallback(() => {
     void loadList(filters);
@@ -179,44 +207,34 @@ export function InboxShell({
     );
   }
 
-  // Mobile: full-screen master-detail with a horizontal slide transition.
+  // Mobile: the list keeps its preserved state underneath; opening a
+  // conversation mounts the full-screen chat shell over all dashboard
+  // chrome. The panel (and its polling) exists only while the pane is open.
   return (
-    <div className="relative h-[calc(100dvh-7.5rem)] min-h-[420px] overflow-hidden rounded-lg border bg-card" data-inbox-mobile>
-      <div
-        className={`absolute inset-0 transition-transform duration-200 ease-out motion-reduce:transition-none ${
-          mobilePane === 'chat' ? '-translate-x-full' : 'translate-x-0'
-        }`}
-        aria-hidden={mobilePane === 'chat'}
-      >
+    <>
+      <div className="relative h-[calc(100dvh-7.5rem)] min-h-[420px] overflow-hidden rounded-lg border bg-card" data-inbox-mobile>
         {list}
       </div>
-      <div
-        className={`absolute inset-0 flex transform-gpu flex-col bg-card transition-transform duration-200 ease-out motion-reduce:transition-none ${
-          mobilePane === 'chat' ? 'translate-x-0' : 'translate-x-full'
-        }`}
-        aria-hidden={mobilePane !== 'chat'}
-      >
-        <div className="flex items-center gap-2 border-b px-2 py-1.5">
-          <button
-            type="button"
-            onClick={backToList}
-            className="inline-flex min-h-10 min-w-10 items-center justify-center rounded-md hover:bg-muted"
-            aria-label="Back to conversation list"
-            data-inbox-back
-          >
-            <ArrowLeft className="size-4" aria-hidden />
-          </button>
-          <div className="min-w-0 flex-1">
-            <p className="truncate text-sm font-semibold">
-              {selected ? (selected.context.identityName ?? selected.context.identityUsername ?? selected.context.externalUserId) : ''}
-            </p>
-            <p className="truncate text-[11px] text-muted-foreground">
-              {selected ? `${selected.context.accountDisplayName} · ${selected.context.storeName}` : ''}
-            </p>
-          </div>
-        </div>
-        <div className="min-h-0 flex-1">{selectionLoading ? <p className="p-4 text-sm text-muted-foreground">Opening conversation…</p> : chat}</div>
-      </div>
-    </div>
+      {mobilePane === 'chat' ? (
+        <MobileChatShell>
+          {selectionLoading || !selected ? (
+            <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground" data-chat-loading>
+              Opening conversation…
+            </div>
+          ) : (
+            <ChatPanel
+              context={selected.context}
+              initialMessages={selected.messages}
+              initialHasOlderLocally={selected.hasOlderLocally}
+              initialSendState={selected.sendState}
+              onBack={backToList}
+              backLabel="Back to conversation list"
+              showContextButton
+              onActivity={onChatActivity}
+            />
+          )}
+        </MobileChatShell>
+      ) : null}
+    </>
   );
 }
