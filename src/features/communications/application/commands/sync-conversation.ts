@@ -94,16 +94,13 @@ export async function syncConversationHistory(
   // The conversation/thread id must be known — resolve it once, best-effort.
   let threadId = conversation.externalConversationId;
   if (!threadId) {
-    try {
-      threadId = await graph.resolveConversationId({
-        pageId: conversation.account.facebookPageId ?? conversation.account.externalAccountId,
-        platform,
-        participantId: conversation.identity.externalUserId,
-        pageAccessToken: accessToken,
-      });
-    } catch {
-      threadId = null;
-    }
+    const resolved = await graph.resolveConversationId({
+      pageId: conversation.account.facebookPageId ?? conversation.account.externalAccountId,
+      platform,
+      participantId: conversation.identity.externalUserId,
+      pageAccessToken: accessToken,
+    });
+    threadId = resolved.conversationId;
     if (!threadId) {
       return {
         supported: false,

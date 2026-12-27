@@ -4,8 +4,11 @@ import { classifyMetaGraphError, createMetaGraphClient } from '@/features/commun
 /*
  * The Graph API adapter against MOCKED Meta responses — no network, no real
  * credentials. The version is supplied by configuration, conversation
- * resolution uses the official Page Conversations API and degrades to null
- * (never throws into callers) when the API refuses.
+ * resolution uses the official Page Conversations API and reports a
+ * STRUCTURED outcome (empty list vs refusal told apart, never throws into
+ * callers), the Messenger User Profile API is parsed leniently (never
+ * fabricated), and Page displays carry the owning Business ID when Meta
+ * returns the `business{id}` expansion.
  */
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -20,12 +23,13 @@ describe('Meta Graph client (mocked API)', () => {
       expect(String(url)).toContain('/v27.0/111222333/conversations');
       expect(String(url)).toContain('user_id=psid-42');
       expect(String(url)).toContain('platform=messenger');
+      expect(String(url)).toContain('access_token=page-token');
       return jsonResponse({ data: [{ id: 't_thread_1' }] });
     });
     const client = createMetaGraphClient('v27.0', fetchImpl);
     await expect(
       client.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
-    ).resolves.toBe('t_thread_1');
+    ).resolves.toEqual({ conversationId: 't_thread_1', error: null });
   });
 
   it('uses the instagram platform value for Instagram conversations', async () => {
@@ -36,32 +40,66 @@ describe('Meta Graph client (mocked API)', () => {
     const client = createMetaGraphClient('v27.0', fetchImpl);
     await expect(
       client.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'igsid-42', platform: 'INSTAGRAM' }),
-    ).resolves.toBe('t_ig_thread');
+    ).resolves.toEqual({ conversationId: 't_ig_thread', error: null });
   });
 
-  it('degrades to null when the Conversations API refuses (permission gap) — never throws', async () => {
-    const fetchImpl = vi.fn(async () => jsonResponse({ error: { message: '(#200) requires pages_messaging permission' } }, 403));
+  it('distinguishes an empty listing (no thread) from an API refusal — never throws either way', async () => {
+    const emptyClient = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({ data: [] })));
+    await expect(
+      emptyClient.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
+    ).resolves.toEqual({ conversationId: null, error: null });
+
+    const refusingClient = createMetaGraphClient(
+      'v27.0',
+      vi.fn(async () =>
+        jsonResponse({ error: { message: '(#200) requires pages_messaging permission', code: 200, error_subcode: 18000, fbtrace_id: 'trace-thread' } }, 403),
+      ),
+    );
+    const refused = await refusingClient.resolveConversationId({
+      pageId: '111222333',
+      pageAccessToken: 'page-token',
+      participantId: 'psid-42',
+      platform: 'MESSENGER',
+    });
+    expect(refused.conversationId).toBeNull();
+    expect(refused.error).toMatchObject({ code: 200, subcode: 18000, fbtraceId: 'trace-thread' });
+    expect(refused.error?.message).not.toContain('page-token');
+  });
+
+  it('never accepts the participant PSID or the Page ID as a thread result (selected_item_id must be a real thread)', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({ data: [{ id: 'psid-42' }, { id: '111222333' }, { id: 't_real_thread' }] }),
+    );
     const client = createMetaGraphClient('v27.0', fetchImpl);
     await expect(
       client.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ conversationId: 't_real_thread', error: null });
+
+    const onlyPsid = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({ data: [{ id: 'psid-42' }] })));
+    await expect(
+      onlyPsid.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
+    ).resolves.toEqual({ conversationId: null, error: null });
   });
 
   it('lists Page candidates with linked Instagram professional accounts', async () => {
-    const fetchImpl = vi.fn(async () =>
-      jsonResponse({
+    const fetchImpl = vi.fn(async (url: string) => {
+      // The business expansion is requested (best-effort discovery of the
+      // owning Business Manager for scoped inbox links).
+      expect(decodeURIComponent(String(url))).toContain('business{id,name}');
+      return jsonResponse({
         data: [
           {
             id: '111222333',
             name: 'Durponia BD',
             access_token: 'page-access-token-1',
             instagram_business_account: { id: '17841400000000000', username: 'durponia.bd', name: 'Durponia BD' },
+            business: { id: '1029384756', name: 'Durponia Business' },
           },
           { id: '444555666', name: 'Second Page', access_token: 'page-access-token-2' },
           { id: '999999999', name: 'No token — filtered out' },
         ],
-      }),
-    );
+      });
+    });
     const client = createMetaGraphClient('v27.0', fetchImpl);
     const result = await client.fetchPageCandidates('user-token');
     expect(result.truncated).toBe(false);
@@ -77,8 +115,11 @@ describe('Meta Graph client (mocked API)', () => {
       accessToken: 'page-access-token-1',
       instagramAccountId: '17841400000000000',
       instagramUsername: 'durponia.bd',
+      businessId: '1029384756',
     });
     expect(candidates[1]!.instagramAccountId).toBeNull();
+    // Meta did not return a business for this Page — null, never invented.
+    expect(candidates[1]!.businessId).toBeNull();
   });
 
   it('surfaces Graph API errors as clear errors without embedding the token in the message', async () => {
@@ -135,15 +176,17 @@ describe('Meta Graph client (mocked API)', () => {
     expect(error?.message).not.toContain('user-token-123');
   });
 
-  it('reads Page details (name + linked Instagram) for the manual connection flow', async () => {
+  it('reads Page details (name + linked Instagram + owning business) for the manual connection flow', async () => {
     const fetchImpl = vi.fn(async (url: string) => {
       expect(String(url)).toContain('/v27.0/123456789012345?');
       expect(String(url)).toContain('instagram_business_account');
+      expect(decodeURIComponent(String(url))).toContain('business{id,name}');
       return jsonResponse({
         id: '123456789012345',
         name: 'Manual Page',
         category: 'Shopping & retail',
         instagram_business_account: { id: '17841400000000001', username: 'manual.page', name: 'Manual Page' },
+        business: { id: '9988776655', name: 'Manual Business' },
       });
     });
     const client = createMetaGraphClient('v27.0', fetchImpl);
@@ -154,7 +197,12 @@ describe('Meta Graph client (mocked API)', () => {
       category: 'Shopping & retail',
       instagramAccountId: '17841400000000001',
       instagramUsername: 'manual.page',
+      businessId: '9988776655',
     });
+
+    // No business expansion in the response → null (callers keep any saved/manual ID).
+    const noBusiness = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({ id: '123456789012345', name: 'Manual Page', category: null })));
+    expect((await noBusiness.fetchPageDetails({ pageId: '123456789012345', pageAccessToken: 'page-token' })).businessId).toBeNull();
   });
 
   it('debugs a token against the configured app without echoing it back', async () => {
@@ -175,6 +223,63 @@ describe('Meta Graph client (mocked API)', () => {
       expiresAt: 4102444800,
       userId: '555',
     });
+  });
+});
+
+describe('Messenger User Profile API (mocked API)', () => {
+  it('fetches first/last/full name for a PSID with the Page token and the documented fields', async () => {
+    const fetchImpl = vi.fn(async (url: string) => {
+      expect(String(url)).toContain('/v27.0/psid-99?');
+      expect(decodeURIComponent(String(url))).toContain('fields=first_name,last_name,name');
+      expect(String(url)).toContain('access_token=page-token');
+      return jsonResponse({ id: 'psid-99', first_name: 'Ayesha', last_name: 'Rahman', name: 'Ayesha Rahman' });
+    });
+    const client = createMetaGraphClient('v27.0', fetchImpl);
+    await expect(client.fetchMessengerUserProfile({ psid: 'psid-99', pageAccessToken: 'page-token' })).resolves.toEqual({
+      firstName: 'Ayesha',
+      lastName: 'Rahman',
+      name: 'Ayesha Rahman',
+    });
+  });
+
+  it('parses partial and empty profiles leniently (no name access) without fabricating anything', async () => {
+    // Only a combined name is public.
+    const nameOnly = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({ id: 'psid-1', name: 'Shakib Hasan' })));
+    await expect(nameOnly.fetchMessengerUserProfile({ psid: 'psid-1', pageAccessToken: 'page-token' })).resolves.toEqual({
+      firstName: null,
+      lastName: null,
+      name: 'Shakib Hasan',
+    });
+    // Meta answers with an empty object when the app lacks profile access.
+    const empty = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({})));
+    await expect(empty.fetchMessengerUserProfile({ psid: 'psid-2', pageAccessToken: 'page-token' })).resolves.toEqual({
+      firstName: null,
+      lastName: null,
+      name: null,
+    });
+    // Whitespace-only parts are treated as absent.
+    const blank = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({ first_name: '  ', last_name: '' })));
+    await expect(blank.fetchMessengerUserProfile({ psid: 'psid-3', pageAccessToken: 'page-token' })).resolves.toEqual({
+      firstName: null,
+      lastName: null,
+      name: null,
+    });
+  });
+
+  it('surfaces a refusal (structured metaGraphError, token never included) for callers to record', async () => {
+    const client = createMetaGraphClient(
+      'v27.0',
+      vi.fn(async () =>
+        jsonResponse({ error: { message: 'No profile available for this user', code: 2018218, fbtrace_id: 'trace-profile' } }, 400),
+      ),
+    );
+    const error = (await client
+      .fetchMessengerUserProfile({ psid: 'psid-4', pageAccessToken: 'secret-page-token' })
+      .then(() => null)
+      .catch((caught: unknown) => caught)) as GraphTestError | null;
+    expect(error).toBeInstanceOf(Error);
+    expect((error?.metaGraphError as { code?: number } | undefined)?.code).toBe(2018218);
+    expect(error?.message).not.toContain('secret-page-token');
   });
 });
 

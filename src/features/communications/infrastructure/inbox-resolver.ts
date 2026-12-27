@@ -89,11 +89,14 @@ export async function resolveConversationInboxLink(
           participantId: conversation.identity.externalUserId,
           pageAccessToken: token,
         });
-        if (resolved) {
-          threadId = resolved;
+        // Structured outcome: a resolved thread id is cached permanently; an
+        // empty listing or a refusal (resolved.error, when present) simply
+        // degrades to the Page inbox fallback below — never a broken click.
+        if (resolved.conversationId) {
+          threadId = resolved.conversationId;
           await prisma.communicationConversation.update({
             where: { id: conversation.id },
-            data: { externalConversationId: resolved },
+            data: { externalConversationId: resolved.conversationId },
           });
         }
       } catch {

@@ -4,7 +4,8 @@ import { createHmac } from 'node:crypto';
 import { createTestClient } from './setup';
 import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import type { SessionUser } from '@/lib/auth/session';
-import { connectMetaAccounts, connectMetaPageManually, disconnectMetaAccount, retryMetaWebhookSubscription, testMetaAccountConnection } from '@/features/communications/application/commands/meta-accounts';
+import { connectMetaAccounts, connectMetaPageManually, disconnectMetaAccount, removeMetaAccountFromSettings, retryMetaWebhookSubscription, testMetaAccountConnection } from '@/features/communications/application/commands/meta-accounts';
+import { maybeFetchMessengerProfileAfterFirstMessage, retryMessengerProfileLookup } from '@/features/communications/application/commands/messenger-profile';
 import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '@/features/communications/application/commands/meta-identities';
 import { processMetaWebhookEvents } from '@/features/communications/application/workflows/process-meta-webhook';
 import { normalizeMetaWebhookPayload, type NormalizedMessageEvent } from '@/features/communications/domain/webhook-normalize';
@@ -59,6 +60,7 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
       category: 'Shopping & retail',
       instagramAccountId: null,
       instagramUsername: null,
+      businessId: null,
     }),
     debugToken: async () => ({
       isValid: true,
@@ -73,7 +75,8 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
       { appId: configuredAppId(), subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
     ],
     testConnection: async () => ({ name: 'Verified Page' }),
-    resolveConversationId: async () => 't_resolved_thread',
+    fetchMessengerUserProfile: async () => ({ firstName: null, lastName: null, name: null }),
+    resolveConversationId: async () => ({ conversationId: 't_resolved_thread', error: null }),
     fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801...', verifiedName: 'Verified' }),
     subscribeWabaWebhooks: async () => undefined,
@@ -732,7 +735,7 @@ describe('conversation history visibility and store boundaries', () => {
     const graph = mockGraphClient({
       resolveConversationId: async (params) => {
         graphCalls.push(params.participantId);
-        return 't_from_api';
+        return { conversationId: 't_from_api', error: null };
       },
     });
     const first = await resolveConversationInboxLink(conversation.id, { graphClient: graph });
@@ -748,7 +751,7 @@ describe('conversation history visibility and store boundaries', () => {
 
     // A refusing Conversations API degrades to the asset-inbox fallback, never a broken link.
     await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { externalConversationId: null } });
-    const refusingGraph = mockGraphClient({ resolveConversationId: async () => null });
+    const refusingGraph = mockGraphClient({ resolveConversationId: async () => ({ conversationId: null, error: null }) });
     const fallback = await resolveConversationInboxLink(conversation.id, { graphClient: refusingGraph });
     expect(fallback?.kind).toBe('ASSET_INBOX');
     expect(fallback?.url).toContain('asset_id=');
@@ -1020,6 +1023,7 @@ function manualGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphC
       category: 'Shopping & retail',
       instagramAccountId: MANUAL_IG_ID,
       instagramUsername: 'manual.page',
+      businessId: null,
     }),
     ...overrides,
   });
@@ -1132,7 +1136,7 @@ describe('manual Facebook Page connection', () => {
     await expect(
       connectMetaPageManually(admin, storeA, { pageId: MANUAL_PAGE_ID, accessToken: MANUAL_TOKEN }, {
         graphClient: manualGraphClient({
-          fetchPageDetails: async () => ({ pageId: '999999999999999', name: 'Wrong Page', category: null, instagramAccountId: null, instagramUsername: null }),
+          fetchPageDetails: async () => ({ pageId: '999999999999999', name: 'Wrong Page', category: null, instagramAccountId: null, instagramUsername: null, businessId: null }),
         }),
       }),
     ).rejects.toThrow(/different Page than the Page ID supplied/);
@@ -1262,5 +1266,560 @@ describe('exact-app webhook verification', () => {
     } finally {
       if (appId !== undefined) process.env.META_APP_ID = appId;
     }
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Messenger one-time profile-name lookup + manual retry              */
+/* ------------------------------------------------------------------ */
+
+/** Polls until the identity reaches one of the statuses (the webhook hook is fire-and-forget post-commit). */
+async function waitForProfileStatus(identityId: string, statuses: string[], timeoutMs = 8000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const row = await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: identityId } });
+    if (statuses.includes(row.profileLookupStatus)) return row;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for profile status ${statuses.join('|')} (stuck at ${row.profileLookupStatus})`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
+
+function profileError(code: number, message: string) {
+  return Object.assign(new Error(message), {
+    metaGraphError: { message, code, subcode: null, errorType: 'OAuthException', fbtraceId: 'trace-test' },
+  });
+}
+
+async function identityOf(accountId: string, externalUserId: string) {
+  return prisma.communicationIdentity.findUniqueOrThrow({
+    where: { accountId_externalUserId: { accountId, externalUserId } },
+  });
+}
+
+describe('Messenger one-time automatic profile-name lookup', () => {
+  it('fetches exactly once on the first inbound message, combines first+last name, and persists it', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    const calls: { psid: string; token: string }[] = [];
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async ({ psid, pageAccessToken }) => {
+        calls.push({ psid, token: pageAccessToken });
+        return { firstName: 'Ayesha', lastName: 'Rahman', name: 'Ayesha Rahman' };
+      },
+    });
+
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-77', mid: 'pf-1' })], [], { graphClient: graph });
+    const identity = await identityOf(account.id, 'psid-77');
+    const settled = await waitForProfileStatus(identity.id, ['SUCCEEDED', 'FAILED']);
+    expect(settled.profileLookupStatus).toBe('SUCCEEDED');
+    expect(settled.displayName).toBe('Ayesha Rahman');
+    expect(settled.username).toBeNull();
+    expect(calls).toEqual([{ psid: 'psid-77', token: `page-token-${PAGE_A}` }]);
+
+    // A second inbound message never re-asks Meta.
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-77', mid: 'pf-2', text: 'Again' })], [], { graphClient: graph });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(calls).toHaveLength(1);
+  });
+
+  it('combines whatever Meta returns (last name only, then full name only) without inventing a username', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async ({ psid }) =>
+        psid === 'psid-last'
+          ? { firstName: null, lastName: 'Hossain', name: null }
+          : { firstName: null, lastName: null, name: 'Shakib Hasan' },
+    });
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-last', mid: 'pf-last' })], [], { graphClient: graph });
+    await waitForProfileStatus((await identityOf(account.id, 'psid-last')).id, ['SUCCEEDED']);
+    expect((await identityOf(account.id, 'psid-last')).displayName).toBe('Hossain');
+
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-full', mid: 'pf-full' })], [], { graphClient: graph });
+    await waitForProfileStatus((await identityOf(account.id, 'psid-full')).id, ['SUCCEEDED']);
+    const fullName = await identityOf(account.id, 'psid-full');
+    expect(fullName.displayName).toBe('Shakib Hasan');
+    expect(fullName.username).toBeNull();
+  });
+
+  it('a Meta refusal never breaks message storage, records a safe failure, and is never auto-retried', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    let calls = 0;
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async () => {
+        calls += 1;
+        throw profileError(2018218, 'No profile available for this user.');
+      },
+    });
+    const summary = await processMetaWebhookEvents(
+      [inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-refused', mid: 'pf-refused-1' })],
+      [],
+      { graphClient: graph },
+    );
+    expect(summary.stored).toBe(1);
+    const identity = await identityOf(account.id, 'psid-refused');
+    const settled = await waitForProfileStatus(identity.id, ['FAILED']);
+    expect(settled.displayName).toBeNull();
+    expect(settled.profileLookupError).toContain('2018218');
+    // The stored failure note must never contain the Page token.
+    expect(settled.profileLookupError).not.toContain('page-token');
+
+    // Later messages do not re-ask Meta; the command's status gate also refuses.
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-refused', mid: 'pf-refused-2', text: 'Second' })], [], { graphClient: graph });
+    const direct = await maybeFetchMessengerProfileAfterFirstMessage(identity.id, { graphClient: graph });
+    expect(direct).toEqual({ claimed: false, outcome: 'skipped' });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(calls).toBe(1);
+  });
+
+  it('an empty profile (no Business Asset User Profile Access) is recorded as unavailable, message still stored', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    const graph = mockGraphClient({ fetchMessengerUserProfile: async () => ({ firstName: null, lastName: null, name: null }) });
+    const summary = await processMetaWebhookEvents(
+      [inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-empty', mid: 'pf-empty' })],
+      [],
+      { graphClient: graph },
+    );
+    expect(summary.stored).toBe(1);
+    const settled = await waitForProfileStatus((await identityOf(account.id, 'psid-empty')).id, ['FAILED']);
+    expect(settled.displayName).toBeNull();
+    expect(settled.profileLookupError).toContain('no public profile name');
+  });
+
+  it('a duplicate delivery does not trigger a second lookup', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    let calls = 0;
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async () => {
+        calls += 1;
+        return { firstName: 'Dup', lastName: 'Licata', name: null };
+      },
+    });
+    const event = inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-dup', mid: 'pf-dup' });
+    await processMetaWebhookEvents([event], [], { graphClient: graph });
+    await waitForProfileStatus((await identityOf(account.id, 'psid-dup')).id, ['SUCCEEDED']);
+    const duplicate = await processMetaWebhookEvents([event], [], { graphClient: graph });
+    expect(duplicate.duplicates).toBe(1);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(calls).toBe(1);
+  });
+
+  it('an opening outbound echo does not trigger a lookup (and later inbound does not either: conversation already has a message)', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    let calls = 0;
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async () => {
+        calls += 1;
+        return { firstName: 'Echo', lastName: null, name: null };
+      },
+    });
+    await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-echo', mid: 'pf-echo-1', text: 'We replied first' })], [], { graphClient: graph });
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-echo', mid: 'pf-echo-2', text: 'Thanks!' })], [], { graphClient: graph });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(calls).toBe(0);
+    expect((await identityOf(account.id, 'psid-echo')).profileLookupStatus).toBe('NOT_ATTEMPTED');
+  });
+
+  it('the automatic command itself gates: existing name, FAILED status, Instagram, WhatsApp, disconnected account', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    let calls = 0;
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async () => {
+        calls += 1;
+        return { firstName: 'Gate', lastName: null, name: null };
+      },
+    });
+
+    // Existing display name → skipped.
+    const named = await prisma.communicationIdentity.create({
+      data: { accountId: account.id, externalUserId: 'psid-named', displayName: 'Already Named' },
+    });
+    expect(await maybeFetchMessengerProfileAfterFirstMessage(named.id, { graphClient: graph })).toEqual({ claimed: false, outcome: 'skipped' });
+
+    // FAILED (manual retry territory) → skipped automatically.
+    const failed = await prisma.communicationIdentity.create({
+      data: { accountId: account.id, externalUserId: 'psid-failed', profileLookupStatus: 'FAILED' },
+    });
+    expect(await maybeFetchMessengerProfileAfterFirstMessage(failed.id, { graphClient: graph })).toEqual({ claimed: false, outcome: 'skipped' });
+
+    // Instagram identity → skipped (Messenger only, never Instagram/WhatsApp).
+    const igAccount = await connectPage(storeA, IG_A, 'IG Page', 'INSTAGRAM');
+    const igIdentity = await prisma.communicationIdentity.create({
+      data: { accountId: igAccount.id, externalUserId: 'igsid-1' },
+    });
+    expect(await maybeFetchMessengerProfileAfterFirstMessage(igIdentity.id, { graphClient: graph })).toEqual({ claimed: false, outcome: 'skipped' });
+
+    // Disconnected Messenger account → skipped.
+    await disconnectMetaAccount(admin, account.id);
+    const afterDisconnect = await prisma.communicationIdentity.create({
+      data: { accountId: account.id, externalUserId: 'psid-late' },
+    });
+    expect(await maybeFetchMessengerProfileAfterFirstMessage(afterDisconnect.id, { graphClient: graph })).toEqual({ claimed: false, outcome: 'skipped' });
+    expect(calls).toBe(0);
+  });
+
+  it('concurrent first deliveries claim atomically — exactly one Graph call', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    const identity = await prisma.communicationIdentity.create({
+      data: { accountId: account.id, externalUserId: 'psid-race' },
+    });
+    let calls = 0;
+    let release!: (profile: { firstName: string | null; lastName: string | null; name: string | null }) => void;
+    const gate = new Promise<{ firstName: string | null; lastName: string | null; name: string | null }>((resolve) => {
+      release = resolve;
+    });
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async () => {
+        calls += 1;
+        return gate;
+      },
+    });
+    const attempts = [
+      maybeFetchMessengerProfileAfterFirstMessage(identity.id, { graphClient: graph }),
+      maybeFetchMessengerProfileAfterFirstMessage(identity.id, { graphClient: graph }),
+      maybeFetchMessengerProfileAfterFirstMessage(identity.id, { graphClient: graph }),
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(calls).toBe(1);
+    release({ firstName: 'Race', lastName: 'Winner', name: null });
+    const results = await Promise.all(attempts);
+    expect(results.filter((r) => r.claimed)).toHaveLength(1);
+    expect((await identityOf(account.id, 'psid-race')).displayName).toBe('Race Winner');
+  });
+});
+
+describe('Messenger profile manual retry (server-enforced)', () => {
+  async function failedLookupSetup(psid: string) {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    const refusing = mockGraphClient({
+      fetchMessengerUserProfile: async () => {
+        throw profileError(190, 'Invalid OAuth access token.');
+      },
+    });
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid, mid: `pf-${psid}` })], [], { graphClient: refusing });
+    const identity = await identityOf(account.id, psid);
+    await waitForProfileStatus(identity.id, ['FAILED']);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identityId: identity.id } });
+    return { account, identity, conversation };
+  }
+
+  it('retries after a failed automatic attempt and persists the name', async () => {
+    const { conversation } = await failedLookupSetup('psid-retry-ok');
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async () => ({ firstName: 'Recovered', lastName: 'Name', name: null }),
+    });
+    const result = await retryMessengerProfileLookup(admin, conversation.id, { graphClient: graph });
+    expect(result).toEqual({ outcome: 'updated', displayName: 'Recovered Name' });
+    const identity = await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: conversation.identityId } });
+    expect(identity.displayName).toBe('Recovered Name');
+    expect(identity.profileLookupStatus).toBe('SUCCEEDED');
+    expect(identity.profileLookupError).toBeNull();
+  });
+
+  it('reports already-present without calling Meta when the name exists', async () => {
+    const { account, conversation } = await failedLookupSetup('psid-retry-present');
+    await prisma.communicationIdentity.update({ where: { id: conversation.identityId }, data: { displayName: 'Present Name' } });
+    let calls = 0;
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async () => {
+        calls += 1;
+        return { firstName: 'Other', lastName: null, name: null };
+      },
+    });
+    const result = await retryMessengerProfileLookup(admin, conversation.id, { graphClient: graph });
+    expect(result).toEqual({ outcome: 'already-present', displayName: 'Present Name' });
+    expect(calls).toBe(0);
+    expect(account.id).toBeTruthy();
+  });
+
+  it('rejects a user without communications.history.view in the account store (cross-store included)', async () => {
+    const { conversation } = await failedLookupSetup('psid-retry-authz');
+    const graph = mockGraphClient();
+    const otherStoreViewer = await scopedUser([storeB], ['communications.history.view']);
+    await expect(retryMessengerProfileLookup(otherStoreViewer, conversation.id, { graphClient: graph })).rejects.toBeInstanceOf(ForbiddenError);
+    const noPermission = await scopedUser([storeA], []);
+    await expect(retryMessengerProfileLookup(noPermission, conversation.id, { graphClient: graph })).rejects.toBeInstanceOf(ForbiddenError);
+    // A store-A viewer IS allowed through the authorization gate (fails later only if the lookup itself fails).
+    const storeAViewer = await scopedUser([storeA], ['communications.history.view']);
+    const okGraph = mockGraphClient({ fetchMessengerUserProfile: async () => ({ firstName: 'Allowed', lastName: null, name: null }) });
+    await expect(retryMessengerProfileLookup(storeAViewer, conversation.id, { graphClient: okGraph })).resolves.toMatchObject({ outcome: 'updated' });
+  });
+
+  it('rejects non-Messenger conversations, disconnected accounts, and unusable credentials', async () => {
+    const { account, conversation } = await failedLookupSetup('psid-retry-gates');
+    // Disconnected account → instruct reconnect (server-side, before any claim).
+    await disconnectMetaAccount(admin, account.id);
+    await expect(retryMessengerProfileLookup(admin, conversation.id, { graphClient: mockGraphClient() })).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
+    // Reconnect + wipe the stored token → still refused with a clear message.
+    await connectMetaAccounts(
+      admin,
+      storeA,
+      [
+        {
+          platform: 'MESSENGER',
+          externalAccountId: PAGE_A,
+          displayName: 'Page A',
+          facebookPageId: PAGE_A,
+          instagramAccountId: null,
+          accessToken: 'page-token-x',
+        },
+      ],
+      { graphClient: mockGraphClient() },
+    );
+    await prisma.communicationAccount.update({ where: { id: account.id }, data: { encryptedAccessToken: null } });
+    await expect(retryMessengerProfileLookup(admin, conversation.id, { graphClient: mockGraphClient() })).rejects.toThrow(/no usable stored credentials/);
+  });
+
+  it('two simultaneous retries produce exactly one Graph call; the loser is told it is in progress', async () => {
+    const { conversation } = await failedLookupSetup('psid-retry-race');
+    let calls = 0;
+    let release!: (profile: { firstName: string | null; lastName: string | null; name: string | null }) => void;
+    const gate = new Promise<{ firstName: string | null; lastName: string | null; name: string | null }>((resolve) => {
+      release = resolve;
+    });
+    const graph = mockGraphClient({
+      fetchMessengerUserProfile: async () => {
+        calls += 1;
+        return gate;
+      },
+    });
+    const attempts = [
+      retryMessengerProfileLookup(admin, conversation.id, { graphClient: graph }),
+      retryMessengerProfileLookup(admin, conversation.id, { graphClient: graph }),
+    ];
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(calls).toBe(1);
+    release({ firstName: 'Single', lastName: 'Fetch', name: null });
+    const results = await Promise.all(attempts);
+    const outcomes = results.map((r) => r.outcome).sort();
+    expect(outcomes).toEqual(['in-progress', 'updated']);
+  });
+
+  it('a stale IN_PROGRESS claim (crash between claim and fetch) can be reclaimed manually', async () => {
+    const { identity, conversation } = await failedLookupSetup('psid-retry-stale');
+    await prisma.communicationIdentity.update({
+      where: { id: identity.id },
+      data: { profileLookupStatus: 'IN_PROGRESS', profileLookupAttemptedAt: new Date(Date.now() - 5 * 60_000) },
+    });
+    const graph = mockGraphClient({ fetchMessengerUserProfile: async () => ({ firstName: 'Stale', lastName: 'Recovered', name: null }) });
+    await expect(retryMessengerProfileLookup(admin, conversation.id, { graphClient: graph })).resolves.toEqual({
+      outcome: 'updated',
+      displayName: 'Stale Recovered',
+    });
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Business ID auto-discovery + settings removal                      */
+/* ------------------------------------------------------------------ */
+
+describe('Meta Business ID discovery at connection', () => {
+  it('persists the discovered Business ID from the OAuth-style selection', async () => {
+    await connectMetaAccounts(
+      admin,
+      storeA,
+      [
+        {
+          platform: 'MESSENGER',
+          externalAccountId: PAGE_A,
+          displayName: 'Page A',
+          facebookPageId: PAGE_A,
+          instagramAccountId: null,
+          accessToken: 'page-token-a',
+          businessId: '1029384756',
+        },
+      ],
+      { graphClient: mockGraphClient() },
+    );
+    const account = await prisma.communicationAccount.findUniqueOrThrow({
+      where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: PAGE_A } },
+    });
+    expect(account.metaBusinessId).toBe('1029384756');
+  });
+
+  it('a reconnect that returns no Business ID never erases the saved/manual one', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await prisma.communicationAccount.update({ where: { id: account.id }, data: { metaBusinessId: '555444333' } });
+    // Reconnect where Meta did not return the expansion (businessId null).
+    await connectMetaAccounts(
+      admin,
+      storeA,
+      [
+        {
+          platform: 'MESSENGER',
+          externalAccountId: PAGE_A,
+          displayName: 'Page A',
+          facebookPageId: PAGE_A,
+          instagramAccountId: null,
+          accessToken: 'page-token-a2',
+          businessId: null,
+        },
+      ],
+      { graphClient: mockGraphClient() },
+    );
+    expect((await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } })).metaBusinessId).toBe('555444333');
+    // A later reconnect WITH a discovered ID updates it.
+    await connectMetaAccounts(
+      admin,
+      storeA,
+      [
+        {
+          platform: 'MESSENGER',
+          externalAccountId: PAGE_A,
+          displayName: 'Page A',
+          facebookPageId: PAGE_A,
+          instagramAccountId: null,
+          accessToken: 'page-token-a3',
+          businessId: '1029384756',
+        },
+      ],
+      { graphClient: mockGraphClient() },
+    );
+    expect((await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } })).metaBusinessId).toBe('1029384756');
+  });
+
+  it('persists the Business ID discovered during a manual Page connection (fetchPageDetails)', async () => {
+    const result = await connectMetaPageManually(
+      admin,
+      storeA,
+      { pageId: '123456789012345', accessToken: 'manual-page-token' },
+      {
+        graphClient: manualGraphClient({
+          fetchPageDetails: async ({ pageId }) => ({
+            pageId,
+            name: 'Manually Connected Page',
+            category: 'Shopping & retail',
+            instagramAccountId: null,
+            instagramUsername: null,
+            businessId: '9988776655',
+          }),
+        }),
+      },
+    );
+    expect(result.accountId).toBeTruthy();
+    const account = await prisma.communicationAccount.findUniqueOrThrow({ where: { id: result.accountId } });
+    expect(account.metaBusinessId).toBe('9988776655');
+  });
+});
+
+describe('removing a disconnected account from Meta settings (archive, never delete)', () => {
+  it('refuses to remove a connected account', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await expect(removeMetaAccountFromSettings(admin, account.id)).rejects.toBeInstanceOf(ConflictError);
+    expect((await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } })).removedAt).toBeNull();
+  });
+
+  it('removes a disconnected account from the settings list while preserving every captured record and history view', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-keep', mid: 'rm-1', text: 'Keep me' })]);
+    const identity = await identityOf(account.id, 'psid-keep');
+    const customer = await createCustomer('History Customer');
+    await linkCommunicationIdentity(admin, { identityId: identity.id, customerId: customer.id });
+
+    await disconnectMetaAccount(admin, account.id);
+    await removeMetaAccountFromSettings(admin, account.id);
+
+    const archived = await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } });
+    expect(archived.removedAt).not.toBeNull();
+    // Gone from the settings screen…
+    expect((await listCommunicationAccounts(storeA)).map((a) => a.id)).not.toContain(account.id);
+    // …but nothing was deleted: account, identity, conversation, message, link all intact.
+    expect(await prisma.communicationIdentity.count({ where: { accountId: account.id } })).toBe(1);
+    expect(await prisma.communicationConversation.count({ where: { accountId: account.id } })).toBe(1);
+    expect(await prisma.communicationMessage.count()).toBeGreaterThanOrEqual(1);
+    expect((await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: identity.id } })).customerId).toBe(customer.id);
+    // Customer communication history still shows the conversation.
+    const history = await customerCommunicationHistory(admin, customer.id);
+    expect(history.conversations).toHaveLength(1);
+    expect(history.conversations[0]!.messages[0]!.text).toBe('Keep me');
+    // Removing again is an idempotent no-op.
+    await expect(removeMetaAccountFromSettings(admin, account.id)).resolves.toBeUndefined();
+  });
+
+  it('rejects removal by a manager of another store (server-side store comes from the account record)', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await disconnectMetaAccount(admin, account.id);
+    const otherStoreManager = await scopedUser([storeB], ['meta.settings.manage']);
+    await expect(removeMetaAccountFromSettings(otherStoreManager, account.id)).rejects.toBeInstanceOf(ForbiddenError);
+    expect((await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } })).removedAt).toBeNull();
+  });
+
+  it('reconnecting the same Page restores the SAME record (no duplicate) and clears the removal marker', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-back', mid: 'rm-back-1' })]);
+    await disconnectMetaAccount(admin, account.id);
+    await removeMetaAccountFromSettings(admin, account.id);
+    expect((await listCommunicationAccounts(storeA))).toHaveLength(0);
+
+    await connectMetaAccounts(
+      admin,
+      storeA,
+      [
+        {
+          platform: 'MESSENGER',
+          externalAccountId: PAGE_A,
+          displayName: 'Page A',
+          facebookPageId: PAGE_A,
+          instagramAccountId: null,
+          accessToken: 'page-token-back',
+        },
+      ],
+      { graphClient: mockGraphClient() },
+    );
+    const restored = await prisma.communicationAccount.findUniqueOrThrow({
+      where: { platform_externalAccountId: { platform: 'MESSENGER', externalAccountId: PAGE_A } },
+    });
+    expect(restored.id).toBe(account.id);
+    expect(restored.removedAt).toBeNull();
+    expect(restored.connectionStatus).toBe('CONNECTED');
+    expect(await prisma.communicationAccount.count({ where: { platform: 'MESSENGER', externalAccountId: PAGE_A } })).toBe(1);
+    expect((await listCommunicationAccounts(storeA)).map((a) => a.id)).toContain(account.id);
+    // History survived the whole remove/reconnect round-trip.
+    expect(await prisma.communicationMessage.count({ where: { conversation: { accountId: account.id } } })).toBe(1);
+  });
+
+  it('removal does not bypass cross-store ownership rules (ownership preserved until the normal rules allow a move)', async () => {
+    const account = await connectPage(storeA, PAGE_A, 'Page A');
+    await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-xstore', mid: 'rm-x-1' })]);
+    await disconnectMetaAccount(admin, account.id);
+    await removeMetaAccountFromSettings(admin, account.id);
+    // Store B cannot grab a Page that has captured history, removed or not.
+    await expect(
+      connectMetaAccounts(
+        admin,
+        storeB,
+        [
+          {
+            platform: 'MESSENGER',
+            externalAccountId: PAGE_A,
+            displayName: 'Page A',
+            facebookPageId: PAGE_A,
+            instagramAccountId: null,
+            accessToken: 'page-token-steal',
+          },
+        ],
+        { graphClient: mockGraphClient() },
+      ),
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect((await prisma.communicationAccount.findUniqueOrThrow({ where: { id: account.id } })).storeId).toBe(storeA);
+  });
+
+  it('WhatsApp parity: a disconnected WhatsApp number can be removed from settings the same way', async () => {
+    const whatsapp = await prisma.communicationAccount.create({
+      data: {
+        storeId: storeA,
+        platform: 'WHATSAPP',
+        externalAccountId: '109876543210987',
+        displayName: 'Store WhatsApp',
+        wabaId: 'waba-1',
+        phoneNumberId: '109876543210987',
+        connectionStatus: 'CONNECTED',
+      },
+    });
+    await expect(removeMetaAccountFromSettings(admin, whatsapp.id)).rejects.toBeInstanceOf(ConflictError);
+    await disconnectMetaAccount(admin, whatsapp.id);
+    await removeMetaAccountFromSettings(admin, whatsapp.id);
+    expect((await prisma.communicationAccount.findUniqueOrThrow({ where: { id: whatsapp.id } })).removedAt).not.toBeNull();
+    expect((await listCommunicationAccounts(storeA)).map((a) => a.id)).not.toContain(whatsapp.id);
   });
 });

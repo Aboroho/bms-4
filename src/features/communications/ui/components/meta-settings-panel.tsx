@@ -3,13 +3,25 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { AlertTriangle, Link2, PlugZap, RefreshCw, ShieldCheck, Trash2, Webhook } from 'lucide-react';
+import { AlertTriangle, ChevronDown, Link2, PlugZap, RefreshCw, ShieldCheck, Trash2, Webhook } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '@/components/ui/alert-dialog';
 import { CopyButton } from '@/components/shared/copy-button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { formatDateTime } from '@/lib/dates';
@@ -24,6 +36,7 @@ import {
   connectSelectedMetaAccountsAction,
   connectWhatsAppAccountAction,
   disconnectMetaAccountAction,
+  removeMetaAccountAction,
   retryMetaWebhookSubscriptionAction,
   sendWhatsAppTestMessageAction,
   testMetaAccountAction,
@@ -33,11 +46,13 @@ import {
 /**
  * The Meta messaging settings panel — one store at a time.
  *
- * Sections: app/webhook setup guidance, connected accounts with their actions
- * and account-specific settings, and the Page-selection step shown after a
- * successful OAuth round-trip. Access tokens never appear here — only a masked
- * marker of whether credentials are stored. Requirements for App Review are
- * stated honestly: OAuth succeeding does not grant the messaging permissions.
+ * Layout: the connected accounts are the primary view (compact rows with the
+ * actions that matter right now). Per-account details — Business ID,
+ * credential/webhook verification times, WhatsApp test send — sit behind an
+ * expandable "Details & settings". Alternative connection methods (manual
+ * Page token, WhatsApp Cloud API) and the verbose app/webhook setup &
+ * diagnostics are collapsed below; nothing was removed, only folded away.
+ * Access tokens never appear here — only a masked credentials marker.
  */
 
 export type MetaWebhookInfo = {
@@ -129,7 +144,7 @@ export function MetaSettingsPanel({
   oauthAvailable: boolean;
   webhook: MetaWebhookInfo;
   webhookVerifiedAt: string | null;
-  /** Diagnostics of the latest webhook POST (separate from the GET handshake above). */
+  /** Diagnostics of the latest webhook POST (separate from the GET handshake). */
   webhookDelivery: WebhookDeliveryInfo | null;
   accounts: CommunicationAccountView[];
   /** Non-null right after OAuth: the load outcome for the Page picker. */
@@ -162,181 +177,32 @@ export function MetaSettingsPanel({
         </p>
       ) : null}
 
-      {/* ---------- A. App / webhook setup ---------------------------------- */}
-      <Card>
-        <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-base">
-            <Webhook className="size-4" /> Meta app & webhook setup
-          </CardTitle>
-          <CardDescription>
-            BMS uses one centrally owned Meta Developer App for all stores. Its credentials are configured through environment
-            variables and never leave the server.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-3 text-sm">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant={appConfigured ? 'success' : 'destructive'}>{appConfigured ? 'App configured' : 'App not configured'}</Badge>
-            <Badge variant={encryptionReady ? 'success' : 'destructive'}>
-              {encryptionReady ? 'Credential encryption ready' : 'Credential encryption NOT configured'}
-            </Badge>
-            <Badge variant={webhookVerifiedAt ? 'success' : 'outline'} title="Meta completed the GET verification handshake for this callback URL. This proves reachability only — it does not prove POST deliveries arrive (see “Latest webhook POST” below).">
-              {webhookVerifiedAt ? `Callback GET verified ${formatDateTime(webhookVerifiedAt)}` : 'Callback GET not yet verified by Meta'}
-            </Badge>
-            <Badge variant="outline">Graph API {graphApiVersion}</Badge>
-          </div>
-
-          {!encryptionReady ? (
-            <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs" role="alert">
-              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
-              <span>
-                Access tokens cannot be stored safely: <span className="font-mono">COURIER_CREDENTIALS_ENCRYPTION_KEY</span> is missing or
-                invalid. Connecting accounts and OAuth are blocked until a valid 32-byte key is set and the app is restarted.
-              </span>
-            </p>
-          ) : null}
-
-          {missingEnv.length > 0 ? (
-            <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
-              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-              <span>
-                Missing environment configuration: <span className="font-mono">{missingEnv.join(', ')}</span>. Set these on the server
-                and restart the app before connecting accounts.
-              </span>
-            </p>
-          ) : null}
-
-          <div className="space-y-1.5 rounded-md border bg-muted/30 p-3">
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Webhook callback URL</p>
-            {webhook.callbackUrl ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <code className="break-all rounded bg-muted px-2 py-1 text-xs">{webhook.callbackUrl}</code>
-                <CopyButton value={webhook.callbackUrl} label="Copy" srLabel="Copy webhook callback URL" />
-              </div>
+      {/* Prominent notices only for things that genuinely need attention. */}
+      {!encryptionReady ? (
+        <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs" role="alert">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
+          <span>
+            Access tokens cannot be stored safely: <span className="font-mono">COURIER_CREDENTIALS_ENCRYPTION_KEY</span> is missing or invalid.
+            Connecting accounts is blocked until a valid 32-byte key is set and the app is restarted.
+          </span>
+        </p>
+      ) : null}
+      {!appConfigured ? (
+        <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs" role="alert">
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+          <span>
+            The Meta app is not fully configured, so accounts cannot be connected yet.
+            {missingEnv.length > 0 ? (
+              <>
+                {' '}Missing: <span className="font-mono">{missingEnv.join(', ')}</span>. Set these on the server and restart the app — details under
+                “Advanced setup &amp; diagnostics” below.
+              </>
             ) : (
-              <p className="text-xs text-muted-foreground">
-                Not available — configure <span className="font-mono">PUBLIC_BASE_URL</span> (or <span className="font-mono">BETTER_AUTH_URL</span>) to
-                the public HTTPS address of this deployment. Endpoint path: <span className="font-mono">{webhook.path}</span>
-              </p>
+              <> See “Advanced setup &amp; diagnostics” below.</>
             )}
-            {webhook.warnings.map((warning) => (
-              <p key={warning} className="flex items-start gap-1.5 text-xs text-warning">
-                <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden /> {warning}
-              </p>
-            ))}
-          </div>
-
-          <div className="space-y-1.5 rounded-md border bg-muted/30 p-3">
-            <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Latest webhook POST delivery</p>
-            {webhookDelivery ? (
-              <div className="space-y-1 text-xs text-muted-foreground">
-                <p>
-                  <span className="font-medium text-foreground">{formatDateTime(webhookDelivery.at)}</span>
-                  {webhookDelivery.object ? <> · object <span className="font-mono">{webhookDelivery.object}</span></> : null}
-                  {' '}· stage {webhookDelivery.stage}
-                </p>
-                <p>
-                  Signature:{' '}
-                  {webhookDelivery.signatureValid ? (
-                    <span className="font-medium text-foreground">valid</span>
-                  ) : (
-                    <span className="font-medium text-destructive">
-                      INVALID — Meta’s deliveries are being rejected. This usually means <span className="font-mono">META_APP_SECRET</span> here differs from the
-                      secret of the app that owns this webhook callback in the Meta dashboard.
-                    </span>
-                  )}
-                  {webhookDelivery.phoneNumberMatched === null ? null : (
-                    <>
-                      {' '}· Account resolved:{' '}
-                      {webhookDelivery.phoneNumberMatched ? (
-                        <span className="font-medium text-foreground">yes</span>
-                      ) : (
-                        <span className="font-medium text-warning">
-                          no — the payload’s Page/phone number ID matches no connected account (check the connected number’s phone number ID)
-                        </span>
-                      )}
-                    </>
-                  )}
-                </p>
-                <p>
-                  Incoming {webhookDelivery.incoming} · statuses {webhookDelivery.statuses} · stored {webhookDelivery.stored} · duplicates{' '}
-                  {webhookDelivery.duplicates} · unknown accounts {webhookDelivery.unknownAccounts} · status updates {webhookDelivery.statusUpdates} ·
-                  ignored {webhookDelivery.ignored}
-                </p>
-                <p>
-                  Persistence:{' '}
-                  {webhookDelivery.persistence === 'ok' ? (
-                    <span className="font-medium text-foreground">ok</span>
-                  ) : webhookDelivery.persistence === 'failed' ? (
-                    <span className="font-medium text-destructive">
-                      FAILED — the endpoint returned 5xx so Meta will retry; check database connectivity/service logs.
-                    </span>
-                  ) : (
-                    'not attempted'
-                  )}
-                  {webhookDelivery.error ? <> · {webhookDelivery.error}</> : null}
-                </p>
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                No webhook POST has been received yet. The “Callback GET verified” badge above only proves Meta can reach this URL during setup —
-                it does NOT prove message deliveries arrive. After saving the callback in the Meta dashboard, send a test message to a connected
-                Page/number: a POST should appear here within seconds. If Meta shows successful deliveries but nothing appears here, check the public
-                callback URL and reverse-proxy/TLS in front of this app.
-              </p>
-            )}
-          </div>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-md border p-3">
-              <p className="text-xs font-semibold">Configure in the Meta Developer Dashboard</p>
-              <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-xs text-muted-foreground">
-                <li>Create (or open) a Business-type app at developers.facebook.com and add the Messenger, Instagram and WhatsApp products.</li>
-                <li>
-                  Under Webhooks, set the callback URL above and the verify token from <span className="font-mono">META_WEBHOOK_VERIFY_TOKEN</span>. Meta
-                  performs a GET verification handshake; this page shows when it succeeded.
-                </li>
-                <li>
-                  <span className="font-medium">Messenger:</span> subscribe the Page object to <span className="font-mono">{REQUIRED_WEBHOOK_FIELDS[0]!.fields}</span>{' '}
-                  (connecting a Page here also subscribes it via <span className="font-mono">subscribed_apps</span>).
-                </li>
-                <li>
-                  <span className="font-medium">Instagram:</span> configure the Instagram messaging webhook fields through the{' '}
-                  <span className="font-medium">Instagram webhook product/object</span> in the dashboard — Page{' '}
-                  <span className="font-mono">subscribed_apps</span> alone does NOT enable Instagram messaging webhooks. The Professional account must be
-                  linked to its Facebook Page.
-                </li>
-                <li>
-                  <span className="font-medium">WhatsApp:</span> configure the same callback URL + verify token on the{' '}
-                  <span className="font-medium">WhatsApp product</span> and subscribe the <span className="font-mono">messages</span> field for your
-                  WhatsApp Business Account (connecting a number here also subscribes the app to the WABA best-effort).
-                </li>
-                <li>
-                  Add the OAuth redirect URI <span className="font-mono">/api/meta/oauth/callback</span> of this deployment to Facebook Login settings.
-                </li>
-              </ol>
-            </div>
-            <div className="rounded-md border p-3">
-              <p className="text-xs font-semibold">Facebook Login permissions (App Review may be needed)</p>
-              <ul className="mt-1.5 space-y-1 text-xs text-muted-foreground">
-                {REQUIRED_OAUTH_PERMISSIONS.map((permission) => (
-                  <li key={permission.key}>
-                    <span className="font-mono">{permission.key}</span> — {permission.use}
-                  </li>
-                ))}
-              </ul>
-              <p className="mt-2 text-xs text-muted-foreground">
-                OAuth succeeding does NOT grant these permissions for arbitrary users: beyond app roles/test users, Meta requires App Review and
-                Business Verification before messaging webhooks work for real customers. Connection problems are shown per account below.
-              </p>
-              <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">
-                <span className="font-medium text-foreground">WhatsApp is separate:</span> it does not use Facebook Login. A manually
-                supplied system-user token needs <span className="font-mono">whatsapp_business_messaging</span> (and
-                <span className="font-mono"> whatsapp_business_management</span> to list the WABA’s numbers) — see the WhatsApp card below.
-              </p>
-            </div>
-          </div>
-        </CardContent>
-      </Card>
+          </span>
+        </p>
+      ) : null}
 
       {/* ---------- Page selection after OAuth -------------------------------- */}
       {pendingLoad !== null && pendingLoad.status !== 'ready' ? (
@@ -448,12 +314,12 @@ export function MetaSettingsPanel({
         </Card>
       ) : null}
 
-      {/* ---------- B. Connected accounts ------------------------------------- */}
+      {/* ---------- Connected accounts (primary view) ------------------------- */}
       <Card>
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <div>
             <CardTitle className="text-base">Connected accounts</CardTitle>
-            <CardDescription>Facebook Pages and Instagram accounts connected to this store.</CardDescription>
+            <CardDescription>Facebook Pages, Instagram accounts and WhatsApp numbers for this store.</CardDescription>
           </div>
           {canManage ? (
             oauthAvailable ? (
@@ -486,18 +352,231 @@ export function MetaSettingsPanel({
         </CardContent>
       </Card>
 
-      {/* ---------- C2. Manual Facebook Page connection ---------------------- */}
+      {/* ---------- Alternative connection methods (collapsed) ---------------- */}
       {canManage ? (
-        <ManualPageConnectCard
-          pending={pending}
-          runAction={runAction}
-          encryptionReady={encryptionReady}
-          appConfigured={appConfigured}
-        />
+        <Collapsible>
+          <Card>
+            <CardHeader className="pb-3">
+              <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 text-left">
+                <span>
+                  <CardTitle className="text-base">More ways to connect</CardTitle>
+                  <CardDescription className="mt-1">
+                    Manual Facebook Page token and WhatsApp Cloud API — alternatives to the Facebook Login flow above.
+                  </CardDescription>
+                </span>
+                <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              </CollapsibleTrigger>
+            </CardHeader>
+            <CollapsibleContent>
+              <CardContent className="space-y-5 border-t pt-4">
+                <ManualPageConnectCard
+                  pending={pending}
+                  runAction={runAction}
+                  encryptionReady={encryptionReady}
+                  appConfigured={appConfigured}
+                />
+                <WhatsAppConnectCard pending={pending} runAction={runAction} />
+              </CardContent>
+            </CollapsibleContent>
+          </Card>
+        </Collapsible>
       ) : null}
 
-      {/* ---------- D. WhatsApp Cloud API ------------------------------------ */}
-      {canManage ? <WhatsAppConnectCard pending={pending} runAction={runAction} /> : null}
+      {/* ---------- Advanced setup & diagnostics (collapsed) ------------------ */}
+      <Collapsible>
+        <Card>
+          <CardHeader className="pb-3">
+            <CollapsibleTrigger className="flex w-full items-center justify-between gap-2 text-left">
+              <span>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Webhook className="size-4" /> Advanced setup &amp; diagnostics
+                </CardTitle>
+                <CardDescription className="mt-1">
+                  Meta Developer Dashboard configuration, webhook callback and delivery diagnostics, and troubleshooting reference.
+                </CardDescription>
+              </span>
+              <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+            </CollapsibleTrigger>
+          </CardHeader>
+          <CollapsibleContent>
+            <CardContent className="space-y-3 border-t pt-4 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant={appConfigured ? 'success' : 'destructive'}>{appConfigured ? 'App configured' : 'App not configured'}</Badge>
+                <Badge variant={encryptionReady ? 'success' : 'destructive'}>
+                  {encryptionReady ? 'Credential encryption ready' : 'Credential encryption NOT configured'}
+                </Badge>
+                <Badge variant={webhookVerifiedAt ? 'success' : 'outline'} title="Meta completed the GET verification handshake for this callback URL. This proves reachability only — it does not prove POST deliveries arrive (see “Latest webhook POST” below).">
+                  {webhookVerifiedAt ? `Callback GET verified ${formatDateTime(webhookVerifiedAt)}` : 'Callback GET not yet verified by Meta'}
+                </Badge>
+                <Badge variant="outline">Graph API {graphApiVersion}</Badge>
+              </div>
+
+              <p className="text-xs text-muted-foreground">
+                BMS uses one centrally owned Meta Developer App for all stores. Its credentials are configured through environment variables and never
+                leave the server.
+              </p>
+
+              {!encryptionReady ? (
+                <p className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs" role="alert">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-destructive" aria-hidden />
+                  <span>
+                    Access tokens cannot be stored safely: <span className="font-mono">COURIER_CREDENTIALS_ENCRYPTION_KEY</span> is missing or
+                    invalid. Connecting accounts and OAuth are blocked until a valid 32-byte key is set and the app is restarted.
+                  </span>
+                </p>
+              ) : null}
+
+              {missingEnv.length > 0 ? (
+                <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+                  <span>
+                    Missing environment configuration: <span className="font-mono">{missingEnv.join(', ')}</span>. Set these on the server
+                    and restart the app before connecting accounts.
+                  </span>
+                </p>
+              ) : null}
+
+              <div className="space-y-1.5 rounded-md border bg-muted/30 p-3">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Webhook callback URL</p>
+                {webhook.callbackUrl ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="break-all rounded bg-muted px-2 py-1 text-xs">{webhook.callbackUrl}</code>
+                    <CopyButton value={webhook.callbackUrl} label="Copy" srLabel="Copy webhook callback URL" />
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    Not available — configure <span className="font-mono">PUBLIC_BASE_URL</span> (or <span className="font-mono">BETTER_AUTH_URL</span>) to
+                    the public HTTPS address of this deployment. Endpoint path: <span className="font-mono">{webhook.path}</span>
+                  </p>
+                )}
+                {webhook.warnings.map((warning) => (
+                  <p key={warning} className="flex items-start gap-1.5 text-xs text-warning">
+                    <AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden /> {warning}
+                  </p>
+                ))}
+              </div>
+
+              <div className="space-y-1.5 rounded-md border bg-muted/30 p-3">
+                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Latest webhook POST delivery</p>
+                {webhookDelivery ? (
+                  <div className="space-y-1 text-xs text-muted-foreground">
+                    <p>
+                      <span className="font-medium text-foreground">{formatDateTime(webhookDelivery.at)}</span>
+                      {webhookDelivery.object ? <> · object <span className="font-mono">{webhookDelivery.object}</span></> : null}
+                      {' '}· stage {webhookDelivery.stage}
+                    </p>
+                    <p>
+                      Signature:{' '}
+                      {webhookDelivery.signatureValid ? (
+                        <span className="font-medium text-foreground">valid</span>
+                      ) : (
+                        <span className="font-medium text-destructive">
+                          INVALID — Meta’s deliveries are being rejected. This usually means <span className="font-mono">META_APP_SECRET</span> here differs from the
+                          secret of the app that owns this webhook callback in the Meta dashboard.
+                        </span>
+                      )}
+                      {webhookDelivery.phoneNumberMatched === null ? null : (
+                        <>
+                          {' '}· Account resolved:{' '}
+                          {webhookDelivery.phoneNumberMatched ? (
+                            <span className="font-medium text-foreground">yes</span>
+                          ) : (
+                            <span className="font-medium text-warning">
+                              no — the payload’s Page/phone number ID matches no connected account (check the connected number’s phone number ID)
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </p>
+                    <p>
+                      Incoming {webhookDelivery.incoming} · statuses {webhookDelivery.statuses} · stored {webhookDelivery.stored} · duplicates{' '}
+                      {webhookDelivery.duplicates} · unknown accounts {webhookDelivery.unknownAccounts} · status updates {webhookDelivery.statusUpdates} ·
+                      ignored {webhookDelivery.ignored}
+                    </p>
+                    <p>
+                      Persistence:{' '}
+                      {webhookDelivery.persistence === 'ok' ? (
+                        <span className="font-medium text-foreground">ok</span>
+                      ) : webhookDelivery.persistence === 'failed' ? (
+                        <span className="font-medium text-destructive">
+                          FAILED — the endpoint returned 5xx so Meta will retry; check database connectivity/service logs.
+                        </span>
+                      ) : (
+                        'not attempted'
+                      )}
+                      {webhookDelivery.error ? <> · {webhookDelivery.error}</> : null}
+                    </p>
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No webhook POST has been received yet. The “Callback GET verified” badge above only proves Meta can reach this URL during setup —
+                    it does NOT prove message deliveries arrive. After saving the callback in the Meta dashboard, send a test message to a connected
+                    Page/number: a POST should appear here within seconds. If Meta shows successful deliveries but nothing appears here, check the public
+                    callback URL and reverse-proxy/TLS in front of this app.
+                  </p>
+                )}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="rounded-md border p-3">
+                  <p className="text-xs font-semibold">Configure in the Meta Developer Dashboard</p>
+                  <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-xs text-muted-foreground">
+                    <li>Create (or open) a Business-type app at developers.facebook.com and add the Messenger, Instagram and WhatsApp products.</li>
+                    <li>
+                      Under Webhooks, set the callback URL above and the verify token from <span className="font-mono">META_WEBHOOK_VERIFY_TOKEN</span>. Meta
+                      performs a GET verification handshake; this page shows when it succeeded.
+                    </li>
+                    <li>
+                      <span className="font-medium">Messenger:</span> subscribe the Page object to <span className="font-mono">{REQUIRED_WEBHOOK_FIELDS[0]!.fields}</span>{' '}
+                      (connecting a Page here also subscribes it via <span className="font-mono">subscribed_apps</span>).
+                    </li>
+                    <li>
+                      <span className="font-medium">Instagram:</span> configure the Instagram messaging webhook fields through the{' '}
+                      <span className="font-medium">Instagram webhook product/object</span> in the dashboard — Page{' '}
+                      <span className="font-mono">subscribed_apps</span> alone does NOT enable Instagram messaging webhooks. The Professional account must be
+                      linked to its Facebook Page.
+                    </li>
+                    <li>
+                      <span className="font-medium">WhatsApp:</span> configure the same callback URL + verify token on the{' '}
+                      <span className="font-medium">WhatsApp product</span> and subscribe the <span className="font-mono">messages</span> field for your
+                      WhatsApp Business Account (connecting a number here also subscribes the app to the WABA best-effort).
+                    </li>
+                    <li>
+                      Add the OAuth redirect URI <span className="font-mono">/api/meta/oauth/callback</span> of this deployment to Facebook Login settings.
+                    </li>
+                  </ol>
+                </div>
+                <div className="rounded-md border p-3">
+                  <p className="text-xs font-semibold">Facebook Login permissions (App Review may be needed)</p>
+                  <ul className="mt-1.5 space-y-1 text-xs text-muted-foreground">
+                    {REQUIRED_OAUTH_PERMISSIONS.map((permission) => (
+                      <li key={permission.key}>
+                        <span className="font-mono">{permission.key}</span> — {permission.use}
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    OAuth succeeding does NOT grant these permissions for arbitrary users: beyond app roles/test users, Meta requires App Review and
+                    Business Verification before messaging webhooks work for real customers. Connection problems are shown per account above.
+                  </p>
+                  <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">WhatsApp is separate:</span> it does not use Facebook Login. A manually
+                    supplied system-user token needs <span className="font-mono">whatsapp_business_messaging</span> (and
+                    <span className="font-mono"> whatsapp_business_management</span> to list the WABA’s numbers) — see “More ways to connect” above.
+                  </p>
+                  <p className="mt-2 border-t pt-2 text-xs text-muted-foreground">
+                    <span className="font-medium text-foreground">Customer names &amp; inbox links:</span> Messenger customer names are fetched once
+                    when a customer first messages a connected Page (requires the app’s <span className="font-mono">Business Asset User Profile Access</span> approval;
+                    staff can retry from the desktop conversation panel when a name is still missing). “Open in Meta Inbox” links are scoped by the
+                    account’s Meta Business ID — auto-discovered at connection when Meta returns it, editable under each account’s “Details &amp;
+                    settings”.
+                  </p>
+                </div>
+              </div>
+            </CardContent>
+          </CollapsibleContent>
+        </Card>
+      </Collapsible>
     </div>
   );
 }
@@ -563,19 +642,17 @@ function ManualPageConnectCard({
     }, false);
   };
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Connect a Facebook Page manually</CardTitle>
-        <CardDescription>
-          Alternative to “Connect account” (Facebook Login): connect one Page with its numeric Page ID and a{' '}
-          <span className="font-medium text-foreground">Page access token</span> minted for the configured BMS Meta app (for example from the
-          Graph API Explorer with this app selected, granting <span className="font-mono text-xs">pages_messaging</span> and{' '}
-          <span className="font-mono text-xs">pages_manage_metadata</span>). A personal user access token will be refused. BMS verifies the token
-          against Meta, reads the Page name (and any linked Instagram Professional account) from Meta itself, subscribes the Page webhooks, and stores
-          the token encrypted.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
+    <div>
+      <p className="text-sm font-medium">Connect a Facebook Page manually</p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        Alternative to “Connect account” (Facebook Login): connect one Page with its numeric Page ID and a{' '}
+        <span className="font-medium text-foreground">Page access token</span> minted for the configured BMS Meta app (for example from the
+        Graph API Explorer with this app selected, granting <span className="font-mono text-xs">pages_messaging</span> and{' '}
+        <span className="font-mono text-xs">pages_manage_metadata</span>). A personal user access token will be refused. BMS verifies the token
+        against Meta, reads the Page name (and any linked Instagram Professional account) from Meta itself, subscribes the Page webhooks, and stores
+        the token encrypted.
+      </p>
+      <div className="mt-3 space-y-3">
         {blocked ? (
           <p className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs" role="alert">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden />
@@ -583,7 +660,7 @@ function ManualPageConnectCard({
               {!encryptionReady
                 ? 'Credential encryption is not configured, so tokens cannot be stored safely yet.'
                 : 'The Meta app (META_APP_ID / META_APP_SECRET) is not fully configured, so manual tokens cannot be verified against this app yet.'}{' '}
-              Fix the setup above, then connect the Page.
+              Fix the setup under “Advanced setup &amp; diagnostics” below, then connect the Page.
             </span>
           </p>
         ) : null}
@@ -624,8 +701,8 @@ function ManualPageConnectCard({
         <Button onClick={submit} disabled={pending || blocked || !pageId.trim() || !pageToken}>
           <Link2 className="size-4" /> Connect Page manually
         </Button>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
 
@@ -674,17 +751,15 @@ function WhatsAppConnectCard({
     );
   };
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Connect a WhatsApp number (Cloud API)</CardTitle>
-        <CardDescription>
-          WhatsApp uses the WhatsApp Cloud API, not the Facebook Login flow. From the Meta Business dashboard, create a
-          permanent (system user) access token with <span className="font-mono text-xs">whatsapp_business_messaging</span> and <span className="font-mono text-xs">whatsapp_business_management</span>, and copy the
-          WhatsApp Business Account id and the phone number id from WhatsApp Manager. The token is verified against the API and stored
-          encrypted — it never reaches the browser again.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-3">
+    <div className="border-t pt-4">
+      <p className="text-sm font-medium">Connect a WhatsApp number (Cloud API)</p>
+      <p className="mt-1 text-xs text-muted-foreground">
+        WhatsApp uses the WhatsApp Cloud API, not the Facebook Login flow. From the Meta Business dashboard, create a
+        permanent (system user) access token with <span className="font-mono text-xs">whatsapp_business_messaging</span> and <span className="font-mono text-xs">whatsapp_business_management</span>, and copy the
+        WhatsApp Business Account id and the phone number id from WhatsApp Manager. The token is verified against the API and stored
+        encrypted — it never reaches the browser again.
+      </p>
+      <div className="mt-3 space-y-3">
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
             <Label htmlFor="wa-waba">WhatsApp Business Account ID</Label>
@@ -704,16 +779,16 @@ function WhatsAppConnectCard({
           </div>
         </div>
         <p className="text-xs text-muted-foreground">
-          Webhook delivery for WhatsApp additionally requires the callback URL and verify token (shown above) to be configured on the app’s{' '}
-          <span className="font-medium">WhatsApp product</span> in the Meta Developer Dashboard, subscribed to the{' '}
+          Webhook delivery for WhatsApp additionally requires the callback URL and verify token (under “Advanced setup &amp; diagnostics” above) to be
+          configured on the app’s <span className="font-medium">WhatsApp product</span> in the Meta Developer Dashboard, subscribed to the{' '}
           <span className="font-mono">messages</span> webhook field for this WABA. Free-text replies are only allowed inside WhatsApp’s 24-hour
           customer service window; outside it the in-app composer requires an approved template.
         </p>
         <Button onClick={submit} disabled={pending || !wabaId || !phoneNumberId || !displayName || !accessToken}>
           <Link2 className="size-4" /> Connect WhatsApp number
         </Button>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   );
 }
 
@@ -732,6 +807,8 @@ function AccountRow({
   const [testRecipient, setTestRecipient] = React.useState('');
   const [testTemplate, setTestTemplate] = React.useState('');
   const [testLanguage, setTestLanguage] = React.useState('en');
+  const disconnected = account.status === 'DISCONNECTED';
+  const businessIdApplies = account.platform !== 'WHATSAPP';
   return (
     <li className="rounded-lg border p-3" data-communication-account={account.id}>
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -743,11 +820,14 @@ function AccountRow({
           </p>
           <p className="mt-0.5 break-all font-mono text-xs text-muted-foreground">ID {account.externalAccountId}</p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            {account.platform === 'INSTAGRAM' && account.facebookPageId ? <>Linked Page {account.facebookPageId} · </> : null}
-            {account.metaBusinessId ? <>Business ID {account.metaBusinessId} · </> : <>Business ID not set · </>}
             {account.credentialsConfigured ? <>Credentials {account.credentialsMask}</> : 'No credentials stored'}
-            {account.lastVerifiedAt ? <> · Credentials verified {formatDateTime(account.lastVerifiedAt)}</> : null}
-            {account.webhookVerifiedAt ? <> · Webhooks verified {formatDateTime(account.webhookVerifiedAt)}</> : null}
+            {businessIdApplies ? (
+              account.metaBusinessId ? (
+                <> · Business ID {account.metaBusinessId}</>
+              ) : (
+                <span className="text-warning"> · Business ID not set</span>
+              )
+            ) : null}
           </p>
           {account.lastError ? (
             <p className="mt-1 flex items-start gap-1.5 text-xs text-destructive">
@@ -809,7 +889,7 @@ function AccountRow({
                 <RefreshCw className="size-3.5" /> Reconnect
               </a>
             </Button>
-            {account.status !== 'DISCONNECTED' ? (
+            {!disconnected ? (
               <Button
                 type="button"
                 size="sm"
@@ -820,101 +900,150 @@ function AccountRow({
               >
                 <Trash2 className="size-3.5" /> Disconnect
               </Button>
-            ) : null}
+            ) : (
+              <AlertDialog>
+                <AlertDialogTrigger asChild>
+                  <Button type="button" size="sm" variant="outline" className="h-8 px-2 text-xs text-destructive" disabled={pending}>
+                    <Trash2 className="size-3.5" /> Remove from settings
+                  </Button>
+                </AlertDialogTrigger>
+                <AlertDialogContent>
+                  <AlertDialogHeader>
+                    <AlertDialogTitle>Remove “{account.displayName}” from settings?</AlertDialogTitle>
+                    <AlertDialogDescription>
+                      This only hides the disconnected account from this settings screen. Its captured conversations, messages and customer/order links
+                      stay intact and visible in communication history. Reconnecting the same account later restores it here — nothing is deleted.
+                    </AlertDialogDescription>
+                  </AlertDialogHeader>
+                  <AlertDialogFooter>
+                    <AlertDialogCancel>Cancel</AlertDialogCancel>
+                    <AlertDialogAction
+                      className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                      onClick={() =>
+                        runAction(
+                          () => removeMetaAccountAction({ accountId: account.id }),
+                          'Account removed from settings. Its captured history is kept.',
+                        )
+                      }
+                    >
+                      Remove from settings
+                    </AlertDialogAction>
+                  </AlertDialogFooter>
+                </AlertDialogContent>
+              </AlertDialog>
+            )}
           </div>
         ) : null}
       </div>
 
-      {canManage ? (
-        <form
-          className="mt-3 flex flex-wrap items-end gap-2 border-t pt-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            runAction(
-              () => updateMetaAccountAction({ accountId: account.id, metaBusinessId: businessId.trim() }),
-              'Account settings saved.',
-            );
-          }}
-        >
-          <div className="min-w-0 flex-1 basis-48">
-            <Label htmlFor={`business-id-${account.id}`} className="text-xs">
-              Meta Business ID (for direct inbox links)
-            </Label>
-            <Input
-              id={`business-id-${account.id}`}
-              value={businessId}
-              onChange={(event) => setBusinessId(event.target.value)}
-              inputMode="numeric"
-              placeholder="e.g. 1234567890"
-              className="mt-1 h-8"
-            />
-          </div>
-          <Button type="submit" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={pending}>
-            Save
-          </Button>
-        </form>
-      ) : null}
-
-      {canManage && account.platform === 'WHATSAPP' ? (
-        <form
-          className="mt-3 flex flex-wrap items-end gap-2 border-t pt-3"
-          onSubmit={(event) => {
-            event.preventDefault();
-            runAction(async () => {
-              const result = await sendWhatsAppTestMessageAction({
-                accountId: account.id,
-                recipientPhone: testRecipient.trim(),
-                templateName: testTemplate.trim(),
-                templateLanguage: testLanguage.trim() || 'en',
-              });
-              if (result.ok && result.data) {
-                toast.success(result.data.detail);
-                return undefined;
-              }
-              return result.ok ? { ok: true } : { ok: false, error: result.error };
-            }, false);
-          }}
-        >
-          <div className="min-w-0 flex-1 basis-48">
-            <Label htmlFor={`wa-test-recipient-${account.id}`} className="text-xs">
-              Test recipient phone (with country code)
-            </Label>
-            <Input
-              id={`wa-test-recipient-${account.id}`}
-              value={testRecipient}
-              onChange={(event) => setTestRecipient(event.target.value)}
-              inputMode="tel"
-              placeholder="e.g. +8801XXXXXXXXX"
-              className="mt-1 h-8"
-            />
-          </div>
-          <div className="min-w-0 flex-1 basis-40">
-            <Label htmlFor={`wa-test-template-${account.id}`} className="text-xs">
-              Approved template name
-            </Label>
-            <Input
-              id={`wa-test-template-${account.id}`}
-              value={testTemplate}
-              onChange={(event) => setTestTemplate(event.target.value)}
-              placeholder="e.g. hello_world"
-              className="mt-1 h-8"
-            />
-          </div>
-          <div className="w-20">
-            <Label htmlFor={`wa-test-lang-${account.id}`} className="text-xs">
-              Language
-            </Label>
-            <Input id={`wa-test-lang-${account.id}`} value={testLanguage} onChange={(event) => setTestLanguage(event.target.value)} className="mt-1 h-8" />
-          </div>
-          <Button type="submit" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={pending || !testRecipient.trim() || !testTemplate.trim()}>
-            Send test template
-          </Button>
-          <p className="w-full text-xs text-muted-foreground">
-            Explicit operator test only — nothing is sent automatically when a number is connected or saved. Meta accepting the send is not proof of
-            delivery; delivery/read receipts arrive via the WhatsApp webhook (see diagnostics above). The template must be approved for this number.
+      <Collapsible>
+        <CollapsibleTrigger className="mt-2 inline-flex items-center gap-1 text-xs font-medium text-muted-foreground hover:text-foreground">
+          Details &amp; settings <ChevronDown className="size-3.5" aria-hidden />
+        </CollapsibleTrigger>
+        <CollapsibleContent className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            {account.platform === 'INSTAGRAM' && account.facebookPageId ? <>Linked Page {account.facebookPageId} · </> : null}
+            {account.lastVerifiedAt ? <>Credentials verified {formatDateTime(account.lastVerifiedAt)}</> : null}
+            {account.lastVerifiedAt && account.webhookVerifiedAt ? ' · ' : null}
+            {account.webhookVerifiedAt ? <>Webhooks verified {formatDateTime(account.webhookVerifiedAt)}</> : null}
           </p>
-        </form>
-      ) : null}
+
+          {canManage && businessIdApplies ? (
+            <form
+              className="flex flex-wrap items-end gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                runAction(
+                  () => updateMetaAccountAction({ accountId: account.id, metaBusinessId: businessId.trim() }),
+                  'Account settings saved.',
+                );
+              }}
+            >
+              <div className="min-w-0 flex-1 basis-48">
+                <Label htmlFor={`business-id-${account.id}`} className="text-xs">
+                  Meta Business ID (for direct inbox links)
+                </Label>
+                <Input
+                  id={`business-id-${account.id}`}
+                  value={businessId}
+                  onChange={(event) => setBusinessId(event.target.value)}
+                  inputMode="numeric"
+                  placeholder="e.g. 1234567890"
+                  className="mt-1 h-8"
+                />
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Auto-discovered from Meta at connection when permitted (needs the <span className="font-mono">business_management</span> permission and
+                  Page admin access). Set it here manually if Meta did not return it — it scopes “Open in Meta Inbox” to the right business.
+                </p>
+              </div>
+              <Button type="submit" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={pending}>
+                Save
+              </Button>
+            </form>
+          ) : null}
+
+          {canManage && account.platform === 'WHATSAPP' ? (
+            <form
+              className="flex flex-wrap items-end gap-2 border-t pt-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                runAction(async () => {
+                  const result = await sendWhatsAppTestMessageAction({
+                    accountId: account.id,
+                    recipientPhone: testRecipient.trim(),
+                    templateName: testTemplate.trim(),
+                    templateLanguage: testLanguage.trim() || 'en',
+                  });
+                  if (result.ok && result.data) {
+                    toast.success(result.data.detail);
+                    return undefined;
+                  }
+                  return result.ok ? { ok: true } : { ok: false, error: result.error };
+                }, false);
+              }}
+            >
+              <div className="min-w-0 flex-1 basis-48">
+                <Label htmlFor={`wa-test-recipient-${account.id}`} className="text-xs">
+                  Test recipient phone (with country code)
+                </Label>
+                <Input
+                  id={`wa-test-recipient-${account.id}`}
+                  value={testRecipient}
+                  onChange={(event) => setTestRecipient(event.target.value)}
+                  inputMode="tel"
+                  placeholder="e.g. +8801XXXXXXXXX"
+                  className="mt-1 h-8"
+                />
+              </div>
+              <div className="min-w-0 flex-1 basis-40">
+                <Label htmlFor={`wa-test-template-${account.id}`} className="text-xs">
+                  Approved template name
+                </Label>
+                <Input
+                  id={`wa-test-template-${account.id}`}
+                  value={testTemplate}
+                  onChange={(event) => setTestTemplate(event.target.value)}
+                  placeholder="e.g. hello_world"
+                  className="mt-1 h-8"
+                />
+              </div>
+              <div className="w-20">
+                <Label htmlFor={`wa-test-lang-${account.id}`} className="text-xs">
+                  Language
+                </Label>
+                <Input id={`wa-test-lang-${account.id}`} value={testLanguage} onChange={(event) => setTestLanguage(event.target.value)} className="mt-1 h-8" />
+              </div>
+              <Button type="submit" size="sm" variant="outline" className="h-8 px-2 text-xs" disabled={pending || !testRecipient.trim() || !testTemplate.trim()}>
+                Send test template
+              </Button>
+              <p className="w-full text-xs text-muted-foreground">
+                Explicit operator test only — nothing is sent automatically when a number is connected or saved. Meta accepting the send is not proof of
+                delivery; delivery/read receipts arrive via the WhatsApp webhook (see diagnostics under “Advanced setup &amp; diagnostics”).
+              </p>
+            </form>
+          ) : null}
+        </CollapsibleContent>
+      </Collapsible>
     </li>
   );
 }

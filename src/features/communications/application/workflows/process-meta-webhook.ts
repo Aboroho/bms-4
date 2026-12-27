@@ -5,6 +5,8 @@ import { prisma } from '@/lib/db';
 import { parseOrderReference } from '../../domain/order-reference';
 import type { NormalizedMessageEvent, NormalizedStatusEvent } from '../../domain/webhook-normalize';
 import { hydrateAttachmentsForMessage } from '../commands/attachments';
+import { maybeFetchMessengerProfileAfterFirstMessage } from '../commands/messenger-profile';
+import type { MetaGraphClient } from '../../infrastructure/meta-graph';
 
 /**
  * Persistence pipeline for normalized Meta messaging webhook events.
@@ -268,10 +270,11 @@ export async function processStatusEvent(event: NormalizedStatusEvent): Promise<
 export async function processMetaWebhookEvents(
   events: NormalizedMessageEvent[],
   statusEvents: NormalizedStatusEvent[] = [],
+  options: { graphClient?: MetaGraphClient } = {},
 ): Promise<ProcessEventsSummary> {
   const summary: ProcessEventsSummary = { stored: 0, duplicates: 0, unknownAccounts: 0, orderMatches: 0, ignored: 0, statusUpdates: 0, echoesReconciled: 0 };
   for (const event of events) {
-    const outcome = await processSingleEvent(event);
+    const outcome = await processSingleEvent(event, options);
     if (outcome.outcome === 'STORED') {
       summary.stored += 1;
       if (outcome.orderMatched) summary.orderMatches += 1;
@@ -366,6 +369,7 @@ function pendingEchoWhere(conversationId: string, text: string): Prisma.Communic
 /** Processes one normalized message event. Exposed for integration tests. */
 export async function processSingleEvent(
   event: NormalizedMessageEvent,
+  options: { graphClient?: MetaGraphClient } = {},
 ): Promise<{ outcome: ProcessEventOutcome; orderMatched: boolean }> {
   // 1. Resolve the connected account from the payload's Page/account ID.
   const account = await prisma.communicationAccount.findUnique({
@@ -376,6 +380,10 @@ export async function processSingleEvent(
   }
 
   let storedMessageId: string | null = null;
+  // Set inside the transaction when this store creates the conversation's
+  // FIRST message from an inbound Messenger event — the one-time profile
+  // lookup trigger (evaluated post-commit by the profile command).
+  let profileCandidateIdentityId: string | null = null;
   try {
     const outcome = await prisma.$transaction(
       async (tx) => {
@@ -459,6 +467,17 @@ export async function processSingleEvent(
           return { outcome: 'DUPLICATE' as const, orderMatched: false };
         }
 
+        /*
+         * First-message candidacy for the one-time Messenger profile-name
+         * lookup: only when this conversation stored NO message before this
+         * inbound one. Decided inside the transaction (race-free); the atomic
+         * claim + Graph call happen post-commit in the profile command.
+         */
+        if (event.direction === 'INBOUND' && event.platform === 'MESSENGER') {
+          const priorCount = await tx.communicationMessage.count({ where: { conversationId: conversation.id } });
+          if (priorCount === 0) profileCandidateIdentityId = identity.id;
+        }
+
         // 5c. Insert the message + attachment metadata atomically.
         const created = await tx.communicationMessage.create({
           data: {
@@ -517,6 +536,13 @@ export async function processSingleEvent(
     // and platform media references stay resolvable for days.
     if (outcome.outcome === 'STORED' && storedMessageId && event.attachments.length > 0) {
       void hydrateAttachmentsForMessage(storedMessageId).catch(() => undefined);
+    }
+    // One-time Messenger profile-name lookup after the first inbound message
+    // committed (best-effort): claimed atomically in the command, so duplicate
+    // deliveries and concurrent first messages still fetch at most once, and
+    // a Meta refusal never affects the already-stored message.
+    if (outcome.outcome === 'STORED' && profileCandidateIdentityId) {
+      void maybeFetchMessengerProfileAfterFirstMessage(profileCandidateIdentityId, { graphClient: options.graphClient }).catch(() => undefined);
     }
     return outcome;
   } catch (error) {

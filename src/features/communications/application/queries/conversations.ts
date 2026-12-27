@@ -212,6 +212,9 @@ async function viewableConversation(user: SessionUser, conversationId: string) {
           externalAccountId: true,
           instagramAccountId: true,
           wabaId: true,
+          // Server-side only (never mapped into any view): decides whether the
+          // inbox link can point at the click-time resolver route.
+          encryptedAccessToken: true,
           store: { select: { name: true } },
         },
       },
@@ -248,6 +251,20 @@ export async function conversationContext(user: SessionUser, conversationId: str
     assetId,
     threadId: conversation.externalConversationId,
   });
+  /*
+   * Same click-time resolution behaviour as customer/order history: with no
+   * resolved thread yet but a connected account holding credentials, the
+   * link points at the resolver route (resolves + caches the real thread on
+   * click, then redirects) instead of a direct URL. Pages never call Meta
+   * while rendering.
+   */
+  const resolvableOnClick =
+    !conversation.externalConversationId &&
+    !conversation.verifiedInboxUrl &&
+    inbox?.kind === 'ASSET_INBOX' &&
+    conversation.account.connectionStatus === 'CONNECTED' &&
+    Boolean(conversation.account.encryptedAccessToken);
+  const inboxUrl = resolvableOnClick ? `/api/meta/inbox-link/${conversation.id}` : (inbox?.url ?? null);
   const manageStoreIds = await communicationStoreIdsFor(user, 'communications.identity.manage');
   return {
     id: conversation.id,
@@ -265,7 +282,8 @@ export async function conversationContext(user: SessionUser, conversationId: str
       ? { id: conversation.identity.customer.id, name: conversation.identity.customer.name, primaryPhone: conversation.identity.customer.primaryPhone }
       : null,
     order: conversation.order ? { id: conversation.order.id, code: conversation.order.code, status: conversation.order.status } : null,
-    inboxUrl: inbox?.url ?? null,
+    inboxUrl,
+    inboxBusinessIdMissing: inbox?.missingBusinessId ?? false,
     canManageIdentities: manageStoreIds.includes(conversation.account.storeId),
     lastInboundAt: conversation.lastInboundAt?.toISOString() ?? null,
     syncedAt: conversation.syncedAt?.toISOString() ?? null,

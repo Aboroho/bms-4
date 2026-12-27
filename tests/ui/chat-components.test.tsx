@@ -1,18 +1,35 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ChatMessageList } from '@/features/communications/ui/components/chat/chat-message-list';
 import { ChatComposer } from '@/features/communications/ui/components/chat/chat-composer';
+import { ConversationContextPanel } from '@/features/communications/ui/components/chat/conversation-context-panel';
 import { ConversationList } from '@/features/communications/ui/components/inbox/conversation-list';
 import { FocusedChat } from '@/features/communications/ui/components/chat/focused-chat';
 import type { ChatMessageView, ChatSendState, ConversationContextView, InboxConversationItem } from '@/features/communications/shared';
 
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }) }));
-vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+type RetryNameResult =
+  | { ok: true; data: { outcome: 'updated'; displayName: string } | { outcome: 'already-present'; displayName: string } | { outcome: 'in-progress' | 'unavailable' | 'error'; message: string } }
+  | { ok: false; error: string };
+const mocks = vi.hoisted(() => ({
+  toastSuccess: vi.fn(),
+  toastError: vi.fn(),
+  toastPlain: vi.fn(),
+  retryNameAction: vi.fn(async (_input: { conversationId: string }): Promise<RetryNameResult> => ({
+    ok: true,
+    data: { outcome: 'updated', displayName: 'Ayesha Rahman' },
+  })),
+}));
+const { toastSuccess, toastError, toastPlain, retryNameAction } = mocks;
+vi.mock('sonner', () => ({
+  toast: Object.assign(mocks.toastPlain, { success: mocks.toastSuccess, error: mocks.toastError }),
+}));
 vi.mock('@/features/communications/server/actions', () => ({
   sendConversationMessageAction: vi.fn(),
   retryConversationMessageAction: vi.fn(),
   syncConversationHistoryAction: vi.fn(),
+  retryMessengerProfileAction: (input: { conversationId: string }) => mocks.retryNameAction(input),
 }));
 
 afterEach(() => cleanup());
@@ -57,6 +74,7 @@ function context(overrides: Partial<ConversationContextView> = {}): Conversation
     customer: { id: 'cust-1', name: 'Rahim Uddin', primaryPhone: '017...' },
     order: null,
     inboxUrl: null,
+  inboxBusinessIdMissing: false,
     canManageIdentities: false,
     lastInboundAt: '2026-12-20T10:00:00.000Z',
     syncedAt: null,
@@ -236,5 +254,58 @@ describe('FocusedChat (contextual mode)', () => {
     expect(screen.queryByLabelText('Search conversations')).not.toBeInTheDocument();
     // Context is reachable (customer link + compact strip).
     expect(screen.getAllByText('Rahim Uddin').length).toBeGreaterThan(0);
+  });
+});
+
+describe('ConversationContextPanel — Messenger name lookup retry (desktop only)', () => {
+  beforeEach(() => {
+    retryNameAction.mockClear();
+    toastSuccess.mockClear();
+    toastError.mockClear();
+    toastPlain.mockClear();
+    retryNameAction.mockResolvedValue({ ok: true as const, data: { outcome: 'updated' as const, displayName: 'Ayesha Rahman' } });
+  });
+
+  it('shows “Retry name lookup” on desktop for a nameless Messenger conversation and calls the action once', async () => {
+    render(<ConversationContextPanel context={context({ identityName: null })} />);
+    const button = screen.getByRole('button', { name: /Retry name lookup/ });
+    fireEvent.click(button);
+    await waitFor(() => expect(retryNameAction).toHaveBeenCalledTimes(1));
+    expect(retryNameAction.mock.calls[0]![0]).toEqual({ conversationId: 'conv-1' });
+    await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith(expect.stringContaining('Ayesha Rahman')));
+  });
+
+  it('never renders the retry in the compact (mobile) panel', () => {
+    render(<ConversationContextPanel context={context({ identityName: null })} compact />);
+    expect(screen.queryByRole('button', { name: /Retry name lookup/ })).not.toBeInTheDocument();
+  });
+
+  it('hides the retry when a name already exists, for non-Messenger platforms, and when disconnected', () => {
+    const { rerender } = render(<ConversationContextPanel context={context()} />);
+    expect(screen.queryByRole('button', { name: /Retry name lookup/ })).not.toBeInTheDocument();
+    rerender(<ConversationContextPanel context={context({ identityName: null, platform: 'WHATSAPP' })} />);
+    expect(screen.queryByRole('button', { name: /Retry name lookup/ })).not.toBeInTheDocument();
+    rerender(<ConversationContextPanel context={context({ identityName: null, platform: 'INSTAGRAM' })} />);
+    expect(screen.queryByRole('button', { name: /Retry name lookup/ })).not.toBeInTheDocument();
+    rerender(<ConversationContextPanel context={context({ identityName: null, accountConnected: false })} />);
+    expect(screen.queryByRole('button', { name: /Retry name lookup/ })).not.toBeInTheDocument();
+  });
+
+  it('explains an unavailable lookup instead of failing silently', async () => {
+    retryNameAction.mockResolvedValueOnce({
+      ok: true as const,
+      data: { outcome: 'unavailable' as const, message: 'Meta returned no public profile name for this customer.' },
+    });
+    render(<ConversationContextPanel context={context({ identityName: null })} />);
+    fireEvent.click(screen.getByRole('button', { name: /Retry name lookup/ }));
+    expect(await screen.findByText(/Meta returned no public profile name/)).toBeInTheDocument();
+  });
+
+  it('shows the server error when the retry is refused', async () => {
+    retryNameAction.mockResolvedValueOnce({ ok: false as const, error: 'Reconnect the Facebook Page account before retrying the customer name lookup.' });
+    render(<ConversationContextPanel context={context({ identityName: null })} />);
+    fireEvent.click(screen.getByRole('button', { name: /Retry name lookup/ }));
+    expect(await screen.findByText(/Reconnect the Facebook Page account/)).toBeInTheDocument();
+    expect(toastError).toHaveBeenCalled();
   });
 });

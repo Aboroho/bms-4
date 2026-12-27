@@ -63,6 +63,13 @@ export type MetaPageCandidate = {
   /** Instagram Professional account linked to this Page, when present. */
   instagramAccountId: string | null;
   instagramUsername: string | null;
+  /**
+   * Meta Business Manager ID owning this Page, when Meta returns the
+   * `business{id}` expansion (requires business_management + Page admin
+   * access). Best-effort: null when Meta does not expose it — callers keep
+   * any manually configured Business ID instead of overwriting with null.
+   */
+  businessId: string | null;
 };
 
 export type MetaPageCandidatesResult = {
@@ -86,6 +93,32 @@ export type MetaPageDetails = {
   category: string | null;
   instagramAccountId: string | null;
   instagramUsername: string | null;
+  /** Owning Meta Business Manager ID (`business{id}`), when Meta returns it. */
+  businessId: string | null;
+};
+
+/**
+ * A Messenger customer's public profile name parts, as returned by the User
+ * Profile API (GET /{psid}?fields=first_name,last_name,name). Every part is
+ * independently nullable — Meta returns only what the person has made public
+ * and the app's Business Asset User Profile Access approval covers.
+ */
+export type MessengerUserProfile = {
+  firstName: string | null;
+  lastName: string | null;
+  /** Full name when Meta returns the combined `name` field. */
+  name: string | null;
+};
+
+/**
+ * Structured outcome of Page Conversations thread resolution. `error` null
+ * with `conversationId` null means Meta answered but listed no thread for the
+ * participant; a non-null `error` distinguishes a permission/API refusal
+ * (code/subcode/fbtrace preserved, token never included).
+ */
+export type ResolvedConversationThread = {
+  conversationId: string | null;
+  error: MetaGraphError | null;
 };
 
 /** Result of GET /debug_token for a candidate access token. */
@@ -180,12 +213,23 @@ export type MetaGraphClient = {
    */
   testConnection(params: { platform: 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP'; externalAccountId: string; accessToken: string }): Promise<{ name: string | null }>;
   /**
+   * Fetches a Messenger customer's public profile name through the User
+   * Profile API (GET /{psid}?fields=first_name,last_name,name) using the
+   * connected Page's access token. Requires the app's Business Asset User
+   * Profile Access approval; without it Meta refuses or returns no fields —
+   * callers treat that as "unavailable", never as a failure of message
+   * processing. A Graph refusal throws with `metaGraphError` attached
+   * (code/subcode/fbtrace, never the token).
+   */
+  fetchMessengerUserProfile(params: { psid: string; pageAccessToken: string }): Promise<MessengerUserProfile>;
+  /**
    * Resolves the conversation (UnifiedThread) ID between the Page and one
    * participant through the official Page Conversations API:
    * GET /{page-id}/conversations?user_id={participant-id}&platform=…
-   * Returns null when the API cannot resolve one (never guesses).
+   * Structured outcome: an empty listing and an API refusal are told apart
+   * (never guesses, never throws into callers).
    */
-  resolveConversationId(params: { pageId: string; platform: 'MESSENGER' | 'INSTAGRAM'; participantId: string; pageAccessToken: string }): Promise<string | null>;
+  resolveConversationId(params: { pageId: string; platform: 'MESSENGER' | 'INSTAGRAM'; participantId: string; pageAccessToken: string }): Promise<ResolvedConversationThread>;
   /**
    * Fetches one page of a conversation's message history
    * (GET /{conversation-id}/messages). Meta only exposes history this way for
@@ -307,7 +351,9 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
       let pagesWithoutToken = 0;
       const { items, truncated } = await collectCursorPages<MetaPageCandidate>(async (afterCursor) => {
         const params = new URLSearchParams({
-          fields: 'id,name,access_token,instagram_business_account{id,username,name}',
+          // business{id,name}: the owning Business Manager (best-effort —
+          // requires business_management + Page admin; absent otherwise).
+          fields: 'id,name,access_token,instagram_business_account{id,username,name},business{id,name}',
           limit: '100',
           access_token: userAccessToken,
         });
@@ -330,12 +376,14 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
             const ig = typeof page.instagram_business_account === 'object' && page.instagram_business_account !== null
               ? (page.instagram_business_account as Record<string, unknown>)
               : null;
+            const business = typeof page.business === 'object' && page.business !== null ? (page.business as Record<string, unknown>) : null;
             return {
               pageId,
               name: name ?? `Page ${pageId}`,
               accessToken,
               instagramAccountId: ig && typeof ig.id === 'string' ? ig.id : null,
               instagramUsername: ig && typeof ig.username === 'string' ? ig.username : null,
+              businessId: business && (typeof business.id === 'string' || typeof business.id === 'number') ? String(business.id) : null,
             };
           })
           .filter((candidate): candidate is MetaPageCandidate => candidate !== null);
@@ -353,7 +401,9 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
 
     async fetchPageDetails({ pageId, pageAccessToken }) {
       const params = new URLSearchParams({
-        fields: 'id,name,category,instagram_business_account{id,username,name}',
+        // business{id,name}: owning Business Manager, best-effort (requires
+        // business_management + Page admin; simply absent when not granted).
+        fields: 'id,name,category,instagram_business_account{id,username,name},business{id,name}',
         access_token: pageAccessToken,
       });
       const body = await graphJson(fetchImpl, `${base}/${encodeURIComponent(pageId)}?${params.toString()}`);
@@ -361,13 +411,45 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
         typeof body.instagram_business_account === 'object' && body.instagram_business_account !== null
           ? (body.instagram_business_account as Record<string, unknown>)
           : null;
+      const business = typeof body.business === 'object' && body.business !== null ? (body.business as Record<string, unknown>) : null;
       return {
         pageId: typeof body.id === 'string' ? body.id : typeof body.id === 'number' ? String(body.id) : null,
         name: typeof body.name === 'string' ? body.name : null,
         category: typeof body.category === 'string' ? body.category : null,
         instagramAccountId: ig && typeof ig.id === 'string' ? ig.id : null,
         instagramUsername: ig && typeof ig.username === 'string' ? ig.username : null,
+        businessId: business && (typeof business.id === 'string' || typeof business.id === 'number') ? String(business.id) : null,
       };
+    },
+
+    async fetchMessengerUserProfile({ psid, pageAccessToken }) {
+      /*
+       * Messenger User Profile API: GET /{psid}?fields=first_name,last_name,name
+       * with the connected Page's access token. Requires the app's Business
+       * Asset User Profile Access approval (App Review). Without access Meta
+       * either errors (e.g. code 2018218 for phone-number Messenger accounts,
+       * or a permission refusal) or returns an empty object — both are parsed
+       * here as "no name available", never fabricated. Bounded by a 10s abort
+       * timeout so a slow Meta endpoint cannot stall webhook processing.
+       * No username field exists on this API, so none is requested.
+       */
+      const params = new URLSearchParams({
+        fields: 'first_name,last_name,name',
+        access_token: pageAccessToken,
+      });
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10_000);
+      try {
+        const body = await graphJson(fetchImpl, `${base}/${encodeURIComponent(psid)}?${params.toString()}`, { signal: controller.signal });
+        const text = (value: unknown): string | null => (typeof value === 'string' && value.trim().length > 0 ? value.trim() : null);
+        return {
+          firstName: text(body.first_name),
+          lastName: text(body.last_name),
+          name: text(body.name),
+        };
+      } finally {
+        clearTimeout(timer);
+      }
     },
 
     async debugToken({ appAccessToken, inputToken }) {
@@ -551,6 +633,13 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
        * Instagram, exactly as documented on the Page Conversations reference.
        * The returned UnifiedThread id is the only thread identifier this
        * integration ever uses for a direct inbox link.
+       *
+       * The outcome is structured so callers can tell "Meta listed no thread
+       * for this participant" (empty) apart from "Meta refused" (permission
+       * gap, expired token — code/subcode/fbtrace preserved). Entries are
+       * validated before use: a usable thread id is a non-empty string that
+       * is neither the participant's PSID nor the Page id — those identifiers
+       * must never be passed off as a conversation/thread id.
        */
       const params = new URLSearchParams({
         user_id: participantId,
@@ -560,14 +649,28 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
       try {
         const body = await graphJson(fetchImpl, `${base}/${encodeURIComponent(pageId)}/conversations?${params.toString()}`);
         const data = Array.isArray(body.data) ? body.data : [];
-        const first = data[0];
-        const conversation = typeof first === 'object' && first !== null ? (first as Record<string, unknown>) : null;
-        const id = conversation && typeof conversation.id === 'string' ? conversation.id : null;
-        return id;
-      } catch {
-        // Resolution is best-effort: a permission gap or API change degrades to
-        // the fallback inbox link, never to a broken page.
-        return null;
+        for (const raw of data) {
+          const entry = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
+          const id = entry && typeof entry.id === 'string' ? entry.id.trim() : '';
+          if (id && id !== participantId && id !== pageId) {
+            return { conversationId: id, error: null };
+          }
+        }
+        return { conversationId: null, error: null };
+      } catch (error) {
+        // Resolution is best-effort for callers (they fall back to the Page
+        // inbox link), but the refusal is now REPORTED, not swallowed.
+        const graphError = (error as { metaGraphError?: MetaGraphError })?.metaGraphError ?? null;
+        return {
+          conversationId: null,
+          error: graphError ?? {
+            message: error instanceof Error ? error.message.slice(0, 300) : 'Conversation resolution failed.',
+            code: null,
+            subcode: null,
+            errorType: null,
+            fbtraceId: null,
+          },
+        };
       }
     },
   };

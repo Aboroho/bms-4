@@ -104,6 +104,12 @@ export type ConnectAccountSelection = {
   instagramAccountId: string | null;
   /** Plain page access token from the OAuth exchange — encrypted here, then dropped. */
   accessToken: string;
+  /**
+   * Meta Business Manager ID owning this Page when Meta returned it
+   * (`business{id}` expansion). Best-effort: null/undefined means "Meta did
+   * not say" — a previously saved Business ID is then KEPT, never nulled.
+   */
+  businessId?: string | null;
 };
 
 /**
@@ -206,6 +212,13 @@ export async function connectMetaAccounts(
           displayName: selection.displayName.slice(0, 200),
           facebookPageId: selection.facebookPageId,
           instagramAccountId: selection.instagramAccountId,
+          // A reconnected account removed from settings becomes visible again;
+          // the SAME record is reused (platform+externalAccountId is unique),
+          // so no duplicate is ever created and history is untouched.
+          removedAt: null,
+          // Persist Meta's Business ID only when Meta actually returned one —
+          // a missing expansion never erases a previously saved/manual value.
+          ...(selection.businessId ? { metaBusinessId: selection.businessId } : {}),
           encryptedAccessToken,
           ...healthData,
           metadata: {
@@ -225,6 +238,7 @@ export async function connectMetaAccounts(
           displayName: selection.displayName.slice(0, 200),
           facebookPageId: selection.facebookPageId,
           instagramAccountId: selection.instagramAccountId,
+          metaBusinessId: selection.businessId ?? null,
           encryptedAccessToken,
           ...healthData,
           metadata: {
@@ -390,6 +404,7 @@ export async function connectMetaPageManually(
       facebookPageId: pageId,
       instagramAccountId: details.instagramAccountId,
       accessToken,
+      businessId: details.businessId,
     },
   ];
   if (wantsInstagram && details.instagramAccountId) {
@@ -402,6 +417,7 @@ export async function connectMetaPageManually(
       // Instagram messaging runs through its linked Page — the Page token is
       // the correct credential; there is no separate Instagram Login token.
       accessToken,
+      businessId: details.businessId,
     });
   }
 
@@ -454,6 +470,36 @@ export async function disconnectMetaAccount(actor: SessionUser, accountId: strin
     entityType: 'CommunicationAccount',
     entityId: account.id,
     entityRef: `"${account.displayName}" disconnected; stored credentials removed`,
+    storeId: account.storeId,
+  });
+}
+
+/**
+ * Removes a DISCONNECTED account from the Meta settings screen by archiving
+ * it (`removedAt`). The account record is deliberately NOT deleted: it owns
+ * the captured identities, conversations, messages and order associations,
+ * and that history must stay intact and visible in customer/order
+ * communication history. Removal only hides the account from settings;
+ * reconnecting the same Page/account clears `removedAt` and makes it visible
+ * again on the same record (never a duplicate). Connected accounts can never
+ * be removed — disconnect first.
+ */
+export async function removeMetaAccountFromSettings(actor: SessionUser, accountId: string): Promise<void> {
+  const account = await managedAccount(actor, accountId);
+  if (account.removedAt) return; // already removed — idempotent no-op
+  if (account.connectionStatus !== 'DISCONNECTED') {
+    throw new ConflictError('Only a disconnected account can be removed from settings. Disconnect it first — its captured conversation history is kept either way.');
+  }
+  await prisma.communicationAccount.update({
+    where: { id: account.id },
+    data: { removedAt: new Date() },
+  });
+  await recordActivity(prisma, actor, {
+    module: 'communications',
+    action: 'META_ACCOUNT_REMOVED_FROM_SETTINGS',
+    entityType: 'CommunicationAccount',
+    entityId: account.id,
+    entityRef: `"${account.displayName}" removed from Meta settings; captured conversation history kept`,
     storeId: account.storeId,
   });
 }

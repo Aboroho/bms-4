@@ -77,6 +77,11 @@ export function CommunicationHistoryList({
                   Inbox link unavailable
                 </span>
               )}
+              {conversation.inboxBusinessIdMissing ? (
+                <span className="text-xs text-warning" title="No Meta Business ID is set for this account, so this opens the asset inbox instead of the business inbox. Add one in Settings → Meta.">
+                  Business ID not set
+                </span>
+              ) : null}
             </div>
           </div>
           {conversation.messages.length === 0 ? (

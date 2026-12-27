@@ -24,6 +24,7 @@ function conversation(overrides: Partial<CommunicationConversationView> = {}): C
     lastMessageAt: '2026-12-20T10:00:00.000Z',
     lastMessagePreview: 'Is my order shipped?',
     inboxUrl: 'https://business.facebook.com/latest/inbox/all?asset_id=1&business_id=2&selected_item_id=t_1',
+  inboxBusinessIdMissing: false,
     messages: [
       {
         id: 'msg-1',

@@ -39,6 +39,7 @@ const view = (text: string): CommunicationHistoryView => ({
       lastMessageAt: '2026-12-20T10:00:00.000Z',
       lastMessagePreview: text,
       inboxUrl: null,
+        inboxBusinessIdMissing: false,
       messages: [
         { id: 'msg-1', direction: 'INBOUND', messageType: 'text', text, sentAt: '2026-12-20T09:00:00.000Z', attachments: [] },
       ],

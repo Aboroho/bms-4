@@ -3217,6 +3217,17 @@ enum CommunicationAccountStatus {
   DISCONNECTED
 }
 
+/// One-time automatic Messenger profile-name lookup lifecycle for an identity.
+/// NOT_ATTEMPTED → IN_PROGRESS (atomically claimed before the Graph call) →
+/// SUCCEEDED (displayName saved) or FAILED (Meta refused / returned nothing /
+/// the request failed — never retried automatically, manual retry only).
+enum CommunicationProfileLookupStatus {
+  NOT_ATTEMPTED
+  IN_PROGRESS
+  SUCCEEDED
+  FAILED
+}
+
 enum CommunicationDirection {
   INBOUND
   OUTBOUND
@@ -3279,6 +3290,10 @@ model CommunicationAccount {
   webhookVerifiedAt DateTime?                  @db.Timestamptz(3)
   /// Non-secret extra metadata (granted permissions, Page category, …).
   metadata          Json?
+  /// Set when staff remove this account from the Meta settings screen. The
+  /// record (and ALL captured identities/conversations/messages) is kept —
+  /// removal only hides the account from settings. Reconnecting clears it.
+  removedAt DateTime? @db.Timestamptz(3)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -3309,6 +3324,15 @@ model CommunicationIdentity {
 
   displayName String? @db.VarChar(200)
   username    String? @db.VarChar(120)
+  /// Automatic Messenger profile-name lookup state (see enum). The claim to
+  /// IN_PROGRESS is atomic and happens BEFORE the Graph call, outside any
+  /// webhook transaction, so concurrent deliveries cannot fetch twice and a
+  /// failed attempt is never retried automatically.
+  profileLookupStatus     CommunicationProfileLookupStatus @default(NOT_ATTEMPTED)
+  profileLookupAttemptedAt DateTime? @db.Timestamptz(3)
+  /// Safe, truncated failure note (Meta error code/message) — never tokens
+  /// or raw Graph responses.
+  profileLookupError      String? @db.VarChar(300)
   /// Non-secret profile metadata and recorded link conflicts.
   metadata    Json?
 

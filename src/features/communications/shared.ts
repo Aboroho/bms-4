@@ -114,6 +114,8 @@ export type CommunicationConversationView = {
   lastMessagePreview: string | null;
   /** Cached/verified inbox URL when available; null renders the unavailable state. */
   inboxUrl: string | null;
+  /** True when the account has no Meta Business ID configured (inbox link is only the asset fallback). */
+  inboxBusinessIdMissing: boolean;
   messages: CommunicationMessageView[];
 };
 
@@ -201,6 +203,8 @@ export type ConversationContextView = {
   customer: { id: string; name: string; primaryPhone: string | null } | null;
   order: { id: string; code: string; status: string } | null;
   inboxUrl: string | null;
+  /** True when the account has no Meta Business ID configured (inbox link is only the asset fallback). */
+  inboxBusinessIdMissing: boolean;
   canManageIdentities: boolean;
   lastInboundAt: string | null;
   syncedAt: string | null;

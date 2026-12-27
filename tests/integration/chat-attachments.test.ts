@@ -57,7 +57,7 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
   return {
     exchangeCodeForToken: async () => ({ accessToken: 'mock-user-token', expiresIn: 3600 }),
     fetchPageCandidates: async () => ({ candidates: [], truncated: false, pagesWithoutToken: 0 }),
-    fetchPageDetails: async ({ pageId }) => ({ pageId, name: 'Mock Page', category: null, instagramAccountId: null, instagramUsername: null }),
+    fetchPageDetails: async ({ pageId }) => ({ pageId, name: 'Mock Page', category: null, instagramAccountId: null, instagramUsername: null, businessId: null }),
     debugToken: async () => ({
       isValid: true,
       appId: configuredAppId(),
@@ -69,7 +69,8 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
     subscribePageWebhooks: async () => undefined,
     fetchPageAppSubscriptions: async () => [{ appId: configuredAppId(), subscribedFields: ['messages', 'message_echoes'] }],
     testConnection: async () => ({ name: 'Verified Page' }),
-    resolveConversationId: async () => 't_thread_1',
+    fetchMessengerUserProfile: async () => ({ firstName: null, lastName: null, name: null }),
+    resolveConversationId: async () => ({ conversationId: 't_thread_1', error: null }),
     fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801700000000', verifiedName: 'Durponia BD' }),
     subscribeWabaWebhooks: async () => undefined,

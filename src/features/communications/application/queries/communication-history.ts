@@ -106,6 +106,7 @@ async function conversationViews(params: {
       lastMessageAt: conversation.lastMessageAt?.toISOString() ?? null,
       lastMessagePreview: conversation.lastMessagePreview,
       inboxUrl,
+      inboxBusinessIdMissing: inbox?.missingBusinessId ?? false,
       messages: conversation.messages
         .map((message) => ({
           id: message.id,

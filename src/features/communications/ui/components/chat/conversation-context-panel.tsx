@@ -2,9 +2,12 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { ExternalLink, Package, User, UserRoundPlus, Unplug } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { ExternalLink, Loader2, Package, RefreshCw, User, UserRoundPlus, Unplug } from 'lucide-react';
+import { toast } from 'sonner';
 import type { ConversationContextView } from '../../../shared';
 import { PLATFORM_SHORT_LABELS } from '../../../shared';
+import { retryMessengerProfileAction } from '../../../server/actions';
 
 /**
  * The customer/order context panel next to the open conversation: who this is,
@@ -18,13 +21,66 @@ export function ConversationContextPanel({
   compact = false,
 }: {
   context: ConversationContextView;
+  /** Compact (mobile): the same context in a tighter panel. The manual
+   *  Messenger name retry is desktop-only and never renders in compact mode. */
   compact?: boolean;
 }) {
+  const router = useRouter();
+  const [retryingName, setRetryingName] = React.useState(false);
+  const [nameLookupNote, setNameLookupNote] = React.useState<string | null>(null);
+
+  const nameMissing = !context.identityName || context.identityName.trim().length === 0;
+  const canRetryNameLookup = !compact && context.platform === 'MESSENGER' && nameMissing && context.accountConnected;
+
+  const handleRetryNameLookup = async () => {
+    if (retryingName) return;
+    setRetryingName(true);
+    setNameLookupNote(null);
+    try {
+      const result = await retryMessengerProfileAction({ conversationId: context.id });
+      if (!result.ok) {
+        toast.error(result.error);
+        setNameLookupNote(result.error);
+        return;
+      }
+      if (result.data.outcome === 'updated') {
+        toast.success(`Customer name updated: ${result.data.displayName}`);
+        router.refresh();
+      } else if (result.data.outcome === 'already-present') {
+        router.refresh();
+      } else {
+        // unavailable / in-progress / error: keep the name missing, explain why.
+        setNameLookupNote(result.data.message);
+        toast(result.data.message);
+      }
+    } catch {
+      const message = 'The customer name lookup could not run. Please try again.';
+      setNameLookupNote(message);
+      toast.error(message);
+    } finally {
+      setRetryingName(false);
+    }
+  };
+
   return (
     <div className={compact ? 'space-y-3' : 'space-y-4 p-3'} data-conversation-context>
       <div>
         <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Contact</p>
         <p className="mt-1 break-words text-sm font-medium">{context.identityName ?? 'Unknown profile'}</p>
+        {canRetryNameLookup ? (
+          <div className="mt-1.5">
+            <button
+              type="button"
+              onClick={handleRetryNameLookup}
+              disabled={retryingName}
+              className="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium hover:bg-accent disabled:opacity-60"
+            >
+              {retryingName ? <Loader2 className="size-3.5 animate-spin" aria-hidden /> : <RefreshCw className="size-3.5" aria-hidden />}
+              {retryingName ? 'Looking up name…' : 'Retry name lookup'}
+            </button>
+            {nameLookupNote ? <p className="mt-1 text-xs text-muted-foreground">{nameLookupNote}</p> : null}
+          </div>
+        ) : null}
         {context.identityUsername ? <p className="break-words text-xs text-muted-foreground">@{context.identityUsername}</p> : null}
         <p className="break-all font-mono text-xs text-muted-foreground">{context.externalUserId}</p>
         <p className="mt-1 text-xs text-muted-foreground">
@@ -82,6 +138,12 @@ export function ConversationContextPanel({
           >
             Open in Meta Inbox <ExternalLink className="size-3.5" aria-hidden />
           </a>
+          {context.inboxBusinessIdMissing ? (
+            <p className="mt-1 text-xs text-warning">
+              This link opens the asset inbox, not the business inbox — no Meta Business ID is set for this account. Add one under Settings → Meta
+              → the account’s “Details &amp; settings”.
+            </p>
+          ) : null}
         </div>
       ) : null}
     </div>

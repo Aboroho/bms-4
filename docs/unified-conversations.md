@@ -295,6 +295,15 @@ Baseline schema additions (in `20261226120000_init`):
   storage reference under `UPLOAD_DIR`. Null means the binary has not been
   persisted yet (the media endpoint hydrates it lazily from the platform
   reference). Existing rows are unaffected.
+- Profile-lookup/removal migration
+  (`20261229120000_messenger_profile_lookup_and_account_removal`), additive
+  only: `CommunicationIdentity.profileLookupStatus` (enum
+  NOT_ATTEMPTED/IN_PROGRESS/SUCCEEDED/FAILED) with
+  `profileLookupAttemptedAt`/`profileLookupError` for the one-time automatic
+  Messenger name lookup (see `docs/meta-messaging.md` "Messenger customer
+  names"), and nullable `CommunicationAccount.removedAt` — the settings
+  archive marker set by "Remove from settings". Removal never deletes the
+  account row or its captured history; reconnecting clears the marker.
 
 No columns were added to Store, Customer or Order.
 
@@ -302,7 +311,7 @@ No columns were added to Store, Customer or Order.
 
 | Key | Scope | Purpose |
 | --- | --- | --- |
-| `communications.history.view` | assigned stores | Read conversations, use the inbox and chat, mark read, and stream attachment binaries from `/api/communications/attachments/<id>` (store resolved from the attachment's own conversation/account, never from client input). |
+| `communications.history.view` | assigned stores | Read conversations, use the inbox and chat, mark read, stream attachment binaries from `/api/communications/attachments/<id>` (store resolved from the attachment's own conversation/account, never from client input), and run the desktop Messenger "Retry name lookup" action (account store enforced server-side). |
 | `communications.send` | account's store (resource) | Reply from the composer and stage chat attachments — checked SEPARATELY from viewing; viewers without it get a readable reason instead of the composer. |
 | `communications.identity.manage` | account's store | Link/unlink identities (unchanged). |
 | `meta.settings.*` | active store | Connect/manage accounts incl. WhatsApp numbers (unchanged). |
@@ -339,6 +348,11 @@ watch health/delivery. See `docs/meta-messaging.md`.
   recommended before relying on it in production.
 - Instagram sending always goes through the linked Facebook Page (Facebook
   Login path). The separate Instagram Login API is deliberately not used.
+- Messenger customer names are best-effort and one-time: without the app's
+  Business Asset User Profile Access approval (or when a customer made no
+  name public) the conversation shows "Unknown profile"; staff may retry the
+  lookup manually from the desktop context panel. Pre-existing nameless
+  conversations are never auto-fetched.
 - Historical sync imports are conservative: `ordercode:` references found in
   old history are flagged and hidden but do not re-run order matching.
 - The inbox's unread-only filter evaluates the most recent 120 conversations

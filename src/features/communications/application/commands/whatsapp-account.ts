@@ -147,6 +147,9 @@ export async function connectWhatsAppAccount(
     displayName: effectiveName,
     wabaId,
     phoneNumberId,
+    // Reconnecting an account removed from settings restores its visibility
+    // on the same record (history untouched, never a duplicate).
+    removedAt: null,
     encryptedAccessToken,
     tokenStatus: 'valid',
     // Credentials were just proven against the Cloud API; webhook health is

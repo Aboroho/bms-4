@@ -26,11 +26,13 @@ import {
   connectMetaAccounts,
   connectMetaPageManually,
   disconnectMetaAccount,
+  removeMetaAccountFromSettings,
   retryMetaWebhookSubscription,
   testMetaAccountConnection,
   updateMetaAccountSettings,
   type ConnectAccountSelection,
 } from '../application/commands/meta-accounts';
+import { retryMessengerProfileLookup, type MessengerProfileRetryResult } from '../application/commands/messenger-profile';
 import { linkCommunicationIdentity, unlinkCommunicationIdentity } from '../application/commands/meta-identities';
 import { classifyMetaGraphError, createMetaGraphClient, type MetaGraphError, type MetaGraphErrorKind } from '../infrastructure/meta-graph';
 import { metaAppConfig } from '../infrastructure/meta-config';
@@ -67,6 +69,48 @@ export const disconnectMetaAccountAction = storeAction(
     return undefined;
   },
 );
+
+/**
+ * Removes a DISCONNECTED account from the settings screen (archive-only:
+ * captured history is kept). The command re-verifies `meta.settings.manage`
+ * in the account's own store and that the account is disconnected — hiding
+ * the button in the UI is never the enforcement.
+ */
+export const removeMetaAccountAction = storeAction(
+  {
+    permissions: ['meta.settings.manage'],
+    schema: metaAccountIdSchema,
+    module: 'communications',
+    action: 'META_ACCOUNT_REMOVE_FROM_SETTINGS',
+    entityType: 'CommunicationAccount',
+  },
+  async ({ input, user }) => {
+    await removeMetaAccountFromSettings(user, input.accountId);
+    revalidatePath('/settings/meta');
+    return undefined;
+  },
+);
+
+/**
+ * Retries the Messenger customer-name lookup for one conversation (desktop
+ * context panel). Cannot use `storeAction`: the account/store is only known
+ * after loading the conversation, so the command enforces
+ * `communications.history.view` against the account's store server-side and
+ * re-verifies platform/connection/name state. No token ever crosses here.
+ */
+export async function retryMessengerProfileAction(rawInput: unknown): Promise<ActionResult<MessengerProfileRetryResult>> {
+  try {
+    const user = await getPermittedUser();
+    const parsed = conversationIdSchema.safeParse(rawInput);
+    if (!parsed.success) throw new ValidationError('A conversation is required to retry the customer name lookup.');
+    const result = await retryMessengerProfileLookup(user, parsed.data.conversationId);
+    revalidatePath('/communications');
+    revalidatePath(`/communications/c/${parsed.data.conversationId}`);
+    return ok(result);
+  } catch (error) {
+    return toActionResult(error);
+  }
+}
 
 export const updateMetaAccountAction = storeAction(
   {
@@ -156,6 +200,7 @@ export const connectSelectedMetaAccountsAction = storeAction(
           facebookPageId: candidate.pageId,
           instagramAccountId: candidate.instagramAccountId,
           accessToken: candidate.accessToken,
+          businessId: candidate.businessId,
         });
       }
       if (wantsInstagram && candidate.instagramAccountId) {
@@ -170,6 +215,7 @@ export const connectSelectedMetaAccountsAction = storeAction(
           // linked Page and its Instagram account — user and Page tokens are
           // never treated as interchangeable.
           accessToken: candidate.accessToken,
+          businessId: candidate.businessId,
         });
       }
     }

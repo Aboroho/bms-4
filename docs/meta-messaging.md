@@ -90,6 +90,14 @@ Requested at OAuth start: `pages_show_list`, `pages_manage_metadata`,
 `pages_read_engagement`, `pages_messaging`, `instagram_basic`,
 `instagram_manage_messages`, `business_management`.
 
+Two further Meta-side approvals matter beyond these OAuth scopes: the owning
+Business Manager ID is only returned to the Page read when the connecting
+user holds `business_management` **and** a Page admin-equivalent task (BMS
+falls back to the manually configured ID otherwise), and customer profile
+names require the app's **Business Asset User Profile Access** feature
+approval (see "Messenger customer names" below) — OAuth scopes alone do not
+grant it.
+
 **OAuth succeeding does not mean these permissions are granted.** For users
 beyond people with a role on the app (admins/developers/test users), Meta
 requires **App Review** of the messaging permissions and usually **Business
@@ -138,6 +146,28 @@ disconnected account or clears webhook failures), **Retry webhook
 subscription** (re-subscribes and re-verifies only the webhook setup),
 **Reconnect** (fresh OAuth for the same store), **Disconnect** (erases the
 token, keeps captured history), and per-account **Meta Business ID** editing.
+For Messenger/Instagram accounts the Business ID is **auto-discovered** at
+connection time: BMS requests `business{id,name}` on the Page and persists the
+owning Business Manager's ID when Meta returns it (this needs the
+`business_management` permission plus a Page admin task; it is per-account,
+never assumed shared across a store's Pages). When Meta does not return it,
+any previously saved value is kept (a reconnect never overwrites a saved ID
+with null) and staff can set it manually under the account's
+**Details & settings** — it is validated as a numeric ID and is used only to
+scope the "Open in Meta Inbox" link; a Page ID, store ID or app ID is never
+substituted for it.
+
+A disconnected account can additionally be **Removed from settings**
+(confirmation required, `meta.settings.manage` in the account's own store,
+activity-logged). Removal only **archives** the account (`removedAt`): the
+record and all captured identities, conversations, messages and links are
+kept and stay visible in customer/order communication history — the account
+simply disappears from `/settings/meta`. Nothing is physically deleted
+(deleting would cascade-destroy captured history). Reconnecting the same
+Page/Instagram/WhatsApp account reuses the same record, clears `removedAt`
+and restores its settings visibility; cross-store ownership rules are
+unchanged (a removed account with history still cannot be taken over by
+another store).
 
 ## Webhook processing
 
@@ -225,18 +255,70 @@ Reassignment is always two explicit steps (unlink → link); an already-linked
 identity can never be silently reassigned. One customer may hold many
 identities across Pages and platforms.
 
+## Messenger customer names (one-time profile lookup)
+
+Messenger webhooks do not carry the customer's name, and the PSID is not a
+name. For a **new Messenger identity** BMS therefore performs exactly one
+automatic lookup when the conversation's **first inbound message** is stored:
+server-side, after that message's transaction commits (never inside it),
+`GET /{psid}?fields=first_name,last_name,name` with the connected Page's
+access token (User Profile API, via the centralized Graph client/version).
+`first_name` + `last_name` are combined into the display name; Meta's full
+`name` field is used only when the parts are absent. Names are:
+
+- **never fabricated** from the PSID, and a linked BMS customer name is never
+  substituted for a missing Facebook profile name;
+- never accompanied by a fabricated `@username` (Messenger profile responses
+  have no username field, so `username` stays null for Messenger identities).
+
+The attempt lifecycle is persisted on the identity
+(`profileLookupStatus`: `NOT_ATTEMPTED → IN_PROGRESS → SUCCEEDED | FAILED`,
+plus attempt time and a safe truncated failure note — never tokens or raw
+Graph responses). The transition to `IN_PROGRESS` is an atomic claim made
+**before** the network call, so duplicate deliveries and concurrent first
+messages fetch at most once, and a crash between claim and fetch is
+recoverable by manual retry (a claim older than 60s is considered stale).
+A refusal (e.g. Meta error `2018218` for phone-number Messenger accounts), an
+empty profile, or a timeout (10s bound) records `FAILED` and is **never
+retried automatically** — later messages do not re-ask Meta, and profile
+failure can never fail message storage. The lookup never fires for
+Instagram/WhatsApp, outgoing echoes, duplicate deliveries, or historical
+sync, and pre-existing nameless conversations are not retroactively fetched.
+
+**Prerequisite:** the app needs Meta's **Business Asset User Profile Access**
+approval (App Review; Business apps additionally need Business Verification).
+Without it Meta refuses the fields or returns neither name part — the
+conversation simply keeps showing "Unknown profile" plus the PSID. Users with
+`communications.history.view` in the account's store can still run a manual
+retry from the **desktop** conversation context panel ("Retry name lookup",
+shown only while the name is missing, the account is Messenger and connected);
+the server re-verifies platform/store/connection/name state independently of
+the UI, claims atomically (simultaneous retries fetch once), and never
+exposes the Page token or raw Graph response. The retry control never
+renders in the compact/mobile panel.
+
 ## Direct Meta inbox links
 
 `src/features/communications/domain/inbox-url.ts` is the single, isolated URL
 strategy. In order of confidence:
 
 1. A **verified URL** cached on the conversation wins.
-2. A **direct thread deep link** is built only from a conversation/thread ID
-   actually returned by the official Page Conversations API
-   (`GET /{page-id}/conversations?user_id=…&platform=messenger|instagram`) using
-   the account's stored **Meta Business ID** and asset ID:
-   `https://business.facebook.com/latest/inbox/all?asset_id=…&business_id=…&thread_type=FB_MESSAGE|IG_MESSAGE&selected_item_id=<thread-id>`.
-3. Otherwise a **fallback link to the asset's inbox**.
+2. For Messenger with a stored **Meta Business ID**, the business-scoped Page
+   inbox URL is built exactly as:
+   `https://business.facebook.com/latest/inbox/all?asset_id=<page-id>&business_id=<business-id>&ir_qe_exposed=1&thread_type=FB_MESSAGE&mailbox_id=<page-id>`
+   (`asset_id` and `mailbox_id` are both the connected Page ID). When a real
+   conversation/thread ID has been resolved through the official Page
+   Conversations API (`GET /{page-id}/conversations?user_id=…&platform=messenger|instagram`),
+   `&selected_item_id=<thread-id>` is appended so the exact conversation
+   opens. A PSID is never used as `selected_item_id`, and resolution results
+   are validated (the participant ID or Page ID echoed back is rejected).
+3. Without a Business ID the business-scoped shape is **not** faked: the link
+   degrades to a clearly identifiable asset-only fallback
+   (`?asset_id=<page-id>&thread_type=FB_MESSAGE`), the Page inbox still
+   works, and staff are told the Business ID is missing (warning in the
+   settings account row and next to the link) with a path to set it under the
+   account's **Details & settings**. Instagram keeps its own `IG_MESSAGE`
+   shape, separate from Messenger.
 4. Otherwise the UI shows a clear **unavailable state** — never a broken link.
 
 The Page Conversations API lookup happens **at click time only**: while
@@ -255,9 +337,13 @@ Business Suite deep-link parameter set; it is implemented as a best-effort Meta
 UI deep link that may change without notice, and it has **not been verified
 against a real connected Meta account in this codebase's test suite** (all
 Graph API responses in tests are mocked). The Conversations API resolution is
-best-effort and degrades to the fallback link on permission gaps. WhatsApp
-has a different inbox mechanism and is deliberately excluded from this URL
-strategy.
+best-effort and degrades to the fallback link on permission gaps; its outcome
+is structured internally (empty listing vs refusal with Meta error
+code/subcode/fbtrace preserved in the adapter) so a permission failure is
+distinguishable from "no thread exists", a resolved thread is cached on the
+conversation record and reused (never re-requested), and failures never break
+history/chat rendering. WhatsApp has a different inbox mechanism and is
+deliberately excluded from this URL strategy.
 
 ## Communication history in BMS
 
@@ -278,7 +364,7 @@ strategy.
 | --- | --- | --- |
 | `meta.settings.view` | STORE (active store) | Read the store's connected accounts and webhook guidance. |
 | `meta.settings.manage` | STORE, elevated | Connect/disconnect/test accounts and edit account settings, in the account's own store. |
-| `communications.history.view` | STORE (assigned stores) | Read captured conversation history of the granted stores. |
+| `communications.history.view` | STORE (assigned stores) | Read captured conversation history of the granted stores; also authorizes the desktop Messenger name-retry action (enforced in the account's own store). |
 | `communications.identity.manage` | STORE, elevated (account's store) | Link/unlink identities to customers. |
 
 The permission catalogue (`src/lib/permissions/catalogue.ts`) is the source of
@@ -305,6 +391,20 @@ truth; roles adopt new keys through the existing seed/adoption mechanism
 - **"Inbox link unavailable"** — set the account's Meta Business ID; without a
   resolvable conversation the link falls back to the asset inbox, and without
   an asset/business id no link is generated at all.
+- **"Business ID not set" next to an inbox link** — Meta did not return the
+  owning business at connection (or the account predates auto-discovery). Set
+  the numeric Meta Business Manager ID under the account's **Details &
+  settings** on `/settings/meta`; inbox links then use the business-scoped
+  shape instead of the asset-only fallback.
+- **Customer still shows "Unknown profile"** — the one-time automatic name
+  lookup either has not run (pre-existing conversation), was refused by Meta
+  (missing Business Asset User Profile Access approval is the usual cause),
+  or Meta returned no public name. On the desktop conversation panel, use
+  **Retry name lookup**; check the app's profile-access approval in the Meta
+  Developer Dashboard if refusals persist.
+- **Account removed from settings but history visible** — by design: removal
+  archives the account (`removedAt`) without deleting anything. Reconnect the
+  same Page/number to restore it to the settings list on the same record.
 - **No messages for an Instagram account** — Instagram messaging requires the
   Professional account to be linked to its Page, `instagram_manage_messages`
   granted (App Review!), and the Instagram webhook fields enabled for the app.

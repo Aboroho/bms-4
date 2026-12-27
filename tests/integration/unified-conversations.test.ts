@@ -54,6 +54,7 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
       category: null,
       instagramAccountId: null,
       instagramUsername: null,
+      businessId: null,
     }),
     debugToken: async () => ({
       isValid: true,
@@ -68,7 +69,8 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
       { appId: configuredAppId(), subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] },
     ],
     testConnection: async () => ({ name: 'Verified Page' }),
-    resolveConversationId: async () => 't_thread_1',
+    fetchMessengerUserProfile: async () => ({ firstName: null, lastName: null, name: null }),
+    resolveConversationId: async () => ({ conversationId: 't_thread_1', error: null }),
     fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801700000000', verifiedName: 'Durponia BD' }),
     subscribeWabaWebhooks: async () => undefined,

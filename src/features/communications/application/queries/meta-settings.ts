@@ -22,8 +22,11 @@ import {
  */
 
 export async function listCommunicationAccounts(storeId: string): Promise<CommunicationAccountView[]> {
+  // Accounts removed from settings (removedAt set) are hidden here ONLY —
+  // their captured conversations/messages stay fully visible in the inbox
+  // and customer/order communication history.
   const accounts = await prisma.communicationAccount.findMany({
-    where: { storeId },
+    where: { storeId, removedAt: null },
     orderBy: [{ platform: 'asc' }, { createdAt: 'asc' }],
   });
   return accounts.map((account) => {
