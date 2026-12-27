@@ -27,6 +27,7 @@ import {
 } from '@/lib/storage/upload-limit';
 import { saveUpload } from '@/lib/storage';
 import { POST } from '@/app/api/uploads/route';
+import { requireAnyPermission } from '@/lib/auth/authorize';
 
 const FIVE_MB = 5 * 1024 * 1024; // 5_242_880
 const originalMaxUploadBytes = process.env.MAX_UPLOAD_BYTES;
@@ -234,5 +235,31 @@ describe('one shared limit across the codebase (source contracts)', () => {
     for (const file of ['compose.yaml', 'compose.dev.yaml']) {
       expect(read(file), file).toContain('MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-5242880}');
     }
+  });
+});
+
+describe('upload authorization', () => {
+  const mockRequireAnyPermission = vi.mocked(requireAnyPermission);
+
+  beforeEach(() => {
+    mockRequireAnyPermission.mockResolvedValue({ id: 'user-1', name: 'Tester', isSuperAdmin: false } as never);
+  });
+
+  it('allows printing-settings managers to upload the courier brand image (narrow additive permission)', async () => {
+    const response = await POST(uploadRequest(jpegFile(1024, 'brand.jpg')));
+    expect(response.status).toBe(200);
+    const keys = mockRequireAnyPermission.mock.calls.at(-1) ?? [];
+    expect(keys).toContain('printing.settings.manage');
+    // The existing catalogue permissions are unchanged.
+    expect(keys).toContain('products.create');
+    expect(keys).toContain('products.media.manage');
+    expect(keys).toContain('ecommerce.manage');
+  });
+
+  it('still rejects callers without any upload permission and stores nothing', async () => {
+    mockRequireAnyPermission.mockRejectedValueOnce(new Error('Forbidden'));
+    const response = await POST(uploadRequest(jpegFile(1024, 'brand.jpg')));
+    expect(response.status).toBe(403);
+    expect(readdirSync(uploadRoot)).toHaveLength(0);
   });
 });

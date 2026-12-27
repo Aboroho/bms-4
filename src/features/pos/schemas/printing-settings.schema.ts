@@ -152,8 +152,7 @@ const thermalInvoiceSettingsSchema = z
     showItems: flag(true),
     itemFontSizePt: pt(7, 14, 9),
     itemWeight: weight('400'),
-    itemsShowSku: flag(true),
-    itemsShowVariant: flag(true),
+    // No SKU/variant visibility flags: invoices always print the SKU alone.
     itemsShowQuantity: flag(true),
     itemsShowUnitPrice: flag(true),
     itemsShowDiscount: flag(true),
@@ -182,7 +181,7 @@ const thermalInvoiceSettingsSchema = z
         customer: label('Customer'),
         phone: label('Phone'),
         cashier: label('Cashier'),
-        item: label('Item'),
+        item: label('SKU'),
         quantity: label('Qty'),
         unitPrice: label('Price'),
         lineTotal: label('Total'),
@@ -252,8 +251,6 @@ const normalInvoiceSettingsSchema = z
     // Items
     showItems: flag(true),
     itemsShowIndex: flag(true),
-    itemsShowSku: flag(true),
-    itemsShowVariant: flag(true),
     itemsShowQuantity: flag(true),
     itemsShowUnitPrice: flag(true),
     itemsShowDiscount: flag(true),
@@ -285,7 +282,7 @@ const normalInvoiceSettingsSchema = z
         cashier: label('Cashier'),
         orderStatus: label('Order status'),
         paymentStatus: label('Payment'),
-        item: label('Item'),
+        item: label('SKU'),
         quantity: label('Qty'),
         unitPrice: label('Unit price'),
         discount: label('Discount'),
@@ -427,8 +424,10 @@ const courierLabelSettingsSchema = z
     tableBorderStyle: z.enum(['none', 'horizontal', 'full']).default('horizontal'),
     tableBorderWidthMm: mm(0, 1, 0.2),
     tableBorderColor: color('#000000'),
-    // Structure
-    headerRatioPercent: ratio(35, 75, 60),
+    // Structure. (The former headerRatioPercent share was removed: the header
+    // is sized by its measured content, so previously saved settings carrying
+    // the field still parse — unknown keys are stripped — and simply stop
+    // reserving blank space above the items.)
     sectionSpacingMm: mm(0, 6, 0.6),
   })
   .superRefine((value, ctx) => {

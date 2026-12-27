@@ -138,11 +138,27 @@ describe('courier label physical layout', () => {
     expect(Number.parseFloat(body.style.height)).toBeGreaterThan(0);
   });
 
+  it('does not push the item list halfway down a short label', () => {
+    const prepared = prepareCourierLabel(row(), courier, createTextMeasure());
+    render(<CourierLabelSheet labels={[prepared]} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
+    const header = document.querySelector<HTMLElement>('[data-print-field="recipient-block"]')!;
+    const headerMm = Number.parseFloat(header.style.height);
+    // Content height is 46mm (50mm label − 2×2mm safe margins); the old 60%
+    // reservation alone would have consumed 27.6mm before any content.
+    expect(headerMm).toBeLessThan(46 * 0.6);
+    expect(headerMm).toBeCloseTo(prepared.headerHeightMm, 2); // jsdom rounds inline styles
+    // The item table follows immediately (only the configured top gap between).
+    const items = document.querySelector<HTMLElement>('[data-print-field="items"]')!;
+    expect(items).not.toBeNull();
+    expect(items.style.paddingTop).toBe(`${courier.itemsTopGapMm}mm`);
+    expect(document.querySelector('table[data-print-field="itemsTable"]')).not.toBeNull();
+  });
+
   it('renders the header at the measured height the layout engine used', () => {
     const prepared = prepareCourierLabel(row(), courier, createTextMeasure());
     render(<CourierLabelSheet labels={[prepared]} settings={courier} printedAt={new Date('2026-12-19T10:00:00.000Z')} />);
     const header = document.querySelector<HTMLElement>('[data-print-field="recipient-block"]')!;
-    expect(Number.parseFloat(header.style.height)).toBeCloseTo(prepared.headerHeightMm, 5);
+    expect(Number.parseFloat(header.style.height)).toBeCloseTo(prepared.headerHeightMm, 2); // jsdom rounds inline styles
   });
 
   it('renders no elements for hidden recipient fields', () => {

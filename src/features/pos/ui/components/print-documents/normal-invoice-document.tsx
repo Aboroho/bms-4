@@ -5,7 +5,7 @@ import { printFontStack } from '@/features/pos/schemas/printing-settings.schema'
 import { normalPageSize } from '@/features/pos/domain/print-documents';
 import { PrintDocumentRoot, PrintLogo, channelLabel, printDate } from './document-kit';
 import { invoiceTotalsRows } from './invoice-totals';
-import { formatMoney } from '@/lib/money';
+import { formatMoneyInteger } from '@/lib/money';
 
 /**
  * A4 / Letter invoice.
@@ -232,32 +232,27 @@ export function NormalInvoiceDocument({
                       <td style={{ padding: cellPadding, color: muted, borderBottom: cellBorder }}>{index + 1}</td>
                     ) : null}
                     <td style={{ padding: cellPadding, borderBottom: cellBorder }}>
-                      <div style={{ fontWeight: 500 }}>{item.name}</div>
-                      {s.itemsShowSku ? (
-                        <div data-print-field="itemSku" style={{ color: muted, fontSize: '0.88em', fontFamily: printFontStack('mono') }}>
-                          {item.sku}
-                          {s.itemsShowVariant && item.variantLabel ? ` · ${item.variantLabel}` : ''}
-                        </div>
-                      ) : null}
+                      {/* SKU only — never the product title or variant label. */}
+                      <div data-print-field="itemSku" style={{ fontWeight: 500 }}>{item.sku?.trim() ? item.sku : '—'}</div>
                     </td>
                     {s.itemsShowQuantity ? (
                       <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap' }}>{item.quantity}</td>
                     ) : null}
                     {s.itemsShowUnitPrice ? (
-                      <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap' }}>{formatMoney(item.unitPrice)}</td>
+                      <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap' }}>{formatMoneyInteger(item.unitPrice)}</td>
                     ) : null}
                     {s.itemsShowDiscount ? (
                       <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap' }}>
                         {Number(item.lineDiscount) > 0
                           ? item.discountType === 'PERCENT' && item.discountValue
-                            ? `${item.discountValue}% (${formatMoney(item.lineDiscount)})`
-                            : formatMoney(item.lineDiscount)
+                            ? `${item.discountValue}% (${formatMoneyInteger(item.lineDiscount)})`
+                            : formatMoneyInteger(item.lineDiscount)
                           : <span style={{ color: muted }}>—</span>}
                       </td>
                     ) : null}
                     {s.itemsShowLineTotal ? (
                       <td style={{ padding: cellPadding, borderBottom: cellBorder, textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 500 }}>
-                        {formatMoney(item.lineTotal)}
+                        {formatMoneyInteger(item.lineTotal)}
                       </td>
                     ) : null}
                   </tr>
@@ -290,7 +285,7 @@ export function NormalInvoiceDocument({
                   <span>{row.label}</span>
                   <span style={{ whiteSpace: 'nowrap' }}>
                     {row.negative ? '-' : ''}
-                    {formatMoney(row.value)}
+                    {formatMoneyInteger(row.value)}
                   </span>
                 </div>
               ))}

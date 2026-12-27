@@ -195,7 +195,7 @@ describe('courier label header measurement', () => {
   });
 
   it('grows the header only as far as the items area allows and reports honest overflow', () => {
-    const tiny = { ...base, labelWidthMm: 40, labelHeightMm: 30, barcodePosition: 'bottom' as const, headerRatioPercent: 35 };
+    const tiny = { ...base, labelWidthMm: 40, labelHeightMm: 30, barcodePosition: 'bottom' as const };
     const longOrder = { ...order, customerName: 'Mohammad Abdur Rahman Chowdhury Talukder', customerAddress: 'Flat 9-B, Rahman Tower, Holding 147/2, Ward 12, Sutrapur Bazar Road, Near Govt. High School, Bogura Sadar' };
     const fit = measureCourierLabelHeader(longOrder, tiny, measure, printedAt);
     expect(fit.effectiveMm).toBeLessThanOrEqual(fit.maxMm + 1e-9);
@@ -204,6 +204,46 @@ describe('courier label header measurement', () => {
     expect(itemsArea).toBeGreaterThanOrEqual(0);
     // A block that cannot fit is reported, never silently clipped.
     expect(fit.overflows).toBe(fit.neededMm > fit.effectiveMm + 0.01);
+  });
+
+  it('sizes a short header by its content — no percentage of the label is reserved', () => {
+    const fit = measureCourierLabelHeader(order, base, measure, printedAt);
+    const geometry = courierLabelGeometry(base);
+    // The old 60% reservation would have been ~27.6mm of the 46mm content
+    // height; the header now takes only what its fields need.
+    expect(fit.effectiveMm).toBeCloseTo(fit.neededMm, 5);
+    expect(fit.effectiveMm).toBeLessThan(geometry.contentHeightMm * 0.6);
+    expect(fit.configuredMm).toBe(0);
+    expect(geometry.headerHeightMm).toBe(0);
+    expect(fit.overflows).toBe(false);
+  });
+
+  it('grows the header when the address wraps to more lines', () => {
+    const short = measureCourierLabelHeader(order, base, measure, printedAt);
+    const longAddress = measureCourierLabelHeader(
+      { ...order, customerAddress: 'Flat 9-B, Rahman Tower, Holding 147/2, Ward 12, Sutrapur Bazar Road, Near Govt. High School, Bogura Sadar, Rajshahi Division' },
+      base,
+      measure,
+      printedAt,
+    );
+    expect(longAddress.neededMm).toBeGreaterThan(short.neededMm);
+    expect(longAddress.effectiveMm).toBeGreaterThan(short.effectiveMm);
+    expect(short.effectiveMm).toBeLessThanOrEqual(short.maxMm);
+    expect(longAddress.overflows).toBe(false);
+  });
+
+  it('reserves the configured logo height in the effective header', () => {
+    const withoutLogo = measureCourierLabelHeader(order, base, measure, printedAt);
+    const withLogo = measureCourierLabelHeader(
+      order,
+      { ...base, showLogo: true, logoUrl: 'https://example.test/logo.png', logoHeightMm: 12 },
+      measure,
+      printedAt,
+    );
+    // One extra visible part adds its height plus one section gap to the
+    // recipient column the logo sits in, and the header grows with it.
+    expect(withLogo.recipientMm - withoutLogo.recipientMm).toBeCloseTo(12 + base.sectionSpacingMm, 5);
+    expect(withLogo.effectiveMm).toBeGreaterThan(withoutLogo.effectiveMm);
   });
 });
 
@@ -225,7 +265,9 @@ describe('courier label item flow', () => {
     // 3 items still step down from 12 pt to fit one page with the printed-on
     // footer reserved; a 4th row now correctly continues to a second page.
     const items: CourierLabelItem[] = Array.from({ length: 3 }, (_, index) => item(`SKU-${String(index + 1).padStart(3, '0')}-ABC`, index + 1));
-    const layout = layoutCourierLabelItems(items, { ...base, itemsFontSizePt: 12 }, measure);
+    // Production always paginates against the measured header height.
+    const headerMm = measureCourierLabelHeader(order, base, measure, printedAt).effectiveMm;
+    const layout = layoutCourierLabelItems(items, { ...base, itemsFontSizePt: 12 }, measure, headerMm);
     expect(layout.pages).toHaveLength(1);
     expect(layout.fontSizePt).toBeLessThan(12);
     expect(layout.fontSizePt).toBeGreaterThanOrEqual(COURIER_LABEL_MIN_FONT_PT);
@@ -261,17 +303,17 @@ describe('courier label item flow', () => {
     expect(large.pages.flat()).toEqual(items);
   });
 
-  it('fits more rows when the header is smaller and none when items are hidden', () => {
+  it('fits more rows when the measured header is smaller and none when items are hidden', () => {
     const items: CourierLabelItem[] = Array.from({ length: 10 }, (_, index) => item(`SKU-${index + 1}`, index + 1));
-    const smallHeader = layoutCourierLabelItems(items, { ...base, headerRatioPercent: 35 }, measure);
-    const largeHeader = layoutCourierLabelItems(items, { ...base, headerRatioPercent: 75 }, measure);
+    const smallHeader = layoutCourierLabelItems(items, base, measure, 8);
+    const largeHeader = layoutCourierLabelItems(items, base, measure, 38);
     expect(largeHeader.pages.length).toBeGreaterThanOrEqual(smallHeader.pages.length);
     const hidden = layoutCourierLabelItems(items, { ...base, showItems: false }, measure);
     expect(hidden.pages).toEqual([[]]);
   });
 
   it('reports an item that cannot fit even an empty page instead of dropping it', () => {
-    const settings = { ...base, labelWidthMm: 40, labelHeightMm: 30, safeMarginMm: 4, barcodePosition: 'bottom' as const, barcodeHeightMm: 20, headerRatioPercent: 75 };
+    const settings = { ...base, labelWidthMm: 40, labelHeightMm: 30, safeMarginMm: 4, barcodePosition: 'bottom' as const, barcodeHeightMm: 20 };
     const layout = layoutCourierLabelItems([item('TINY-LABEL-ITEM')], settings, measure);
     expect(layout.pages.flat()).toHaveLength(1);
     expect(layout.itemOverflow).toBe(true);

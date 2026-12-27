@@ -7,6 +7,12 @@ import {
   prepareCourierLabel,
 } from '@/features/pos/ui/components/print-documents/courier-label-document';
 import { parsePrintDocumentSettings } from '@/features/pos/shared';
+import {
+  COURIER_LABEL_COLUMN_GAP_MM,
+  courierLabelColumnWidths,
+  courierLabelGeometry,
+  courierLabelSettingsColumnWeights,
+} from '@/features/pos/domain/courier-label-layout';
 import type { CourierInvoicePrintRow } from '@/features/pos/application/queries/courier-invoice';
 
 const measure = createTextMeasure();
@@ -42,33 +48,70 @@ function renderLabel(patch: Record<string, unknown>) {
 afterEach(() => cleanup());
 
 describe('courier label customization — preview uses the print configuration', () => {
-  it('applies custom column headings and weights, right-aligned numerics with ৳ amounts', () => {
+  it('renders a real semantic table with custom headings, right-aligned numerics and ৳ amounts', () => {
     renderLabel({ skuHeading: 'CODE', priceHeading: 'RATE', qtyHeading: 'NOS', totalHeading: 'AMOUNT', skuColumnWeight: 2 });
     expect(screen.getAllByRole('columnheader').map((cell) => cell.textContent)).toEqual(['CODE', 'RATE', 'NOS', 'AMOUNT']);
-    const priceCell = screen.getByText('৳ 900');
+    const table = document.querySelector('table[data-print-field="itemsTable"]') as HTMLTableElement;
+    expect(table).not.toBeNull();
+    expect(table.style.tableLayout).toBe('fixed');
+    expect(table.style.width).toBe('100%');
+    expect(table.querySelectorAll('thead th')).toHaveLength(4);
+    expect(table.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(table.querySelectorAll('tbody td')).toHaveLength(4);
+    // Numeric alignment matches in header and body; SKU stays left.
+    const headers = screen.getAllByRole('columnheader') as HTMLElement[];
+    expect(headers[0]!.style.textAlign).toBe('');
+    for (const header of headers.slice(1)) expect(header.style.textAlign).toBe('right');
+    const priceCell = screen.getByText('৳ 900') as HTMLElement;
     expect(priceCell.style.textAlign).toBe('right');
+    expect(priceCell.style.whiteSpace).toBe('nowrap');
     expect(screen.getByText('৳ 1,800')).toBeTruthy();
-    const firstRow = document.querySelector('[role="row"]:nth-child(2)') as HTMLElement;
-    expect(firstRow.style.gridTemplateColumns).toContain('2fr');
+  });
+
+  it('sizes every column from the one shared width calculation (custom weights included)', () => {
+    const { settings } = renderLabel({ skuColumnWeight: 2 });
+    const geometry = courierLabelGeometry(settings);
+    const contentWidthPx = (geometry.contentWidthMm / 25.4) * 96;
+    const expected = courierLabelColumnWidths(
+      contentWidthPx,
+      (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96,
+      courierLabelSettingsColumnWeights(settings),
+    );
+    const cols = Array.from(document.querySelectorAll('table[data-print-field="itemsTable"] col')) as HTMLElement[];
+    expect(cols).toHaveLength(4);
+    const percents = cols.map((col) => Number.parseFloat(col.style.width));
+    const expectedPercents = [expected.sku, expected.price, expected.quantity, expected.total].map(
+      (width) => (width / contentWidthPx) * 100,
+    );
+    percents.forEach((percent, index) => expect(percent).toBeCloseTo(expectedPercents[index]!, 2)); // jsdom rounds inline styles
+    // The three inter-column gaps are carved out of the 100% table width.
+    expect(percents.reduce((sum, percent) => sum + percent, 0)).toBeLessThan(100);
+    expect(percents[0]).toBeGreaterThan(percents[1]! * 5);
   });
 
   it('renders no table borders, horizontal lines, or a full grid per the setting', () => {
-    const { cleanup: c1 } = { cleanup };
     renderLabel({ tableBorderStyle: 'none' });
-    let header = document.querySelector('[role="columnheader"]')!.parentElement as HTMLElement;
-    expect(header.style.borderBottom).toBe('');
+    let headerCell = document.querySelector('thead th') as HTMLElement;
+    expect(headerCell.style.borderBottom).toBe('');
+    expect((document.querySelector('tbody td') as HTMLElement).style.borderBottom).toBe('');
     cleanup();
 
     renderLabel({ tableBorderStyle: 'horizontal', tableBorderWidthMm: 0.4, tableBorderColor: '#ff0000' });
-    header = document.querySelector('[role="columnheader"]')!.parentElement as HTMLElement;
-    expect(header.style.borderBottom).toContain('0.4mm');
-    expect(header.style.borderBottom).toContain('rgb(255, 0, 0)');
+    headerCell = document.querySelector('thead th') as HTMLElement;
+    expect(headerCell.style.borderBottom).toContain('0.4mm');
+    expect(headerCell.style.borderBottom).toContain('rgb(255, 0, 0)');
+    const bodyCell = document.querySelector('tbody td') as HTMLElement;
+    expect(bodyCell.style.borderBottom).toContain('0.4mm');
+    // Horizontal mode draws no verticals.
+    expect((screen.getAllByRole('columnheader')[1] as HTMLElement).style.borderLeft).toBe('');
     cleanup();
 
     renderLabel({ tableBorderStyle: 'full' });
     const numericHeader = screen.getAllByRole('columnheader')[1] as HTMLElement;
     expect(numericHeader.style.borderLeft).toContain('solid');
-    void c1;
+    const lastBodyCell = document.querySelectorAll('tbody td')[3] as HTMLElement;
+    expect(lastBodyCell.style.borderRight).toContain('solid');
+    expect(lastBodyCell.style.borderBottom).toContain('solid');
   });
 
   it('shows the brand image grayscaled when configured and nothing when the URL is blank', () => {

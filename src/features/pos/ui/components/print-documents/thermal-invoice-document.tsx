@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { OrderInvoiceViewModel } from '@/features/pos/application/queries/invoice';
 import type { ThermalInvoiceSettings } from '@/features/pos/schemas/printing-settings.schema';
 import { printFontStack } from '@/features/pos/schemas/printing-settings.schema';
-import { formatMoney } from '@/lib/money';
+import { formatMoneyInteger } from '@/lib/money';
 import { PrintDocumentRoot, PrintDivider, PrintLogo, channelLabel, printDate } from './document-kit';
 import { invoiceTotalsRows } from './invoice-totals';
 
@@ -160,16 +160,11 @@ export function ThermalInvoiceDocument({
                 {invoice.items.map((item) => (
                   <tr key={item.id} style={{ verticalAlign: 'top' }}>
                     <td style={{ padding: `${s.rowSpacingMm}mm 1mm ${s.rowSpacingMm}mm 0`, overflowWrap: 'anywhere' }}>
-                      <div style={{ fontWeight: 600 }}>{item.name}</div>
-                      {s.itemsShowSku ? (
-                        <div data-print-field="itemSku" style={{ fontSize: '0.9em' }}>
-                          {item.sku}
-                          {s.itemsShowVariant && item.variantLabel ? ` · ${item.variantLabel}` : ''}
-                        </div>
-                      ) : null}
+                      {/* SKU only — never the product title or variant label. */}
+                      <div data-print-field="itemSku" style={{ fontWeight: 600 }}>{item.sku?.trim() ? item.sku : '—'}</div>
                       {s.itemsShowDiscount && Number(item.lineDiscount) > 0 ? (
                         <div data-print-field="itemDiscount" style={{ fontSize: '0.85em' }}>
-                          {s.labels.discount ?? 'Discount'}: -{formatMoney(item.lineDiscount)}
+                          {s.labels.discount ?? 'Discount'}: -{formatMoneyInteger(item.lineDiscount)}
                         </div>
                       ) : null}
                     </td>
@@ -178,12 +173,12 @@ export function ThermalInvoiceDocument({
                     ) : null}
                     {s.itemsShowUnitPrice ? (
                       <td style={{ textAlign: 'right', overflowWrap: 'anywhere', padding: `${s.rowSpacingMm}mm 0` }}>
-                        {formatMoney(item.unitPrice)}
+                        {formatMoneyInteger(item.unitPrice)}
                       </td>
                     ) : null}
                     {s.itemsShowLineTotal ? (
                       <td style={{ textAlign: 'right', overflowWrap: 'anywhere', padding: `${s.rowSpacingMm}mm 0` }}>
-                        {formatMoney(item.lineTotal)}
+                        {formatMoneyInteger(item.lineTotal)}
                       </td>
                     ) : null}
                   </tr>
@@ -214,7 +209,7 @@ export function ThermalInvoiceDocument({
                   <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{row.label}</span>
                   <span style={{ minWidth: 0, textAlign: 'right', overflowWrap: 'anywhere' }}>
                     {row.negative ? '-' : ''}
-                    {formatMoney(row.value)}
+                    {formatMoneyInteger(row.value)}
                   </span>
                 </div>
               ))}

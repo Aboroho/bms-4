@@ -17,7 +17,10 @@ import { requireAnyPermission } from '@/lib/auth/authorize';
  */
 async function postUpload(request: Request) {
   try {
-    await requireAnyPermission('products.create', 'products.media.manage', 'ecommerce.manage');
+    // Product/media/ecommerce editors upload catalogue images; printing
+    // settings managers upload the courier-label brand image through the same
+    // endpoint (same session, signature, size and storage validation).
+    await requireAnyPermission('products.create', 'products.media.manage', 'ecommerce.manage', 'printing.settings.manage');
   } catch {
     return NextResponse.json({ error: 'You do not have permission to upload images.' }, { status: 403 });
   }

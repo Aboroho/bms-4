@@ -285,49 +285,83 @@ function BarcodeBlock({
 
 /**
  * SKU | PRICE | QTY | TOTAL PRICE — one row per line item, in printing order.
- * The grid template, column gap and row gap derive from the SAME constants the
- * layout engine measures with, so a fitted row count can never be clipped.
+ *
+ * A real semantic `<table>`: a shared `<colgroup>` fixes every column width
+ * for both the header and body from the SAME `courierLabelColumnWidths`
+ * calculation the layout engine measures wrapping with (configured weights,
+ * inter-column gaps subtracted). The SKU column takes the flexible remainder;
+ * numeric columns are right-aligned in header and body alike and never wrap.
+ * Row height stays one text line plus the shared row gap (cell padding below
+ * every row but the last), matching the pagination arithmetic exactly.
  */
 export function CourierLabelItemsTable({ items, settings: s }: { items: CourierLabelItem[]; settings: CourierLabelSettings }) {
-  const numeric: React.CSSProperties = { textAlign: 'right', whiteSpace: 'nowrap' };
+  const geometry = courierLabelGeometry(s);
   const weights = courierLabelSettingsColumnWeights(s);
-  const gridTemplateColumns = `minmax(0, ${weights.sku}fr) ${weights.price}fr ${weights.quantity}fr ${weights.total}fr`;
+  const contentWidthPx = (geometry.contentWidthMm / 25.4) * 96;
+  const columnWidths = courierLabelColumnWidths(contentWidthPx, (COURIER_LABEL_COLUMN_GAP_MM / 25.4) * 96, weights);
+  const columnPercents = [
+    (columnWidths.sku / contentWidthPx) * 100,
+    (columnWidths.price / contentWidthPx) * 100,
+    (columnWidths.quantity / contentWidthPx) * 100,
+    (columnWidths.total / contentWidthPx) * 100,
+  ];
   const headings = [s.skuHeading, s.priceHeading, s.qtyHeading, s.totalHeading];
   const border = s.tableBorderStyle === 'none' ? undefined : `${s.tableBorderWidthMm}mm solid ${s.tableBorderColor}`;
   const vertical = s.tableBorderStyle === 'full' ? border : undefined;
-  const rowStyle = (withBorder: boolean): React.CSSProperties => ({
-    display: 'grid',
-    gridTemplateColumns,
-    columnGap: `${COURIER_LABEL_COLUMN_GAP_MM}mm`,
-    borderBottom: withBorder ? border : undefined,
+  const gapPadding = `${COURIER_LABEL_COLUMN_GAP_MM}mm`;
+  const baseCell: React.CSSProperties = { boxSizing: 'border-box', padding: 0, verticalAlign: 'top' };
+  const cellFor = (column: number, lastRow: boolean): React.CSSProperties => ({
+    ...baseCell,
+    paddingLeft: column === 0 ? 0 : gapPadding,
+    paddingBottom: lastRow ? 0 : `${COURIER_LABEL_ROW_GAP_MM}mm`,
+    borderBottom: border,
+    ...(column > 0 ? { borderLeft: vertical } : {}),
+    ...(column === 3 ? { borderRight: vertical } : {}),
+  });
+  const numericCell = (column: number, lastRow: boolean): React.CSSProperties => ({
+    ...cellFor(column, lastRow),
+    textAlign: 'right',
+    whiteSpace: 'nowrap',
   });
   return (
-    <div role="table" style={{ display: 'grid', rowGap: `${COURIER_LABEL_ROW_GAP_MM}mm`, fontWeight: Number(s.itemsWeight) }}>
-      <div
-        role="row"
-        style={{
-          ...rowStyle(s.tableBorderStyle !== 'none'),
-          fontWeight: Number(s.columnHeadingWeight),
-          paddingBottom: `${COURIER_LABEL_ROW_GAP_MM}mm`,
-        }}
-      >
-        <span role="columnheader">{headings[0]}</span>
-        <span role="columnheader" style={{ ...numeric, borderLeft: vertical }}>{headings[1]}</span>
-        <span role="columnheader" style={{ ...numeric, borderLeft: vertical }}>{headings[2]}</span>
-        <span role="columnheader" style={{ ...numeric, borderLeft: vertical, borderRight: vertical }}>{headings[3]}</span>
-      </div>
-      {items.map((item, index) => {
-        const cells = courierLabelItemCells(item);
-        return (
-          <div role="row" key={`${item.sku}-${index}`} style={rowStyle(s.tableBorderStyle !== 'none')}>
-            <span role="cell" data-print-field="itemSku" style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{cells.sku}</span>
-            <span role="cell" style={{ ...numeric, borderLeft: vertical }}>{cells.price}</span>
-            <span role="cell" style={{ ...numeric, borderLeft: vertical }}>{cells.quantity}</span>
-            <span role="cell" style={{ ...numeric, borderLeft: vertical, borderRight: vertical }}>{cells.total}</span>
-          </div>
-        );
-      })}
-    </div>
+    <table
+      data-print-field="itemsTable"
+      style={{
+        width: '100%',
+        tableLayout: 'fixed',
+        borderCollapse: 'separate',
+        borderSpacing: 0,
+        fontWeight: Number(s.itemsWeight),
+      }}
+    >
+      <colgroup>
+        {columnPercents.map((percent, column) => (
+          <col key={column} style={{ width: `${percent}%` }} />
+        ))}
+      </colgroup>
+      <thead>
+        <tr style={{ fontWeight: Number(s.columnHeadingWeight) }}>
+          <th scope="col" style={cellFor(0, false)}>{headings[0]}</th>
+          <th scope="col" style={numericCell(1, false)}>{headings[1]}</th>
+          <th scope="col" style={numericCell(2, false)}>{headings[2]}</th>
+          <th scope="col" style={numericCell(3, false)}>{headings[3]}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {items.map((item, index) => {
+          const cells = courierLabelItemCells(item);
+          const lastRow = index === items.length - 1;
+          return (
+            <tr key={`${item.sku}-${index}`}>
+              <td data-print-field="itemSku" style={{ ...cellFor(0, lastRow), overflowWrap: 'anywhere' }}>{cells.sku}</td>
+              <td style={numericCell(1, lastRow)}>{cells.price}</td>
+              <td style={numericCell(2, lastRow)}>{cells.quantity}</td>
+              <td style={numericCell(3, lastRow)}>{cells.total}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }
 

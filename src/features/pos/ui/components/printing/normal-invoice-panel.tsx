@@ -158,8 +158,6 @@ export function NormalInvoicePanel({
           items={[
             { id: 'normal-show-items', label: 'Item table', checked: s.showItems, onChange: (v) => onChange({ showItems: v }) },
             { id: 'normal-items-index', label: 'Row number', checked: s.itemsShowIndex, onChange: (v) => onChange({ itemsShowIndex: v }) },
-            { id: 'normal-items-sku', label: 'SKU', checked: s.itemsShowSku, onChange: (v) => onChange({ itemsShowSku: v }) },
-            { id: 'normal-items-variant', label: 'Variant', checked: s.itemsShowVariant, onChange: (v) => onChange({ itemsShowVariant: v }) },
             { id: 'normal-items-quantity', label: 'Quantity', checked: s.itemsShowQuantity, onChange: (v) => onChange({ itemsShowQuantity: v }) },
             { id: 'normal-items-unit-price', label: 'Unit price', checked: s.itemsShowUnitPrice, onChange: (v) => onChange({ itemsShowUnitPrice: v }) },
             { id: 'normal-items-discount', label: 'Discount', checked: s.itemsShowDiscount, onChange: (v) => onChange({ itemsShowDiscount: v }) },

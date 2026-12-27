@@ -183,8 +183,6 @@ export function ThermalInvoicePanel({
           label="Item columns"
           items={[
             { id: 'thermal-show-items', label: 'Item table', checked: s.showItems, onChange: (v) => onChange({ showItems: v }) },
-            { id: 'thermal-items-sku', label: 'SKU', checked: s.itemsShowSku, onChange: (v) => onChange({ itemsShowSku: v }) },
-            { id: 'thermal-items-variant', label: 'Variant', checked: s.itemsShowVariant, onChange: (v) => onChange({ itemsShowVariant: v }) },
             { id: 'thermal-items-quantity', label: 'Quantity', checked: s.itemsShowQuantity, onChange: (v) => onChange({ itemsShowQuantity: v }) },
             { id: 'thermal-items-unit-price', label: 'Unit price', checked: s.itemsShowUnitPrice, onChange: (v) => onChange({ itemsShowUnitPrice: v }) },
             { id: 'thermal-items-discount', label: 'Line discount', checked: s.itemsShowDiscount, onChange: (v) => onChange({ itemsShowDiscount: v }) },
@@ -192,7 +190,7 @@ export function ThermalInvoicePanel({
           ]}
         />
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <TextControl id="thermal-label-item" label="“Item” label" value={s.labels.item} onChange={(v) => setLabel('item', v)} />
+          <TextControl id="thermal-label-item" label="“SKU” label" value={s.labels.item} onChange={(v) => setLabel('item', v)} />
           <TextControl id="thermal-label-quantity" label="“Qty” label" value={s.labels.quantity} onChange={(v) => setLabel('quantity', v)} />
           <TextControl id="thermal-label-unit-price" label="“Price” label" value={s.labels.unitPrice} onChange={(v) => setLabel('unitPrice', v)} />
           <TextControl id="thermal-label-line-total" label="“Total” label" value={s.labels.lineTotal} onChange={(v) => setLabel('lineTotal', v)} />

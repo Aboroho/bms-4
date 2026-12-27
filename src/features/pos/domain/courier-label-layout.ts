@@ -154,7 +154,7 @@ export function courierLabelItemCells(item: CourierLabelItem): { sku: string; pr
 export type CourierLabelGeometrySettings = Pick<
   CourierLabelSettings,
   | 'labelWidthMm' | 'labelHeightMm' | 'safeMarginMm' | 'borderWidthMm'
-  | 'headerRatioPercent' | 'sectionSpacingMm' | 'lineHeight' | 'fontSizePt'
+  | 'sectionSpacingMm' | 'lineHeight' | 'fontSizePt'
   | 'showBarcode' | 'barcodePosition' | 'barcodeHeightMm' | 'barcodeMarginMm' | 'barcodeShowValue'
   | 'barcodeQuietZoneMm' | 'consignmentFontSizePt' | 'showItems' | 'itemsHeadingFontSizePt'
   | 'itemsTopGapMm' | 'itemsHeadingGapMm' | 'itemsHeadingLineHeight'
@@ -198,7 +198,13 @@ export type CourierLabelGeometry = {
   /** Content box inside the safe margins AND the border (border-box). */
   contentWidthMm: number;
   contentHeightMm: number;
-  /** Configured header share — the minimum height of the recipient block. */
+  /**
+   * Minimum header height reserved by geometry alone: always 0. The header
+   * is sized by its measured content (`measureCourierLabelHeader`), never by
+   * a percentage of the label — reserving a fixed share (the old 60%) left
+   * the item list starting halfway down short labels. Kept on the geometry
+   * so every consumer reads the same "no forced minimum" value.
+   */
   headerHeightMm: number;
   /** True only when the barcode is ENABLED and positioned right. */
   twoColumnHeader: boolean;
@@ -265,7 +271,7 @@ export function courierLabelGeometry(settings: CourierLabelGeometrySettings): Co
   return {
     contentWidthMm,
     contentHeightMm,
-    headerHeightMm: contentHeightMm * (settings.headerRatioPercent / 100),
+    headerHeightMm: 0,
     twoColumnHeader,
     recipientColumnWidthMm: twoColumnHeader ? Math.max(1, halfWidth) : contentWidthMm,
     courierColumnWidthMm: twoColumnHeader ? Math.max(1, halfWidth) : 0,
@@ -434,7 +440,11 @@ export type CourierLabelHeaderFit = {
   courierMm: number;
   /** Total header height the content actually needs (mm). */
   neededMm: number;
-  /** Configured minimum header height (mm, from the ratio setting). */
+  /**
+   * Legacy field kept for call-site compatibility: the geometry-imposed
+   * minimum header height (mm). Always 0 — there is no percentage-based
+   * reservation anymore; the header takes the height its content needs.
+   */
   configuredMm: number;
   /** Largest header the label can give while keeping the items area usable. */
   maxMm: number;
@@ -448,9 +458,11 @@ export type CourierLabelHeaderFit = {
  * Measures the recipient and courier blocks against the REAL visible layout:
  * hidden fields reserve nothing, the two-column split exists only when the
  * barcode is enabled AND positioned right, and the stacked layout is measured
- * as one full-width column. The effective header height grows from the
- * configured share up to the largest value that still leaves a usable items
- * area, and `overflows` reports honestly when even that is not enough.
+ * as one full-width column. The effective header height is exactly what the
+ * content needs (plus its bottom-rule padding) — no percentage of the label
+ * is reserved — capped only by the largest height that still leaves a usable
+ * items area; `overflows` reports honestly when even that is not enough, so
+ * long addresses grow the header instead of being clipped.
  */
 export function measureCourierLabelHeader(
   order: CourierLabelRecipientOrder,
@@ -537,7 +549,10 @@ export function measureCourierLabelHeader(
     : 0;
   const configuredMm = geometry.headerHeightMm;
   const maxMm = Math.max(configuredMm, geometry.contentHeightMm - geometry.bottomBarcodeBlockMm - geometry.printedOnFooterMm - itemsReserveMm);
-  const effectiveMm = Math.min(Math.max(configuredMm, neededMm), maxMm);
+  // Content-sized: the header gets the height it needs, no more — the item
+  // table then starts immediately below (itemsTopGapMm is the only space
+  // between the header rule and the ITEMS heading).
+  const effectiveMm = Math.min(neededMm, maxMm);
 
   return {
     recipientMm,
@@ -611,6 +626,9 @@ export function layoutCourierLabelItems(
     return { pages: [[]], fontSizePt: clampItemFont(settings.itemsFontSizePt), maxLines: 0, itemOverflow: false };
   }
   const geometry = courierLabelGeometry(settings);
+  // Production callers always pass the header height measured from the real
+  // content (`measureCourierLabelHeader` via `prepareCourierLabel`). The
+  // geometry fallback is the 0 minimum — never a percentage reservation.
   const headerMm = effectiveHeaderHeightMm ?? geometry.headerHeightMm;
   const areaHeightMm = courierLabelItemsAreaHeightMm(settings, headerMm);
   const widthPx = (geometry.contentWidthMm / 25.4) * 96;

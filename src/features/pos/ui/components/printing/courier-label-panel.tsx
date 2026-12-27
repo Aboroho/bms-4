@@ -1,6 +1,7 @@
 'use client';
 
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
+import { ImagePicker } from '@/components/shared/image-picker';
 import {
   ALIGN_OPTIONS,
   ColorControl,
@@ -57,8 +58,7 @@ export function CourierLabelPanel({
           <NumberControl id="courier-safe-margin" label="Safe margin" value={s.safeMarginMm} onChange={(v) => onChange({ safeMarginMm: v })} min={0} max={10} step={0.5} suffix="mm" />
           <NumberControl id="courier-border-width" label="Border thickness" value={s.borderWidthMm} onChange={(v) => onChange({ borderWidthMm: v })} min={0} max={2} step={0.1} suffix="mm" />
           <ColorControl id="courier-border-color" label="Border colour" value={s.borderColor} onChange={(v) => onChange({ borderColor: v })} />
-          <NumberControl id="courier-header-ratio" label="Header share" value={s.headerRatioPercent} onChange={(v) => onChange({ headerRatioPercent: v })} min={35} max={75} step={1} suffix="%" description="How much of the label the recipient block may use." />
-          <NumberControl id="courier-section-spacing" label="Section spacing" value={s.sectionSpacingMm} onChange={(v) => onChange({ sectionSpacingMm: v })} min={0} max={6} step={0.1} suffix="mm" />
+          <NumberControl id="courier-section-spacing" label="Section spacing" value={s.sectionSpacingMm} onChange={(v) => onChange({ sectionSpacingMm: v })} min={0} max={6} step={0.1} suffix="mm" description="Spacing inside the recipient block; the block itself takes only the height its fields need." />
           <NumberControl id="courier-items-top-gap" label="Gap before items" value={s.itemsTopGapMm} onChange={(v) => onChange({ itemsTopGapMm: v })} min={0} max={6} step={0.1} suffix="mm" description="Space between the header and the item table." />
         </div>
       </SettingsGroupItem>
@@ -86,7 +86,17 @@ export function CourierLabelPanel({
           <NumberControl id="courier-order-line-height" label="Order number line height" value={s.orderLineHeight} onChange={(v) => onChange({ orderLineHeight: v })} min={1} max={1.8} step={0.02} suffix="×" />
         </div>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          <TextControl id="courier-logo-url" label="Brand image URL" value={s.logoUrl} onChange={(v) => onChange({ logoUrl: v })} maxLength={1000} description="Blank shows no image. Aspect ratio is preserved inside the box." className="sm:col-span-2" />
+          <div className="space-y-2 sm:col-span-2">
+            <p className="text-sm font-medium">Brand image</p>
+            <ImagePicker
+              value={s.logoUrl || null}
+              onChange={(url) => onChange({ logoUrl: url ?? '' })}
+              label="Brand logo"
+              uploadLabel="Upload brand image"
+              urlLabel="Paste brand image URL"
+            />
+            <p className="text-xs text-muted-foreground">Upload a file or paste an image URL. Aspect ratio is preserved inside the box; blank shows no image.</p>
+          </div>
           <NumberControl id="courier-logo-width" label="Brand image width" value={s.logoWidthMm} onChange={(v) => onChange({ logoWidthMm: v })} min={8} max={90} step={1} suffix="mm" />
           <NumberControl id="courier-logo-height" label="Brand image height" value={s.logoHeightMm} onChange={(v) => onChange({ logoHeightMm: v })} min={4} max={60} step={1} suffix="mm" description="Reserved in the layout so the image can never overlap the details." />
         </div>

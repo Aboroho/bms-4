@@ -5,7 +5,7 @@ import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { outstandingAfterCollections } from '@/features/financials/domain/order-financials';
-import { sum } from '@/lib/money';
+import { dec, formatMoneyInteger, lineAmount, sum } from '@/lib/money';
 import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
 import { moveLinesToReady, setCourierStatusFromProvider } from '@/features/orders/server';
 import { getProvider, hasCourierCapability, providerCredentials, resolveCourierForOrder, type ResolvedCourier } from '@/integrations/courier';
@@ -917,7 +917,9 @@ export async function loadBookingOrder(orderId: string) {
       lines: {
         where: { status: { not: 'CANCELLED' } },
         orderBy: { position: 'asc' },
-        select: { productTitle: true, variantLabel: true, sku: true, quantity: true, status: true },
+        // Historical snapshots: unitPrice/lineTotal are the money values the
+        // courier item description prints — never current catalogue prices.
+        select: { productTitle: true, variantLabel: true, sku: true, quantity: true, status: true, unitPrice: true, lineTotal: true, lineDiscount: true },
       },
       consignment: { select: { id: true, cancelledAt: true } },
       version: true,
@@ -926,13 +928,14 @@ export async function loadBookingOrder(orderId: string) {
 }
 
 /**
- * The booking note sent to the courier: one SKU entry PER UNIT (a ×3 line
- * contributes its SKU three times, space-joined, line order preserved)
- * prepended to the order's own note. Lines arrive already restricted to
- * active, non-cancelled lines by `loadBookingOrder`. With no lines or no
- * SKUs the existing note is returned unchanged; with no existing note the
- * SKU list alone is the note. Never truncates — length is validated by the
- * caller against the provider limit before any network call.
+ * The booking note sent to the courier: one BRACKETED SKU entry PER UNIT
+ * (a ×3 line contributes `[SKU]` three times, space-joined, line order
+ * preserved — never `SKU × 3` shorthand) prepended to the order's own note.
+ * Lines arrive already restricted to active, non-cancelled lines by
+ * `loadBookingOrder`. With no lines or no SKUs the existing note is returned
+ * unchanged; with no existing note the SKU list alone is the note. Never
+ * truncates — length is validated by the caller against the provider limit
+ * on this fully formatted note (brackets included) before any network call.
  */
 export function courierBookingNoteWithSkus(
   lines: Array<{ sku: string; quantity: number }>,
@@ -943,7 +946,7 @@ export function courierBookingNoteWithSkus(
     const sku = line.sku.trim();
     if (!sku) return [];
     const units = Math.max(0, Math.floor(line.quantity) || 0);
-    return Array.from({ length: units }, () => sku);
+    return Array.from({ length: units }, () => `[${sku}]`);
   });
   if (skuList.length === 0) return base;
   const prefix = skuList.join(' ');
@@ -959,8 +962,43 @@ export function courierBookingNoteWithSkus(
 const BOOKING_NOTE_LIMITS: Record<string, number> = { steadfast: 480 };
 const BOOKING_NOTE_FALLBACK_LIMIT = 500;
 
-function descriptionForOrder(lines: BookingOrder['lines']): string {
-  const parts = lines.map((line) => `${line.productTitle}${line.variantLabel ? ` (${line.variantLabel})` : ''} × ${line.quantity}`);
+/** Whole-integer taka with the symbol suffixed, as courier descriptions print it: `1,200৳`. */
+function wholeTaka(value: Parameters<typeof formatMoneyInteger>[0]): string {
+  const formatted = formatMoneyInteger(value);
+  const symbol = formatted.indexOf('৳');
+  return symbol >= 0 ? `${formatted.slice(0, symbol)}${formatted.slice(symbol + 1)}৳` : formatted;
+}
+
+/**
+ * One courier item-description entry: SKU + saved unit price × quantity.
+ * The extended amount is the line's stored `lineTotal` snapshot, which is
+ * `(unitPrice × quantity) − lineDiscount` (see pricing.ts). When the line
+ * carries a discount the entry spells the subtraction out so the printed
+ * equation is always mathematically truthful — `SKU 1,200৳ × 2 = 2,400৳`
+ * with no discount, `SKU 1,200৳ × 2 = 2,400৳ - 200৳ = 2,200৳` with one.
+ * A blank SKU prints the `—` placeholder rather than inventing a title.
+ */
+function itemDescriptionEntry(line: BookingOrder['lines'][number]): string {
+  const sku = line.sku.trim() || '—';
+  const gross = lineAmount(line.quantity, line.unitPrice);
+  const extended = dec(line.lineTotal);
+  const discount = gross.minus(extended);
+  const head = `${sku} ${wholeTaka(line.unitPrice)} × ${line.quantity}`;
+  return discount.greaterThan(0)
+    ? `${head} = ${wholeTaka(gross)} - ${wholeTaka(discount)} = ${wholeTaka(extended)}`
+    : `${head} = ${wholeTaka(extended)}`;
+}
+
+/**
+ * The `item_description` sent to the courier: one
+ * `SKU unit-price × qty = extended` entry per active line, comma-joined in
+ * order-line sequence. Bounded to Steadfast's 255-character limit by the
+ * same safe rule as before — whole entries only, then a residual
+ * `+ N more items` suffix, then an item-count fallback — so an SKU or
+ * amount is never cut in half and a valid booking never fails on format.
+ */
+export function descriptionForOrder(lines: BookingOrder['lines']): string {
+  const parts = lines.map(itemDescriptionEntry);
   if (parts.length === 0) return 'Order parcel';
   let result = '';
   for (let index = 0; index < parts.length; index += 1) {
