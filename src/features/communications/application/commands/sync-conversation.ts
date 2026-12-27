@@ -25,9 +25,9 @@ import { parseOrderReference } from '../../domain/order-reference';
  *   sync reports that limitation instead of pretending.
  *
  * Sync is deliberately conservative: imported outgoing messages that begin
- * with "orderid:" are flagged as reference messages (hidden from chat, kept in
- * storage) but no order matching / identity linking side effects run during a
- * historical sync.
+ * with "ordercode:" (or the legacy "orderid:" alias) are flagged as reference
+ * messages (hidden from chat, kept in storage) but no order matching /
+ * identity linking side effects run during a historical sync.
  */
 
 const SYNC_PAGE_LIMIT = 25;
@@ -160,7 +160,7 @@ export async function syncConversationHistory(
           messageType: message.attachments.length > 0 ? (text ? 'text_with_attachments' : 'attachment') : 'text',
           text,
           sentAt: message.createdAt,
-          orderReference: orderReference?.orderId ?? null,
+          orderReference: orderReference?.orderCode ?? null,
           isSystemReference: orderReference !== null,
           attachments: {
             create: message.attachments.map((attachment) => ({

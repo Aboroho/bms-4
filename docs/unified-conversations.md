@@ -11,7 +11,7 @@ PostgreSQL database.
 
 The earlier integration documentation still applies — read
 `docs/meta-messaging.md` first (app creation, env vars, OAuth, webhook
-security, `orderid:` convention, identity linking, inbox links).
+security, `ordercode:` convention, identity linking, inbox links).
 
 ## The experiences
 
@@ -95,6 +95,36 @@ Rules enforced server-side on every send:
   understandable `failureMessage`) and rendered understandably in the chat,
   with the retry affordance described above. A webhook failure alone never
   blocks sending — only credential/connection state and platform windows do.
+
+## Linking a conversation to an order (`ordercode:`)
+
+To associate a chat with an order, staff send a message that **begins** with
+`ordercode:` followed by the **human-readable order code shown in BMS**
+(e.g. `ordercode:ORD-000123`) — from Meta Business Suite or from the in-app
+composer. Rules:
+
+- The reference must be at the **beginning** of the outgoing message
+  (leading whitespace is ignored); a reference in the middle of a sentence
+  is just ordinary text. Anything after the code may be normal message text
+  and is delivered to the customer.
+- Use the code displayed on the order in BMS — **never copy the internal
+  database ID**; matching resolves order codes only and never looks orders
+  up by database ID. The legacy `orderid:` prefix is still recognised for
+  flagging old reference messages, but its token is resolved as an order
+  code too.
+- Matching is restricted to the **connected account's store**: an order code
+  belonging to another store never matches (and reveals nothing). Matching
+  is an exact, case-insensitive code match — no partial or approximate
+  matching, and no matching by customer name/phone/username.
+- A successful match links the message (and, if unset, the conversation) to
+  the order and links the chat identity to the order's customer — unless the
+  identity is already linked to a different customer, in which case the
+  existing link is kept and the conflict is recorded. Reference messages are
+  stored but hidden from normal chat/history display.
+- Empty/malformed references, nonexistent codes, foreign-store codes and
+  ambiguous codes create **no order association** (the message is still
+  stored as a hidden system reference). Webhook-echo matching is
+  Messenger/Instagram only (WhatsApp delivers no outgoing echoes).
 
 ## Attachments (images, video, audio, files)
 
@@ -309,7 +339,7 @@ watch health/delivery. See `docs/meta-messaging.md`.
   recommended before relying on it in production.
 - Instagram sending always goes through the linked Facebook Page (Facebook
   Login path). The separate Instagram Login API is deliberately not used.
-- Historical sync imports are conservative: `orderid:` references found in
+- Historical sync imports are conservative: `ordercode:` references found in
   old history are flagged and hidden but do not re-run order matching.
 - The inbox's unread-only filter evaluates the most recent 120 conversations
   per query.

@@ -17,6 +17,7 @@ import { listCommunicationAccounts } from '@/features/communications/application
 import { createMetaGraphClient, type MetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
 import { resolveConversationInboxLink } from '@/features/communications/infrastructure/inbox-resolver';
 import { ConflictError, ForbiddenError, ValidationError } from '@/lib/errors';
+import { nextDocumentNumberStandalone } from '@/lib/documents';
 import { GET as webhookGet, POST as webhookPost } from '@/app/api/webhooks/meta/messaging/route';
 import { GET as inboxLinkRouteGet } from '@/app/api/meta/inbox-link/[conversationId]/route';
 
@@ -26,9 +27,10 @@ import { GET as inboxLinkRouteGet } from '@/app/api/meta/inbox-link/[conversatio
  *
  * Covers the webhook pipeline (incoming messages and echoes, dedupe, unknown
  * accounts), identity matching, explicit link/unlink without silent
- * reassignment, the "orderid:" convention including foreign-store and
- * nonexistent-order rejection, multi-store account ownership, and
- * server-side permission enforcement across store boundaries.
+ * reassignment, the "ordercode:" convention including foreign-store,
+ * nonexistent-code, database-id and ambiguous-code rejection, multi-store
+ * account ownership, and server-side permission enforcement across store
+ * boundaries.
  */
 
 let prisma: PrismaClient;
@@ -137,14 +139,33 @@ function echoEvent(params: { pageId: string; psid: string; mid: string; text: st
   };
 }
 
+function igEchoEvent(params: { igId: string; igsid: string; mid: string; text: string; at?: number }): NormalizedMessageEvent {
+  return {
+    accountExternalId: params.igId,
+    platform: 'INSTAGRAM',
+    externalMessageId: params.mid,
+    direction: 'OUTBOUND',
+    senderExternalId: params.igId,
+    recipientExternalId: params.igsid,
+    customerExternalId: params.igsid,
+    customerDisplayName: null,
+    text: params.text,
+    messageType: 'text',
+    sentAt: new Date(params.at ?? Date.now()),
+    attachments: [],
+  };
+}
+
 async function createCustomer(name: string) {
   return prisma.customer.create({ data: { code: unique('CUS').toUpperCase().slice(0, 25), name } });
 }
 
-async function createOrderRow(storeId: string, customerId: string | null) {
+async function createOrderRow(storeId: string, customerId: string | null, code?: string) {
   return prisma.order.create({
     data: {
-      code: unique('ORD').toUpperCase().slice(0, 25),
+      // Real order codes minted by the repository's own generator
+      // (ORD-######) unless a test needs a specific (e.g. case-variant) code.
+      code: code ?? (await nextDocumentNumberStandalone('ORDER')),
       storeId,
       orderDate: new Date(),
       customerId,
@@ -347,45 +368,136 @@ describe('message processing pipeline', () => {
   });
 });
 
-describe('the orderid: convention', () => {
-  it('links the identity to the order customer from an outgoing echo and associates the message and conversation', async () => {
+describe('the ordercode: convention', () => {
+  it('links the identity to the order customer from an outgoing Messenger echo and associates the message and conversation', async () => {
     await connectPage(storeA, PAGE_A, 'Page A');
     const customer = await createCustomer('Order Customer');
     const order = await createOrderRow(storeA, customer.id);
 
     const result = await processMetaWebhookEvents([
-      echoEvent({ pageId: PAGE_A, psid: 'psid-11', mid: 'm-40', text: `orderid:${order.id} Your parcel ships tomorrow` }),
+      echoEvent({ pageId: PAGE_A, psid: 'psid-11', mid: 'm-40', text: `ordercode:${order.code} Your parcel ships tomorrow` }),
     ]);
     expect(result).toMatchObject({ stored: 1, orderMatches: 1 });
 
     const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-11' } });
     expect(identity.customerId).toBe(customer.id);
     const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-40' } });
-    expect(message).toMatchObject({ direction: 'OUTBOUND', orderReference: order.id, isSystemReference: true, orderId: order.id });
+    expect(message).toMatchObject({ direction: 'OUTBOUND', orderReference: order.code, isSystemReference: true, orderId: order.id });
     const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identityId: identity.id } });
     expect(conversation.orderId).toBe(order.id);
   });
 
-  it('rejects nonexistent and foreign-store orders without force-matching, and still stores the message', async () => {
+  it('matches an outgoing Instagram echo the same way', async () => {
+    await connectPage(storeA, IG_A, 'IG A', 'INSTAGRAM');
+    const customer = await createCustomer('IG Order Customer');
+    const order = await createOrderRow(storeA, customer.id);
+
+    const result = await processMetaWebhookEvents([
+      igEchoEvent({ igId: IG_A, igsid: 'igsid-11', mid: 'ig-m-40', text: `ordercode:${order.code}` }),
+    ]);
+    expect(result).toMatchObject({ stored: 1, orderMatches: 1 });
+
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'ig-m-40' } });
+    expect(message).toMatchObject({ orderReference: order.code, isSystemReference: true, orderId: order.id });
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'igsid-11' } });
+    expect(identity.customerId).toBe(customer.id);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identityId: identity.id } });
+    expect(conversation.orderId).toBe(order.id);
+  });
+
+  it('resolves codes case-insensitively and tolerates leading whitespace', async () => {
     await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Case Customer');
+    const order = await createOrderRow(storeA, customer.id);
+
+    const result = await processMetaWebhookEvents([
+      echoEvent({ pageId: PAGE_A, psid: 'psid-11b', mid: 'm-40b', text: `  ordercode:${order.code.toLowerCase()}` }),
+    ]);
+    expect(result).toMatchObject({ stored: 1, orderMatches: 1 });
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-40b' } });
+    expect(message.orderId).toBe(order.id);
+  });
+
+  it('rejects nonexistent codes, foreign-store codes and database ids — storing the messages flagged but unlinked', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Local Customer');
+    const order = await createOrderRow(storeA, customer.id);
     const otherStoreCustomer = await createCustomer('Foreign Customer');
     const foreignOrder = await createOrderRow(storeB, otherStoreCustomer.id);
 
-    const nonexistent = await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-12', mid: 'm-41', text: 'orderid:does-not-exist-123' })]);
+    const nonexistent = await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-12', mid: 'm-41', text: 'ordercode:ORD-999999' })]);
     expect(nonexistent).toMatchObject({ stored: 1, orderMatches: 0 });
 
-    const foreign = await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-12', mid: 'm-42', text: `orderid:${foreignOrder.id}` })]);
+    const foreign = await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-12', mid: 'm-42', text: `ordercode:${foreignOrder.code}` })]);
     expect(foreign).toMatchObject({ stored: 1, orderMatches: 0 });
 
+    // The internal database ID is NEVER a valid reference token — not after
+    // ordercode:, and not after the legacy orderid: alias either.
+    const dbIdAsCode = await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-12', mid: 'm-42b', text: `ordercode:${order.id}` })]);
+    expect(dbIdAsCode).toMatchObject({ stored: 1, orderMatches: 0 });
+    const dbIdLegacy = await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-12', mid: 'm-42c', text: `orderid:${order.id}` })]);
+    expect(dbIdLegacy).toMatchObject({ stored: 1, orderMatches: 0 });
+
     // Messages are stored and flagged, but nothing was linked or matched.
-    expect(await prisma.communicationMessage.count({ where: { isSystemReference: true } })).toBe(2);
+    expect(await prisma.communicationMessage.count({ where: { isSystemReference: true } })).toBe(4);
+    expect(await prisma.communicationMessage.count({ where: { orderId: { not: null } } })).toBe(0);
     const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-12' } });
     expect(identity.customerId).toBeNull();
     const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identityId: identity.id } });
     expect(conversation.orderId).toBeNull();
   });
 
-  it('records a link conflict instead of reassigning an identity already linked to a different customer', async () => {
+  it('treats the legacy orderid: prefix as an order code for compatibility', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Legacy Customer');
+    const order = await createOrderRow(storeA, customer.id);
+
+    const result = await processMetaWebhookEvents([
+      echoEvent({ pageId: PAGE_A, psid: 'psid-12b', mid: 'm-41b', text: `orderid:${order.code}` }),
+    ]);
+    expect(result).toMatchObject({ stored: 1, orderMatches: 1 });
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-41b' } });
+    expect(message).toMatchObject({ orderReference: order.code, isSystemReference: true, orderId: order.id });
+  });
+
+  it('resolves identical codes in different stores only within the connected store', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customerA = await createCustomer('Store A Customer');
+    const customerB = await createCustomer('Store B Customer');
+    // Order.code is globally unique, so the same logical code in another
+    // store can only exist as a case variant — matching must still pick the
+    // connected store's order, never the other store's.
+    const orderA = await createOrderRow(storeA, customerA.id, 'ORD-770001');
+    await createOrderRow(storeB, customerB.id, 'ord-770001');
+
+    const result = await processMetaWebhookEvents([
+      echoEvent({ pageId: PAGE_A, psid: 'psid-12c', mid: 'm-41c', text: 'ordercode:ORD-770001' }),
+    ]);
+    expect(result).toMatchObject({ stored: 1, orderMatches: 1 });
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-41c' } });
+    expect(message.orderId).toBe(orderA.id);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-12c' } });
+    expect(identity.customerId).toBe(customerA.id);
+  });
+
+  it('fails safely when the code is ambiguous within the connected store', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Ambiguous Customer');
+    await createOrderRow(storeA, customer.id, 'AMB-100');
+    await createOrderRow(storeA, customer.id, 'amb-100');
+
+    const result = await processMetaWebhookEvents([
+      echoEvent({ pageId: PAGE_A, psid: 'psid-12d', mid: 'm-41d', text: 'ordercode:AMB-100' }),
+    ]);
+    expect(result).toMatchObject({ stored: 1, orderMatches: 0 });
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-41d' } });
+    expect(message.orderId).toBeNull();
+    expect(message.isSystemReference).toBe(true);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-12d' } });
+    expect(identity.customerId).toBeNull();
+  });
+
+  it('records a link conflict instead of reassigning an identity already linked to a different customer — once, even on redelivery', async () => {
     await connectPage(storeA, PAGE_A, 'Page A');
     const customerOne = await createCustomer('Customer One');
     const customerTwo = await createCustomer('Customer Two');
@@ -396,24 +508,122 @@ describe('the orderid: convention', () => {
     const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-13' } });
     await linkCommunicationIdentity(admin, { identityId: identity.id, customerId: customerOne.id });
 
-    // Now an orderid: echo arrives for an order of customer TWO.
-    await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-13', mid: 'm-44', text: `orderid:${order.id}` })]);
+    // Now an ordercode: echo arrives for an order of customer TWO — twice
+    // (duplicate delivery must not duplicate the conflict record).
+    const echo = echoEvent({ pageId: PAGE_A, psid: 'psid-13', mid: 'm-44', text: `ordercode:${order.code}` });
+    await processMetaWebhookEvents([echo]);
+    await processMetaWebhookEvents([echo]);
 
     const after = await prisma.communicationIdentity.findUniqueOrThrow({ where: { id: identity.id } });
     expect(after.customerId).toBe(customerOne.id); // unchanged — never reassigned silently
     const metadata = after.metadata as { linkConflicts?: Array<{ orderId: string }> } | null;
+    expect(metadata?.linkConflicts).toHaveLength(1);
     expect(metadata?.linkConflicts?.[0]?.orderId).toBe(order.id);
+    // The message itself is still associated with the order.
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-44' } });
+    expect(message.orderId).toBe(order.id);
   });
 
   it('never applies order matching to INBOUND customer messages', async () => {
     await connectPage(storeA, PAGE_A, 'Page A');
     const customer = await createCustomer('Clever Customer');
     const order = await createOrderRow(storeA, customer.id);
-    const result = await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-14', mid: 'm-45', text: `orderid:${order.id}` })]);
+    const result = await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-14', mid: 'm-45', text: `ordercode:${order.code}` })]);
     expect(result.orderMatches).toBe(0);
     const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-45' } });
     expect(message.isSystemReference).toBe(false);
     expect(message.orderId).toBeNull();
+  });
+
+  it('associates individual messages with different orders in one conversation without overwriting the conversation link', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Multi Order Customer');
+    const orderOne = await createOrderRow(storeA, customer.id);
+    const orderTwo = await createOrderRow(storeA, customer.id);
+
+    await processMetaWebhookEvents([
+      echoEvent({ pageId: PAGE_A, psid: 'psid-16', mid: 'm-60', text: `ordercode:${orderOne.code}` }),
+      echoEvent({ pageId: PAGE_A, psid: 'psid-16', mid: 'm-61', text: `ordercode:${orderTwo.code}` }),
+    ]);
+
+    const first = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-60' } });
+    const second = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-61' } });
+    expect(first.orderId).toBe(orderOne.id);
+    expect(second.orderId).toBe(orderTwo.id);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({
+      where: { identity: { externalUserId: 'psid-16' } },
+    });
+    expect(conversation.orderId).toBe(orderOne.id); // first association wins, never overwritten
+  });
+
+  it('applies matching when an echo reconciles a provisional composer send', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Reconcile Customer');
+    const order = await createOrderRow(storeA, customer.id);
+
+    // Seed the conversation, then stand in for an in-flight composer send.
+    await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-17', mid: 'm-70', text: 'Hello' })]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({
+      where: { identity: { externalUserId: 'psid-17' } },
+    });
+    const text = `ordercode:${order.code} Ships today`;
+    const provisional = await prisma.communicationMessage.create({
+      data: {
+        conversationId: conversation.id,
+        externalMessageId: 'pending:req-oc-1',
+        direction: 'OUTBOUND',
+        status: 'SENDING',
+        senderExternalId: PAGE_A,
+        recipientExternalId: 'psid-17',
+        messageType: 'text',
+        text,
+        sentAt: new Date(),
+      },
+    });
+
+    await processMetaWebhookEvents([echoEvent({ pageId: PAGE_A, psid: 'psid-17', mid: 'm-71', text })]);
+
+    const merged = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: provisional.id } });
+    expect(merged.externalMessageId).toBe('m-71');
+    expect(merged).toMatchObject({ orderReference: order.code, isSystemReference: true, orderId: order.id });
+    expect(await prisma.communicationMessage.count({ where: { conversationId: conversation.id, externalMessageId: 'm-71' } })).toBe(1);
+  });
+
+  it('repairs a missing order link when a duplicate delivery arrives', async () => {
+    await connectPage(storeA, PAGE_A, 'Page A');
+    const customer = await createCustomer('Repair Customer');
+    const order = await createOrderRow(storeA, customer.id);
+
+    await processMetaWebhookEvents([inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-18', mid: 'm-80', text: 'Hi' })]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({
+      where: { identity: { externalUserId: 'psid-18' } },
+    });
+    // Simulate an earlier attempt that stored the echo but crashed before
+    // applying the order link.
+    await prisma.communicationMessage.create({
+      data: {
+        conversationId: conversation.id,
+        externalMessageId: 'm-81',
+        direction: 'OUTBOUND',
+        status: 'SENT',
+        senderExternalId: PAGE_A,
+        recipientExternalId: 'psid-18',
+        messageType: 'text',
+        text: `ordercode:${order.code}`,
+        orderReference: order.code,
+        isSystemReference: true,
+        sentAt: new Date(),
+      },
+    });
+
+    const result = await processMetaWebhookEvents([
+      echoEvent({ pageId: PAGE_A, psid: 'psid-18', mid: 'm-81', text: `ordercode:${order.code}` }),
+    ]);
+    expect(result.duplicates).toBe(1);
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm-81' } });
+    expect(message.orderId).toBe(order.id);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-18' } });
+    expect(identity.customerId).toBe(customer.id);
   });
 
   it('hides the reference message from normal history display while keeping it stored', async () => {
@@ -423,7 +633,7 @@ describe('the orderid: convention', () => {
 
     await processMetaWebhookEvents([
       inboundEvent({ accountId: 'x', pageId: PAGE_A, psid: 'psid-15', mid: 'm-50', text: 'Where is my order?', at: Date.now() - 2000 }),
-      echoEvent({ pageId: PAGE_A, psid: 'psid-15', mid: 'm-51', text: `orderid:${order.id}`, at: Date.now() - 1000 }),
+      echoEvent({ pageId: PAGE_A, psid: 'psid-15', mid: 'm-51', text: `ordercode:${order.code}`, at: Date.now() - 1000 }),
       echoEvent({ pageId: PAGE_A, psid: 'psid-15', mid: 'm-52', text: 'It ships tomorrow, thanks!', at: Date.now() }),
     ]);
 
@@ -432,7 +642,7 @@ describe('the orderid: convention', () => {
     const texts = history.conversations[0]!.messages.map((message) => message.text);
     expect(texts).toContain('Where is my order?');
     expect(texts).toContain('It ships tomorrow, thanks!');
-    expect(texts.some((text) => text?.startsWith('orderid:'))).toBe(false);
+    expect(texts.some((text) => text?.startsWith('ordercode:'))).toBe(false);
     // Stored, though — traceability is preserved.
     expect(await prisma.communicationMessage.count({ where: { isSystemReference: true } })).toBe(1);
   });

@@ -25,7 +25,8 @@ import {
   type AttachmentKind,
 } from '../../domain/attachment-policy';
 import { loadStagedUpload, promoteStagedUpload, readStorageFile } from '../../infrastructure/media-storage';
-import { applyPendingStatusesForMessage } from '../workflows/process-meta-webhook';
+import { parseOrderReference, type ParsedOrderReference } from '../../domain/order-reference';
+import { applyOrderReference, applyPendingStatusesForMessage } from '../workflows/process-meta-webhook';
 import type { ChatSendState } from '../../shared';
 
 /**
@@ -144,7 +145,7 @@ async function loadConversation(conversationId: string) {
           encryptedAccessToken: true,
         },
       },
-      identity: { select: { externalUserId: true } },
+      identity: { select: { id: true, externalUserId: true, customerId: true } },
     },
   });
 }
@@ -453,6 +454,14 @@ async function executeConfirmedSend(
     }
   }
 
+  // "ordercode:<ORDER_CODE>" references on Messenger/Instagram TEXT sends
+  // (WhatsApp has no outgoing-echo flow and keeps its current behavior) are
+  // flagged exactly like webhook-stored references so they stay hidden from
+  // normal chat. Flagging happens now; the order is LINKED only after the
+  // platform confirms the send, below — never on a failed attempt.
+  const orderReference: ParsedOrderReference | null =
+    !attachment && !template && (platform === 'MESSENGER' || platform === 'INSTAGRAM') ? parseOrderReference(text) : null;
+
   // Persist BEFORE calling the platform (provisional id, SENDING).
   const provisionalId = `pending:${attempt.requestId}`;
   const created = await prisma.communicationMessage.create({
@@ -465,6 +474,8 @@ async function executeConfirmedSend(
       recipientExternalId: conversation.identity.externalUserId,
       messageType: attachment ? attachment.kind : template ? 'template' : 'text',
       text: attachment ? text : (text ?? `[template: ${template!.name}]`),
+      orderReference: orderReference?.orderCode ?? null,
+      isSystemReference: orderReference !== null,
       templateName: template?.name ?? null,
       templateLanguageCode: template?.language ?? null,
       retriedFromMessageId: attempt.retriedFromMessageId,
@@ -599,6 +610,11 @@ async function executeConfirmedSend(
             });
             await tx.communicationMessage.delete({ where: { id: pendingMessageId } });
           });
+          // The echo row normally already matched; applying again is a no-op
+          // (idempotent) and covers any path where it has not run yet.
+          if (orderReference) {
+            await applyComposerOrderReference({ conversation, messageId: echoMessage.id, orderCode: orderReference.orderCode });
+          }
           return prisma.communicationMessage.findUniqueOrThrow({
             where: { id: echoMessage.id },
             select: SENT_MESSAGE_SELECT,
@@ -606,6 +622,13 @@ async function executeConfirmedSend(
         }
       }
       throw error;
+    }
+
+    // Confirmed send: link an "ordercode:" reference now, through the same
+    // shared workflow the webhook echo uses (idempotent either way, so
+    // matching also works when no echo ever arrives).
+    if (orderReference) {
+      await applyComposerOrderReference({ conversation, messageId: pendingMessageId, orderCode: orderReference.orderCode });
     }
 
     // Refresh the conversation preview after our own outgoing activity.
@@ -832,6 +855,46 @@ function parseTemplatePlaceholderName(text: string | null): string | null {
   if (!text) return null;
   const match = /^\[template:\s*(.+)\]$/.exec(text.trim());
   return match?.[1]?.trim() || null;
+}
+
+/**
+ * Links a successfully-sent "ordercode:" composer message to its order via
+ * the SAME shared workflow the webhook echo uses — so a reference sent from
+ * the in-app composer matches even when the platform never delivers a
+ * separate echo. Runs only after the platform confirmed the send, in its
+ * own transaction: a matching failure must never turn a delivered message
+ * into a failure (the echo / duplicate-repair paths re-apply the match).
+ */
+async function applyComposerOrderReference(params: {
+  conversation: LoadedConversation;
+  messageId: string;
+  orderCode: string;
+}): Promise<void> {
+  try {
+    await prisma.$transaction(
+      async (tx) => {
+        // Re-read the identity's CURRENT customer link inside the
+        // transaction: an echo may have linked it (or recorded a conflict)
+        // while the platform call was in flight — never act on the possibly
+        // stale value loaded before the send.
+        const identity = await tx.communicationIdentity.findUnique({
+          where: { id: params.conversation.identity.id },
+          select: { customerId: true },
+        });
+        await applyOrderReference(tx, {
+          orderCode: params.orderCode,
+          accountStoreId: params.conversation.account.storeId,
+          identityId: params.conversation.identity.id,
+          identityCustomerId: identity?.customerId ?? null,
+          conversationId: params.conversation.id,
+          messageId: params.messageId,
+        });
+      },
+      { timeout: 15_000 },
+    );
+  } catch {
+    // Best-effort (see above): the send itself already succeeded.
+  }
 }
 
 async function failMessage(messageId: string, code: string, message: string): Promise<void> {

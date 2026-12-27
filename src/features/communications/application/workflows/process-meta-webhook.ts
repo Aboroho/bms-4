@@ -319,20 +319,20 @@ async function repairMessageSideEffects(
     identity: { id: string; customerId: string | null };
     conversation: { id: string; lastMessageAt: Date | null; lastInboundAt: Date | null };
     message: { id: string; orderId: string | null; orderReference: string | null };
-    orderReference: { orderId: string } | null;
+    orderReference: { orderCode: string } | null;
   },
 ): Promise<void> {
   await touchConversation(tx, params.conversation, params.event);
   const messageId = params.message.id;
   if (params.orderReference && params.message.orderId === null) {
-    if (params.message.orderReference !== params.orderReference.orderId) {
+    if (params.message.orderReference !== params.orderReference.orderCode) {
       await tx.communicationMessage.update({
         where: { id: messageId },
-        data: { orderReference: params.orderReference.orderId, isSystemReference: true },
+        data: { orderReference: params.orderReference.orderCode, isSystemReference: true },
       });
     }
     await applyOrderReference(tx, {
-      orderId: params.orderReference.orderId,
+      orderCode: params.orderReference.orderCode,
       accountStoreId: params.accountStoreId,
       identityId: params.identity.id,
       identityCustomerId: params.identity.customerId,
@@ -400,7 +400,7 @@ export async function processSingleEvent(
           create: { accountId: account.id, identityId: identity.id },
         });
 
-        // 4. "orderid:" parsing applies ONLY to outgoing Page-originated echoes.
+        // 4. "ordercode:" parsing applies ONLY to outgoing Page-originated echoes.
         const orderReference = event.direction === 'OUTBOUND' ? parseOrderReference(event.text) : null;
 
         /*
@@ -412,7 +412,7 @@ export async function processSingleEvent(
          * the OLDEST matching provisional row (FIFO, so identical concurrent
          * texts attribute correctly): the real external id replaces the
          * provisional one and the status becomes SENT. Sender attribution and
-         * the client request id stay on the row. An "orderid:" echo reconciled
+         * the client request id stay on the row. An "ordercode:" echo reconciled
          * this way still runs order matching — reconciliation never bypasses it.
          */
         if (event.direction === 'OUTBOUND' && event.text) {
@@ -427,7 +427,7 @@ export async function processSingleEvent(
                 externalMessageId: event.externalMessageId,
                 status: upgradeStatus(pending.status, 'SENT'),
                 sentAt: event.sentAt,
-                ...(orderReference ? { orderReference: orderReference.orderId, isSystemReference: true } : {}),
+                ...(orderReference ? { orderReference: orderReference.orderCode, isSystemReference: true } : {}),
               },
             });
             await applyPendingStatusesForMessage(tx, { accountId: account.id, externalMessageId: event.externalMessageId, messageId: pending.id });
@@ -435,7 +435,7 @@ export async function processSingleEvent(
             let orderMatched = false;
             if (orderReference) {
               orderMatched = await applyOrderReference(tx, {
-                orderId: orderReference.orderId,
+                orderCode: orderReference.orderCode,
                 accountStoreId: account.storeId,
                 identityId: identity.id,
                 identityCustomerId: identity.customerId,
@@ -473,7 +473,7 @@ export async function processSingleEvent(
             messageType: event.messageType.slice(0, 30),
             text: event.text,
             sentAt: event.sentAt,
-            orderReference: orderReference?.orderId ?? null,
+            orderReference: orderReference?.orderCode ?? null,
             isSystemReference: orderReference !== null,
             attachments: {
               create: event.attachments.map((attachment) => ({
@@ -495,11 +495,11 @@ export async function processSingleEvent(
         // 6. Conversation preview/timestamp + messaging-window anchor.
         await touchConversation(tx, conversation, event);
 
-        // 7. Order matching through the "orderid:" convention.
+        // 7. Order matching through the "ordercode:" convention.
         let orderMatched = false;
         if (orderReference) {
           orderMatched = await applyOrderReference(tx, {
-            orderId: orderReference.orderId,
+            orderCode: orderReference.orderCode,
             accountStoreId: account.storeId,
             identityId: identity.id,
             identityCustomerId: identity.customerId,
@@ -573,24 +573,40 @@ async function repairAfterRace(
 }
 
 /**
- * Resolves an "orderid:" reference. The rules are deliberately strict:
+ * Resolves an "ordercode:" reference against the connected account's store.
+ * The rules are deliberately strict:
  *
- *  - the token is the actual BMS order ID (never Meta's message id, never a
- *    guessed order code);
- *  - the order must exist and belong to the SAME STORE as the connected Meta
- *    account — a foreign store's order is never matched;
+ *  - the token is the HUMAN-READABLE order code (`Order.code`, e.g.
+ *    `ORD-000123`) exactly as displayed in BMS — never the internal database
+ *    `Order.id` (a database id supplied as the token simply matches no code),
+ *    and never Meta's message id;
+ *  - the order must exist in the SAME STORE as the connected Meta account —
+ *    a foreign store's order is never matched, and the lookup cannot reveal
+ *    whether the code exists in another store. Matching follows the order
+ *    code conventions used elsewhere (trimmed, case-insensitive exact
+ *    match — never partial/contains);
+ *  - if the code is ambiguous within the connected store (zero or several
+ *    rows), matching fails safely instead of picking an arbitrary order;
  *  - when the order has a customer, the identity is linked to that customer —
  *    unless the identity is ALREADY linked to a different customer, in which
  *    case the conflict is recorded on the identity and the existing link is
  *    left unchanged;
- *  - the message/conversation are associated with the order in every valid case;
+ *  - the message/conversation are associated with the order's internal id in
+ *    every valid case (the database ID stays the internal relational key);
  *  - the reference message itself stays stored (traceability) even when
  *    matching fails — it is already flagged as a system reference.
+ *
+ * Idempotent: when the message already carries this order's id, nothing is
+ * touched again (no duplicate identity links or conflict records), so echo
+ * reconciliation, duplicate repair, and the in-app composer can all apply
+ * the match in any order. Shared by the webhook workflow and the composer
+ * send path (`send-message.ts`) — one resolution implementation, never a
+ * second lookup.
  */
-async function applyOrderReference(
+export async function applyOrderReference(
   tx: Tx,
   params: {
-    orderId: string;
+    orderCode: string;
     accountStoreId: string;
     identityId: string;
     identityCustomerId: string | null;
@@ -598,12 +614,25 @@ async function applyOrderReference(
     messageId: string;
   },
 ): Promise<boolean> {
-  const order = await tx.order.findUnique({
-    where: { id: params.orderId },
-    select: { id: true, storeId: true, customerId: true },
+  const candidates = await tx.order.findMany({
+    where: {
+      storeId: params.accountStoreId,
+      code: { equals: params.orderCode.trim(), mode: 'insensitive' },
+    },
+    select: { id: true, customerId: true },
+    take: 2,
   });
-  // Nonexistent order, or an order of another store: no forced match.
-  if (!order || order.storeId !== params.accountStoreId) return false;
+  // Nonexistent in this store, foreign-store only, or ambiguous: no match.
+  if (candidates.length !== 1) return false;
+  const order = candidates[0]!;
+
+  // Already applied (e.g. the composer matched before the echo arrived, or
+  // a duplicate delivery is being repaired): report the match, change nothing.
+  const current = await tx.communicationMessage.findUnique({
+    where: { id: params.messageId },
+    select: { orderId: true },
+  });
+  if (current?.orderId) return current.orderId === order.id;
 
   if (order.customerId) {
     if (params.identityCustomerId === null) {

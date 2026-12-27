@@ -9,7 +9,7 @@ communication records.
 > inside BMS (plus WhatsApp Cloud API support). See
 > **`docs/unified-conversations.md`** for the chat experience, sending rules,
 > WhatsApp connection and webhook subscription details. This document covers
-> the foundation: app setup, OAuth, webhook security, `orderid:` matching and
+> the foundation: app setup, OAuth, webhook security, `ordercode:` matching and
 > identity linking.
 
 There is still no queue, no Redis and no media storage — sending goes through
@@ -152,7 +152,7 @@ token, keeps captured history), and per-account **Meta Business ID** editing.
 - Resolves the connected account by the **Page/Instagram account ID in the
   payload** — a store ID claimed by a payload is never trusted.
 - Processes each event in **one database transaction** (identity/conversation
-  upserts, message + attachments, conversation touch, `orderid:` matching), so
+  upserts, message + attachments, conversation touch, `ordercode:` matching), so
   a failure cannot leave half-written state. Dedupes on the external message
   ID; a duplicate delivery **repairs** denormalized state (preview, timestamp,
   missing order link) instead of no-oping. Attachment **metadata only**: media
@@ -168,27 +168,50 @@ token, keeps captured history), and per-account **Meta Business ID** editing.
 - Returns 200 promptly (also for ignored/duplicate deliveries) and **500 only
   on a transient database failure** so Meta retries.
 
-## The `orderid:<order_id>` convention
+## The `ordercode:<ORDER_CODE>` convention
 
-Staff send a message in Meta Business Suite whose text begins with
-`orderid:<order_id>` (case-insensitive) — e.g. `orderid:clxyz12345`. The
-webhook receives the outgoing Page echo and:
+Staff link a conversation to an order by sending a message whose text **begins**
+with `ordercode:` (case-insensitive) followed by the **human-readable order
+code exactly as displayed in BMS** (`Order.code`, e.g. `ORD-000123`) — from
+Meta Business Suite, or from the in-app chat composer. Additional message text
+after the code is allowed and is delivered to the customer normally, e.g.
+`ordercode:ORD-000123 Your parcel will be dispatched tomorrow.`
 
-1. parses the first non-whitespace token after the colon (an actual BMS order
-   ID — Meta's message ID is never used as an order ID, and order codes are not
-   guessed);
-2. requires the order to exist **and belong to the same store** as the
-   connected account;
+**Never use the internal database ID** (`Order.id`) for this workflow — it is
+not displayed anywhere staff copy from, and the matching never resolves a
+token as a database ID. (The legacy `orderid:` prefix is still recognised so
+old reference messages keep being flagged, but its token is resolved as an
+order code only.)
+
+When Meta delivers the outgoing echo (Messenger/Instagram), the webhook:
+
+1. parses the first non-whitespace token after the colon — the **order code**;
+   the reference must be at the very beginning of the message (leading
+   whitespace is ignored; a reference in the middle of a sentence is not a
+   reference). Meta's message ID is never used as an identifier here;
+2. resolves the code **within the connected account's store only**, using the
+   order-code conventions (exact match, case-insensitive) — an order of
+   another store never matches, and the lookup does not reveal whether the
+   code exists elsewhere;
 3. links the customer-side identity to the order's customer — unless the
    identity is already linked to a different customer, in which case the
    conflict is recorded on the identity and the existing link stays unchanged;
-4. associates the message and conversation with the order in the new messaging
-   tables.
+4. associates the message and (if not already linked) the conversation with
+   the order in the messaging tables, storing the order's internal ID as the
+   relational key.
+
+The same matching also runs when a reference is sent from the **in-app
+composer** (after Meta confirms the send), so it works even if no echo ever
+arrives; matching is idempotent across echo, composer, retries and duplicate
+webhook deliveries. WhatsApp has no outgoing-echo events, so webhook matching
+is Messenger/Instagram only.
 
 The reference message itself is always stored (traceability) but flagged
 `isSystemReference` and **hidden from the normal conversation display**. If the
-order does not exist, belongs to another store, or has no customer, nothing is
-force-matched — the message is still stored.
+reference is empty/malformed, the code does not exist, belongs to another
+store, or is ambiguous within the connected store, **no order association is
+created** — the message is still stored and flagged. If the order has no
+customer, nothing is force-matched beyond the order association.
 
 ## Customer identity linking
 

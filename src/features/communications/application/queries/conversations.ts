@@ -21,7 +21,7 @@ import { communicationStoreIdsFor } from './meta-settings';
  * the user holds `communications.history.view` is resolved server-side and a
  * conversation outside that set is reported as not found — a client-supplied
  * conversation or store id is never trusted. System/reference messages
- * ("orderid:…") are excluded from every chat payload.
+ * ("ordercode:…") are excluded from every chat payload.
  */
 
 const INBOX_PAGE_SIZE = 30;
@@ -59,7 +59,7 @@ export type InboxPage = {
  * The semantics are unchanged, deliberately and exactly:
  *
  *   • only INBOUND messages count;
- *   • system/reference messages ("orderid:…") never count;
+ *   • system/reference messages ("ordercode:…") never count;
  *   • a message counts only when it was sent after this user's `lastReadAt`
  *     cursor for that conversation;
  *   • a conversation this user has never opened has no cursor, so every
@@ -339,7 +339,7 @@ export type ConversationMessagesPayload = {
  *    this is what the 5-second focused-chat poll calls;
  *  - history page (`before`): the page of messages older than the cursor;
  *  - initial: the latest page, returned in chronological order.
- * "orderid:" reference messages are always excluded.
+ * "ordercode:" reference messages are always excluded.
  */
 export async function conversationMessages(
   user: SessionUser,

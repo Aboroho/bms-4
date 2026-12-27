@@ -18,7 +18,7 @@ import { communicationStoreIdsFor } from './meta-settings';
  * several different stores — the ACTIVE store alone never decides visibility.
  * Every query here resolves the set of stores in which the user holds
  * `communications.history.view` and returns only conversations of accounts
- * belonging to those stores. System/reference messages ("orderid:…" echoes)
+ * belonging to those stores. System/reference messages ("ordercode:…" echoes)
  * are stored for traceability but filtered out of the normal display.
  */
 
@@ -138,7 +138,7 @@ export async function customerCommunicationHistory(user: SessionUser, customerId
 
 /**
  * Communication history associated with one order: conversations linked to the
- * order through the messaging model (the "orderid:" convention) — again only
+ * order through the messaging model (the "ordercode:" convention) — again only
  * from stores the user may read.
  */
 export async function orderCommunicationHistory(user: SessionUser, orderId: string): Promise<CommunicationHistoryView> {

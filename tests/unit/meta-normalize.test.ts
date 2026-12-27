@@ -80,7 +80,7 @@ describe('Messenger incoming messages', () => {
         {
           id: PAGE_ID,
           messaging: [
-            { sender: { id: PAGE_ID }, recipient: { id: PSID }, timestamp: 1734567892000, message: { mid: 'm_3', text: 'orderid:clxyz12345' } },
+            { sender: { id: PAGE_ID }, recipient: { id: PSID }, timestamp: 1734567892000, message: { mid: 'm_3', text: 'ordercode:ORD-000123' } },
           ],
         },
       ],
@@ -181,7 +181,7 @@ describe('Instagram messaging', () => {
         {
           id: IG_ACCOUNT_ID,
           messaging: [
-            { sender: { id: IG_ACCOUNT_ID }, recipient: { id: IGSID }, timestamp: 1734567897000, message: { mid: 'ig_3', text: 'orderid:abc123' } },
+            { sender: { id: IG_ACCOUNT_ID }, recipient: { id: IGSID }, timestamp: 1734567897000, message: { mid: 'ig_3', text: 'ordercode:ORD-000123' } },
           ],
         },
       ],

@@ -13,7 +13,7 @@ import { ChatAttachment } from './chat/chat-attachment';
  * Compact, responsive communication history for customer and order pages.
  *
  * No dense table and no horizontal scrolling: each conversation is a light
- * card with its recent messages stacked vertically. "orderid:" reference
+ * card with its recent messages stacked vertically. "ordercode:" reference
  * messages are already filtered out server-side — they stay in storage for
  * traceability but are never presented as customer-facing messages. The Meta
  * inbox link opens in a new tab and is replaced by a clear unavailable note

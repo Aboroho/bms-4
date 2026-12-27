@@ -65,7 +65,8 @@ export function ConversationContextPanel({
           </Link>
         ) : (
           <p className="mt-1 text-sm text-muted-foreground">
-            No order linked. Send <span className="font-mono text-xs">orderid:&lt;order id&gt;</span> from Meta Business Suite to link one automatically.
+            No order linked. Send <span className="font-mono text-xs">ordercode:&lt;order code&gt;</span> — the human-readable code shown on the order in BMS (e.g.
+            ORD-000123) — from Meta Business Suite or the chat composer to link one automatically.
           </p>
         )}
       </div>

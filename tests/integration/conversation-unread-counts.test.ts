@@ -96,7 +96,7 @@ async function seedConversation(options: {
         senderExternalId: row.direction === 'INBOUND' ? 'customer' : 'page',
         recipientExternalId: row.direction === 'INBOUND' ? 'page' : 'customer',
         messageType: row.system ? 'system' : 'text',
-        text: row.system ? 'orderid:ORD-000001' : `Message ${position}`,
+        text: row.system ? 'ordercode:ORD-000001' : `Message ${position}`,
         isSystemReference: row.system,
         sentAt: new Date(now + row.offsetMs),
       },

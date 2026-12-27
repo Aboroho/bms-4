@@ -17,6 +17,7 @@ import {
 import { ForbiddenError, ValidationError } from '@/lib/errors';
 import type { NormalizedMessageEvent, NormalizedStatusEvent } from '@/features/communications/domain/webhook-normalize';
 import { MessagingSendError, type MessagingAdapter, type MessagingAdapterSet } from '@/features/communications/infrastructure/messaging/adapters';
+import { nextDocumentNumberStandalone } from '@/lib/documents';
 import type { MetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
 
 /*
@@ -131,6 +132,23 @@ function echoEvent(pageId: string, psid: string, mid: string, text: string): Nor
     sentAt: new Date(),
     attachments: [],
   };
+}
+
+async function createCustomerRow(name: string) {
+  return prisma.customer.create({ data: { code: unique('CUS').toUpperCase().slice(0, 25), name } });
+}
+
+async function createOrderRow(storeId: string, customerId: string | null) {
+  return prisma.order.create({
+    data: {
+      // Real order codes from the repository's own generator (ORD-######).
+      code: await nextDocumentNumberStandalone('ORDER'),
+      storeId,
+      orderDate: new Date(),
+      customerId,
+      customerName: 'Order Customer',
+    },
+  });
 }
 
 async function seedConversation(pageId: string, psid: string, options: { lastInboundAt?: Date } = {}) {
@@ -889,5 +907,145 @@ describe('WhatsApp WABA membership proof', () => {
     ).rejects.toThrow(/does not belong/);
     const stored = await prisma.communicationAccount.findFirst({ where: { phoneNumberId: WA_PHONE_ID, storeId: storeB } });
     expect(stored).toBeNull();
+  });
+});
+
+describe('ordercode: references sent from the composer', () => {
+  it('matches a successfully sent reference without requiring a platform echo', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-oc-1');
+    const customer = await createCustomerRow('Composer Customer');
+    const order = await createOrderRow(storeA, customer.id);
+    const text = `ordercode:${order.code} Your parcel ships tomorrow`;
+
+    const adapters = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_oc_1', status: 'SENT' as const }) } });
+    const result = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-oc-1', text }, { adapters });
+    expect(result.message.status).toBe('SENT');
+
+    // No echo has been delivered — the composer send itself matched.
+    const message = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: result.message.id } });
+    expect(message).toMatchObject({ orderReference: order.code, isSystemReference: true, orderId: order.id });
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-oc-1' } });
+    expect(identity.customerId).toBe(customer.id);
+    const conv = await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    expect(conv.orderId).toBe(order.id);
+  });
+
+  it('does not duplicate side effects when the echo arrives after the composer already matched', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-oc-2');
+    const customer = await createCustomerRow('Echo After Composer');
+    const order = await createOrderRow(storeA, customer.id);
+    const text = `ordercode:${order.code}`;
+
+    const adapters = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_oc_2', status: 'SENT' as const }) } });
+    await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-oc-2', text }, { adapters });
+
+    // The platform echo arrives afterwards (delivered twice).
+    await processMetaWebhookEvents([echoEvent(PAGE_A, 'psid-oc-2', 'm_oc_2', text)]);
+    await processMetaWebhookEvents([echoEvent(PAGE_A, 'psid-oc-2', 'm_oc_2', text)]);
+
+    expect(await prisma.communicationMessage.count({ where: { conversationId: conversation.id, externalMessageId: 'm_oc_2' } })).toBe(1);
+    const message = await prisma.communicationMessage.findFirstOrThrow({ where: { externalMessageId: 'm_oc_2' } });
+    expect(message.orderId).toBe(order.id);
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-oc-2' } });
+    expect(identity.customerId).toBe(customer.id);
+    const metadata = (identity.metadata ?? {}) as { linkConflicts?: unknown[] };
+    expect(metadata.linkConflicts ?? []).toHaveLength(0); // no duplicate side effects
+  });
+
+  it('does not link an order when the send definitively fails, but links it when the retry succeeds', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-oc-3');
+    const customer = await createCustomerRow('Retry Customer');
+    const order = await createOrderRow(storeA, customer.id);
+    const text = `ordercode:${order.code}`;
+
+    const refusing = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          throw new MessagingSendError('190', 'Access token expired');
+        },
+      },
+    });
+    const failed = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-oc-3', text }, { adapters: refusing });
+    expect(failed.message.status).toBe('FAILED');
+
+    const failedRow = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: failed.message.id } });
+    expect(failedRow.orderId).toBeNull();
+    expect(failedRow).toMatchObject({ orderReference: order.code, isSystemReference: true });
+    let conv = await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    expect(conv.orderId).toBeNull();
+    let identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-oc-3' } });
+    expect(identity.customerId).toBeNull();
+
+    // Retry with a working platform: the new attempt links everything.
+    const succeeding = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_oc_3', status: 'SENT' as const }) } });
+    const retried = await retryFailedMessage(admin, failed.message.id, { adapters: succeeding });
+    expect(retried.message.status).toBe('SENT');
+
+    const retriedRow = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: retried.message.id } });
+    expect(retriedRow.orderId).toBe(order.id);
+    conv = await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    expect(conv.orderId).toBe(order.id);
+    identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-oc-3' } });
+    expect(identity.customerId).toBe(customer.id);
+  });
+
+  it('does not match a foreign-store code sent from the composer', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-oc-4');
+    const foreignCustomer = await createCustomerRow('Foreign Composer Customer');
+    const foreignOrder = await createOrderRow(storeB, foreignCustomer.id);
+
+    const adapters = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_oc_4', status: 'SENT' as const }) } });
+    const result = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-oc-4', text: `ordercode:${foreignOrder.code}` },
+      { adapters },
+    );
+    expect(result.message.status).toBe('SENT');
+    const message = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: result.message.id } });
+    expect(message.orderId).toBeNull();
+    const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: 'psid-oc-4' } });
+    expect(identity.customerId).toBeNull();
+  });
+
+  it('leaves WhatsApp composer sends unchanged (no echo flow exists to match)', async () => {
+    await connectWhatsAppAccount(
+      admin,
+      storeA,
+      { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA', accessToken: 'wa-system-token-123' },
+      { graphClient: mockGraphClient() },
+    );
+    await processMetaWebhookEvents([
+      {
+        accountExternalId: WA_PHONE_ID,
+        platform: 'WHATSAPP',
+        externalMessageId: 'wamid.oc-in',
+        direction: 'INBOUND',
+        senderExternalId: '8801712345678',
+        recipientExternalId: WA_PHONE_ID,
+        customerExternalId: '8801712345678',
+        customerDisplayName: 'Karim',
+        text: 'Hello from WhatsApp',
+        messageType: 'text',
+        sentAt: new Date(),
+        attachments: [],
+      },
+    ]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({
+      where: { identity: { externalUserId: '8801712345678' } },
+    });
+    const customer = await createCustomerRow('WhatsApp Customer');
+    const order = await createOrderRow(storeA, customer.id);
+
+    const adapters = mockAdapters({ WHATSAPP: { sendText: async () => ({ externalMessageId: 'wamid.oc-1', status: 'SENT' as const }) } });
+    const result = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-oc-wa', text: `ordercode:${order.code}` },
+      { adapters },
+    );
+    expect(result.message.status).toBe('SENT');
+    const message = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: result.message.id } });
+    expect(message.orderId).toBeNull();
+    expect(message.isSystemReference).toBe(false);
+    expect(message.orderReference).toBeNull();
   });
 });
