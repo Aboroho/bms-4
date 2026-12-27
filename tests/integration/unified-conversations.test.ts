@@ -25,7 +25,7 @@ import type { MetaGraphClient } from '@/features/communications/infrastructure/m
  * mocked — no network, no real credentials.
  *
  * Covers the outgoing lifecycle (idempotency, echo/send races, failures),
- * platform messaging-window enforcement, delivery/read status updates,
+ * platform-authoritative sending (no BMS-side 24h pre-blocking), delivery/read status updates,
  * historical sync with pagination and honest limitations, WhatsApp Cloud API
  * connection, unread/read state, incremental message cursors and store
  * isolation of every query.
@@ -116,6 +116,7 @@ function inboundEvent(pageId: string, psid: string, mid: string, text: string, a
     messageType: 'text',
     sentAt: new Date(at),
     attachments: [],
+    replyToExternalMessageId: null,
   };
 }
 
@@ -133,6 +134,7 @@ function echoEvent(pageId: string, psid: string, mid: string, text: string): Nor
     messageType: 'text',
     sentAt: new Date(),
     attachments: [],
+    replyToExternalMessageId: null,
   };
 }
 
@@ -229,17 +231,45 @@ describe('sending from the composer', () => {
     expect(result.message.failureMessage).toContain('access token');
   });
 
-  it('enforces the 24-hour Messenger reply window server-side with an understandable reason', async () => {
+  it('does not pre-block on the 24-hour window: free text past 24h still reaches the provider', async () => {
+    // BMS must NOT gate sends on the stored lastInboundAt: the platform API is
+    // the authority on the messaging window. Outside the window the send is
+    // attempted exactly like an in-window one (Meta's own refusal, when it
+    // happens, is stored on the FAILED message — covered separately).
     const conversation = await seedConversation(PAGE_A, 'psid-3', { lastInboundAt: new Date(Date.now() - 25 * 3600 * 1000) });
-    await expect(
-      sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-window-1', text: 'Too late' }, { adapters: mockAdapters() }),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
     const state = await conversationSendState(admin, conversation.id);
-    expect(state.canSend).toBe(false);
-    expect(state.blockedReason).toContain('24');
-    // Inside the window the state allows sending.
-    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { lastInboundAt: new Date() } });
-    expect((await conversationSendState(admin, conversation.id)).canSend).toBe(true);
+    expect(state.canSend).toBe(true);
+    expect(state.blockedReason).toBeNull();
+
+    let reachedProvider = false;
+    const adapters = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          reachedProvider = true;
+          return { externalMessageId: 'm_late_1', status: 'SENT' as const };
+        },
+      },
+    });
+    const result = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-window-1', text: 'Still delivered by Meta' }, { adapters });
+    expect(reachedProvider).toBe(true);
+    expect(result.message.status).toBe('SENT');
+  });
+
+  it('stores Meta’s own refusal as FAILED with a normalized reason when the platform rejects a late send', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-3b', { lastInboundAt: new Date(Date.now() - 30 * 3600 * 1000) });
+    const adapters = mockAdapters({
+      MESSENGER: {
+        sendText: async () => {
+          throw new MessagingSendError('10', '(#10) Object ID does not exist, or you do not have permission to access it');
+        },
+      },
+    });
+    const result = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-window-2', text: 'Meta will refuse this' }, { adapters });
+    expect(result.message.status).toBe('FAILED');
+    expect(result.message.failureMessage).toContain('24-hour');
+    const row = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: result.message.id } });
+    expect(row.status).toBe('FAILED');
+    expect(row.failureMessage).toContain('24-hour');
   });
 
   it('blocks sends on disconnected accounts', async () => {
@@ -345,6 +375,7 @@ describe('delivery and read status updates', () => {
         messageType: 'text',
         sentAt: new Date(),
         attachments: [],
+        replyToExternalMessageId: null,
       },
     ]);
     const identity = await prisma.communicationIdentity.findFirstOrThrow({ where: { externalUserId: '8801712345678' } });
@@ -370,7 +401,7 @@ describe('delivery and read status updates', () => {
     expect(message.failureMessage).toContain('24 hours');
   });
 
-  it('requires an approved template for WhatsApp outside the 24h service window and allows it', async () => {
+  it('attempts WhatsApp free text past the 24h service window instead of forcing a template', async () => {
     await connectWhatsAppAccount(
       admin,
       storeA,
@@ -391,19 +422,35 @@ describe('delivery and read status updates', () => {
         messageType: 'text',
         sentAt: new Date(),
         attachments: [],
+        replyToExternalMessageId: null,
       },
     ]);
     const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identity: { externalUserId: '8801812345678' } } });
     await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { lastInboundAt: new Date(Date.now() - 30 * 3600 * 1000) } });
 
-    // Free text outside the window: blocked with the template reason.
-    await expect(
-      sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-wa-2', text: 'Free text' }, { adapters: mockAdapters() }),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    // Free text outside the window is ATTEMPTED (the platform decides), and
+    // the send state no longer reports any template requirement.
     const state = await conversationSendState(admin, conversation.id);
-    expect(state.templateRequired).toBe(true);
+    expect(state.canSend).toBe(true);
+    expect(state.blockedReason).toBeNull();
+    let freeTextReachedProvider = false;
+    const freeTextAdapters = mockAdapters({
+      WHATSAPP: {
+        sendText: async () => {
+          freeTextReachedProvider = true;
+          return { externalMessageId: 'wamid.late1', status: 'SENT' as const };
+        },
+      },
+    });
+    const freeTextResult = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-wa-2', text: 'Free text past the window' },
+      { adapters: freeTextAdapters },
+    );
+    expect(freeTextReachedProvider).toBe(true);
+    expect(freeTextResult.message.status).toBe('SENT');
 
-    // An approved template goes through.
+    // An approved template also goes through (explicit choice, as before).
     let templateSent = false;
     const adapters = mockAdapters({
       WHATSAPP: {
@@ -604,6 +651,7 @@ describe('historical synchronization', () => {
         messageType: 'text',
         sentAt: new Date(),
         attachments: [],
+        replyToExternalMessageId: null,
       },
     ]);
     const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identity: { externalUserId: '8801912345678' } } });
@@ -1030,6 +1078,7 @@ describe('ordercode: references sent from the composer', () => {
         messageType: 'text',
         sentAt: new Date(),
         attachments: [],
+        replyToExternalMessageId: null,
       },
     ]);
     const conversation = await prisma.communicationConversation.findFirstOrThrow({
@@ -1049,5 +1098,232 @@ describe('ordercode: references sent from the composer', () => {
     expect(message.orderId).toBeNull();
     expect(message.isSystemReference).toBe(false);
     expect(message.orderReference).toBeNull();
+  });
+});
+
+describe('reply-to-message end to end', () => {
+  /** Adapters that record the exact params of every sendText call. */
+  function capturingAdapters(captured: Array<Record<string, unknown>>) {
+    const make = (platform: 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP') => ({
+      platform,
+      sendText: async (params: Record<string, unknown>) => {
+        captured.push({ platform, ...params });
+        return { externalMessageId: `${platform.toLowerCase()}_reply_${Math.random().toString(36).slice(2, 8)}`, status: 'SENT' as const };
+      },
+      sendTemplate: async () => ({ externalMessageId: 'wamid.tpl-reply', status: 'SENT' as const }),
+    });
+    return {
+      MESSENGER: make('MESSENGER'),
+      INSTAGRAM: make('INSTAGRAM'),
+      WHATSAPP: make('WHATSAPP'),
+    } as unknown as MessagingAdapterSet;
+  }
+
+  async function latestInbound(conversationId: string) {
+    return prisma.communicationMessage.findFirstOrThrow({
+      where: { conversationId, direction: 'INBOUND' },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  it('Messenger: a staff reply resolves the original server-side and persists the snapshot', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-reply-1');
+    const original = await latestInbound(conversation.id);
+    const captured: Array<Record<string, unknown>> = [];
+    const result = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-reply-msgr-1', text: 'Answering you directly', replyToMessageId: original.id },
+      { adapters: capturingAdapters(captured) },
+    );
+    expect(result.message.status).toBe('SENT');
+    expect(captured).toHaveLength(1);
+    // The adapter receives the PLATFORM id of the original (mid), never the BMS id.
+    expect(captured[0]!.replyToExternalId).toBe(original.externalMessageId);
+
+    const row = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: result.message.id } });
+    expect(row.replyToMessageId).toBe(original.id);
+    expect(row.replyToExternalId).toBe(original.externalMessageId);
+    expect(row.replyToPreviewText).toBe('Customer writes');
+    expect(row.replyToSenderName).toBe('Customer');
+    expect(row.replyToMessageType).toBe('text');
+
+    // The polling payload carries the same snapshot; legacy rows have none.
+    const payload = await conversationMessages(admin, conversation.id, {});
+    expect(payload.messages.find((m) => m.id === row.id)?.reply).toMatchObject({
+      messageId: original.id,
+      externalId: original.externalMessageId,
+      previewText: 'Customer writes',
+    });
+    expect(payload.messages.find((m) => m.id === original.id)?.reply ?? null).toBeNull();
+  });
+
+  it('Instagram: a staff reply passes the original mid as replyToExternalId', async () => {
+    const IG_ID = 'ig-account-reply';
+    await connectMetaAccounts(
+      admin,
+      storeA,
+      [{ platform: 'INSTAGRAM', externalAccountId: IG_ID, displayName: 'IG Reply Account', facebookPageId: 'ig-linked-page-reply', instagramAccountId: IG_ID, accessToken: 'ig-token-reply' }],
+      { graphClient: mockGraphClient() },
+    );
+    await processMetaWebhookEvents([
+      {
+        accountExternalId: IG_ID,
+        platform: 'INSTAGRAM',
+        externalMessageId: 'ig_mid_original_1',
+        direction: 'INBOUND',
+        senderExternalId: 'igsid-reply-1',
+        recipientExternalId: IG_ID,
+        customerExternalId: 'igsid-reply-1',
+        customerDisplayName: null,
+        text: 'Hi from Instagram',
+        messageType: 'text',
+        sentAt: new Date(),
+        attachments: [],
+        replyToExternalMessageId: null,
+      },
+    ]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identity: { externalUserId: 'igsid-reply-1' } } });
+    const original = await latestInbound(conversation.id);
+    const captured: Array<Record<string, unknown>> = [];
+    const result = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-reply-ig-1', text: 'Replying on Instagram', replyToMessageId: original.id },
+      { adapters: capturingAdapters(captured) },
+    );
+    expect(result.message.status).toBe('SENT');
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.platform).toBe('INSTAGRAM');
+    expect(captured[0]!.replyToExternalId).toBe('ig_mid_original_1');
+  });
+
+  it('WhatsApp: a staff reply passes the original wamid as replyToExternalId (context)', async () => {
+    await connectWhatsAppAccount(
+      admin,
+      storeA,
+      { wabaId: WABA_ID, phoneNumberId: WA_PHONE_ID, displayName: 'Store WA Reply', accessToken: 'wa-token-reply' },
+      { graphClient: mockGraphClient() },
+    );
+    await processMetaWebhookEvents([
+      {
+        accountExternalId: WA_PHONE_ID,
+        platform: 'WHATSAPP',
+        externalMessageId: 'wamid.reply_orig1',
+        direction: 'INBOUND',
+        senderExternalId: '8801700000011',
+        recipientExternalId: WA_PHONE_ID,
+        customerExternalId: '8801700000011',
+        customerDisplayName: null,
+        text: 'Hello on WhatsApp',
+        messageType: 'text',
+        sentAt: new Date(),
+        attachments: [],
+        replyToExternalMessageId: null,
+      },
+    ]);
+    const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { identity: { externalUserId: '8801700000011' } } });
+    const original = await latestInbound(conversation.id);
+    const captured: Array<Record<string, unknown>> = [];
+    const result = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-reply-wa-1', text: 'Replying on WhatsApp', replyToMessageId: original.id },
+      { adapters: capturingAdapters(captured) },
+    );
+    expect(result.message.status).toBe('SENT');
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.platform).toBe('WHATSAPP');
+    expect(captured[0]!.replyToExternalId).toBe('wamid.reply_orig1');
+  });
+
+  it('rejects reply targets from another conversation and provisional (pending) targets', async () => {
+    const convA = await seedConversation(PAGE_A, 'psid-reply-2');
+    const convB = await seedConversation(PAGE_A, 'psid-reply-3');
+    const foreign = await latestInbound(convB.id);
+    const captured: Array<Record<string, unknown>> = [];
+    await expect(
+      sendConversationMessage(admin, { conversationId: convA.id, requestId: 'req-reply-x-1', text: 'wrong thread', replyToMessageId: foreign.id }, { adapters: capturingAdapters(captured) }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    expect(captured).toHaveLength(0);
+
+    // A still-sending provisional row has no real provider id to quote.
+    await prisma.communicationMessage.create({
+      data: {
+        conversationId: convA.id,
+        externalMessageId: 'pending:req-reply-p',
+        direction: 'OUTBOUND',
+        status: 'SENDING',
+        senderExternalId: PAGE_A,
+        recipientExternalId: 'psid-reply-2',
+        text: 'in flight',
+        sentAt: new Date(),
+        requestId: 'req-reply-p',
+      },
+    });
+    const pending = await prisma.communicationMessage.findFirstOrThrow({ where: { conversationId: convA.id, externalMessageId: 'pending:req-reply-p' } });
+    await expect(
+      sendConversationMessage(admin, { conversationId: convA.id, requestId: 'req-reply-x-2', text: 'cannot quote that', replyToMessageId: pending.id }, { adapters: capturingAdapters(captured) }),
+    ).rejects.toMatchObject({ code: 'VALIDATION' });
+    expect(captured).toHaveLength(0);
+  });
+
+  it('webhook: a customer native reply resolves to the stored original with a snapshot', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-reply-4');
+    const adapters = mockAdapters({ MESSENGER: { sendText: async () => ({ externalMessageId: 'm_ours_reply_1', status: 'SENT' as const }) } });
+    const sent = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'req-reply-ours-1', text: 'Our answer' }, { adapters });
+    await processMetaWebhookEvents([{ ...inboundEvent(PAGE_A, 'psid-reply-4', 'm_customer_reply', 'Thanks, got it'), replyToExternalMessageId: 'm_ours_reply_1' }]);
+    const row = await prisma.communicationMessage.findFirstOrThrow({ where: { conversationId: conversation.id, externalMessageId: 'm_customer_reply' } });
+    expect(row.replyToMessageId).toBe(sent.message.id);
+    expect(row.replyToExternalId).toBe('m_ours_reply_1');
+    expect(row.replyToPreviewText).toBe('Our answer');
+    expect(row.replyToSenderName?.trim()).toBeTruthy();
+  });
+
+  it('the quote snapshot survives deletion of the original message (SetNull, no cascade)', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-reply-5');
+    const original = await latestInbound(conversation.id);
+    const result = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-reply-del-1', text: 'Quoting before cleanup', replyToMessageId: original.id },
+      { adapters: mockAdapters() },
+    );
+    await prisma.communicationMessage.delete({ where: { id: original.id } });
+    const row = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: result.message.id } });
+    expect(row.replyToMessageId).toBeNull();
+    expect(row.replyToExternalId).toBe(original.externalMessageId);
+    expect(row.replyToPreviewText).toBe('Customer writes');
+    const payload = await conversationMessages(admin, conversation.id, {});
+    expect(payload.messages.find((m) => m.id === row.id)?.reply?.previewText).toBe('Customer writes');
+  });
+
+  it('retrying a failed reply re-quotes the same original', async () => {
+    const conversation = await seedConversation(PAGE_A, 'psid-reply-6');
+    const original = await latestInbound(conversation.id);
+    const captured: Array<Record<string, unknown>> = [];
+    let failFirst = true;
+    const make = (platform: 'MESSENGER') => ({
+      platform,
+      sendText: async (params: Record<string, unknown>) => {
+        captured.push(params);
+        if (failFirst) {
+          failFirst = false;
+          throw new MessagingSendError('500', 'temporary boom');
+        }
+        return { externalMessageId: 'm_retry_reply_1', status: 'SENT' as const };
+      },
+    });
+    const adapters = { MESSENGER: make('MESSENGER'), INSTAGRAM: make('MESSENGER'), WHATSAPP: make('MESSENGER') } as unknown as MessagingAdapterSet;
+    const first = await sendConversationMessage(
+      admin,
+      { conversationId: conversation.id, requestId: 'req-reply-retry-1', text: 'Retry me with quote', replyToMessageId: original.id },
+      { adapters },
+    );
+    expect(first.message.status).toBe('FAILED');
+    const retried = await retryFailedMessage(admin, first.message.id, { adapters });
+    expect(retried.message.status).toBe('SENT');
+    expect(captured).toHaveLength(2);
+    expect(captured[1]!.replyToExternalId).toBe(original.externalMessageId);
+    const row = await prisma.communicationMessage.findUniqueOrThrow({ where: { id: retried.message.id } });
+    expect(row.replyToExternalId).toBe(original.externalMessageId);
+    expect(row.replyToPreviewText).toBe('Customer writes');
+    expect(row.retriedFromMessageId).toBe(first.message.id);
   });
 });

@@ -54,6 +54,10 @@ export type NormalizedMessageEvent = {
   messageType: string;
   sentAt: Date;
   attachments: NormalizedAttachment[];
+  /** Native reply reference when the platform supplied one (Messenger/Instagram
+   *  `message.reply_to.mid`; WhatsApp `context.id`) — the external id of the
+   *  message this event replies to, else null. Display/quote data only. */
+  replyToExternalMessageId: string | null;
 };
 
 /**
@@ -153,6 +157,9 @@ function normalizeMessagingEvent(
 
   const text = typeof message.text === 'string' && message.text.length > 0 ? message.text.slice(0, MAX_TEXT_LENGTH) : null;
   const attachments = normalizeAttachments(message);
+  // Native quoted reply (Messenger/Instagram): message.reply_to.mid.
+  const replyTo = asRecord(message.reply_to);
+  const replyToExternalMessageId = replyTo ? asId(replyTo.mid) : null;
   if (!text && attachments.length === 0) return null; // nothing storable (e.g. an unsupported share)
 
   /*
@@ -180,6 +187,7 @@ function normalizeMessagingEvent(
     messageType: attachments.length > 0 ? (text ? 'text_with_attachments' : 'attachment') : 'text',
     sentAt: timestampOf(event.timestamp),
     attachments,
+    replyToExternalMessageId: replyToExternalMessageId ? replyToExternalMessageId.slice(0, 128) : null,
   };
 }
 
@@ -365,6 +373,10 @@ function normalizeWhatsAppEntry(entry: Record<string, unknown>): EntryResult {
         ignored += 1;
         continue;
       }
+      // Native quoted reply (WhatsApp): messages[].context.id is the wamid of
+      // the message this one replies to.
+      const waContext = asRecord(message.context);
+      const replyToExternalMessageId = waContext ? asId(waContext.id) : null;
       events.push({
         accountExternalId: phoneNumberId,
         platform: 'WHATSAPP',
@@ -378,6 +390,7 @@ function normalizeWhatsAppEntry(entry: Record<string, unknown>): EntryResult {
         messageType: attachments.length > 0 ? (text ? 'text_with_attachments' : 'attachment') : 'text',
         sentAt: timestampOf(message.timestamp),
         attachments,
+        replyToExternalMessageId: replyToExternalMessageId ? replyToExternalMessageId.slice(0, 128) : null,
       });
     }
 

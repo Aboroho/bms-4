@@ -305,6 +305,11 @@ function messageView(message: {
   templateName: string | null;
   templateLanguageCode: string | null;
   externalMessageId: string | null;
+  replyToMessageId: string | null;
+  replyToExternalId: string | null;
+  replyToSenderName: string | null;
+  replyToPreviewText: string | null;
+  replyToMessageType: string | null;
   attachments: Array<{
     id: string;
     type: string;
@@ -329,6 +334,16 @@ function messageView(message: {
     templateName: message.templateName,
     templateLanguageCode: message.templateLanguageCode,
     externalMessageId: message.externalMessageId,
+    reply:
+      message.replyToExternalId || message.replyToPreviewText || message.replyToMessageId
+        ? {
+            messageId: message.replyToMessageId,
+            externalId: message.replyToExternalId,
+            senderName: message.replyToSenderName ?? 'Message',
+            previewText: message.replyToPreviewText ?? 'Message',
+            messageType: message.replyToMessageType ?? 'text',
+          }
+        : null,
     attachments: message.attachments.map((attachment) => ({
       id: attachment.id,
       type: attachment.type,

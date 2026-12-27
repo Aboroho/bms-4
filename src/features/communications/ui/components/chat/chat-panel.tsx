@@ -6,8 +6,9 @@ import { toast } from 'sonner';
 import type { ChatMessageView, ChatSendState, ConversationContextView } from '../../../shared';
 import { retryConversationMessageAction, sendConversationMessageAction, syncConversationHistoryAction } from '../../../server/actions';
 import { useConversationPolling } from '../../hooks/use-conversation-polling';
+import { replyPreviewText, replySenderLabel } from '../../../domain/reply-preview';
 import { ChatMessageList } from './chat-message-list';
-import { ChatComposer, type ComposerSubmit } from './chat-composer';
+import { ChatComposer, type ComposerReplyDraft, type ComposerSubmit } from './chat-composer';
 import { ChatHeader } from './chat-header';
 import { ConversationContextPanel } from './conversation-context-panel';
 
@@ -69,6 +70,7 @@ export function ChatPanel({
   const [pollError, setPollError] = React.useState(false);
   const [confirmRetry, setConfirmRetry] = React.useState<{ id: string; detail: string } | null>(null);
   const [contextOpen, setContextOpen] = React.useState(false);
+  const [replyTarget, setReplyTarget] = React.useState<ComposerReplyDraft | null>(null);
   const pendingRef = React.useRef(new Map<string, { optimisticId: string; submit: ComposerSubmit }>()); // requestId -> optimistic attempt
   const readMarkedAtRef = React.useRef(0);
 
@@ -81,6 +83,7 @@ export function ChatPanel({
     pendingRef.current.clear();
     readMarkedAtRef.current = 0;
     setContextOpen(false);
+    setReplyTarget(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [context.id]);
 
@@ -135,6 +138,28 @@ export function ChatPanel({
     }
   }, [context.id]);
 
+  /**
+   * Arms a quoted reply to the chosen message. The preview snapshot is built
+   * here from the loaded message; the server re-derives it from the stored
+   * row at send time (the client snapshot is display-only).
+   */
+  const handleSelectReply = React.useCallback(
+    (message: ChatMessageView) => {
+      setReplyTarget({
+        messageId: message.id,
+        externalId: message.externalMessageId ?? null,
+        senderName: replySenderLabel({
+          direction: message.direction,
+          sentByName: message.sentByName,
+          customerDisplayName: message.direction === 'INBOUND' ? (context.identityName ?? context.identityUsername) : null,
+        }),
+        previewText: replyPreviewText(message),
+        messageType: message.messageType,
+      });
+    },
+    [context.identityName, context.identityUsername],
+  );
+
   const handleSend = ReactCallbackFix(async (submit: ComposerSubmit) => {
     setSending(true);
     const optimisticId = `local:${submit.requestId}`;
@@ -153,6 +178,8 @@ export function ChatPanel({
       failureCode: null,
       templateName: submit.template?.name ?? null,
       templateLanguageCode: submit.template?.language ?? null,
+      externalMessageId: null,
+      reply: submit.reply ?? null,
       attachments: attachments.map((attachment, index) => ({
         id: `local-att:${submit.requestId}:${index}`,
         type: attachment.kind,
@@ -170,6 +197,7 @@ export function ChatPanel({
         text: submit.text,
         template: submit.template,
         ...(attachments.length > 0 ? { attachments: attachments.map((attachment) => ({ uploadId: attachment.uploadId })) } : {}),
+        ...(submit.replyToMessageId ? { replyToMessageId: submit.replyToMessageId } : {}),
       });
       if (result.ok) {
         const sent = result.data;
@@ -180,6 +208,9 @@ export function ChatPanel({
         if (attachments.length > 0) {
           const units = sent.messages ?? [sent];
           const failedUnit = units.find((unit) => unit.status === 'FAILED');
+          // Reply preview clears only on a fully successful send; any failed
+          // unit keeps it armed so the retry still quotes the same message.
+          if (!failedUnit) setReplyTarget(null);
           if (failedUnit) {
             toast.error(
               failedUnit.failureCode === 'OUTCOME_UNKNOWN'
@@ -212,6 +243,8 @@ export function ChatPanel({
               : (sent.failureMessage ?? 'The message could not be sent.'),
           );
         } else {
+          // Successful send consumes the armed reply; failures keep it (above).
+          setReplyTarget(null);
           refresh();
           onActivity?.();
         }
@@ -360,6 +393,7 @@ export function ChatPanel({
         loadingOlder={loadingOlder}
         onLoadOlder={handleLoadOlder}
         onRetry={handleRetry}
+        onReply={handleSelectReply}
         platform={context.platform}
         syncing={syncing}
       />
@@ -407,7 +441,14 @@ export function ChatPanel({
         </div>
       ) : null}
 
-      <ChatComposer conversationId={context.id} sendState={sendState} sending={sending} onSend={handleSend} />
+      <ChatComposer
+        conversationId={context.id}
+        sendState={sendState}
+        sending={sending}
+        onSend={handleSend}
+        replyDraft={replyTarget}
+        onClearReply={() => setReplyTarget(null)}
+      />
 
       {contextOpen && showContextButton ? (
         <ContextSheet context={context} onClose={() => setContextOpen(false)} />

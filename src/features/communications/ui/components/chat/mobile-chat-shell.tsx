@@ -21,11 +21,22 @@ export function MobileChatShell({ children }: { children: React.ReactNode }) {
   const ref = useVisualViewport<HTMLDivElement>();
 
   React.useEffect(() => {
+    // Lock BOTH html and body for the shell's lifetime: the message list
+    // scrolls internally (overscroll-contain), and nothing may chain through
+    // to the dashboard behind. Prior values are restored verbatim on close —
+    // the list underneath keeps its own DOM/scroll/filters untouched.
+    const root = document.documentElement;
+    const previousRootOverflow = root.style.overflow;
+    const previousRootOverscroll = root.style.overscrollBehavior;
     const previousOverflow = document.body.style.overflow;
     const previousOverscroll = document.body.style.overscrollBehavior;
+    root.style.overflow = 'hidden';
+    root.style.overscrollBehavior = 'none';
     document.body.style.overflow = 'hidden';
     document.body.style.overscrollBehavior = 'none';
     return () => {
+      root.style.overflow = previousRootOverflow;
+      root.style.overscrollBehavior = previousRootOverscroll;
       document.body.style.overflow = previousOverflow;
       document.body.style.overscrollBehavior = previousOverscroll;
     };

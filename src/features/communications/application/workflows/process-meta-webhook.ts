@@ -3,6 +3,7 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { parseOrderReference } from '../../domain/order-reference';
+import { replyPreviewText, replySenderLabel } from '../../domain/reply-preview';
 import type { NormalizedMessageEvent, NormalizedStatusEvent } from '../../domain/webhook-normalize';
 import { hydrateAttachmentsForMessage } from '../commands/attachments';
 import { maybeFetchMessengerProfileAfterFirstMessage } from '../commands/messenger-profile';
@@ -412,6 +413,55 @@ export async function processSingleEvent(
         const orderReference = event.direction === 'OUTBOUND' ? parseOrderReference(event.text) : null;
 
         /*
+         * 4b. Native reply reference (message.reply_to.mid / WhatsApp
+         * context.id): resolve the quoted original INSIDE this conversation
+         * and snapshot its sender/preview server-side, so the quote renders
+         * even if the original row later disappears. The FK is nullable and
+         * SetNull on delete — snapshot columns carry the rendering alone.
+         */
+        let replySnapshot: {
+          replyToMessageId: string | null;
+          replyToExternalId: string;
+          replyToSenderName: string;
+          replyToPreviewText: string;
+          replyToMessageType: string;
+        } | null = null;
+        if (event.replyToExternalMessageId) {
+          const original = await tx.communicationMessage.findFirst({
+            where: { conversationId: conversation.id, externalMessageId: event.replyToExternalMessageId },
+            select: {
+              id: true,
+              direction: true,
+              sentByName: true,
+              text: true,
+              messageType: true,
+              attachments: { select: { type: true, filename: true }, take: 1 },
+            },
+          });
+          replySnapshot = original
+            ? {
+                replyToMessageId: original.id,
+                replyToExternalId: event.replyToExternalMessageId,
+                replyToSenderName: replySenderLabel({
+                  direction: original.direction,
+                  sentByName: original.sentByName,
+                  customerDisplayName: original.direction === 'INBOUND' ? (identity.displayName ?? event.customerDisplayName) : null,
+                }),
+                replyToPreviewText: replyPreviewText(original),
+                replyToMessageType: original.messageType.slice(0, 30),
+              }
+            : {
+                // Original not stored (e.g. it predates the connection) — keep
+                // the bare external reference with a neutral quote.
+                replyToMessageId: null,
+                replyToExternalId: event.replyToExternalMessageId,
+                replyToSenderName: event.direction === 'OUTBOUND' ? 'Page' : 'Customer',
+                replyToPreviewText: 'Message',
+                replyToMessageType: 'text',
+              };
+        }
+
+        /*
          * 5a. Reconcile outgoing echoes with composer sends. A message this app
          * sent through the Send API is stored first with a provisional id
          * ("pending:<requestId>") and status PENDING/SENDING — its echo
@@ -436,6 +486,9 @@ export async function processSingleEvent(
                 status: upgradeStatus(pending.status, 'SENT'),
                 sentAt: event.sentAt,
                 ...(orderReference ? { orderReference: orderReference.orderCode, isSystemReference: true } : {}),
+                // Preserve/attach the native reply quote when the composer
+                // row does not already carry one.
+                ...(replySnapshot && !pending.replyToExternalId ? replySnapshot : {}),
               },
             });
             await applyPendingStatusesForMessage(tx, { accountId: account.id, externalMessageId: event.externalMessageId, messageId: pending.id });
@@ -494,6 +547,7 @@ export async function processSingleEvent(
             sentAt: event.sentAt,
             orderReference: orderReference?.orderCode ?? null,
             isSystemReference: orderReference !== null,
+            ...(replySnapshot ?? {}),
             attachments: {
               create: event.attachments.map((attachment) => ({
                 externalAttachmentId: attachment.externalAttachmentId,

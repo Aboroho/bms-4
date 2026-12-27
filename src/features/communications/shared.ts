@@ -153,6 +153,18 @@ export type ChatMessageView = {
   templateLanguageCode: string | null;
   externalMessageId?: string | null;
   /**
+   * Quoted-reply metadata (null/absent on ordinary messages). The snapshot
+   * carries the quote's sender/preview independently of whether the
+   * replied-to row still exists, so originals can be removed safely.
+   */
+  reply?: {
+    messageId: string | null;
+    externalId: string | null;
+    senderName: string;
+    previewText: string;
+    messageType: string;
+  } | null;
+  /**
    * Media on this message. `url` is ALWAYS the protected internal media
    * endpoint URL when the binary is stored (never a temporary Meta URL or
    * a filesystem path); it is null while no binary has been persisted yet
@@ -215,8 +227,6 @@ export type ConversationContextView = {
 export type ChatSendState = {
   canSend: boolean;
   blockedReason: string | null;
-  templateRequired: boolean;
-  windowExpiresAt: string | null;
   platform: CommunicationPlatformKey;
   accountConnected: boolean;
 };

@@ -1,10 +1,9 @@
 'use client';
 
 import * as React from 'react';
-import { AlertTriangle, Paperclip, SendHorizontal, ShieldAlert } from 'lucide-react';
+import { LayoutTemplate, Paperclip, Reply, SendHorizontal, ShieldAlert, X } from 'lucide-react';
 import { toast } from 'sonner';
-import type { ChatSendState } from '../../../shared';
-import { describeWindowRemaining } from '../../../domain/messaging-policy';
+import type { ChatMessageView, ChatSendState } from '../../../shared';
 import {
   attachmentAcceptAttribute,
   MAX_ATTACHMENTS_PER_SEND,
@@ -22,10 +21,14 @@ import { AttachmentPreviewStrip, type PendingAttachmentPreview } from './attachm
  * decide acceptance immediately, with a clear reason on rejection), shown
  * in a preview strip above the input, and sent together with the typed
  * text as one logical message. Enter sends, Shift+Enter inserts a newline.
- * The send state (permission, connection, 24-hour window) is computed
- * server-side and rendered as understandable banners — never a silent
- * failure. On mobile the composer docks to the visible viewport bottom
- * (see MobileChatShell/useVisualViewport), safe-area padded.
+ * The composer is available whenever the account is connected and the user
+ * may send — BMS never pre-blocks on the platforms' 24-hour windows; Meta's
+ * own refusal (if any) comes back on the failed message. WhatsApp templates
+ * are an explicit toggle, never a forced replacement. A reply target shows
+ * as a preview bar above the input (sender + quoted text, cancellable) and
+ * rides along with the next send. On mobile the composer docks to the
+ * visible viewport bottom (see MobileChatShell/useVisualViewport),
+ * safe-area padded.
  */
 
 export type ComposerAttachmentRef = {
@@ -42,6 +45,19 @@ export type ComposerSubmit = {
   template: { name: string; language: string } | null;
   requestId: string;
   attachments?: ComposerAttachmentRef[];
+  /** BMS id of the message being replied to (server re-validates it). */
+  replyToMessageId?: string | null;
+  /** Display snapshot for the optimistic quoted bubble. */
+  reply?: ChatMessageView['reply'];
+};
+
+/** The reply preview shown above the input while a reply is armed. */
+export type ComposerReplyDraft = {
+  messageId: string;
+  externalId: string | null;
+  senderName: string;
+  previewText: string;
+  messageType: string;
 };
 
 export function ChatComposer({
@@ -49,27 +65,37 @@ export function ChatComposer({
   sendState,
   sending,
   onSend,
+  replyDraft = null,
+  onClearReply,
 }: {
   /** Needed to stage attachments server-side; optional for isolated renders. */
   conversationId?: string;
   sendState: ChatSendState;
   sending: boolean;
   onSend: (submit: ComposerSubmit) => void;
+  /** Armed reply quote (sender + preview) shown above the input. */
+  replyDraft?: ComposerReplyDraft | null;
+  onClearReply?: () => void;
 }) {
   const [text, setText] = React.useState('');
   const [templateName, setTemplateName] = React.useState('');
   const [templateLanguage, setTemplateLanguage] = React.useState('en');
+  const [templateMode, setTemplateMode] = React.useState(false);
   const [pending, setPending] = React.useState<PendingAttachmentPreview[]>([]);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  const windowRemaining = React.useMemo(
-    () => (sendState.canSend && sendState.windowExpiresAt ? describeWindowRemaining(new Date(sendState.windowExpiresAt)) : null),
-    [sendState.canSend, sendState.windowExpiresAt],
-  );
-
   const blocked = !sendState.canSend;
-  const showTemplateForm = sendState.templateRequired && sendState.platform === 'WHATSAPP';
+  const isWhatsApp = sendState.platform === 'WHATSAPP';
+  const showTemplateForm = templateMode && isWhatsApp && !blocked;
+
+  // Arming a reply moves focus to the input so staff can type immediately.
+  // preventScroll: the reply bar/composer are already on screen — never let
+  // the browser jump the page (or the message list) to reveal the caret.
+  const replyMessageId = replyDraft?.messageId ?? null;
+  React.useEffect(() => {
+    if (replyMessageId) textareaRef.current?.focus({ preventScroll: true });
+  }, [replyMessageId]);
   const uploading = pending.some((item) => item.uploading);
   const readyAttachments = pending.filter((item) => item.uploadId && !item.uploading);
 
@@ -163,11 +189,24 @@ export function ChatComposer({
     });
   };
 
+  const replyPayload = replyDraft
+    ? {
+        replyToMessageId: replyDraft.messageId,
+        reply: {
+          messageId: replyDraft.messageId,
+          externalId: replyDraft.externalId,
+          senderName: replyDraft.senderName,
+          previewText: replyDraft.previewText,
+          messageType: replyDraft.messageType,
+        },
+      }
+    : {};
+
   const submit = () => {
     if (sending || uploading) return;
     if (showTemplateForm) {
       if (!templateName.trim()) return;
-      onSend({ text: null, template: { name: templateName.trim(), language: templateLanguage.trim() || 'en' }, requestId: generateIdempotencyKey() });
+      onSend({ text: null, template: { name: templateName.trim(), language: templateLanguage.trim() || 'en' }, requestId: generateIdempotencyKey(), ...replyPayload });
       setTemplateName('');
       return;
     }
@@ -177,6 +216,7 @@ export function ChatComposer({
       text: value || null,
       template: null,
       requestId: generateIdempotencyKey(),
+      ...replyPayload,
       attachments: readyAttachments.map((item) => ({
         uploadId: item.uploadId!,
         filename: item.filename,
@@ -210,22 +250,29 @@ export function ChatComposer({
           <span>{sendState.blockedReason}</span>
         </p>
       ) : null}
-      {!blocked && windowRemaining ? (
-        <p className="mb-1.5 flex items-center gap-1 text-[11px] text-muted-foreground">
-          <AlertTriangle className="size-3" aria-hidden />
-          {windowRemaining} — outside Meta’s 24-hour reply window this composer locks automatically.
-        </p>
+      {replyDraft && !blocked ? (
+        <div
+          className="mb-2 flex items-start gap-2 rounded-md border-l-4 border-primary bg-muted/60 px-2.5 py-1.5"
+          data-chat-reply-preview
+        >
+          <Reply className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-xs font-semibold leading-tight">{replyDraft.senderName}</p>
+            <p className="truncate text-xs leading-snug text-muted-foreground">{replyDraft.previewText}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClearReply}
+            className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            aria-label="Cancel reply"
+            data-chat-reply-cancel
+          >
+            <X className="size-4" aria-hidden />
+          </button>
+        </div>
       ) : null}
       {showTemplateForm ? (
         <>
-          <p className="mb-2 flex items-start gap-1.5 rounded-md border border-amber-300/50 bg-amber-50 px-2.5 py-2 text-xs text-amber-900 dark:border-amber-700/40 dark:bg-amber-950/40 dark:text-amber-200">
-            <ShieldAlert className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-            <span>
-              {sendState.windowExpiresAt
-                ? 'The 24-hour WhatsApp customer service window has closed. WhatsApp only delivers an approved template message until the customer replies — enter a template that is approved for this number.'
-                : 'No customer message has been captured in this conversation yet, so there is no open 24-hour window. WhatsApp requires an approved template message to start the conversation — enter a template that is approved for this number.'}
-            </span>
-          </p>
           <div className="flex flex-wrap items-center gap-2">
             <input
               type="text"
@@ -251,10 +298,30 @@ export function ChatComposer({
             >
               <SendHorizontal className="size-4" aria-hidden /> Send template
             </button>
+            <button
+              type="button"
+              onClick={() => setTemplateMode(false)}
+              className="inline-flex min-h-10 items-center rounded-md border px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted"
+            >
+              Write a message instead
+            </button>
           </div>
         </>
       ) : (
         <>
+          {isWhatsApp && !blocked ? (
+            <div className="mb-1 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setTemplateMode(true)}
+                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-muted"
+                aria-pressed={templateMode}
+                data-chat-template-toggle
+              >
+                <LayoutTemplate className="size-3.5" aria-hidden /> Send as template
+              </button>
+            </div>
+          ) : null}
           <AttachmentPreviewStrip items={pending} onRemove={removePending} />
           <div className="flex items-end gap-1.5">
             <button
@@ -294,7 +361,7 @@ export function ChatComposer({
               }}
               rows={1}
               disabled={blocked || sending}
-              placeholder={blocked ? 'Replying is currently unavailable' : 'Type a message…'}
+              placeholder={blocked ? 'Replying is unavailable' : 'Type a message…'}
               className="max-h-28 min-h-10 flex-1 resize-none overflow-y-auto rounded-md border bg-background px-3 py-2 text-base sm:text-sm disabled:opacity-60"
               aria-label="Message"
             />

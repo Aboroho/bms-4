@@ -372,6 +372,7 @@ export async function sendConversationMessageAction(
       text: parsed.data.text ?? null,
       template: parsed.data.template ?? null,
       attachments: parsed.data.attachments ?? null,
+      replyToMessageId: parsed.data.replyToMessageId ?? null,
     });
     return ok({
       ...result.message,

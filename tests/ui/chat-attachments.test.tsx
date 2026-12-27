@@ -162,7 +162,7 @@ describe('ChatMessageList with media', () => {
 });
 
 function sendState(overrides: Partial<ChatSendState> = {}): ChatSendState {
-  return { canSend: true, blockedReason: null, templateRequired: false, windowExpiresAt: null, platform: 'MESSENGER', accountConnected: true, ...overrides };
+  return { canSend: true, blockedReason: null, platform: 'MESSENGER', accountConnected: true, ...overrides };
 }
 
 describe('ChatComposer attachments', () => {

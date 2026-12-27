@@ -16,6 +16,18 @@ import { InboxShell, type SelectedConversation } from '@/features/communications
 export const metadata: Metadata = { title: 'Conversations' };
 
 /**
+ * Bounded inbox area: the page itself never scrolls — the conversation list
+ * and the open chat own their internal scroll regions. The height subtracts
+ * the fixed dashboard chrome around <main> (Topbar h-16, main top padding,
+ * the compact title row, the gap, and main's bottom padding incl. the
+ * mobile bottom-nav clearance) so the total is exactly one viewport tall on
+ * every breakpoint instead of relying on the inbox guessing at offsets.
+ * Slight over-subtraction leaves a small gap rather than a page scrollbar.
+ */
+const PAGE_BOUND_CLASS =
+  'flex h-[max(18rem,calc(100dvh-16.5rem-env(safe-area-inset-bottom,0px)))] min-h-0 flex-col gap-2 sm:h-[max(18rem,calc(100dvh-17rem-env(safe-area-inset-bottom,0px)))] md:h-[max(18rem,calc(100dvh-10.5rem))]';
+
+/**
  * The global conversations inbox.
  *
  * Visible to staff holding `communications.history.view` in ANY assigned
@@ -32,13 +44,15 @@ export default async function CommunicationsPage({ searchParams }: { searchParam
   const storeIds = await communicationStoreIdsFor(user, 'communications.history.view');
   if (storeIds.length === 0) {
     return (
-      <div className="space-y-5">
-        <PageHeader title="Conversations" description="Unified Messenger, Instagram and WhatsApp conversations." breadcrumbs={[{ label: 'Conversations' }]} />
-        <EmptyState
-          icon={MessageCircle}
-          title="No conversation access"
-          description="You do not have conversation access in any store. Ask an administrator for the “View communication history” permission."
-        />
+      <div className={PAGE_BOUND_CLASS} data-communications-page>
+        <PageHeader title="Conversations" className="shrink-0 border-b-0 pb-0 sm:pb-0" />
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <EmptyState
+            icon={MessageCircle}
+            title="No conversation access"
+            description="You do not have conversation access in any store. Ask an administrator for the “View communication history” permission."
+          />
+        </div>
       </div>
     );
   }
@@ -68,18 +82,16 @@ export default async function CommunicationsPage({ searchParams }: { searchParam
   }
 
   return (
-    <div className="space-y-4">
-      <PageHeader
-        title="Conversations"
-        description="Messenger, Instagram and WhatsApp conversations across your permitted stores. Incoming messages arrive through the Meta webhook; the open chat refreshes every few seconds from the database."
-        breadcrumbs={[{ label: 'Conversations' }]}
-      />
-      <InboxShell
-        initialItems={page.items}
-        initialStores={page.stores}
-        initialAccounts={page.accounts}
-        initialSelected={initialSelected}
-      />
+    <div className={PAGE_BOUND_CLASS} data-communications-page>
+      <PageHeader title="Conversations" className="shrink-0 border-b-0 pb-0 sm:pb-0" />
+      <div className="min-h-0 flex-1">
+        <InboxShell
+          initialItems={page.items}
+          initialStores={page.stores}
+          initialAccounts={page.accounts}
+          initialSelected={initialSelected}
+        />
+      </div>
     </div>
   );
 }

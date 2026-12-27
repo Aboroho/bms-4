@@ -14,7 +14,7 @@ import {
   MessagingSendError,
   type MessagingAdapterSet,
 } from '../../infrastructure/messaging/adapters';
-import { evaluateSendPolicy, type SendPolicyDecision } from '../../domain/messaging-policy';
+import { replyPreviewText, replySenderLabel } from '../../domain/reply-preview';
 import {
   attachmentKindOf,
   extensionForMime,
@@ -41,10 +41,11 @@ import type { ChatSendState } from '../../shared';
  *  3. idempotency — the client supplies a requestId; submitting the SAME
  *     attempt again returns the already-created message instead of sending
  *     twice;
- *  4. platform rules — the 24h Messenger/Instagram messaging windows and the
- *     WhatsApp customer-service window are enforced here, with an
- *     understandable reason for every blocked send (WhatsApp outside the
- *     window requires an approved template);
+ *  4. platform authority — BMS does NOT pre-judge the 24-hour messaging
+ *     windows: every composed send is attempted against the platform API and
+ *     Meta's own acceptance/refusal decides the outcome (a refusal is stored
+ *     as FAILED with Meta's understandable reason). Only authorization,
+ *     account-connection and payload validation gate a send here;
  *  5. persistence first — the message is stored with status SENDING and a
  *     provisional external id ("pending:<requestId>") BEFORE the platform
  *     call, so a webhook echo that arrives during the call can reconcile
@@ -87,6 +88,13 @@ export type SendMessageInput = {
    * duplicates a unit that already went out.
    */
   attachments?: Array<{ uploadId: string }> | null;
+  /**
+   * Optional reply target: the BMS id of the message being replied to. The
+   * client supplies ONLY this id — the target is re-resolved and validated
+   * server-side (same conversation, real provider id) and its snapshot is
+   * derived from the stored row, never from the client.
+   */
+  replyToMessageId?: string | null;
 };
 
 /** A server-resolved attachment ready for one send unit (fresh staged upload or a retry’s stored file). */
@@ -127,6 +135,66 @@ export type RetryMessageResult = {
 
 const SENT_MESSAGE_SELECT = { id: true, status: true, externalMessageId: true, failureMessage: true, failureCode: true } as const;
 
+/**
+ * A server-resolved reply target: the relational link plus the display
+ * snapshot derived from the stored original message. `externalId` is the
+ * platform id used for native reply payloads (null when the snapshot came
+ * from a retired row whose provider id is no longer usable).
+ */
+export type ResolvedReply = {
+  messageId: string | null;
+  externalId: string | null;
+  senderName: string;
+  previewText: string;
+  messageType: string;
+};
+
+/**
+ * Resolves and validates a client-supplied reply target against the database.
+ * The target must belong to THIS conversation and carry a real provider
+ * message id — provisional rows ("pending:<requestId>", still sending, or
+ * failed before Meta answered) and foreign-conversation ids are rejected.
+ * Nothing about the target is trusted from the client beyond its id.
+ */
+async function resolveReplyTarget(conversation: LoadedConversation, replyToMessageId: string): Promise<ResolvedReply> {
+  const target = await prisma.communicationMessage.findUnique({
+    where: { id: replyToMessageId },
+    select: {
+      id: true,
+      conversationId: true,
+      externalMessageId: true,
+      status: true,
+      direction: true,
+      sentByName: true,
+      text: true,
+      messageType: true,
+      attachments: { select: { type: true, filename: true }, take: 1 },
+    },
+  });
+  const invalid = () =>
+    new ValidationError('That message can no longer be replied to. Pick another message, or send without a reply.');
+  if (!target || target.conversationId !== conversation.id) throw invalid();
+  if (
+    !target.externalMessageId ||
+    target.externalMessageId.startsWith('pending:') ||
+    target.status === 'PENDING' ||
+    target.status === 'SENDING'
+  ) {
+    throw invalid();
+  }
+  return {
+    messageId: target.id,
+    externalId: target.externalMessageId,
+    senderName: replySenderLabel({
+      direction: target.direction,
+      sentByName: target.sentByName,
+      customerDisplayName: target.direction === 'INBOUND' ? conversation.identity.displayName : null,
+    }),
+    previewText: replyPreviewText(target),
+    messageType: target.messageType.slice(0, 30),
+  };
+}
+
 type LoadedConversation = NonNullable<Awaited<ReturnType<typeof loadConversation>>>;
 
 async function loadConversation(conversationId: string) {
@@ -145,7 +213,7 @@ async function loadConversation(conversationId: string) {
           encryptedAccessToken: true,
         },
       },
-      identity: { select: { id: true, externalUserId: true, customerId: true } },
+      identity: { select: { id: true, externalUserId: true, customerId: true, displayName: true } },
     },
   });
 }
@@ -153,7 +221,10 @@ async function loadConversation(conversationId: string) {
 /**
  * The conversation's send state for the composer UI — computed server-side,
  * never trusted from the client. Viewing staff without `communications.send`
- * get an explicit blocked reason instead of a hidden composer.
+ * get an explicit blocked reason instead of a hidden composer. The 24-hour
+ * messaging windows are deliberately NOT represented here: BMS always lets
+ * staff attempt the send and surfaces Meta's own refusal on the failed
+ * message instead of pre-blocking the composer.
  */
 export async function conversationSendState(
   user: SessionUser,
@@ -171,8 +242,6 @@ export async function conversationSendState(
     return {
       canSend: false,
       blockedReason: 'You can read this conversation but do not have permission to reply. Ask an administrator for the "Send conversation messages" permission in this store.',
-      templateRequired: false,
-      windowExpiresAt: null,
       platform,
       accountConnected: conversation.account.connectionStatus === 'CONNECTED' && Boolean(conversation.account.encryptedAccessToken),
     };
@@ -186,32 +255,12 @@ export async function conversationSendState(
         conversation.account.connectionStatus === 'DISCONNECTED'
           ? 'The connected account for this conversation has been disconnected. Reconnect it on the Meta settings page to reply here.'
           : 'This conversation\'s account has a credential problem or no stored credentials. Check it on the Meta settings page.',
-      templateRequired: false,
-      windowExpiresAt: null,
       platform,
       accountConnected: false,
     };
   }
 
-  const policy: SendPolicyDecision = evaluateSendPolicy({ platform, lastInboundAt: conversation.lastInboundAt });
-  if (!policy.allowed) {
-    return {
-      canSend: policy.templateRequired, // WhatsApp: templates remain possible outside the window
-      blockedReason: policy.reason,
-      templateRequired: policy.templateRequired,
-      windowExpiresAt: policy.windowExpiresAt?.toISOString() ?? null,
-      platform,
-      accountConnected: true,
-    };
-  }
-  return {
-    canSend: true,
-    blockedReason: null,
-    templateRequired: false,
-    windowExpiresAt: policy.windowExpiresAt?.toISOString() ?? null,
-    platform,
-    accountConnected: true,
-  };
+  return { canSend: true, blockedReason: null, platform, accountConnected: true };
 }
 
 /** Decrypts the account token, failing with an actionable conflict (never a raw key error). */
@@ -242,11 +291,17 @@ export async function sendConversationMessage(
   // 1. Sending permission, in the account's store — separate from viewing.
   requireResourceStorePermission(actor, conversation.account.storeId, 'communications.send');
 
+  // Reply target (optional): resolved and validated server-side BEFORE any
+  // idempotent return, so an invalid target is refused outright instead of
+  // silently sending an unquoted message. Only the target's id comes from
+  // the client; the snapshot is derived from the stored row.
+  const reply = input.replyToMessageId ? await resolveReplyTarget(conversation, input.replyToMessageId) : null;
+
   // Attachment sends fan out into one lifecycle unit per attachment (plus a
   // text unit when the caption cannot ride on a media message).
   if (input.attachments && input.attachments.length > 0) {
     if (input.template) throw new ValidationError('A template message cannot carry attachments. Send the template on its own, or attach files without a template.');
-    return sendMessageWithAttachments(actor, conversation, { requestId, text: input.text ?? null, attachments: input.attachments }, options);
+    return sendMessageWithAttachments(actor, conversation, { requestId, text: input.text ?? null, attachments: input.attachments, reply }, options);
   }
 
   // 2. Idempotency: resubmitting the SAME attempt (double-click, client
@@ -261,7 +316,7 @@ export async function sendConversationMessage(
     return { message: existing, duplicate: true };
   }
 
-  return { message: await executeConfirmedSend(actor, conversation, { requestId, text: input.text ?? null, template: input.template ?? null, retriedFromMessageId: null }, options), duplicate: false };
+  return { message: await executeConfirmedSend(actor, conversation, { requestId, text: input.text ?? null, template: input.template ?? null, retriedFromMessageId: null, reply }, options), duplicate: false };
 }
 
 /**
@@ -321,13 +376,13 @@ async function resolveStagedAttachments(
  *
  * Caption placement: WhatsApp captions ride on the first caption-capable
  * media (image/video/document); everywhere else the caption is sent as its
- * own text message first. Attachments obey the same 24-hour policy as free
- * text (enforced per unit in executeConfirmedSend).
+ * own text message first. Like free text, attachment units are always
+ * attempted — the platform's own acceptance/refusal decides the outcome.
  */
 async function sendMessageWithAttachments(
   actor: SessionUser,
   conversation: LoadedConversation,
-  input: { requestId: string; text: string | null; attachments: Array<{ uploadId: string }> },
+  input: { requestId: string; text: string | null; attachments: Array<{ uploadId: string }>; reply: ResolvedReply | null },
   options: { adapters?: MessagingAdapterSet },
 ): Promise<SendMessageResult> {
   const platform = conversation.account.platform as 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP';
@@ -380,7 +435,17 @@ async function sendMessageWithAttachments(
     const view = await executeConfirmedSend(
       actor,
       conversation,
-      { requestId: rid, text: unit.text, template: null, retriedFromMessageId: null, attachment: unit.attachment },
+      {
+        requestId: rid,
+        text: unit.text,
+        template: null,
+        retriedFromMessageId: null,
+        attachment: unit.attachment,
+        // The quoted reply rides on the FIRST unit (the caption, or the
+        // first attachment when there is none) — quoting it on every file
+        // in a multi-attachment send would spam the customer's thread.
+        reply: i === 0 ? input.reply : null,
+      },
       options,
     );
     views.push(view);
@@ -406,6 +471,8 @@ async function executeConfirmedSend(
     template: { name: string; language: string } | null;
     retriedFromMessageId: string | null;
     attachment?: ResolvedAttachment | null;
+    /** Server-resolved reply quote for this attempt (null = ordinary send). */
+    reply: ResolvedReply | null;
   },
   options: { adapters?: MessagingAdapterSet } = {},
 ): Promise<SentMessageView> {
@@ -415,10 +482,11 @@ async function executeConfirmedSend(
   }
   const accessToken = decryptAccountToken(conversation.account.encryptedAccessToken);
 
-  // Platform messaging rules. Attachments follow the free-form rules: they
-  // are allowed only inside the open 24-hour window — an approved WhatsApp
-  // template is the ONLY thing allowed outside it, and an attachment can
-  // never bypass the window.
+  // Payload validation only. The 24-hour messaging windows are NOT policed
+  // here: the platform API is the authority, so free text and attachments
+  // are always attempted and Meta's refusal (when it happens) is stored as
+  // the failed message's reason. WhatsApp templates remain an explicit
+  // composer choice, sendable at any time.
   const text = attempt.text?.trim() || null;
   const template = attempt.template ? { name: attempt.template.name.trim(), language: attempt.template.language.trim() } : null;
   const attachment = attempt.attachment ?? null;
@@ -432,14 +500,6 @@ async function executeConfirmedSend(
   }
   if (template && (!template.name || !template.language)) {
     throw new ValidationError('A template name and language are required.');
-  }
-  const policy = evaluateSendPolicy({ platform, lastInboundAt: conversation.lastInboundAt });
-  if (!policy.allowed) {
-    if (!attachment && policy.templateRequired && template) {
-      // WhatsApp outside the 24h window with an approved template — allowed.
-    } else {
-      throw new ValidationError(policy.reason);
-    }
   }
   if (attachment) {
     const validation = validateAttachmentForPlatform(platform, { mimeType: attachment.mimeType, kind: attachment.kind }, attachment.sizeBytes);
@@ -479,6 +539,17 @@ async function executeConfirmedSend(
       templateName: template?.name ?? null,
       templateLanguageCode: template?.language ?? null,
       retriedFromMessageId: attempt.retriedFromMessageId,
+      // Reply quote snapshot (server-resolved) — persisted on the provisional
+      // row so every path (success, echo merge, failure, retry) keeps it.
+      ...(attempt.reply
+        ? {
+            replyToMessageId: attempt.reply.messageId,
+            replyToExternalId: attempt.reply.externalId,
+            replyToSenderName: attempt.reply.senderName,
+            replyToPreviewText: attempt.reply.previewText,
+            replyToMessageType: attempt.reply.messageType,
+          }
+        : {}),
       sentAt: new Date(),
       requestId: attempt.requestId,
       sentByUserId: actor.id,
@@ -543,6 +614,10 @@ async function executeConfirmedSend(
     if (attachment && !adapter.sendAttachment) {
       throw new MessagingSendError('ATTACHMENT_UNSUPPORTED', 'Sending attachments is not supported for this platform in this integration.');
     }
+    // Native reply context rides on text/attachment sends only. WhatsApp
+    // templates never carry it (Meta shows no quote bubble for template
+    // replies); the BMS reply relation is still stored above either way.
+    const replyToExternalId = !template ? (attempt.reply?.externalId ?? null) : null;
     const result = attachment
       ? await adapter.sendAttachment!({
           accountExternalId,
@@ -553,6 +628,7 @@ async function executeConfirmedSend(
           mimeType: attachment.mimeType,
           kind: attachment.kind,
           caption: text,
+          replyToExternalId,
         })
       : template && adapter.sendTemplate
         ? await adapter.sendTemplate({
@@ -567,6 +643,7 @@ async function executeConfirmedSend(
             accessToken,
             recipientExternalId: conversation.identity.externalUserId,
             text: text!,
+            replyToExternalId,
           });
 
     // Success: store the platform's real message id and SENT status —
@@ -595,13 +672,30 @@ async function executeConfirmedSend(
         // The echo already created a message with this id: merge instead of duplicating.
         const echoMessage = await prisma.communicationMessage.findUnique({
           where: { conversationId_externalMessageId: { conversationId: conversation.id, externalMessageId: result.externalMessageId } },
-          select: { id: true },
+          select: { id: true, replyToExternalId: true },
         });
         if (echoMessage) {
           await prisma.$transaction(async (tx) => {
             await tx.communicationMessage.update({
               where: { id: echoMessage.id },
-              data: { status: 'SENT', sentByUserId: actor.id, sentByName: actor.name?.slice(0, 150) ?? null, requestId: attempt.requestId },
+              data: {
+                status: 'SENT',
+                sentByUserId: actor.id,
+                sentByName: actor.name?.slice(0, 150) ?? null,
+                requestId: attempt.requestId,
+                // The echo webhook normally captured the same quote itself;
+                // copy the provisional row's snapshot only when it has none,
+                // so reconciliation never LOSES reply metadata.
+                ...(attempt.reply && !echoMessage.replyToExternalId
+                  ? {
+                      replyToMessageId: attempt.reply.messageId,
+                      replyToExternalId: attempt.reply.externalId,
+                      replyToSenderName: attempt.reply.senderName,
+                      replyToPreviewText: attempt.reply.previewText,
+                      replyToMessageType: attempt.reply.messageType,
+                    }
+                  : {}),
+              },
             });
             await applyPendingStatusesForMessage(tx, {
               accountId: conversation.account.id,
@@ -702,6 +796,18 @@ export async function retryFailedMessage(
             sentByUserId: failed.sentByUserId ?? actor.id,
             sentByName: failed.sentByName,
             requestId: failed.requestId,
+            // The adopted echo already carries the same native quote; only
+            // fill it from the failed attempt when the echo somehow lacks
+            // one, so reconciliation never loses reply metadata.
+            ...(failed.replyToExternalId && !adopted.replyToExternalId
+              ? {
+                  replyToMessageId: failed.replyToMessageId,
+                  replyToExternalId: failed.replyToExternalId,
+                  replyToSenderName: failed.replyToSenderName ?? 'Page',
+                  replyToPreviewText: failed.replyToPreviewText ?? 'Message',
+                  replyToMessageType: failed.replyToMessageType ?? 'text',
+                }
+              : {}),
           },
         });
       });
@@ -755,6 +861,19 @@ export async function retryFailedMessage(
     orderBy: { createdAt: 'asc' },
   });
 
+  // A retry re-quotes the same original: the failed attempt's stored
+  // snapshot is authoritative (the original may be gone by now), with the
+  // current relational link nulled while the snapshot still renders.
+  const retryReply: ResolvedReply | null = failed.replyToExternalId
+    ? {
+        messageId: failed.replyToMessageId,
+        externalId: failed.replyToExternalId,
+        senderName: failed.replyToSenderName ?? 'Page',
+        previewText: failed.replyToPreviewText ?? 'Message',
+        messageType: failed.replyToMessageType ?? 'text',
+      }
+    : null;
+
   if (storedAttachments.length === 0) {
     if (!template && !(text?.trim())) {
       throw new ValidationError('This failed message has no content left to retry.');
@@ -764,7 +883,7 @@ export async function retryFailedMessage(
     const message = await executeConfirmedSend(
       actor,
       conversation,
-      { requestId: randomUUID(), text, template, retriedFromMessageId: failed.id },
+      { requestId: randomUUID(), text, template, retriedFromMessageId: failed.id, reply: retryReply },
       options,
     );
     await recordActivity(prisma, actor, {
@@ -807,6 +926,7 @@ export async function retryFailedMessage(
       template: null,
       retriedFromMessageId: failed.id,
       attachment: resolvedAttachment,
+      reply: retryReply,
     },
     options,
   );
@@ -832,7 +952,7 @@ async function reconcileAmbiguousEcho(failed: {
   conversationId: string;
   text: string | null;
   sentAt: Date;
-}): Promise<{ id: string } | null> {
+}): Promise<{ id: string; replyToExternalId: string | null } | null> {
   if (!failed.text || failed.text.startsWith('[template:')) return null; // template sends have no text echo to match
   return prisma.communicationMessage.findFirst({
     where: {
@@ -846,7 +966,7 @@ async function reconcileAmbiguousEcho(failed: {
       id: { not: failed.id },
     },
     orderBy: { sentAt: 'asc' },
-    select: { id: true },
+    select: { id: true, replyToExternalId: true },
   });
 }
 

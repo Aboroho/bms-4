@@ -50,6 +50,8 @@ export const sendMessageSchema = z.object({
     .max(10)
     .optional()
     .nullable(),
+  /** Optional reply target (BMS message id) — re-validated server-side against the DB. */
+  replyToMessageId: z.string().trim().min(1).max(64).optional().nullable(),
 });
 
 export const conversationIdSchema = z.object({

@@ -86,6 +86,23 @@ test.beforeAll(async () => {
     `m-e2echat-5-${suffix}`, 'INBOUND', 'RECEIVED', psid, pageId, 'text', 'Great, thank you!', new Date(Date.now() - 60_000),
   ]);
 
+  // Filler conversations so the mobile list actually overflows its container
+  // (list-scroll behaviour needs a scrollable rows region).
+  for (let i = 0; i < 15; i += 1) {
+    const fillerIdentityId = `idn-e2echat-list-${i}-${suffix}`;
+    const fillerConversationId = `cnv-e2echat-list-${i}-${suffix}`;
+    await execSetup(
+      `INSERT INTO "CommunicationIdentity" (id, "accountId", "externalUserId", "displayName", username, "updatedAt")
+       VALUES ($1, $2, $3, $4, $5, now())`,
+      [fillerIdentityId, accountId, `psid-e2echat-list-${i}-${suffix}`, `List Filler ${i} ${suffix}`, `list.filler.${i}.${suffix}`],
+    );
+    await execSetup(
+      `INSERT INTO "CommunicationConversation" (id, "accountId", "identityId", "lastMessageAt", "lastMessagePreview", "lastInboundAt", "updatedAt")
+       VALUES ($1, $2, $3, now() - interval '${10 + i} minutes', 'Filler preview ${i}', now() - interval '${10 + i} minutes', now())`,
+      [fillerConversationId, accountId, fillerIdentityId],
+    );
+  }
+
   // Durable stored media for the inbound image (same layout the app writes).
   const dir = path.join(uploadRoot(), 'communications', 'messages', imageMessageId);
   await fs.mkdir(dir, { recursive: true });
@@ -104,7 +121,17 @@ test.afterAll(async () => {
 
 async function openConversation(page: import('@playwright/test').Page) {
   await page.goto('/communications');
-  await page.getByText(customerName).first().click();
+  // Prefer the mobile tree when present: during hydration the desktop tree
+  // renders first and unmounts on the isMobile flip, so a global first-match
+  // click can hit the transient desktop row and race the flip. Desktop
+  // projects have no [data-inbox-mobile] and fall through to the global row.
+  const mobileRow = page.locator('[data-inbox-mobile]').getByText(customerName).first();
+  await mobileRow.waitFor({ state: 'visible', timeout: 1500 }).catch(() => undefined);
+  if (await mobileRow.isVisible().catch(() => false)) {
+    await mobileRow.click();
+  } else {
+    await page.getByText(customerName).first().click();
+  }
 }
 
 test('inbound image renders via the protected endpoint; failed message shows retry @chat', async ({ page }) => {
@@ -228,6 +255,100 @@ test('picking files stages them server-side and previews before send @chat', asy
   await expect(page.getByText('verify.png')).toBeVisible({ timeout: 15000 });
   await page.getByRole('button', { name: 'Remove verify.png' }).click();
   await expect(page.getByText('verify.png')).toHaveCount(0);
+});
+
+test('mobile: list fills the viewport, only rows scroll, scroll restores after chat @chat', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', 'mobile project only');
+  await signIn(page, await seededIdentity('admin'));
+  await page.goto('/communications');
+
+  const scroller = page.locator('[data-inbox-mobile] [data-conversation-list-scroll]');
+  await expect(scroller).toBeVisible();
+
+  // The heading is just the title — no long description above the list.
+  await expect(page.getByRole('heading', { name: 'Conversations' })).toBeVisible();
+  expect(await page.locator('body').innerText()).not.toContain('across your permitted stores');
+
+  // The page itself does not scroll: rows area takes the remaining viewport.
+  const pageFit = await page.evaluate(() => ({
+    docH: document.documentElement.scrollHeight,
+    innerH: window.innerHeight,
+    y: window.scrollY,
+  }));
+  expect(pageFit.docH).toBeLessThanOrEqual(pageFit.innerH + 2);
+  expect(pageFit.y).toBe(0);
+
+  // Scrolling the rows moves only the rows — the page stays put.
+  await scroller.evaluate((el) => {
+    el.scrollTop = 300;
+  });
+  await page.waitForTimeout(300);
+  const afterScroll = await page.evaluate(() => ({
+    y: window.scrollY,
+    top: document.querySelector('[data-inbox-mobile] [data-conversation-list-scroll]')?.scrollTop ?? -1,
+  }));
+  expect(afterScroll.y).toBe(0);
+  expect(afterScroll.top).toBeGreaterThan(50);
+
+  // Open a visible conversation without letting the browser scroll the list,
+  // then come back: the row scroll position is restored.
+  await page.evaluate(() => {
+    const box = document.querySelector('[data-inbox-mobile] [data-conversation-list-scroll]')?.getBoundingClientRect();
+    const rows = [...document.querySelectorAll('[data-inbox-mobile] [data-inbox-conversation]')];
+    const visible = rows.find((row) => {
+      const r = row.getBoundingClientRect();
+      return box ? r.top >= box.top && r.bottom <= box.bottom : false;
+    });
+    (visible as HTMLElement | undefined)?.click();
+  });
+  await page.locator('[data-mobile-chat-shell]').waitFor({ timeout: 15000 });
+  await page.locator('[data-chat-back]').click();
+  await expect(page.locator('[data-mobile-chat-shell]')).toHaveCount(0);
+  await page.waitForTimeout(300);
+  const restored = await page.evaluate(() => document.querySelector('[data-inbox-mobile] [data-conversation-list-scroll]')?.scrollTop ?? -1);
+  expect(Math.abs(restored - afterScroll.top)).toBeLessThan(60);
+});
+
+test('mobile: reply preview sits above the composer across a keyboard-style shrink @chat', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', 'mobile project only');
+  await signIn(page, await seededIdentity('admin'));
+  await openConversation(page);
+  await page.locator('[data-mobile-chat-shell]').waitFor();
+
+  // Header identity: platform icon + neutral avatar placeholder (no initials).
+  await expect(page.locator('[data-chat-header] [data-platform-icon="MESSENGER"]')).toBeVisible();
+  await expect(page.locator('[data-chat-header] [data-chat-avatar-placeholder]')).toBeVisible();
+  // No 24-hour warning anywhere in the composer.
+  expect(await page.locator('[data-chat-composer]').innerText()).not.toMatch(/24-hour|24 hour/i);
+
+  // Arm a reply to the latest (inbound) message.
+  await page.locator('[data-chat-reply-button]').last().click();
+  const preview = page.locator('[data-chat-reply-preview]');
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText('Great, thank you!');
+
+  // Simulate the keyboard opening: the preview must stay above the composer,
+  // the composer at the visible bottom, and the header on screen.
+  await page.setViewportSize({ width: 390, height: 500 });
+  await page.waitForTimeout(600);
+  const geo = await page.evaluate(() => {
+    const p = document.querySelector('[data-chat-reply-preview]')?.getBoundingClientRect();
+    const c = document.querySelector('[data-chat-composer]')?.getBoundingClientRect();
+    const h = document.querySelector('[data-chat-header]')?.getBoundingClientRect();
+    return { pBottom: p?.bottom ?? -1, cBottom: c?.bottom ?? -1, hTop: h?.top ?? -1, vv: window.visualViewport?.height ?? 0 };
+  });
+  expect(geo.pBottom).toBeLessThanOrEqual(geo.cBottom + 2);
+  expect(Math.abs(geo.cBottom - geo.vv)).toBeLessThan(60);
+  expect(geo.hTop).toBeLessThan(4);
+
+  // Cancel clears the preview; closing the chat restores body scroll.
+  await page.locator('[data-chat-reply-cancel]').click();
+  await expect(page.locator('[data-chat-reply-preview]')).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('[data-chat-back]').click();
+  await expect(page.locator('[data-mobile-chat-shell]')).toHaveCount(0);
+  const overflow = await page.evaluate(() => document.body.style.overflow);
+  expect(overflow).not.toBe('hidden');
 });
 
 test('desktop: three-panel layout without the mobile shell @chat', async ({ page }, testInfo) => {

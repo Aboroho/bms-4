@@ -3424,7 +3424,22 @@ model CommunicationMessage {
   templateName         String?                    @db.VarChar(200)
   templateLanguageCode String?                    @db.VarChar(20)
   /// The failed attempt this message retries, when created by the retry flow.
-  retriedFromMessageId String?                    @db.VarChar(64)
+  retriedFromMessageId String? @db.VarChar(64)
+  /// Reply-to relationship: the message this message replies to, when staff
+  /// (or the customer natively) replied to a specific earlier message. The FK
+  /// uses SetNull so deleting/quarantining the original can never cascade
+  /// into replies; the snapshot columns below keep the quote renderable even
+  /// when the original row is gone. Snapshot values are derived SERVER-SIDE
+  /// from the stored original message — never trusted from the client.
+  replyToMessageId     String?               @db.VarChar(64)
+  replyTo              CommunicationMessage? @relation("MessageReplies", fields: [replyToMessageId], references: [id], onDelete: SetNull)
+  replies              CommunicationMessage[] @relation("MessageReplies")
+  /// Original message's platform id (mid/wamid) at reply time.
+  replyToExternalId    String? @db.VarChar(128)
+  /// Display snapshot of the original: sender label, short preview, type.
+  replyToSenderName    String? @db.VarChar(150)
+  replyToPreviewText   String? @db.VarChar(300)
+  replyToMessageType   String? @db.VarChar(30)
   deliveredAt          DateTime?                  @db.Timestamptz(3)
   readAt               DateTime?                  @db.Timestamptz(3)
 
@@ -3446,6 +3461,7 @@ model CommunicationMessage {
 
   @@unique([conversationId, externalMessageId])
   @@unique([conversationId, requestId])
+  @@index([replyToMessageId])
   @@index([orderId])
   @@index([orderReference])
   @@index([sentAt])

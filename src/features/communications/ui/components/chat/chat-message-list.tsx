@@ -39,6 +39,7 @@ export function ChatMessageList({
   loadingOlder,
   onLoadOlder,
   onRetry,
+  onReply,
   platform,
   syncing,
 }: {
@@ -47,6 +48,8 @@ export function ChatMessageList({
   loadingOlder: boolean;
   onLoadOlder: () => void;
   onRetry?: (message: ChatMessageView) => void;
+  /** Starts a quoted reply to a message (composer shows the preview). */
+  onReply?: (message: ChatMessageView) => void;
   platform: 'MESSENGER' | 'INSTAGRAM' | 'WHATSAPP';
   syncing: boolean;
 }) {
@@ -140,7 +143,7 @@ export function ChatMessageList({
       <div
         ref={scrollRef}
         onScroll={onScroll}
-        className="min-h-0 flex-1 space-y-1 overflow-y-auto px-2.5 py-3 [overflow-anchor:auto] sm:px-3"
+        className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain px-2.5 py-3 [overflow-anchor:auto] sm:px-3"
         data-chat-message-list
       >
         {hasOlderLocally ? (
@@ -167,7 +170,7 @@ export function ChatMessageList({
               {showDay ? (
                 <p className="py-1 text-center text-[11px] font-medium text-muted-foreground" data-chat-day>{day}</p>
               ) : null}
-              <ChatMessageBubble message={message} showSender={showSender} onRetry={onRetry} />
+              <ChatMessageBubble message={message} showSender={showSender} onRetry={onRetry} onReply={onReply} />
             </React.Fragment>
           );
         })}

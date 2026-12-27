@@ -138,6 +138,7 @@ function messengerInbound(psid: string, mid: string, attachments: NormalizedMess
     messageType: attachments.length ? 'image' : 'text',
     sentAt: new Date(),
     attachments,
+    replyToExternalMessageId: null,
   };
 }
 
@@ -155,6 +156,7 @@ function whatsAppInbound(waId: string, mid: string, attachments: NormalizedMessa
     messageType: attachments.length ? attachments[0]!.type : 'text',
     sentAt: new Date(),
     attachments,
+    replyToExternalMessageId: null,
   };
 }
 
@@ -327,17 +329,17 @@ describe('sending attachments (fan-out per attachment)', () => {
     expect(calls).toHaveLength(0);
   });
 
-  it('obeys the 24-hour policy: attachments cannot bypass a closed WhatsApp window', async () => {
+  it('attempts attachments past the closed WhatsApp window instead of pre-blocking them', async () => {
     const conversation = await whatsAppConversation('8801999888777');
     const staged = await stagePng(conversation.id);
     await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { lastInboundAt: new Date(Date.now() - 30 * 3600 * 1000) } });
     const { adapters, calls } = recordingAdapters();
-    await expect(
-      sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'att-req-wa-late', attachments: [{ uploadId: staged.uploadId }] }, { adapters }),
-    ).rejects.toBeInstanceOf(ValidationError);
-    expect(calls).toHaveLength(0);
+    const result = await sendConversationMessage(admin, { conversationId: conversation.id, requestId: 'att-req-wa-late', attachments: [{ uploadId: staged.uploadId }] }, { adapters });
+    expect(result.message.status).toBe('SENT');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.kind).toBe('attachment');
     const outbound = await prisma.communicationMessage.count({ where: { conversationId: conversation.id, direction: 'OUTBOUND' } });
-    expect(outbound).toBe(0);
+    expect(outbound).toBe(1);
   });
 });
 

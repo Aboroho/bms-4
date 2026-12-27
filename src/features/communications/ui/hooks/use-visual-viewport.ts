@@ -32,14 +32,27 @@ export function useVisualViewport<T extends HTMLElement>() {
     if (!element) return;
     const viewport = typeof window !== 'undefined' ? window.visualViewport : null;
     let frame = 0;
+    let lastHeight = '';
+    let lastTop = '';
 
     const update = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const height = viewport ? viewport.height : window.innerHeight;
         const top = viewport ? viewport.offsetTop : 0;
-        element.style.setProperty('--chat-vv-height', `${Math.round(height)}px`);
-        element.style.setProperty('--chat-vv-top', `${Math.round(top)}px`);
+        // Coalesced per animation frame, and written only when the visible
+        // viewport actually changed — keyboard open/close animations emit
+        // many marginally-different frames, and identical values are no-ops.
+        const heightPx = `${Math.max(0, Math.round(height))}px`;
+        const topPx = `${Math.max(0, Math.round(top))}px`;
+        if (heightPx !== lastHeight) {
+          lastHeight = heightPx;
+          element.style.setProperty('--chat-vv-height', heightPx);
+        }
+        if (topPx !== lastTop) {
+          lastTop = topPx;
+          element.style.setProperty('--chat-vv-top', topPx);
+        }
       });
     };
 
@@ -47,12 +60,14 @@ export function useVisualViewport<T extends HTMLElement>() {
     viewport?.addEventListener('resize', update);
     viewport?.addEventListener('scroll', update);
     window.addEventListener('resize', update);
+    window.addEventListener('orientationchange', update);
 
     return () => {
       cancelAnimationFrame(frame);
       viewport?.removeEventListener('resize', update);
       viewport?.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
+      window.removeEventListener('orientationchange', update);
       element.style.removeProperty('--chat-vv-height');
       element.style.removeProperty('--chat-vv-top');
     };

@@ -781,8 +781,8 @@ function WhatsAppConnectCard({
         <p className="text-xs text-muted-foreground">
           Webhook delivery for WhatsApp additionally requires the callback URL and verify token (under “Advanced setup &amp; diagnostics” above) to be
           configured on the app’s <span className="font-medium">WhatsApp product</span> in the Meta Developer Dashboard, subscribed to the{' '}
-          <span className="font-mono">messages</span> webhook field for this WABA. Free-text replies are only allowed inside WhatsApp’s 24-hour
-          customer service window; outside it the in-app composer requires an approved template.
+          <span className="font-mono">messages</span> webhook field for this WABA. The in-app composer always attempts sends; WhatsApp itself decides
+          whether a free-text reply is accepted, and approved templates remain available from the composer.
         </p>
         <Button onClick={submit} disabled={pending || !wabaId || !phoneNumberId || !displayName || !accessToken}>
           <Link2 className="size-4" /> Connect WhatsApp number

@@ -2,6 +2,8 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { ChatMessageList } from '@/features/communications/ui/components/chat/chat-message-list';
+import { ChatMessageBubble } from '@/features/communications/ui/components/chat/chat-message-bubble';
+import { ChatHeader } from '@/features/communications/ui/components/chat/chat-header';
 import { ChatComposer } from '@/features/communications/ui/components/chat/chat-composer';
 import { ConversationContextPanel } from '@/features/communications/ui/components/chat/conversation-context-panel';
 import { ConversationList } from '@/features/communications/ui/components/inbox/conversation-list';
@@ -55,7 +57,7 @@ function message(overrides: Partial<ChatMessageView> = {}): ChatMessageView {
 }
 
 function sendState(overrides: Partial<ChatSendState> = {}): ChatSendState {
-  return { canSend: true, blockedReason: null, templateRequired: false, windowExpiresAt: null, platform: 'MESSENGER', accountConnected: true, ...overrides };
+  return { canSend: true, blockedReason: null, platform: 'MESSENGER', accountConnected: true, ...overrides };
 }
 
 function context(overrides: Partial<ConversationContextView> = {}): ConversationContextView {
@@ -90,7 +92,7 @@ describe('ChatMessageList', () => {
         messages={[
           message(),
           message({ id: 'msg-2', direction: 'OUTBOUND', status: 'READ', text: 'Reply read', sentByName: 'Nadia' }),
-          message({ id: 'msg-3', direction: 'OUTBOUND', status: 'FAILED', text: 'Broken', failureMessage: 'Outside the 24-hour reply window' }),
+          message({ id: 'msg-3', direction: 'OUTBOUND', status: 'FAILED', text: 'Broken', failureMessage: 'Meta refused this message: outside the allowed window.' }),
         ]}
         hasOlderLocally={false}
         loadingOlder={false}
@@ -102,7 +104,7 @@ describe('ChatMessageList', () => {
     expect(screen.getByText('Hello')).toBeInTheDocument();
     expect(screen.getByText(/Nadia/)).toBeInTheDocument();
     expect(screen.getByLabelText('Read')).toBeInTheDocument();
-    expect(screen.getByText('Outside the 24-hour reply window')).toBeInTheDocument();
+    expect(screen.getByText('Meta refused this message: outside the allowed window.')).toBeInTheDocument();
   });
 
   it('explains WhatsApp history limitations on an empty conversation', () => {
@@ -127,52 +129,88 @@ describe('ChatComposer', () => {
   it('shows the server-computed blocked reason and disables sending', () => {
     render(
       <ChatComposer
-        sendState={sendState({ canSend: false, blockedReason: 'The Messenger 24-hour reply window has closed.' })}
+        sendState={sendState({ canSend: false, blockedReason: 'You do not have permission to reply in this store.' })}
         sending={false}
         onSend={vi.fn()}
       />,
     );
-    expect(screen.getByText('The Messenger 24-hour reply window has closed.')).toBeInTheDocument();
+    expect(screen.getByText('You do not have permission to reply in this store.')).toBeInTheDocument();
     expect(screen.getByLabelText('Send message')).toBeDisabled();
+    expect(screen.getByLabelText('Message')).toBeDisabled();
   });
 
-  it('offers the approved-template form for WhatsApp outside the service window', () => {
+  it('never warns about a remaining 24-hour window and stays enabled when permitted + connected', () => {
+    // The server no longer reports any window state: however long ago the
+    // customer last wrote, the composer is simply available and Meta decides.
     const onSend = vi.fn();
-    render(
-      <ChatComposer
-        sendState={sendState({ canSend: true, templateRequired: true, blockedReason: 'Outside the window', platform: 'WHATSAPP' })}
-        sending={false}
-        onSend={onSend}
-      />,
-    );
+    render(<ChatComposer sendState={sendState({ platform: 'WHATSAPP' })} sending={false} onSend={onSend} />);
+    expect(screen.queryByText(/24-hour|24 hour|window/i)).not.toBeInTheDocument();
+    const input = screen.getByLabelText('Message');
+    expect(input).not.toBeDisabled();
+    expect(input.getAttribute('placeholder')).not.toMatch(/24|window/i);
+    fireEvent.change(input, { target: { value: 'Still replying' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+    expect(onSend.mock.calls[0]![0]).toMatchObject({ text: 'Still replying', template: null });
+  });
+
+  it('keeps WhatsApp free text as the default and offers templates only via an explicit toggle', () => {
+    const onSend = vi.fn();
+    render(<ChatComposer sendState={sendState({ platform: 'WHATSAPP' })} sending={false} onSend={onSend} />);
+    // Free-text composer is present by default — never replaced by a form.
+    expect(screen.getByLabelText('Message')).toBeInTheDocument();
+    expect(screen.queryByLabelText('WhatsApp approved template name')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText(/Send as template/));
     fireEvent.change(screen.getByLabelText('WhatsApp approved template name'), { target: { value: 'order_update' } });
     fireEvent.click(screen.getByText('Send template'));
     expect(onSend.mock.calls[0]![0]).toMatchObject({ template: { name: 'order_update', language: 'en' }, text: null });
+
+    // Back to free text with "Write a message instead".
+    fireEvent.click(screen.getByText('Write a message instead'));
+    expect(screen.getByLabelText('Message')).toBeInTheDocument();
   });
 
-  it('offers the template form (never free text) when no customer message was captured yet — with an explanation', () => {
-    // WhatsApp with windowExpiresAt=null = no inbound ever: the server policy
-    // requires an approved template to START the conversation. The composer
-    // must expose that form (not a blocked textarea) and say why.
+  it('does not offer templates on Messenger/Instagram', () => {
+    render(<ChatComposer sendState={sendState({ platform: 'MESSENGER' })} sending={false} onSend={vi.fn()} />);
+    expect(screen.queryByText(/Send as template/)).not.toBeInTheDocument();
+  });
+
+  it('shows the armed reply preview, cancels it, and attaches reply metadata to the send', () => {
     const onSend = vi.fn();
-    render(
+    const onClearReply = vi.fn();
+    const { rerender } = render(
       <ChatComposer
-        sendState={sendState({
-          canSend: true,
-          templateRequired: true,
-          blockedReason: 'No customer message has been captured in this WhatsApp conversation yet',
-          platform: 'WHATSAPP',
-          windowExpiresAt: null,
-        })}
+        sendState={sendState()}
         sending={false}
         onSend={onSend}
+        replyDraft={{ messageId: 'msg-1', externalId: 'mid-1', senderName: 'Customer', previewText: 'Is my order shipped?', messageType: 'text' }}
+        onClearReply={onClearReply}
       />,
     );
-    expect(screen.getByText(/No customer message has been captured in this conversation yet/)).toBeInTheDocument();
-    expect(screen.queryByLabelText('Message')).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('WhatsApp approved template name'), { target: { value: 'hello_world' } });
-    fireEvent.click(screen.getByText('Send template'));
-    expect(onSend.mock.calls[0]![0]).toMatchObject({ template: { name: 'hello_world', language: 'en' }, text: null });
+    const preview = screen.getByText('Is my order shipped?').closest('[data-chat-reply-preview]');
+    expect(preview).not.toBeNull();
+    expect(screen.getByText('Customer')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByLabelText('Cancel reply'));
+    expect(onClearReply).toHaveBeenCalledTimes(1);
+
+    // Re-arm and send: metadata rides along.
+    rerender(
+      <ChatComposer
+        sendState={sendState()}
+        sending={false}
+        onSend={onSend}
+        replyDraft={{ messageId: 'msg-1', externalId: 'mid-1', senderName: 'Customer', previewText: 'Is my order shipped?', messageType: 'text' }}
+        onClearReply={onClearReply}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText('Message'), { target: { value: 'Yes, today' } });
+    fireEvent.click(screen.getByLabelText('Send message'));
+    expect(onSend.mock.calls[0]![0]).toMatchObject({
+      text: 'Yes, today',
+      replyToMessageId: 'msg-1',
+      reply: { messageId: 'msg-1', externalId: 'mid-1', senderName: 'Customer', previewText: 'Is my order shipped?' },
+    });
   });
 });
 
@@ -214,6 +252,8 @@ describe('ConversationList', () => {
     expect(screen.getByText('Rahim Uddin')).toBeInTheDocument();
     expect(screen.getByText('Is my order shipped?')).toBeInTheDocument();
     expect(screen.getAllByText('Messenger').length).toBeGreaterThan(0);
+    // Recognizable platform icon (not just a coloured dot/chip).
+    expect(document.querySelector('[data-platform-icon="MESSENGER"]')).not.toBeNull();
     expect(screen.getByText('3')).toBeInTheDocument();
     fireEvent.click(screen.getByText('Rahim Uddin'));
     expect(onSelect).toHaveBeenCalledWith('conv-1');
@@ -307,5 +347,83 @@ describe('ConversationContextPanel — Messenger name lookup retry (desktop only
     fireEvent.click(screen.getByRole('button', { name: /Retry name lookup/ }));
     expect(await screen.findByText(/Reconnect the Facebook Page account/)).toBeInTheDocument();
     expect(toastError).toHaveBeenCalled();
+  });
+});
+
+describe('ChatMessageBubble replies', () => {
+  it('offers a Reply action on a normal inbound message and calls back with the message', () => {
+    const onReply = vi.fn();
+    render(<ChatMessageBubble message={message()} showSender onReply={onReply} />);
+    fireEvent.click(screen.getByLabelText(/Reply to/));
+    expect(onReply).toHaveBeenCalledTimes(1);
+    expect(onReply.mock.calls[0]![0].id).toBe('msg-1');
+  });
+
+  it('does not offer Reply for optimistic or provisional messages', () => {
+    const onReply = vi.fn();
+    const { rerender } = render(
+      <ChatMessageBubble message={message({ id: 'local:req-1', externalMessageId: null })} showSender onReply={onReply} />,
+    );
+    expect(screen.queryByLabelText(/Reply to/)).not.toBeInTheDocument();
+    rerender(<ChatMessageBubble message={message({ id: 'msg-9', externalMessageId: 'pending:req-9', status: 'SENDING' })} showSender onReply={onReply} />);
+    expect(screen.queryByLabelText(/Reply to/)).not.toBeInTheDocument();
+  });
+
+  it('renders the quoted preview above the new text from the stored snapshot', () => {
+    render(
+      <ChatMessageBubble
+        message={message({
+          direction: 'OUTBOUND',
+          text: 'Yes, it shipped today.',
+          sentByName: 'Nadia',
+          reply: { messageId: 'msg-1', externalId: 'mid-1', senderName: 'Rahim Uddin', previewText: 'Is my order shipped?', messageType: 'text' },
+        })}
+        showSender={false}
+      />,
+    );
+    const quote = document.querySelector('[data-chat-reply-quote]');
+    expect(quote).not.toBeNull();
+    expect(quote?.textContent).toContain('Rahim Uddin');
+    expect(quote?.textContent).toContain('Is my order shipped?');
+    expect(screen.getByText('Yes, it shipped today.')).toBeInTheDocument();
+  });
+
+  it('renders attachment-only quotes from the snapshot without the original row', () => {
+    render(
+      <ChatMessageBubble
+        message={message({
+          text: 'Got it, thanks!',
+          reply: { messageId: null, externalId: 'mid-photo', senderName: 'Customer', previewText: 'Photo', messageType: 'image' },
+        })}
+        showSender={false}
+      />,
+    );
+    expect(document.querySelector('[data-chat-reply-quote]')?.textContent).toContain('Photo');
+  });
+});
+
+describe('ChatHeader identity', () => {
+  it('shows a neutral profile placeholder (never initials) when no picture exists', () => {
+    render(<ChatHeader title="Zafar Iqbal" subtitle="Shop Page · Dhaka Store" platform="MESSENGER" accountConnected />);
+    expect(document.querySelector('[data-chat-avatar-placeholder="true"]')).not.toBeNull();
+    expect(screen.queryByText('ZI')).not.toBeInTheDocument();
+  });
+
+  it('falls back to the placeholder when the picture URL fails to load', () => {
+    render(<ChatHeader title="Zafar Iqbal" subtitle="Shop Page · Dhaka Store" platform="WHATSAPP" accountConnected avatarUrl="https://invalid.example/avatar.jpg" />);
+    const img = document.querySelector('img');
+    expect(img).not.toBeNull();
+    fireEvent.error(img!);
+    expect(document.querySelector('[data-chat-avatar-placeholder="true"]')).not.toBeNull();
+  });
+
+  it.each([
+    ['MESSENGER', 'Messenger'],
+    ['INSTAGRAM', 'Instagram'],
+    ['WHATSAPP', 'WhatsApp'],
+  ] as const)('shows the %s platform icon with its label', (platform, label) => {
+    render(<ChatHeader title="Zafar Iqbal" subtitle="Shop Page · Dhaka Store" platform={platform} accountConnected />);
+    expect(document.querySelector(`[data-platform-icon="${platform}"]`)).not.toBeNull();
+    expect(screen.getByText(label)).toBeInTheDocument();
   });
 });

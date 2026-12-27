@@ -4,6 +4,7 @@ import * as React from 'react';
 import { Search } from 'lucide-react';
 import type { InboxConversationItem } from '../../../shared';
 import { PLATFORM_SHORT_LABELS } from '../../../shared';
+import { PlatformIcon } from '../chat/platform-icon';
 import { formatDateTime } from '@/lib/dates';
 
 /**
@@ -50,9 +51,38 @@ export function ConversationList({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchDraft]);
 
+  /*
+   * Row-scroll restoration: only the rows region scrolls (the page, search and
+   * filters stay fixed). The offset survives opening/closing a chat — and a
+   * remount across the breakpoint — via sessionStorage, so returning from a
+   * conversation lands back on the same row.
+   */
+  const scrollRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollStorageKey = 'bms-inbox-list-scroll';
+  React.useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element) return;
+    try {
+      const saved = Number(window.sessionStorage.getItem(scrollStorageKey));
+      if (Number.isFinite(saved) && saved > 0) element.scrollTop = saved;
+    } catch {
+      /* storage unavailable — no restoration */
+    }
+    // Restore once on mount only.
+  }, []);
+  const handleRowsScroll = () => {
+    const element = scrollRef.current;
+    if (!element) return;
+    try {
+      window.sessionStorage.setItem(scrollStorageKey, String(element.scrollTop));
+    } catch {
+      /* ignore */
+    }
+  };
+
   return (
-    <div className="flex h-full min-h-0 flex-col" data-conversation-list>
-      <div className="space-y-2 border-b p-2.5">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden" data-conversation-list>
+      <div className="shrink-0 space-y-2 border-b p-2.5">
         <div className="relative">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
           <input
@@ -116,7 +146,12 @@ export function ConversationList({
           </button>
         </div>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div
+        ref={scrollRef}
+        onScroll={handleRowsScroll}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain"
+        data-conversation-list-scroll
+      >
         {loading && items.length === 0 ? (
           <p className="p-4 text-center text-sm text-muted-foreground">Loading conversations…</p>
         ) : items.length === 0 ? (
@@ -158,7 +193,8 @@ export function ConversationList({
                     ) : null}
                   </span>
                   <span className="mt-1 flex flex-wrap items-center gap-1 text-[10px] text-muted-foreground">
-                    <span className="rounded bg-muted px-1 py-0.5 font-medium">{PLATFORM_SHORT_LABELS[item.platform]}</span>
+                    <PlatformIcon platform={item.platform} className="size-3.5 shrink-0" />
+                    <span className="font-medium">{PLATFORM_SHORT_LABELS[item.platform]}</span>
                     <span className="truncate">{item.accountDisplayName}</span>
                     <span className="truncate">· {item.storeName}</span>
                     {!item.accountConnected ? <span className="font-medium text-destructive">· disconnected</span> : null}

@@ -197,7 +197,7 @@ export function InboxShell({
 
   if (!isMobile) {
     return (
-      <div className="grid h-[calc(100dvh-8.5rem)] min-h-[420px] grid-cols-[minmax(240px,300px)_minmax(0,1fr)_minmax(220px,280px)] overflow-hidden rounded-lg border bg-card" data-inbox-desktop>
+      <div className="grid h-full min-h-0 grid-cols-[minmax(240px,300px)_minmax(0,1fr)_minmax(220px,280px)] overflow-hidden rounded-lg border bg-card" data-inbox-desktop>
         <div className="min-h-0 border-r">{list}</div>
         <div className="min-h-0">{selectionLoading ? <p className="p-4 text-sm text-muted-foreground">Opening conversation…</p> : chat}</div>
         <div className="min-h-0 overflow-y-auto border-l">
@@ -212,7 +212,7 @@ export function InboxShell({
   // chrome. The panel (and its polling) exists only while the pane is open.
   return (
     <>
-      <div className="relative h-[calc(100dvh-7.5rem)] min-h-[420px] overflow-hidden rounded-lg border bg-card" data-inbox-mobile>
+      <div className="relative h-full min-h-0 overflow-hidden rounded-lg border bg-card" data-inbox-mobile>
         {list}
       </div>
       {mobilePane === 'chat' ? (

@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { AlertTriangle, Check, CheckCheck, Clock3, RotateCcw, WifiOff } from 'lucide-react';
+import { AlertTriangle, Check, CheckCheck, Clock3, Reply, RotateCcw, WifiOff } from 'lucide-react';
 import type { ChatMessageView } from '../../../shared';
 import { MESSAGE_STATUS_LABELS } from '../../../shared';
 import { formatDateTime } from '@/lib/dates';
@@ -37,25 +37,52 @@ export function ChatMessageBubble({
   message,
   showSender,
   onRetry,
+  onReply,
 }: {
   message: ChatMessageView;
   /** Sender label shown only when it adds information (sender changes). */
   showSender: boolean;
   onRetry?: (message: ChatMessageView) => void;
+  /**
+   * Starts a reply to this message. Only offered for messages carrying a real
+   * provider id — optimistic/provisional rows cannot be quoted yet (the
+   * server re-validates the same rule).
+   */
+  onReply?: (message: ChatMessageView) => void;
 }) {
   const outbound = message.direction === 'OUTBOUND';
   const failed = message.status === 'FAILED';
   const senderLabel = outbound ? (message.sentByName ?? 'Page') : 'Customer';
   const timeLabel = formatDateTime(message.sentAt);
   const hasText = Boolean(message.text?.trim());
+  const canReply = Boolean(
+    onReply &&
+      !message.id.startsWith('local:') &&
+      message.externalMessageId &&
+      !message.externalMessageId.startsWith('pending:'),
+  );
+  const replyButton = canReply ? (
+    <button
+      type="button"
+      onClick={() => onReply!(message)}
+      className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center self-center rounded-full text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:opacity-100 lg:opacity-0 lg:group-hover:opacity-100"
+      aria-label={`Reply to ${senderLabel}'s message`}
+      title="Reply"
+      data-chat-reply-button={message.id}
+    >
+      <Reply className="size-4" aria-hidden />
+    </button>
+  ) : null;
 
   return (
-    <div className={`flex flex-col ${outbound ? 'items-end' : 'items-start'}`}>
+    <div className={`group flex flex-col ${outbound ? 'items-end' : 'items-start'}`}>
       {showSender ? (
         <p className={`mb-0.5 px-1 text-[11px] font-medium text-muted-foreground ${outbound ? 'text-right' : ''}`} data-chat-sender>
           {senderLabel}
         </p>
       ) : null}
+      <div className={`flex w-full max-w-full items-center gap-0.5 ${outbound ? 'flex-row-reverse' : ''}`}>
+        {replyButton}
       <div
         className={`max-w-[85%] rounded-2xl px-2.5 py-2 text-sm shadow-sm sm:max-w-[75%] ${
           outbound ? 'rounded-br-md bg-primary text-primary-foreground' : 'rounded-bl-md bg-muted/70 text-foreground'
@@ -63,6 +90,17 @@ export function ChatMessageBubble({
         data-chat-message={message.id}
         data-chat-message-direction={message.direction}
       >
+        {message.reply ? (
+          <div
+            className={`mb-1.5 rounded-lg px-2 py-1.5 ${
+              outbound && !failed ? 'bg-primary-foreground/15' : 'bg-background/60 dark:bg-muted/60'
+            }`}
+            data-chat-reply-quote
+          >
+            <p className="truncate text-[11px] font-semibold leading-tight">{message.reply.senderName}</p>
+            <p className="mt-0.5 line-clamp-2 break-words text-[11px] leading-snug opacity-80">{message.reply.previewText}</p>
+          </div>
+        ) : null}
         {message.attachments.length > 0 ? (
           <div className="space-y-1.5">
             {message.attachments.map((attachment) => (
@@ -99,6 +137,7 @@ export function ChatMessageBubble({
             <RotateCcw className="size-3.5" aria-hidden /> Retry
           </button>
         ) : null}
+      </div>
       </div>
     </div>
   );

@@ -84,17 +84,31 @@ Rules enforced server-side on every send:
   BEFORE the platform call. If the Messenger/Instagram webhook echo arrives
   before or after the send API response, it is merged into the same row —
   duplicates are created in neither order.
-- **Messaging windows** — Messenger and Instagram only allow replies within
-  24 hours of the customer's last message (no bypass tags are offered, ever);
-  WhatsApp's 24-hour customer service window applies, and outside it only an
-  APPROVED TEMPLATE may be sent (template name + language form in the
-  composer). Blocked sends show the exact reason; the client can never
-  override any of this.
+- **Messaging windows are the platform's call** — BMS deliberately does NOT
+  pre-judge the 24-hour Messenger/Instagram reply window or WhatsApp's
+  customer-service window (`lastInboundAt` is kept for display only). Free
+  text and attachments are always attempted against the platform API whenever
+  the account is connected and the user may send; if Meta refuses (e.g. an
+  expired window), the refusal is stored on the FAILED message with a
+  normalized reason. WhatsApp templates remain an explicit composer choice
+  ("Send as template") and are never forced or auto-substituted.
 - **Failures** — platform errors (expired token, missing permission, outside
   window) are stored on the message (structured `failureCode` +
   understandable `failureMessage`) and rendered understandably in the chat,
   with the retry affordance described above. A webhook failure alone never
-  blocks sending — only credential/connection state and platform windows do.
+  blocks sending — only credential/connection state does.
+- **Reply-to-message** — staff can reply to a specific message from the chat
+  (Reply action on the bubble; preview bar above the composer). The client
+  sends only the original message's BMS id; the server re-resolves it in the
+  same conversation, requires a real provider id (provisional `pending:`
+  rows are rejected), and stores a snapshot (sender label, preview text,
+  message type, provider id) so the quote survives deletion of the original
+  (FK is `ON DELETE SET NULL`). Native payloads: Messenger/Instagram use
+  top-level `reply_to: {mid}`; WhatsApp uses `context: {message_id}` (never
+  on templates — Meta shows no quote bubble for template replies). Customer
+  native replies are captured the same way from webhooks
+  (`message.reply_to.mid` / WhatsApp `context.id`) and resolved to the stored
+  original. Multiple attachments in one send quote only on the first unit.
 
 ## Linking a conversation to an order (`ordercode:`)
 
@@ -163,8 +177,8 @@ text (no parallel messaging system, no new server, no Socket.IO):
   Captions: WhatsApp captions ride on the first caption-capable media
   (image/video/document, with the filename on documents); on
   Messenger/Instagram the caption is sent as its own text message first.
-  Templates cannot carry attachments, and attachments obey the same
-  24-hour messaging-window policy as free text.
+  Templates cannot carry attachments. Like free text, attachment units are
+  always attempted — the platform's own acceptance/refusal decides.
 - **Outbound per platform** (central Graph version, tokens server-side):
   Messenger and Instagram upload via `POST /{page-id}/message_attachments`
   (reusable attachment, then send by `attachment_id`) — Instagram always
@@ -273,7 +287,8 @@ Baseline schema additions (in `20261226120000_init`):
 
 - `CommunicationAccount`: `wabaId`, `phoneNumberId` (WhatsApp identifiers; the
   encrypted token reuses the existing column).
-- `CommunicationConversation`: `lastInboundAt` (messaging windows),
+- `CommunicationConversation`: `lastInboundAt` (last customer message;
+  informational only — sends are never gated on it),
   `syncCursor`/`syncedAt` (history pagination).
 - `CommunicationMessage`: `status` (enum
   RECEIVED/PENDING/SENDING/SENT/DELIVERED/READ/FAILED), `requestId`
@@ -304,6 +319,13 @@ Baseline schema additions (in `20261226120000_init`):
   names"), and nullable `CommunicationAccount.removedAt` — the settings
   archive marker set by "Remove from settings". Removal never deletes the
   account row or its captured history; reconnecting clears the marker.
+- Reply migration (`20261230090000_message_reply_relationship`), additive
+  only: nullable `CommunicationMessage.replyToMessageId` (self-FK,
+  `ON DELETE SET NULL` — deleting an original never deletes its replies)
+  plus snapshot columns `replyToExternalId`, `replyToSenderName`,
+  `replyToPreviewText`, `replyToMessageType`. All nullable; existing rows
+  are unaffected. The snapshot is always derived server-side from the stored
+  original (or the webhook's native reply reference), never from the client.
 
 No columns were added to Store, Customer or Order.
 
@@ -346,6 +368,10 @@ watch health/delivery. See `docs/meta-messaging.md`.
 - Mobile keyboard behaviour is verified in emulated Chromium (visual
   viewport resize simulation); a physical Android/iOS device check is still
   recommended before relying on it in production.
+- Native reply quotes follow platform rules: WhatsApp does not show a quote
+  bubble on template replies, and hides the quote when the original message
+  was deleted or moved to long-term storage (~30 days). BMS always keeps its
+  own stored quote snapshot regardless.
 - Instagram sending always goes through the linked Facebook Page (Facebook
   Login path). The separate Instagram Login API is deliberately not used.
 - Messenger customer names are best-effort and one-time: without the app's

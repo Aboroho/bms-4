@@ -23,7 +23,6 @@ export {
   type MessagingAdapterSet,
   type SendResult,
 } from './infrastructure/messaging/adapters';
-export { evaluateSendPolicy, describeWindowRemaining, MESSAGING_WINDOW_HOURS, type SendPolicyDecision } from './domain/messaging-policy';
 export * from './application/workflows/process-meta-webhook';
 export * from './infrastructure/meta-config';
 export * from './infrastructure/meta-graph';

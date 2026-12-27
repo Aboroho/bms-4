@@ -121,6 +121,7 @@ function inboundEvent(params: { accountId: string; pageId: string; psid: string;
     messageType: 'text',
     sentAt: new Date(params.at ?? Date.now()),
     attachments: [],
+    replyToExternalMessageId: null,
     ...(params.accountId ? {} : {}),
   } as NormalizedMessageEvent;
 }
@@ -139,6 +140,7 @@ function echoEvent(params: { pageId: string; psid: string; mid: string; text: st
     messageType: 'text',
     sentAt: new Date(params.at ?? Date.now()),
     attachments: [],
+    replyToExternalMessageId: null,
   };
 }
 
@@ -156,6 +158,7 @@ function igEchoEvent(params: { igId: string; igsid: string; mid: string; text: s
     messageType: 'text',
     sentAt: new Date(params.at ?? Date.now()),
     attachments: [],
+    replyToExternalMessageId: null,
   };
 }
 
@@ -305,6 +308,7 @@ describe('message processing pipeline', () => {
         messageType: 'text',
         sentAt: new Date(),
         attachments: [],
+        replyToExternalMessageId: null,
       },
     ]);
 

@@ -28,6 +28,13 @@ export type SendTextParams = {
   /** The customer-side identifier: PSID, IGSID or wa_id. */
   recipientExternalId: string;
   text: string;
+  /**
+   * Native quoted-reply target: the ORIGINAL message's platform id (mid or
+   * wamid), resolved server-side from the stored message. Messenger/Instagram
+   * send it as top-level `reply_to: {mid}`; WhatsApp as top-level
+   * `context: {message_id}`. Null/absent = ordinary send, no field emitted.
+   */
+  replyToExternalId?: string | null;
 };
 
 export type SendTemplateParams = {
@@ -50,6 +57,8 @@ export type SendAttachmentParams = {
   kind: 'image' | 'video' | 'audio' | 'document' | 'sticker';
   /** Caption — only carried where the platform supports it (WhatsApp image/video/document). */
   caption?: string | null;
+  /** Native quoted-reply target platform id, as in SendTextParams. */
+  replyToExternalId?: string | null;
 };
 
 export type SendResult = {
@@ -192,6 +201,9 @@ async function sendPageAttachment(
     recipient: { id: recipientExternalId },
     messaging_type: 'RESPONSE',
     message: { attachment: { type, payload: { attachment_id: attachmentId } } },
+    // Instagram (linked-Page path) and Messenger both document the same
+    // top-level reply_to for text AND media replies.
+    ...(params.replyToExternalId ? { reply_to: { mid: params.replyToExternalId } } : {}),
   });
   return { externalMessageId: messengerMessageId(record), status: 'SENT', providerAttachmentId: attachmentId };
 }
@@ -200,11 +212,13 @@ async function sendPageAttachment(
 export function createMessengerAdapter(version: string, fetchImpl: MetaFetch = fetch): MessagingAdapter {
   return {
     platform: 'MESSENGER',
-    async sendText({ accountExternalId, accessToken, recipientExternalId, text }) {
+    async sendText({ accountExternalId, accessToken, recipientExternalId, text, replyToExternalId }) {
       const record = await postGraph(fetchImpl, `${GRAPH_BASE}/${version}/${encodeURIComponent(accountExternalId)}/messages`, accessToken, {
         recipient: { id: recipientExternalId },
         messaging_type: 'RESPONSE',
         message: { text },
+        // Official Send API: top-level reply_to quoting the original mid.
+        ...(replyToExternalId ? { reply_to: { mid: replyToExternalId } } : {}),
       });
       return { externalMessageId: messengerMessageId(record), status: 'SENT' };
     },
@@ -222,11 +236,14 @@ export function createMessengerAdapter(version: string, fetchImpl: MetaFetch = f
 export function createInstagramAdapter(version: string, fetchImpl: MetaFetch = fetch): MessagingAdapter {
   return {
     platform: 'INSTAGRAM',
-    async sendText({ accountExternalId, accessToken, recipientExternalId, text }) {
+    async sendText({ accountExternalId, accessToken, recipientExternalId, text, replyToExternalId }) {
       const record = await postGraph(fetchImpl, `${GRAPH_BASE}/${version}/${encodeURIComponent(accountExternalId)}/messages`, accessToken, {
         recipient: { id: recipientExternalId },
         messaging_type: 'RESPONSE',
         message: { text },
+        // Instagram Messaging (linked-Page path) documents the same top-level
+        // reply_to {mid} for replies to a specific message in the chat.
+        ...(replyToExternalId ? { reply_to: { mid: replyToExternalId } } : {}),
       });
       return { externalMessageId: messengerMessageId(record), status: 'SENT' };
     },
@@ -251,13 +268,17 @@ export function createWhatsAppAdapter(version: string, fetchImpl: MetaFetch = fe
   };
   return {
     platform: 'WHATSAPP',
-    async sendText({ accountExternalId, accessToken, recipientExternalId, text }) {
+    async sendText({ accountExternalId, accessToken, recipientExternalId, text, replyToExternalId }) {
       const record = await postGraph(fetchImpl, messagesUrl(accountExternalId), accessToken, {
         messaging_product: 'whatsapp',
         recipient_type: 'individual',
         to: recipientExternalId,
         type: 'text',
         text: { preview_url: false, body: text },
+        // WhatsApp contextual replies: top-level context with the quoted
+        // message's wamid (templates never carry it — Meta shows no quote
+        // bubble for template replies).
+        ...(replyToExternalId ? { context: { message_id: replyToExternalId } } : {}),
       });
       return { externalMessageId: whatsappMessageId(record), status: 'SENT' };
     },
@@ -271,7 +292,7 @@ export function createWhatsAppAdapter(version: string, fetchImpl: MetaFetch = fe
       });
       return { externalMessageId: whatsappMessageId(record), status: 'SENT' };
     },
-    async sendAttachment({ accountExternalId, accessToken, recipientExternalId, bytes, filename, mimeType, kind, caption }) {
+    async sendAttachment({ accountExternalId, accessToken, recipientExternalId, bytes, filename, mimeType, kind, caption, replyToExternalId }) {
       // 1) Upload the binary to the phone number’s media endpoint.
       const form = new FormData();
       form.append('messaging_product', 'whatsapp');
@@ -291,6 +312,9 @@ export function createWhatsAppAdapter(version: string, fetchImpl: MetaFetch = fe
         to: recipientExternalId,
         type: kind,
         [kind]: mediaPayload,
+        // Contextual replies work for media sends too (context sits alongside
+        // the message-type payload, not inside it).
+        ...(replyToExternalId ? { context: { message_id: replyToExternalId } } : {}),
       });
       return { externalMessageId: whatsappMessageId(record), status: 'SENT', providerAttachmentId: mediaId };
     },

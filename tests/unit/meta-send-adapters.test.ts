@@ -139,6 +139,63 @@ describe('WhatsApp Cloud API adapter', () => {
   });
 });
 
+describe('native quoted-reply payloads', () => {
+  it('Messenger sends top-level reply_to {mid} with the ORIGINAL platform id', async () => {
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.reply_to).toEqual({ mid: 'm_original_1' });
+      expect(body.message).toEqual({ text: 'Quoting you' });
+      return jsonResponse({ recipient_id: 'psid-9', message_id: 'm_reply_1' });
+    });
+    const adapter = createMessengerAdapter('v27.0', fetchImpl);
+    const result = await adapter.sendText({ accountExternalId: '111222333', accessToken: 'page-token', recipientExternalId: 'psid-9', text: 'Quoting you', replyToExternalId: 'm_original_1' });
+    expect(result.externalMessageId).toBe('m_reply_1');
+  });
+
+  it('Messenger omits reply_to entirely for ordinary sends', async () => {
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body).not.toHaveProperty('reply_to');
+      return jsonResponse({ recipient_id: 'psid-9', message_id: 'm_plain_1' });
+    });
+    const adapter = createMessengerAdapter('v27.0', fetchImpl);
+    await adapter.sendText({ accountExternalId: '111222333', accessToken: 'page-token', recipientExternalId: 'psid-9', text: 'plain', replyToExternalId: null });
+  });
+
+  it('Instagram sends the same top-level reply_to {mid} on the linked-Page path', async () => {
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.reply_to).toEqual({ mid: 'ig_original_1' });
+      return jsonResponse({ recipient_id: 'igsid-5', message_id: 'ig_reply_1' });
+    });
+    const adapter = createInstagramAdapter('v27.0', fetchImpl);
+    const result = await adapter.sendText({ accountExternalId: '999888777', accessToken: 'linked-page-token', recipientExternalId: 'igsid-5', text: 'Quoting your story reply', replyToExternalId: 'ig_original_1' });
+    expect(result.externalMessageId).toBe('ig_reply_1');
+  });
+
+  it('WhatsApp sends top-level context {message_id} with the original wamid', async () => {
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body.context).toEqual({ message_id: 'wamid.original1' });
+      expect(body.text).toEqual({ preview_url: false, body: 'Quoting you' });
+      return jsonResponse({ messaging_product: 'whatsapp', messages: [{ id: 'wamid.reply1' }] });
+    });
+    const adapter = createWhatsAppAdapter('v27.0', fetchImpl);
+    const result = await adapter.sendText({ accountExternalId: '109876543210987', accessToken: 'wa-token', recipientExternalId: '8801712345678', text: 'Quoting you', replyToExternalId: 'wamid.original1' });
+    expect(result.externalMessageId).toBe('wamid.reply1');
+  });
+
+  it('WhatsApp omits context for ordinary sends', async () => {
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      expect(body).not.toHaveProperty('context');
+      return jsonResponse({ messaging_product: 'whatsapp', messages: [{ id: 'wamid.plain1' }] });
+    });
+    const adapter = createWhatsAppAdapter('v27.0', fetchImpl);
+    await adapter.sendText({ accountExternalId: '109876543210987', accessToken: 'wa-token', recipientExternalId: '8801712345678', text: 'plain' });
+  });
+});
+
 describe('adapter set', () => {
   it('provides one adapter per platform, each bound to its own rules', () => {
     const set = createMessagingAdapters('v27.0', (async () => jsonResponse({})) as never);
