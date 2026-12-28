@@ -6,10 +6,18 @@ import { AppShell } from '@/components/layout/app-shell';
 import type { NavGroup } from '@/features/auth/ui/navigation';
 
 const navigationState = vi.hoisted(() => ({ pathname: '/overview' }));
+const routerStub = vi.hoisted(() => ({
+  refresh: vi.fn(),
+  replace: vi.fn(),
+  push: vi.fn(),
+  back: vi.fn(),
+  forward: vi.fn(),
+  prefetch: vi.fn(),
+}));
 
 vi.mock('next/navigation', () => ({
   usePathname: () => navigationState.pathname,
-  useRouter: () => ({ refresh: vi.fn() }),
+  useRouter: () => routerStub,
 }));
 
 vi.mock('next/link', async () => {
@@ -25,20 +33,6 @@ vi.mock('@/components/layout/topbar', async () => {
   return {
     Topbar: (props: { leading?: React.ReactNode }) => ReactModule.createElement('header', null, props.leading),
     StoreSelect: () => null,
-  };
-});
-
-vi.mock('@/components/layout/sidebar', async () => {
-  const ReactModule = await import('react');
-  return {
-    SidebarNav: (props: { onNavigate?: () => void }) =>
-      ReactModule.createElement(
-        'div',
-        { 'data-testid': 'sidebar-nav' },
-        props.onNavigate
-          ? ReactModule.createElement('button', { type: 'button', onClick: props.onNavigate }, 'Go to Overview')
-          : null,
-      ),
   };
 });
 
@@ -85,11 +79,32 @@ function renderShell() {
   return render(shell());
 }
 
+/** Spy on history.back without actually traversing in jsdom. */
+function spyOnBack() {
+  return vi.spyOn(window.history, 'back').mockImplementation(() => {});
+}
+
+async function openDrawer() {
+  const quickNav = screen.getByRole('navigation', { name: 'Quick navigation' });
+  const bottomMenu = within(quickNav).getByRole('button', { name: 'Open menu' });
+  await userEvent.setup().click(bottomMenu);
+  const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
+  return { quickNav, bottomMenu, drawer };
+}
+
 beforeEach(() => {
   navigationState.pathname = '/overview';
+  routerStub.replace.mockClear();
+  routerStub.refresh.mockClear();
+  // Start each test from a clean, marker-free current entry (jsdom history
+  // is shared across this file; older entries below are inert).
+  window.history.replaceState(null, '', '/overview');
   setViewport(390, 844);
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  vi.restoreAllMocks();
+  cleanup();
+});
 
 describe('mobile app navigation', () => {
   it.each([
@@ -140,20 +155,62 @@ describe('mobile app navigation', () => {
     await waitFor(() => expect(bottomMenu).toHaveAttribute('aria-expanded', 'false'));
   });
 
-  it('closes the navigation drawer when a route is chosen and the top menu can reopen it', async () => {
+  it('tapping a real drawer link navigates via replace WITHOUT a history.back() sentinel pop', async () => {
     renderShell();
-    const quickNav = screen.getByRole('navigation', { name: 'Quick navigation' });
-    const bottomMenu = within(quickNav).getByRole('button', { name: 'Open menu' });
-    const topMenu = within(screen.getByRole('banner')).getByRole('button', { name: 'Open menu' });
+    const backSpy = spyOnBack();
+    const { bottomMenu, drawer } = await openDrawer();
 
-    await userEvent.setup().click(topMenu);
-    const drawer = await screen.findByRole('dialog', { name: 'Navigation' });
-    await userEvent.setup().click(within(drawer).getByRole('button', { name: 'Go to Overview' }));
+    // The drawer's own Orders link (real SidebarNav inside the Sheet).
+    await userEvent.setup().click(within(drawer).getByRole('link', { name: 'Orders' }));
+
+    // Navigation takes over the sentinel entry (replace), and the drawer
+    // close must NOT issue history.back() racing that navigation.
+    expect(routerStub.replace).toHaveBeenCalledWith('/orders');
+    expect(backSpy).not.toHaveBeenCalled();
     await waitFor(() => expect(bottomMenu).toHaveAttribute('aria-expanded', 'false'));
+  });
 
-    await userEvent.setup().click(bottomMenu);
-    await screen.findByRole('dialog', { name: 'Navigation' });
-    expect(topMenu).toHaveAttribute('aria-expanded', 'true');
+  it('tapping the current page link closes normally and pops the sentinel (no router navigation)', async () => {
+    renderShell();
+    const backSpy = spyOnBack();
+    const { bottomMenu, drawer } = await openDrawer();
+
+    // pathname is /overview and the drawer link points at /overview: there
+    // is no route change to protect, so the ordinary close pops the
+    // sentinel and leaves no stale entry / dead Back press behind.
+    await userEvent.setup().click(within(drawer).getByRole('link', { name: 'Overview' }));
+
+    expect(routerStub.replace).not.toHaveBeenCalled();
+    expect(routerStub.push).not.toHaveBeenCalled();
+    expect(backSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(bottomMenu).toHaveAttribute('aria-expanded', 'false'));
+  });
+
+  it('modified clicks on drawer links keep native behaviour (no replace, drawer stays open)', async () => {
+    renderShell();
+    const { drawer } = await openDrawer();
+    const ordersLink = within(drawer).getByRole('link', { name: 'Orders' });
+
+    fireEvent.click(ordersLink, { button: 0, ctrlKey: true });
+
+    expect(routerStub.replace).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: 'Navigation' })).toBeInTheDocument();
+  });
+
+  it('the drawer nav list is a shrinkable scroll region between fixed header and footer', async () => {
+    renderShell();
+    const { drawer } = await openDrawer();
+
+    const nav = within(drawer).getByRole('navigation', { name: 'Main navigation' });
+    const scroller = Array.from(nav.querySelectorAll('div')).find((el) => el.classList.contains('overflow-y-auto'));
+    expect(scroller).toBeTruthy();
+    // min-h-0 lets the flex column shrink the list below its content height
+    // so overflow-y-auto can actually engage on short phones.
+    expect(scroller?.className).toContain('min-h-0');
+    expect(scroller?.className).toContain('overscroll-contain');
+    // Brand header and profile footer stay fixed while the list scrolls.
+    expect(nav.children[0]?.className).toContain('shrink-0');
+    expect(nav.children[nav.children.length - 1]?.className).toContain('shrink-0');
   });
 
   it('routes the Stock quick-nav entry to /stock, not to the Inventory page', () => {

@@ -7,9 +7,23 @@ import { cn } from '@/lib/utils';
 import { useOverlayHistoryGuard } from '@/lib/overlay-history';
 
 /* Registered with the shared overlay-history stack, like Dialog above. */
-function Sheet(props: React.ComponentProps<typeof SheetPrimitive.Root>) {
-  const guard = useOverlayHistoryGuard(props.open, props.defaultOpen, props.onOpenChange);
-  return <SheetPrimitive.Root {...props} open={guard.open} onOpenChange={guard.onOpenChange} />;
+function Sheet(
+  props: React.ComponentProps<typeof SheetPrimitive.Root> & {
+    /**
+     * History-guard close disposition (see `useOverlayHistoryGuard`):
+     * `'keep'` releases the sheet's sentinel entry silently so an imminent
+     * route navigation can consume it via replace instead of racing a
+     * `history.back()`. The mobile navigation drawer uses this; ordinary
+     * sheets leave it undefined (`'pop'`).
+     */
+    overlayCloseDisposition?: () => 'pop' | 'keep';
+  },
+) {
+  const { overlayCloseDisposition, ...rootProps } = props;
+  const guard = useOverlayHistoryGuard(rootProps.open, rootProps.defaultOpen, rootProps.onOpenChange, {
+    closeDisposition: overlayCloseDisposition,
+  });
+  return <SheetPrimitive.Root {...rootProps} open={guard.open} onOpenChange={guard.onOpenChange} />;
 }
 const SheetTrigger = SheetPrimitive.Trigger;
 const SheetClose = SheetPrimitive.Close;

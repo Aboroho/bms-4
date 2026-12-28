@@ -329,8 +329,55 @@ function MobileNavDrawer({
   user: { name: string; roleName: string };
   storeSwitcher?: React.ReactNode;
 }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  /*
+   * Close-reason signalling for the shared overlay-history guard. Opening
+   * the drawer pushed a same-URL sentinel entry so Back closes the drawer.
+   * When a drawer link starts a route navigation, that navigation must
+   * take over the sentinel entry (router.replace) — the drawer close must
+   * NOT pop it with history.back(), which would race and undo the
+   * navigation. We flag the reason here; the guard consults it when the
+   * close lands. The flag is cleared on every open so ordinary closes
+   * (X button, Escape, outside tap, store switch) pop the sentinel as
+   * usual, leaving no stale entry behind.
+   */
+  const navigatingRef = React.useRef(false);
+  React.useEffect(() => {
+    if (open) navigatingRef.current = false;
+  }, [open]);
+
+  const handleNavigate = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    // Modified / non-primary clicks (new tab, new window, …) keep native
+    // behaviour; the drawer stays open in this tab, exactly as on desktop.
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const href = event.currentTarget.getAttribute('href');
+    if (!href) return;
+    event.preventDefault();
+    const target = new URL(href, window.location.origin);
+    const isCurrentPage = target.pathname === pathname && target.search === window.location.search;
+    if (isCurrentPage) {
+      // No route change to protect: close normally (pops the sentinel).
+      navigatingRef.current = false;
+      onOpenChange(false);
+      return;
+    }
+    // Route navigation takes over: release the drawer silently and let
+    // the router replace the sentinel entry with the destination. Back
+    // from the new page then lands on the page before the drawer opened —
+    // no dead press, no stale entry, no competing history.back(). The
+    // links themselves (and their prefetching) are untouched.
+    navigatingRef.current = true;
+    onOpenChange(false);
+    router.replace(href);
+  };
+
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
+    <Sheet
+      open={open}
+      onOpenChange={onOpenChange}
+      overlayCloseDisposition={() => (navigatingRef.current ? 'keep' : 'pop')}
+    >
       <SheetContent
         side="left"
         data-mobile-navigation-drawer=""
@@ -345,7 +392,7 @@ function MobileNavDrawer({
           <SidebarNav
             groups={groups}
             collapsed={false}
-            onNavigate={() => onOpenChange(false)}
+            onNavigate={handleNavigate}
             branding={branding}
             user={user}
             storeSwitcher={storeSwitcher}

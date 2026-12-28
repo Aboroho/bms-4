@@ -33,7 +33,17 @@ import * as React from 'react';
  * - A history pop is only ever issued when the sentinel is STILL the
  *   current entry. After a route change the current entry belongs to the
  *   new page, so unmount cleanup can never "go back" over a navigation
- *   that already happened.
+ *   that already happened. "Still the sentinel" means marker AND URL: the
+ *   app router preserves custom history state across navigations, so the
+ *   marker alone leaks into destination entries — the sentinel is bound
+ *   to the pathname+search it was pushed at, and a marker on any other
+ *   URL is treated as already superseded.
+ * - Close REASON matters. A close that initiates a route navigation (the
+ *   mobile nav drawer's links) must release silently (`'keep'`
+ *   disposition): the incoming navigation's replace consumes the sentinel
+ *   entry, and a `history.back()` pop would race — and undo — that
+ *   navigation. Ordinary closes pop as before; a Back-initiated close
+ *   never touches history at all (the entry is already popped).
  */
 
 type OverlayRegistration = {
@@ -47,18 +57,25 @@ const SENTINEL_KEY = '__bmsOverlay';
 const registry: OverlayRegistration[] = [];
 let listening = false;
 let sequence = 0;
+/** pathname+search of the entry the live sentinel was pushed at (hash ignored). */
+let sentinelPath: string | null = null;
 
 function currentState(): Record<string, unknown> | null {
   const state = window.history.state as unknown;
   return state !== null && typeof state === 'object' ? (state as Record<string, unknown>) : null;
 }
 
+function currentPath(): string {
+  return `${window.location.pathname}${window.location.search}`;
+}
+
 function isSentinelCurrent(): boolean {
-  return currentState()?.[SENTINEL_KEY] === true;
+  return sentinelPath !== null && currentPath() === sentinelPath && currentState()?.[SENTINEL_KEY] === true;
 }
 
 function pushSentinel(): void {
   const inherited = currentState() ?? {};
+  sentinelPath = currentPath();
   window.history.pushState({ ...inherited, [SENTINEL_KEY]: true }, '', window.location.href);
 }
 
@@ -106,7 +123,9 @@ function release(id: string, popSentinel: boolean): void {
   registry.splice(index, 1);
   if (registry.length > 0) return;
   detachListener();
-  if (popSentinel && isSentinelCurrent()) window.history.back();
+  const shouldPop = popSentinel && isSentinelCurrent();
+  sentinelPath = null;
+  if (shouldPop) window.history.back();
 }
 
 /**
@@ -126,11 +145,23 @@ export function useOverlayHistoryGuard(
   open: boolean | undefined,
   defaultOpen: boolean | undefined,
   onOpenChange: ((open: boolean) => void) | undefined,
+  options?: {
+    /**
+     * Consulted on every non-Back close. `'keep'` releases the registration
+     * silently — no `history.back()` — leaving the sentinel entry for an
+     * imminent route navigation to consume via replace. `'pop'` (default)
+     * keeps the ordinary behaviour. Used by overlays whose own controls
+     * start navigations (the mobile navigation drawer's links).
+     */
+    closeDisposition?: () => 'pop' | 'keep';
+  },
 ): { open: boolean | undefined; onOpenChange: (open: boolean) => void } {
   const [id] = React.useState(() => `bms-overlay-${++sequence}`);
   const registeredRef = React.useRef(false);
   const onOpenChangeRef = React.useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+  const closeDispositionRef = React.useRef(options?.closeDisposition);
+  closeDispositionRef.current = options?.closeDisposition;
   const openRef = React.useRef(open);
   openRef.current = open;
 
@@ -160,7 +191,8 @@ export function useOverlayHistoryGuard(
     (popSentinel: boolean) => {
       if (!registeredRef.current) return;
       registeredRef.current = false;
-      release(id, popSentinel);
+      const shouldPop = popSentinel && closeDispositionRef.current?.() !== 'keep';
+      release(id, shouldPop);
     },
     [id],
   );

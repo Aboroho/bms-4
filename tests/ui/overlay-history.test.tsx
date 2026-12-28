@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Dialog, DialogClose, DialogContent, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
@@ -81,6 +81,10 @@ beforeEach(() => {
   // this file's shared jsdom history are inert: with nothing registered the
   // guard ignores traversals, exactly as it must in production).
   window.history.replaceState(null, '', '/overlay-history-test');
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe('overlay history guard', () => {
@@ -305,5 +309,97 @@ describe('overlay history guard', () => {
     await waitFor(() => expect(onChange).toHaveBeenCalledWith(false));
     await flushHistory();
     expect(sentinelCurrent()).toBe(false);
+  });
+
+  it('a route navigation that supersedes the sentinel is never popped on close', async () => {
+    // Next.js preserves custom history state across navigations, so after a
+    // router commit the DESTINATION entry still carries our marker. The
+    // guard must therefore bind the sentinel to the URL it was pushed at:
+    // same marker + different URL means "navigation already happened" and
+    // cleanup must not issue history.back() over it.
+    const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    function Harness() {
+      const [a, setA] = React.useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setA(true)}>
+            Open
+          </button>
+          <Dialog open={a} onOpenChange={setA}>
+            <DialogContent>
+              <DialogTitle>Superseded</DialogTitle>
+              <p>Superseded content</p>
+              <button type="button" onClick={() => setA(false)}>
+                Hide programmatically
+              </button>
+            </DialogContent>
+          </Dialog>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole('button', { name: 'Open' }));
+    expect(screen.getByText('Superseded content')).toBeInTheDocument();
+    expect(sentinelCurrent()).toBe(true);
+
+    // Simulate the router committing a navigation onto the sentinel entry:
+    // marker (and any inherited state) preserved, URL replaced.
+    window.history.replaceState({ ...(window.history.state as Record<string, unknown>), __NA: true }, '', '/orders');
+    expect(window.location.pathname).toBe('/orders');
+
+    await user.click(screen.getByRole('button', { name: 'Hide programmatically' }));
+    await waitFor(() => expect(screen.queryByText('Superseded content')).not.toBeInTheDocument());
+    await flushHistory();
+
+    expect(backSpy).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/orders');
+  });
+
+  it("a 'keep' close disposition releases the overlay without popping history (navigation takeover)", async () => {
+    // The mobile drawer signals "route navigation is taking over" when one
+    // of its links is tapped: the guard must unregister silently (no
+    // history.back() racing the router) and leave the sentinel entry for
+    // the router's replace to consume.
+    const backSpy = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    const navigating = { current: false };
+    function Harness() {
+      const [open, setOpen] = React.useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open sheet
+          </button>
+          <Sheet open={open} onOpenChange={setOpen} overlayCloseDisposition={() => (navigating.current ? 'keep' : 'pop')}>
+            <SheetContent>
+              <SheetTitle>Nav sheet</SheetTitle>
+              <p>Nav sheet content</p>
+              <button
+                type="button"
+                onClick={() => {
+                  navigating.current = true;
+                  setOpen(false);
+                }}
+              >
+                Choose destination and close
+              </button>
+            </SheetContent>
+          </Sheet>
+        </>
+      );
+    }
+    const user = userEvent.setup();
+    render(<Harness />);
+    await user.click(screen.getByRole('button', { name: 'Open sheet' }));
+    expect(screen.getByText('Nav sheet content')).toBeInTheDocument();
+    expect(sentinelCurrent()).toBe(true);
+
+    await user.click(screen.getByRole('button', { name: 'Choose destination and close' }));
+    await waitFor(() => expect(screen.queryByText('Nav sheet content')).not.toBeInTheDocument());
+    await flushHistory();
+
+    expect(backSpy).not.toHaveBeenCalled();
+    // The sentinel entry is left in place for the router replace that follows.
+    expect(sentinelCurrent()).toBe(true);
   });
 });
