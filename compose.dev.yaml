@@ -1,3 +1,9 @@
+# Local development: one Next.js dev service (`app-dev`) against the same
+# external PostgreSQL / optional external Redis as production. Compose
+# creates the project network automatically — no pre-created/external
+# network is required. Development-only source mounts, volumes and the dev
+# command below stay confined to this file; production never sees them.
+# See docs/operations/deployment-docker.md.
 services:
   app-dev:
     image: node:22-bookworm-slim
@@ -88,14 +94,14 @@ services:
       - bms_dev_node_modules:/app/node_modules
       - bms_dev_next:/app/.next
       - bms_uploads:/app/storage
-    networks:
-      - backend
+    # Same database reachability as production: APP_DATABASE_URL may use
+    # host.docker.internal when PostgreSQL publishes its port on the host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 volumes:
   bms_dev_node_modules:
   bms_dev_next:
-
-networks:
-  backend:
-    external: true
-    name: ${APP_BACKEND_NETWORK:-bms_backend_dev}
+  # Declared explicitly (same key/identity rules as production) so the dev
+  # stack's uploads persist across recreations.
+  bms_uploads:

@@ -1,3 +1,12 @@
+# Production deployment (e.g. Dokploy): exactly ONE long-running service —
+# the Next.js application (UI, API routes, server actions, auth, Prisma).
+# PostgreSQL is an external, independently managed service reached purely
+# through APP_DATABASE_URL; Redis is optional and external (APP_REDIS_URL).
+# Compose creates and manages the project network automatically: no
+# pre-created/external network is required or assumed. `maintenance` is a
+# profile-gated one-shot utility (migrations/seed), never started by
+# `docker compose up`. Media persists in the `bms_uploads` volume.
+# Full guide: docs/operations/deployment-docker.md.
 services:
   app:
     build:
@@ -10,7 +19,8 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
-      # Database (external PostgreSQL on the shared backend network).
+      # Database (external PostgreSQL; the endpoint must be reachable from
+      # inside the container — see docs/operations/deployment-docker.md).
       DATABASE_URL: ${APP_DATABASE_URL:?Set APP_DATABASE_URL in the application environment}
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
       DATABASE_CONNECT_TIMEOUT_MS: ${DATABASE_CONNECT_TIMEOUT_MS:-10000}
@@ -86,16 +96,26 @@ services:
       MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:-}
       MEDIA_S3_SESSION_TOKEN: ${MEDIA_S3_SESSION_TOKEN:-}
       MEDIA_CRON_SECRET: ${MEDIA_CRON_SECRET:-}
+    # The image EXPOSEs and listens on container port 3000. Publishing it on
+    # the host keeps the app reachable by the Dokploy reverse proxy (point
+    # the domain at this service, container port 3000) and for direct local
+    # access alike. Set APP_BIND_ADDRESS=127.0.0.1 to keep it host-local
+    # when the proxy runs on the same host.
     ports:
       - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
     volumes:
       # The whole storage directory is persistent. The volume key/identity is
       # unchanged from the previous uploads-only mount, and files already in
       # the volume sit at its root — with UPLOAD_DIR=/app/storage they stay
-      # at exactly the same relative locations. See docs/deployment-docker.md.
+      # at exactly the same relative locations. See
+      # docs/operations/deployment-docker.md. Never rename this volume or
+      # remove it with `down -v` / `volume prune`.
       - bms_uploads:/app/storage
-    networks:
-      - backend
+    # Lets APP_DATABASE_URL / APP_REDIS_URL use host.docker.internal when
+    # PostgreSQL (and optional Redis) publish their ports on the host.
+    # Harmless when the endpoints are real IPs/hostnames instead.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
   # One-shot production maintenance (migrations, first-admin bootstrap).
   # Not a long-running service: bootstrap secrets exist only here, never in
@@ -119,13 +139,12 @@ services:
       SEED_ADMIN_USERNAME: ${SEED_ADMIN_USERNAME:-}
       SEED_STORE_NAME: ${SEED_STORE_NAME:-Main Store}
       SEED_STORE_CODE: ${SEED_STORE_CODE:-MAIN}
-    networks:
-      - backend
+    # Same database reachability as the app service (project network).
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
 volumes:
+  # Identity unchanged: do not add an explicit `name:` — Compose prefixes
+  # the key with the project name, and the existing production volume must
+  # keep resolving under exactly that name so media files are preserved.
   bms_uploads:
-
-networks:
-  backend:
-    external: true
-    name: ${APP_BACKEND_NETWORK:-bms_backend_dev}

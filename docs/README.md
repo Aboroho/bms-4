@@ -21,6 +21,9 @@ catalogue are the source of truth when anything here disagrees.
 - [Data-preserving upgrades](operations/data-preserving-upgrades.md) — how
   schema changes reach real databases without risking business data, including
   the single-baseline migration model.
+- [Docker deployment (Dokploy)](operations/deployment-docker.md) — the
+  single-service Compose architecture, PostgreSQL/Redis reachability,
+  persistent media volume, maintenance commands and verification steps.
 - [Permission adoption procedure](permission-adoption-procedure.md) — the
   first-production permission bootstrap: baseline initialisation, role
   seeding, and how the store scopes are derived from permissions.
@@ -53,6 +56,7 @@ catalogue are the source of truth when anything here disagrees.
 - `inventory-workflow.md`
 - `meta-messaging.md`
 - `operations/data-preserving-upgrades.md`
+- `operations/deployment-docker.md`
 - `order-workflow.md`
 - `payment-batches.md`
 - `permission-adoption-procedure.md`
