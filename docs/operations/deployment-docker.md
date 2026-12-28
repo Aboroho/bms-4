@@ -36,6 +36,36 @@ dev service (`app-dev`, source bind mounts, dev volumes) against the same
 external PostgreSQL/optional Redis. Development-only mounts and commands
 never appear in `compose.yaml`.
 
+## Production builds do not need a database
+
+`next build` never queries PostgreSQL. Branding/settings (and every other
+business read) happen **at runtime only**:
+
+- The database-backed segments — `(auth)`, `(dashboard)` and the Ecommerce
+  site admin (`(site)/ecommerce/site/[siteId]`) — declare
+  `export const dynamic = 'force-dynamic'` in their layouts, so Next renders
+  them per request and does not execute them during static generation.
+  (`generateMetadata` in those layouts reads the configured business
+  identity from `appSetting` rows — per request, from the live database.)
+- The root layout deliberately reads no settings (neutral fallback
+  identity), so client/metadata shells stay cheap; the only statically
+  prerendered route is `/_not-found`.
+- The `DATABASE_URL` seen by the Docker **builder** stage is a placeholder
+  (`…@127.0.0.1:5432/bms_build`) for tooling that merely inspects the
+  variable (e.g. Prisma client generation). It carries no credentials and,
+  after the change above, is never dialed during the build. At **runtime**
+  the app reads `DATABASE_URL` exclusively from the container environment
+  (Compose maps `APP_DATABASE_URL` → `DATABASE_URL`); there is no localhost
+  fallback in code — a missing/invalid URL fails immediately with a clear
+  error.
+- Migrations remain an explicit maintenance operation
+  (`docker compose --profile maintenance run --rm maintenance npm run db:migrate`);
+  neither the build nor app startup runs migrations or resets anything.
+
+If a future page/segment reads the database, it belongs to one of the
+dynamic segments (or must declare `force-dynamic` itself) — otherwise the
+build will start querying PostgreSQL again during prerendering.
+
 ## Networking
 
 **No pre-created network is required.** Neither Compose file declares an

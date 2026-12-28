@@ -10,6 +10,17 @@ import { unresolvedNotificationCount } from '@/features/notifications/server';
 import { requireUser, getStoreContext } from '@/lib/auth/session';
 
 /**
+ * Everything in this segment is session- and database-backed (current
+ * user, store context, branding settings, notification counts), so it
+ * renders dynamically on every request. Declaring it explicitly also
+ * stops `next build` from executing this layout/generateMetadata during
+ * its static-generation attempt — which previously queried PostgreSQL at
+ * build time (unreachable through the Docker builder's placeholder
+ * DATABASE_URL) even though every page here was already dynamic.
+ */
+export const dynamic = 'force-dynamic';
+
+/**
  * Dashboard-segment metadata: page titles use the configured business name
  * (`Orders · Tasnim`), as do the application name and favicon. Scoped to
  * this segment so public routes never pay for the settings read.

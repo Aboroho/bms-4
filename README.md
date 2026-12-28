@@ -142,6 +142,12 @@ demo users/products/opening stock; rerunning it for an existing administrator
 only synchronizes roles and permissions and never overwrites the password. The
 initial administrator must change the password at sign-in.
 
+Production builds do not connect to PostgreSQL: the database-backed segments
+(authentication, dashboard, Ecommerce site admin) render dynamically per
+request (`force-dynamic`), so `npm run build` succeeds with no reachable
+database — branding and settings are read at runtime via `DATABASE_URL`.
+See `docs/operations/deployment-docker.md`.
+
 For a containerized app release, the root Compose file contains only the app.
 Provide `APP_DATABASE_URL` and the other app runtime settings; it has no
 database/cache service dependency and needs no pre-created network — the

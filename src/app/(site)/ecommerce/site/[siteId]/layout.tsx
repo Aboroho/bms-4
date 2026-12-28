@@ -24,6 +24,13 @@ import { NotFoundError } from '@/lib/errors';
  * tampered URL can never expose another site.
  */
 
+/**
+ * Site resolution and authorization below are per-request database reads,
+ * so this segment renders dynamically on every request — never prerendered
+ * at build time (which would query PostgreSQL during `next build`).
+ */
+export const dynamic = 'force-dynamic';
+
 export const metadata: Metadata = { title: 'Ecommerce site' };
 
 export default async function EcommerceSiteDashboardLayout({
