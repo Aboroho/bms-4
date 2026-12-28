@@ -104,10 +104,14 @@ describe('mobile app navigation', () => {
     const main = screen.getByRole('main');
     // Permanently fixed to the LAYOUT viewport's bottom edge (bottom-0):
     // the nav never follows the visual viewport, so the keyboard opening
-    // or closing cannot move or flicker it. Safe-area padding comes from
-    // the .mobile-bottom-nav rule in globals.css.
+    // or closing cannot move or flicker it; while the keyboard is actually
+    // open the shell's visual-viewport hook hides it entirely via
+    // html[data-keyboard-open] (CSS in globals.css). Safe-area padding comes
+    // from the .mobile-bottom-nav rule in globals.css.
     expect(quickNav).toHaveClass('mobile-bottom-nav', 'fixed', 'inset-x-0', 'bottom-0');
     expect(quickNav.className).not.toContain('--vv-');
+    // No keyboard in this rendering, so the hide attribute must be absent.
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
     expect(main).toHaveClass('pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))]');
     expect(within(quickNav).getByRole('link', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
 

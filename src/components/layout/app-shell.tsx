@@ -264,7 +264,11 @@ function MobileBottomNav({
       /* Permanently anchored to the bottom of the LAYOUT viewport
          (bottom-0, safe-area padding in .mobile-bottom-nav): the nav never
          follows the visual viewport, so it cannot move, flicker or ride up
-         when the on-screen keyboard opens/closes or the page scrolls. */
+         when the on-screen keyboard opens/closes or the page scrolls. While
+         the keyboard is actually open it is hidden entirely instead (the
+         html[data-keyboard-open] rule in globals.css, maintained by the
+         useVisualViewport document instance above) so it never floats above
+         the keyboard or eats form space. */
       className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 md:hidden"
     >
       <div

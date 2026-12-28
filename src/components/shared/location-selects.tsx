@@ -16,6 +16,23 @@ const BY_DIVISION = DISTRICTS.reduce<Record<string, typeof DISTRICTS>>((groups, 
 }, {});
 
 /**
+ * One-shot native scroll fallback used when a picker opens: keeps the FIELD
+ * reachable above the on-screen keyboard. The browser already scrolls the
+ * focused search input into the visible viewport when the keyboard opens,
+ * and Radix keeps the portalled panel anchored directly below the trigger
+ * as the page scrolls; this covers browsers that leave the trigger itself
+ * behind the keyboard. Best-effort only — no timers, no animation loop.
+ */
+function scrollTriggerIntoView(trigger: HTMLElement | null) {
+  if (!trigger || typeof trigger.scrollIntoView !== 'function') return;
+  try {
+    trigger.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  } catch {
+    // Best-effort visibility fallback only.
+  }
+}
+
+/**
  * District picker: search across all 64 districts by their own English or
  * Bengali names (plus known alternate spellings), grouped by division, with
  * the upazila count as a reminder that the next field is real. The division
@@ -40,13 +57,21 @@ export function DistrictSelect({
   invalid?: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    if (nextOpen) {
+      requestAnimationFrame(() => scrollTriggerIntoView(triggerRef.current));
+    }
+  };
   const canonical = canonicalDistrict(value);
   const known = Boolean(findDistrict(value));
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           id={id}
           type="button"
           variant="outline"
@@ -70,11 +95,14 @@ export function DistrictSelect({
       {/*
         Always opens directly below the field: side is pinned to bottom and
         collision flipping is disabled, so scroll position or a short space
-        below the field can never flip it above. The panel height is capped
-        by Radix's available-height variable (the space below the trigger)
-        and the option list scrolls inside it instead. Radix repositions on
-        scroll/resize, keeping the panel anchored to the trigger; the width
-        follows the trigger, clamped to the viewport.
+        below the field can never flip it above. The panel has a FIXED height
+        (h-[320px]) independent of the space below the trigger and of the
+        visual viewport: the search header keeps its fixed h-10 height and
+        the option list takes the remaining fixed space, scrolling internally
+        (overscroll-contained, so the page behind never scrolls). When the
+        keyboard opens the PAGE moves the field up instead — Radix keeps the
+        panel anchored directly below the trigger. Width follows the trigger,
+        clamped to the viewport.
       */}
       <PopoverContent
         side="bottom"
@@ -82,7 +110,7 @@ export function DistrictSelect({
         sideOffset={4}
         avoidCollisions={false}
         collisionPadding={8}
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-(--radix-popover-trigger-width) min-w-[min(280px,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
+        className="flex h-[320px] overscroll-contain w-(--radix-popover-trigger-width) min-w-[min(280px,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
       >
         <Command
           // Search matches the district's own names only: English, Bengali and
@@ -97,8 +125,8 @@ export function DistrictSelect({
             return haystack.includes(needle) ? 1 : 0;
           }}
         >
-          <CommandInput placeholder="Search district — English or বাংলা" />
-          <CommandList className="min-h-0 flex-1">
+          <CommandInput autoFocus placeholder="Search district — English or বাংলা" />
+          <CommandList className="max-h-none min-h-0 flex-1 overscroll-contain">
             <CommandEmpty>No district matches. Check the spelling.</CommandEmpty>
             {!known && canonical ? (
               <CommandGroup heading="Current value">
@@ -167,6 +195,14 @@ export function UpazilaSelect({
   const options = upazilasOf(district);
   const [custom, setCustom] = React.useState('');
   const [searching, setSearching] = React.useState(false);
+  // Above the no-district early return below: hooks must run unconditionally.
+  const triggerRef = React.useRef<HTMLButtonElement>(null);
+  const handleSearchingChange = (nextOpen: boolean) => {
+    setSearching(nextOpen);
+    if (nextOpen) {
+      requestAnimationFrame(() => scrollTriggerIntoView(triggerRef.current));
+    }
+  };
   const query = custom.trim().toLowerCase();
   // Bengali is compared in both composed and decomposed form (see the
   // district picker): keyboards may emit য+় where the data has য়.
@@ -202,9 +238,10 @@ export function UpazilaSelect({
       : undefined;
 
   return (
-    <Popover open={searching} onOpenChange={setSearching}>
+    <Popover open={searching} onOpenChange={handleSearchingChange}>
       <PopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           id={id}
           type="button"
           variant="outline"
@@ -225,15 +262,17 @@ export function UpazilaSelect({
           <ChevronsUpDown className="size-4 shrink-0 opacity-50" />
         </Button>
       </PopoverTrigger>
-      {/* Same pinned-below placement as the district picker (see above): this
-          dropdown belongs to the Thana field and never flips above it. */}
+      {/* Same pinned-below placement and FIXED panel height as the district
+          picker (see above): this dropdown belongs to the Thana field, never
+          flips above it, and keeps its search header + internally scrolling
+          list at a stable height whatever the visual viewport does. */}
       <PopoverContent
         side="bottom"
         align="start"
         sideOffset={4}
         avoidCollisions={false}
         collisionPadding={8}
-        className="flex max-h-[var(--radix-popover-content-available-height)] w-(--radix-popover-trigger-width) min-w-[min(240px,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
+        className="flex h-[320px] overscroll-contain w-(--radix-popover-trigger-width) min-w-[min(240px,calc(100vw-1.5rem))] flex-col overflow-hidden p-0"
       >
         <div className="flex items-center gap-2 border-b px-2.5 py-2">
           <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -253,7 +292,7 @@ export function UpazilaSelect({
             aria-label={`Search upazilas in ${district}`}
           />
         </div>
-        <div className="max-h-[260px] min-h-0 flex-1 overflow-y-auto p-1">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
           <button
             type="button"
             onClick={() => {

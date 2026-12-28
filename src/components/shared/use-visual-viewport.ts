@@ -25,7 +25,22 @@ import * as React from 'react';
  * bottom navigation) are not inside the element the hook is attached to.
  * Desktop and non-supporting browsers simply track the window height with
  * an offset of 0, which consumers treat as the no-keyboard layout.
+ *
+ * The document-target instance additionally maintains a `data-keyboard-open`
+ * attribute on `<html>`: it is set only while the visual viewport is
+ * genuinely shrunk by the on-screen keyboard (layout height minus visible
+ * height beyond the threshold, at an unzoomed scale) and removed as soon as
+ * the keyboard closes. The attribute flips at most twice per keyboard
+ * open/close and never re-renders React, so CSS consumers (the mobile
+ * bottom navigation) can hide/show in sync with the keyboard without
+ * flickering through the animation frames. Ordinary window resizes and
+ * page scrolling change neither the overlap nor the scale, so they never
+ * trip it; switching between inputs keeps the keyboard open, hence the
+ * attribute stays set.
  */
+/** Visible-vs-layout shrink (px) beyond which the on-screen keyboard is considered open. */
+const KEYBOARD_OPEN_THRESHOLD_PX = 100;
+
 export function useVisualViewport<T extends HTMLElement>(options?: {
   heightVar?: string;
   topVar?: string;
@@ -43,6 +58,7 @@ export function useVisualViewport<T extends HTMLElement>(options?: {
     let frame = 0;
     let lastHeight = '';
     let lastTop = '';
+    let keyboardOpen = false;
 
     const update = () => {
       cancelAnimationFrame(frame);
@@ -62,6 +78,25 @@ export function useVisualViewport<T extends HTMLElement>(options?: {
           lastTop = topPx;
           element.style.setProperty(topVar, topPx);
         }
+        if (target === 'document') {
+          // Keyboard visibility for shell-level CSS (the bottom navigation
+          // hides while the keyboard is up). Written to a document attribute
+          // ONLY when the boolean actually flips — never per animation
+          // frame, never via React state. The scale guard keeps pinch-zoom
+          // (which also shrinks the CSS-pixel height) from masquerading as
+          // a keyboard.
+          const scale = viewport?.scale ?? 1;
+          const isKeyboardOpen =
+            scale <= 1.05 && window.innerHeight - Math.round(height) > KEYBOARD_OPEN_THRESHOLD_PX;
+          if (isKeyboardOpen !== keyboardOpen) {
+            keyboardOpen = isKeyboardOpen;
+            if (keyboardOpen) {
+              document.documentElement.dataset.keyboardOpen = 'true';
+            } else {
+              delete document.documentElement.dataset.keyboardOpen;
+            }
+          }
+        }
       });
     };
 
@@ -79,6 +114,9 @@ export function useVisualViewport<T extends HTMLElement>(options?: {
       window.removeEventListener('orientationchange', update);
       element.style.removeProperty(heightVar);
       element.style.removeProperty(topVar);
+      if (target === 'document') {
+        delete document.documentElement.dataset.keyboardOpen;
+      }
     };
   }, [heightVar, topVar, target]);
 

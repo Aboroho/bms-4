@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { overflowsHorizontally, signIn } from './helpers';
 import { seededIdentity } from './helpers/auth';
 import { ensureRegularProduct, grantOpeningStock } from './helpers/fixtures';
@@ -53,6 +53,12 @@ async function openRoute(page: Page, path: string, heading: RegExp) {
   const response = await page.goto(path);
   expect(response?.status(), `${path} should not 5xx`).toBeLessThan(500);
   await expect(page.locator('main').getByRole('heading', { name: heading }).first()).toBeVisible();
+}
+
+async function thanaContentBox(content: Locator) {
+  const box = await content.boundingBox();
+  if (!box) throw new Error('popover content is not laid out');
+  return box;
 }
 
 test.describe('@responsive layout geometry', () => {
@@ -353,7 +359,7 @@ test.describe('@responsive layout geometry', () => {
     expect(await overflowsHorizontally(page), 'grouped fields must not push the page sideways').toBe(false);
   });
 
-  test('bottom navigation stays fixed to the layout viewport bottom when the visual viewport shrinks (keyboard) while content scrolls', async ({ page }, testInfo) => {
+  test('bottom navigation hides while the keyboard is actually open and returns when it closes', async ({ page }, testInfo) => {
     test.skip(!testInfo.project.name.includes('mobile'), 'the fixed bottom navigation only exists on the phone project');
     await page.setViewportSize({ width: 390, height: 844 });
     await openRoute(page, '/orders/new', /create order/i);
@@ -365,46 +371,149 @@ test.describe('@responsive layout geometry', () => {
 
     const navBefore = await nav.boundingBox();
     expect(navBefore, 'bottom navigation is laid out').not.toBeNull();
-    expect(Math.abs(navBefore!.y + navBefore!.height - 844), 'nav sits on the viewport bottom edge').toBeLessThanOrEqual(3);
+    expect(Math.abs(navBefore!.y + navBefore!.height - 844), 'nav sits on the layout viewport bottom while the keyboard is closed').toBeLessThanOrEqual(3);
+    expect(await page.evaluate(() => document.documentElement.hasAttribute('data-keyboard-open'))).toBe(false);
 
-    // Simulate the keyboard opening exactly as a real device reports it: the
-    // LAYOUT viewport stays 844px tall and only the visual viewport shrinks.
+    // Simulate the visual viewport exactly as a real device reports it: the
+    // LAYOUT viewport stays 844px tall; only the visual viewport changes.
     // (page.setViewportSize would shrink both, which is a window resize, not
-    // a keyboard.) The nav is pinned to the layout bottom, so it must not
-    // move or flicker at all.
-    await page.evaluate(() => {
-      Object.defineProperty(window.visualViewport!, 'height', { value: 430, configurable: true });
-      Object.defineProperty(window.visualViewport!, 'offsetTop', { value: 0, configurable: true });
-      window.visualViewport?.dispatchEvent(new Event('resize'));
-    });
-    await page.waitForTimeout(200);
-    const navKeyboard = await nav.boundingBox();
-    expect(navKeyboard).not.toBeNull();
-    expect(Math.abs(navKeyboard!.y - navBefore!.y), 'nav does not follow the visual viewport when the keyboard opens').toBeLessThanOrEqual(2);
-    expect(Math.abs(navKeyboard!.y + navKeyboard!.height - 844), 'nav stays on the layout viewport bottom').toBeLessThanOrEqual(3);
+    // a keyboard.)
+    const setVisualHeight = (h: number) =>
+      page.evaluate((height) => {
+        Object.defineProperty(window.visualViewport!, 'height', { value: height, configurable: true });
+        Object.defineProperty(window.visualViewport!, 'offsetTop', { value: 0, configurable: true });
+        window.visualViewport?.dispatchEvent(new Event('resize'));
+      }, h);
 
-    // The focused field is scrollable into the visible area, and the nav
-    // does not move with it.
+    // A small shrink (mobile URL-bar style) is NOT a keyboard: focusing an
+    // input alone must not hide the nav either — it stays put, visible.
+    await setVisualHeight(800);
+    await page.waitForTimeout(300);
+    await expect(nav).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.hasAttribute('data-keyboard-open'))).toBe(false);
+    const navSmallShrink = await nav.boundingBox();
+    expect(Math.abs(navSmallShrink!.y - navBefore!.y), 'nav does not move on a small viewport shrink').toBeLessThanOrEqual(2);
+
+    // The keyboard actually opens (visual viewport shrinks by hundreds of
+    // pixels): the whole navigation hides instead of floating above the
+    // keyboard, and occupies no space at all.
+    await setVisualHeight(430);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => document.documentElement.getAttribute('data-keyboard-open'))).toBe('true');
+    await expect(nav).toBeHidden();
+    expect(await nav.isHidden(), 'hidden nav occupies no space').toBe(true);
+
+    // The focused field is scrollable into the visible area while the nav is
+    // hidden, and switching focus targets leaves it hidden (the keyboard is
+    // still open — it must not pop back mid-entry).
     await phoneInput.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     const inputBox = await phoneInput.boundingBox();
     expect(inputBox).not.toBeNull();
     expect(inputBox!.y).toBeGreaterThanOrEqual(-1);
     expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(845);
-    const navAfterScroll = await nav.boundingBox();
-    expect(Math.abs(navAfterScroll!.y - navKeyboard!.y), 'nav is independent of content scroll position').toBeLessThanOrEqual(2);
+    await expect(nav).toBeHidden();
 
-    // Closing the keyboard (visual viewport restored) leaves the nav exactly
-    // where it always was, and ordinary scrolling still works afterwards.
-    await page.evaluate(() => {
-      Object.defineProperty(window.visualViewport!, 'height', { value: 844, configurable: true });
-      window.visualViewport?.dispatchEvent(new Event('resize'));
-    });
-    await page.waitForTimeout(200);
+    // Keyboard closes: the attribute clears and the nav returns to the layout
+    // viewport bottom; ordinary page scrolling still works and never moves it.
+    await setVisualHeight(844);
+    await page.waitForTimeout(300);
+    expect(await page.evaluate(() => document.documentElement.hasAttribute('data-keyboard-open'))).toBe(false);
+    await expect(nav).toBeVisible();
     const navRestored = await nav.boundingBox();
-    expect(Math.abs(navRestored!.y + navRestored!.height - 844), 'nav remains on the layout viewport bottom after the keyboard closes').toBeLessThanOrEqual(3);
+    expect(Math.abs(navRestored!.y + navRestored!.height - 844), 'nav returns to the layout viewport bottom after the keyboard closes').toBeLessThanOrEqual(3);
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     const navAfterPageScroll = await nav.boundingBox();
     expect(Math.abs(navAfterPageScroll!.y - navRestored!.y), 'nav stays fixed while the page scrolls').toBeLessThanOrEqual(2);
     expect(await overflowsHorizontally(page), 'keyboard handling must not overflow horizontally').toBe(false);
+  });
+
+  test('district and thana dropdowns keep a fixed height below their fields when the visual viewport shrinks (keyboard)', async ({ page }, testInfo) => {
+    test.skip(!testInfo.project.name.includes('mobile'), 'the keyboard/viewport behaviour under test is the phone presentation');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openRoute(page, '/orders/new', /create order/i);
+
+    // Same visual-viewport-only simulation as the navigation test above.
+    const setVisualHeight = (h: number) =>
+      page.evaluate((height) => {
+        Object.defineProperty(window.visualViewport!, 'height', { value: height, configurable: true });
+        Object.defineProperty(window.visualViewport!, 'offsetTop', { value: 0, configurable: true });
+        window.visualViewport?.dispatchEvent(new Event('resize'));
+      }, h);
+    const popoverContent = page.locator('[data-radix-popper-content-wrapper] > div').first();
+    const FIXED_HEIGHT = 320;
+
+    // --- District -----------------------------------------------------------
+    // The trigger BUTTON carries the same data-field as its FormField wrapper.
+    const districtTrigger = page.locator('button[data-field="deliveryDistrict"]');
+    await districtTrigger.scrollIntoViewIfNeeded();
+    await districtTrigger.click();
+    await expect(popoverContent).toBeVisible();
+    expect(await popoverContent.getAttribute('data-side')).toBe('bottom');
+    // The search input takes focus as soon as the dropdown opens.
+    await expect(page.getByPlaceholder(/search district/i)).toBeFocused();
+    const districtBefore = await popoverContent.boundingBox();
+    const districtTriggerBox = await districtTrigger.boundingBox();
+    expect(districtBefore, 'district panel is laid out').not.toBeNull();
+    expect(districtTriggerBox).not.toBeNull();
+    expect(Math.abs(districtBefore!.height - FIXED_HEIGHT), 'district panel has the fixed height').toBeLessThanOrEqual(2);
+    expect(districtBefore!.y, 'district panel opens below its field').toBeGreaterThanOrEqual(districtTriggerBox!.y + districtTriggerBox!.height - 2);
+
+    // Keyboard opens: the panel must neither shrink to the available space
+    // nor flip above the field — the page moves the field, not the panel.
+    await setVisualHeight(430);
+    await page.waitForTimeout(450);
+    const districtDuring = await popoverContent.boundingBox();
+    expect(districtDuring, 'district panel stays laid out while the keyboard is open').not.toBeNull();
+    expect(Math.abs(districtDuring!.height - districtBefore!.height), 'district panel height does not depend on the visual viewport').toBeLessThanOrEqual(2);
+    expect(await popoverContent.getAttribute('data-side')).toBe('bottom');
+
+    // The option list scrolls internally; wheeling over it must not scroll
+    // the page behind the panel.
+    const districtList = popoverContent.locator('[cmdk-list]');
+    const listBox = await districtList.boundingBox();
+    expect(listBox, 'district option list is laid out').not.toBeNull();
+    expect(await districtList.evaluate((el) => el.scrollHeight > el.clientHeight), 'district options overflow the fixed panel and scroll internally').toBe(true);
+    const pageScrollBefore = await page.evaluate(() => ({
+      win: window.scrollY,
+      doc: document.scrollingElement?.scrollTop ?? 0,
+    }));
+    await page.mouse.move(listBox!.x + listBox!.width / 2, listBox!.y + listBox!.height / 2);
+    await page.mouse.wheel(0, 600);
+    await page.waitForTimeout(300);
+    expect(await districtList.evaluate((el) => el.scrollTop), 'the option list itself scrolled').toBeGreaterThan(0);
+    const pageScrollAfter = await page.evaluate(() => ({
+      win: window.scrollY,
+      doc: document.scrollingElement?.scrollTop ?? 0,
+    }));
+    expect(pageScrollAfter, 'scrolling the options must not scroll the page').toEqual(pageScrollBefore);
+
+    // Keyboard closes: still the same fixed height, still below the field.
+    await setVisualHeight(844);
+    await page.waitForTimeout(300);
+    const districtAfter = await popoverContent.boundingBox();
+    expect(Math.abs(districtAfter!.height - districtBefore!.height), 'district panel height is unchanged after the keyboard closes').toBeLessThanOrEqual(2);
+
+    // Choose Bogura so the Thana field becomes usable.
+    await page.getByPlaceholder(/search district/i).fill('Bogura');
+    await page.getByRole('option', { name: /bogura/i }).first().click();
+    await expect(popoverContent).toBeHidden();
+    await expect(districtTrigger).toContainText('Bogura');
+
+    // --- Thana --------------------------------------------------------------
+    const thanaTrigger = page.locator('button[data-field="deliveryUpazila"]');
+    await thanaTrigger.scrollIntoViewIfNeeded();
+    await thanaTrigger.click();
+    await expect(popoverContent).toBeVisible();
+    expect(await popoverContent.getAttribute('data-side')).toBe('bottom');
+    await expect(page.getByPlaceholder(/search in bogura/i)).toBeFocused();
+    const thanaBefore = await thanaContentBox(popoverContent);
+    expect(Math.abs(thanaBefore.height - FIXED_HEIGHT), 'thana panel has the fixed height').toBeLessThanOrEqual(2);
+
+    await setVisualHeight(430);
+    await page.waitForTimeout(450);
+    const thanaDuring = await thanaContentBox(popoverContent);
+    expect(Math.abs(thanaDuring.height - thanaBefore.height), 'thana panel height does not depend on the visual viewport').toBeLessThanOrEqual(2);
+    expect(await popoverContent.getAttribute('data-side')).toBe('bottom');
+    await setVisualHeight(844);
   });
 });

@@ -237,6 +237,18 @@
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
+/*
+ * While the software keyboard is open (attribute maintained by the app
+ * shell's useVisualViewport document instance, flipped only when the
+ * keyboard actually opens/closes) the bottom navigation is hidden entirely
+ * instead of floating above the keyboard and eating usable space. The nav
+ * itself stays bottom-0 fixed; this only removes it from layout while the
+ * keyboard is up, so it cannot flicker or drift during the animation.
+ */
+html[data-keyboard-open] .mobile-bottom-nav {
+  display: none;
+}
+
 @keyframes mobile-navigation-panel-in {
   from { transform: translate3d(-100%, 0, 0); }
   to { transform: translate3d(0, 0, 0); }

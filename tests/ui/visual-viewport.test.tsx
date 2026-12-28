@@ -15,6 +15,7 @@ class FakeVisualViewport extends EventTarget {
   height = 800;
   width = 390;
   offsetTop = 0;
+  scale = 1;
 }
 
 const fake = new FakeVisualViewport();
@@ -46,8 +47,10 @@ afterEach(() => {
   cleanup();
   fake.height = 800;
   fake.offsetTop = 0;
+  fake.scale = 1;
   document.documentElement.style.removeProperty('--vv-height');
   document.documentElement.style.removeProperty('--vv-top');
+  delete document.documentElement.dataset.keyboardOpen;
 });
 
 describe('useVisualViewport (document target, app shell)', () => {
@@ -82,6 +85,80 @@ describe('useVisualViewport (document target, app shell)', () => {
     unmount();
     expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe('');
     expect(document.documentElement.style.getPropertyValue('--vv-top')).toBe('');
+  });
+});
+
+describe('useVisualViewport keyboard attribute (document target)', () => {
+  const layoutHeight = () => window.innerHeight;
+
+  it('sets data-keyboard-open only on a keyboard-sized shrink, and clears it when the keyboard closes', async () => {
+    render(<DocHarness />);
+    await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe('800px'));
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+
+    // A small shrink (mobile URL bar style) is not a keyboard.
+    fake.height = layoutHeight() - 50;
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe(`${layoutHeight() - 50}px`),
+    );
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+
+    // Ordinary page scrolling moves offsetTop, not the height — no keyboard.
+    fake.offsetTop = 120;
+    fake.dispatchEvent(new Event('scroll'));
+    await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-top')).toBe('120px'));
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+
+    // Keyboard-sized shrink: the attribute appears (CSS hides the bottom nav).
+    fake.height = layoutHeight() - 300;
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() => expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true'));
+
+    // Switching inputs keeps the keyboard open, so the attribute stays set.
+    fake.height = layoutHeight() - 280;
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe(`${layoutHeight() - 280}px`),
+    );
+    expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true');
+
+    // Keyboard closes: the attribute is removed and the nav returns.
+    fake.height = layoutHeight();
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() => expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false));
+  });
+
+  it('does not mistake a pinch-zoom shrink for a keyboard', async () => {
+    render(<DocHarness />);
+    await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe('800px'));
+    fake.scale = 2;
+    fake.height = layoutHeight() - 300;
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe(`${layoutHeight() - 300}px`),
+    );
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+  });
+
+  it('never sets the attribute for the element-target (chat) instance', async () => {
+    const { getByTestId } = render(<ElementHarness />);
+    await waitFor(() => expect(getByTestId('vv-element').style.getPropertyValue('--chat-vv-height')).toBe('800px'));
+    fake.height = layoutHeight() - 300;
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() =>
+      expect(getByTestId('vv-element').style.getPropertyValue('--chat-vv-height')).toBe(`${layoutHeight() - 300}px`),
+    );
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+  });
+
+  it('removes the attribute on unmount', async () => {
+    const { unmount } = render(<DocHarness />);
+    fake.height = layoutHeight() - 300;
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() => expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true'));
+    unmount();
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
   });
 });
 

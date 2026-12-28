@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach } from 'vitest';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeAll } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
 
@@ -12,9 +12,11 @@ import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-sele
  *  - Positioning (JSDOM can only assert the Radix *configuration* — this
  *    suite does NOT prove viewport placement; the props passed to the
  *    popper are the contract that produces below-trigger, no-flip,
- *    internal-scroll behaviour in a real browser): side="bottom" with
- *    collision flipping disabled, and the panel capped by the available
- *    height below the trigger so the list scrolls internally.
+ *    fixed-height behaviour in a real browser): side="bottom" with
+ *    collision flipping disabled, and a FIXED panel height (never the
+ *    Radix available-height variable) with the list scrolling internally.
+ *    Opening also focuses the search input and nudges the trigger into
+ *    view so the field stays reachable above the on-screen keyboard.
  *  - District search: matches the district (English / Bengali / alias
  *    spellings) only — never the division — and stores the canonical
  *    English district name. Legacy free-text values stay visible and
@@ -66,13 +68,11 @@ function openPopoverContent(): { wrapper: HTMLElement; content: HTMLElement } {
   return { wrapper, content };
 }
 
-/** Space Radix measured for the panel (below the trigger here). */
-function availableHeight(wrapper: HTMLElement, content: HTMLElement): string {
-  return (
-    content.style.getPropertyValue('--radix-popover-content-available-height') ||
-    wrapper.style.getPropertyValue('--radix-popper-available-height')
-  );
-}
+beforeAll(() => {
+  // jsdom has no layout engine scrolling; the pickers' open-time
+  // scrollIntoView fallback would otherwise be a not-implemented stub.
+  HTMLElement.prototype.scrollIntoView = vi.fn();
+});
 
 async function openDistrict(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('combobox', { name: /district/i }));
@@ -81,18 +81,23 @@ async function openDistrict(user: ReturnType<typeof userEvent.setup>) {
 
 afterEach(() => {
   cleanup();
+  vi.clearAllMocks();
 });
 
 describe('district popover positioning contract', () => {
-  it('pins the panel below the trigger, disables collision flipping and caps height to the space below', async () => {
+  it('pins the panel below the trigger, disables collision flipping and fixes its height independent of the available space', async () => {
     const user = userEvent.setup();
     render(<DistrictHarness />);
-    const { wrapper, content } = await openDistrict(user);
+    const { content } = await openDistrict(user);
 
     expect(content.getAttribute('data-side')).toBe('bottom');
     expect(content.getAttribute('data-align')).toBe('start');
-    expect(availableHeight(wrapper, content)).toBeTruthy();
-    expect(content.className).toContain('max-h-[var(--radix-popover-content-available-height)]');
+    // Fixed height: the panel must never grow/shrink with the visual
+    // viewport (keyboard) — the available-height variable is not consulted.
+    expect(content.className).toContain('h-[320px]');
+    expect(content.className).not.toContain('radix-popover-content-available-height');
+    expect(content.className).toContain('overscroll-contain');
+    expect(content.className).not.toContain('max-h-[var(--radix-popover-content-available-height)]');
   });
 
   it('keeps the trigger width and an internal, independently scrolling list', async () => {
@@ -102,10 +107,27 @@ describe('district popover positioning contract', () => {
 
     expect(content.className).toContain('w-(--radix-popover-trigger-width)');
     expect(content.className).toContain('overflow-hidden');
-    // The command list — not the page — is what scrolls when options overflow.
+    // The command list — not the page — is what scrolls when options overflow:
+    // it fills the panel's remaining fixed space (the shared 300px cap is
+    // lifted) and contains overscroll so wheel/touch chaining cannot scroll
+    // the page behind the panel.
     const list = content.querySelector('[cmdk-list]');
     expect(list?.className).toContain('min-h-0');
     expect(list?.className).toContain('flex-1');
+    expect(list?.className).toContain('max-h-none');
+    expect(list?.className).toContain('overscroll-contain');
+    expect(list?.className).toContain('overflow-y-auto');
+  });
+
+  it('focuses the district search input on open (keyboard can open immediately) and nudges the field into view', async () => {
+    const user = userEvent.setup();
+    render(<DistrictHarness />);
+    await openDistrict(user);
+    const search = screen.getByPlaceholderText(/search district/i);
+    await waitFor(() => expect(search).toHaveFocus());
+    // The open-time fallback keeps the trigger field reachable above the
+    // keyboard (Radix keeps the panel anchored below it as the page scrolls).
+    await waitFor(() => expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalled());
   });
 });
 
@@ -231,19 +253,29 @@ describe('upazila/thana select', () => {
     expect(await screen.findByRole('button', { name: /shibganj/i })).toBeInTheDocument();
   });
 
-  it('pins its panel below the trigger with an internal scroll area', async () => {
+  it('pins its panel below the trigger at a fixed height with an internal scroll area', async () => {
     const user = userEvent.setup();
     render(<UpazilaHarness district="Bogura" />);
     await user.click(screen.getByRole('combobox', { name: /thana|upazila/i }));
-    const { wrapper, content } = openPopoverContent();
+    const { content } = openPopoverContent();
     expect(content.getAttribute('data-side')).toBe('bottom');
     expect(content.getAttribute('data-align')).toBe('start');
-    expect(availableHeight(wrapper, content)).toBeTruthy();
-    expect(content.className).toContain('max-h-[var(--radix-popover-content-available-height)]');
+    expect(content.className).toContain('h-[320px]');
+    expect(content.className).not.toContain('radix-popover-content-available-height');
     const scrollArea = content.querySelector('.overflow-y-auto');
     expect(scrollArea).not.toBeNull();
     expect(scrollArea?.className).toContain('min-h-0');
     expect(scrollArea?.className).toContain('flex-1');
+    expect(scrollArea?.className).toContain('overscroll-contain');
+    expect(scrollArea?.className).not.toContain('max-h-[260px]');
+  });
+
+  it('focuses the thana search input as soon as the dropdown opens', async () => {
+    const user = userEvent.setup();
+    render(<UpazilaHarness district="Bogura" />);
+    await user.click(screen.getByRole('combobox', { name: /thana|upazila/i }));
+    const search = await screen.findByPlaceholderText(/search in bogura/i);
+    await waitFor(() => expect(search).toHaveFocus());
   });
 
   it('preserves a legacy free-text upazila not in the reference list', async () => {

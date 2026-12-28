@@ -134,6 +134,12 @@ describe('responsive layout', () => {
     // the keyboard cannot move or flicker it.
     expect(shell).toContain('mobile-bottom-nav fixed inset-x-0 bottom-0 ');
     expect(shell).not.toContain('bottom-[calc(100dvh_-_var(--vv-height');
+    // While the software keyboard is actually open the nav is hidden
+    // entirely (never floating above the keyboard): the shell's shared
+    // visual-viewport hook owns the html[data-keyboard-open] attribute and
+    // globals.css removes the nav from layout under it.
+    expect(styles).toContain('html[data-keyboard-open] .mobile-bottom-nav');
+    expect(read('src/components/shared/use-visual-viewport.ts')).toContain('dataset.keyboardOpen');
     // The shell still publishes the visible viewport (shared visual-viewport
     // hook) and sizes its content column to it on mobile.
     expect(shell).toContain("useVisualViewport({ heightVar: '--vv-height', topVar: '--vv-top', target: 'document' })");
