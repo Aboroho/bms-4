@@ -201,7 +201,7 @@ export function useOrderLineSelection({ initialLines, inStore, storeId, setError
       listPrice: item.listPrice,
       quantity: '1',
       unitPrice: item.unitPrice,
-      discountType: 'FIXED',
+      discountType: null,
       discountValue: '',
     };
     setLines((current) => [...current, newLine]);

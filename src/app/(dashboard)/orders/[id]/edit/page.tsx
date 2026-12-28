@@ -84,7 +84,10 @@ export default async function EditOrderPage({ params }: { params: Promise<{ id: 
       listPrice: inputAmount(line.listPrice),
       quantity: String(line.quantity),
       unitPrice: inputAmount(line.unitPrice),
-      discountType: line.discountType === 'PERCENT' ? 'PERCENT' : 'FIXED',
+      // A line with no persisted discount stays discount-free (null) — the
+      // old mapping invented a FIXED type for it, so every edited line
+      // opened with a phantom discount configuration.
+      discountType: line.discountType === 'PERCENT' ? 'PERCENT' : line.discountType === 'FIXED' ? 'FIXED' : null,
       discountValue: line.discountValue ? inputAmount(line.discountValue) : '',
     })),
   };

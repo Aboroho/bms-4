@@ -1,6 +1,6 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { OrderLineEditor, type EditableLine } from '@/features/orders/ui/components/order-line-editor';
 
@@ -363,5 +363,59 @@ describe('server validation errors', () => {
     expect(reason).toHaveAttribute('aria-invalid', 'true');
     expect(reason).toHaveAttribute('aria-describedby', 'edit-reason-error');
     expect(screen.queryByText('Please fix the highlighted fields.')).toBeNull();
+  });
+});
+
+/*
+ * The no-discount line's lifecycle in this editor: untouched saves keep
+ * the valid (null, null) pair; typing an amount adopts an explicit FIXED
+ * type (there is no per-line type control here, and a value with a null
+ * type could never price); clearing the amount drops the type again.
+ */
+describe('line discount default state', () => {
+  beforeEach(() => {
+    detailAction.mockResolvedValue({ ok: true, data: product });
+  });
+
+  it('saves an untouched discount-free line as (null, null)', async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(screen.getByRole('button', { name: /edit items/i }));
+    await screen.findByText('SHOE-BLK-38');
+    await user.click(screen.getByRole('button', { name: /save items/i }));
+
+    await waitFor(() => expect(updateLinesAction).toHaveBeenCalledTimes(1));
+    expect((updateLinesAction as unknown as { mock: { calls: Array<[unknown]> } }).mock.calls[0]?.[0]).toMatchObject({
+      lines: [expect.objectContaining({ stockItemId: 'item-black-38', discountType: null, discountValue: null })],
+    });
+  });
+
+  it('typing an amount on a discount-free line saves it as a FIXED discount', async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(screen.getByRole('button', { name: /edit items/i }));
+    const discount = await screen.findByLabelText('Discount for SHOE-BLK-38');
+    await user.type(discount, '100');
+    await user.click(screen.getByRole('button', { name: /save items/i }));
+
+    await waitFor(() => expect(updateLinesAction).toHaveBeenCalledTimes(1));
+    expect((updateLinesAction as unknown as { mock: { calls: Array<[unknown]> } }).mock.calls[0]?.[0]).toMatchObject({
+      lines: [expect.objectContaining({ stockItemId: 'item-black-38', discountType: 'FIXED', discountValue: '100' })],
+    });
+  });
+
+  it('clearing a typed amount returns the line to (null, null)', async () => {
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(screen.getByRole('button', { name: /edit items/i }));
+    const discount = await screen.findByLabelText('Discount for SHOE-BLK-38');
+    await user.type(discount, '100');
+    await user.clear(discount);
+    await user.click(screen.getByRole('button', { name: /save items/i }));
+
+    await waitFor(() => expect(updateLinesAction).toHaveBeenCalledTimes(1));
+    expect((updateLinesAction as unknown as { mock: { calls: Array<[unknown]> } }).mock.calls[0]?.[0]).toMatchObject({
+      lines: [expect.objectContaining({ stockItemId: 'item-black-38', discountType: null, discountValue: null })],
+    });
   });
 });

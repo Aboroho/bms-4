@@ -4,8 +4,13 @@ import * as React from 'react';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import { cn } from '@/lib/utils';
 import { buttonVariants } from '@/components/ui/button';
+import { useOverlayHistoryGuard } from '@/lib/overlay-history';
 
-const AlertDialog = AlertDialogPrimitive.Root;
+/* Registered with the shared overlay-history stack, like Dialog. */
+function AlertDialog(props: React.ComponentProps<typeof AlertDialogPrimitive.Root>) {
+  const guard = useOverlayHistoryGuard(props.open, props.defaultOpen, props.onOpenChange);
+  return <AlertDialogPrimitive.Root {...props} open={guard.open} onOpenChange={guard.onOpenChange} />;
+}
 const AlertDialogTrigger = AlertDialogPrimitive.Trigger;
 
 function AlertDialogPortal(props: React.ComponentProps<typeof AlertDialogPrimitive.Portal>) {

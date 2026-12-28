@@ -441,7 +441,7 @@ describe('restricted order edit', () => {
         listPrice: '1000.00',
         quantity: '2',
         unitPrice: '1000.00',
-        discountType: 'FIXED' as const,
+        discountType: null,
         discountValue: '',
       }],
     };
@@ -456,6 +456,9 @@ describe('restricted order edit', () => {
       orderId: 'order-45',
       expectedVersion: 4,
       reason: 'Correcting a cancelled order',
+      // The line had no discount and none was touched: the save must carry
+      // the valid no-discount pair, not an invented FIXED type.
+      lines: [expect.objectContaining({ stockItemId: 'item-1', discountType: null, discountValue: null })],
     });
   });
 });
@@ -556,7 +559,7 @@ describe('order setup layout', () => {
     const grid = store.parentElement!;
     expect(grid.hasAttribute('data-field-row')).toBe(true);
     expect(grid.className).toContain('grid-cols-1');
-    expect(grid.className).toContain('@[26rem]:grid-cols-2');
+    expect(grid.className).toContain('@[24rem]:grid-cols-2');
     for (const field of [store, channel, orderDate, holdUntil]) {
       expect(field.parentElement).toBe(grid);
     }
@@ -662,7 +665,7 @@ describe('delivery note preservation on edit', () => {
         unitPrice: '1000.00',
         listPrice: '1000.00',
         quantity: '1',
-        discountType: 'FIXED' as const,
+        discountType: null,
         discountValue: '',
         available: 5,
       },

@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   availability: vi.fn(),
   toastError: vi.fn(),
   toastWarning: vi.fn(),
+  toastSuccess: vi.fn(),
 }));
 
 vi.mock('@/components/shared/responsive-dialog', () => ({ useIsMobile: () => mocks.mobile }));
@@ -18,7 +19,7 @@ vi.mock('@/features/orders/server/picker.actions', () => ({
   orderProductDetailAction: (...args: unknown[]) => mocks.detailProduct(...args),
   orderPickerStockScopesAction: (...args: unknown[]) => mocks.availability(...args),
 }));
-vi.mock('sonner', () => ({ toast: { error: mocks.toastError, warning: mocks.toastWarning } }));
+vi.mock('sonner', () => ({ toast: { error: mocks.toastError, warning: mocks.toastWarning, success: mocks.toastSuccess } }));
 
 import { OrderProductPicker } from '@/features/orders/ui/components//order-product-picker';
 
@@ -169,6 +170,7 @@ beforeEach(() => {
   mocks.availability.mockReset();
   mocks.toastError.mockReset();
   mocks.toastWarning.mockReset();
+  mocks.toastSuccess.mockReset();
   mocks.searchProducts.mockResolvedValue({ ok: true, data: { rows: [summaryOf(product)], total: 1, page: 1, pageCount: 1 } });
   // Expansion loads the full product detail on demand.
   mocks.detailProduct.mockImplementation(async (id: string) => ({
@@ -619,5 +621,114 @@ describe('order product picker availability freshness (§9)', () => {
     expect(onLinesChange).toHaveBeenCalledWith([
       expect.objectContaining({ stockItemId: 'stock-1', quantity: 1 }),
     ]);
+  });
+});
+
+/*
+ * Successful-add feedback: every add through `addVariant` (the one funnel
+ * both picker bodies share) confirms itself immediately — new line,
+ * quantity increment, and increments of an already-short line alike. The
+ * first click that discovers a shortfall warns INSTEAD of confirming (one
+ * message per click); refusals keep their errors and never confirm.
+ */
+describe('order product picker add feedback', () => {
+  type PickedLines = React.ComponentProps<typeof OrderProductPicker>['lines'];
+
+  function StatefulPicker({ channel = 'OTHER' as const }: { channel?: 'OTHER' | 'IN_STORE' }) {
+    const [lines, setLines] = React.useState<PickedLines>([]);
+    return (
+      <OrderProductPicker
+        open
+        onOpenChange={() => undefined}
+        storeId="store-1"
+        channel={channel}
+        lines={lines}
+        onLinesChange={(next) => setLines(next)}
+        categories={[{ id: 'bags', name: 'Bags' }]}
+        brands={[{ id: 'sample', name: 'Sample' }]}
+      />
+    );
+  }
+
+  function availabilityFigures(store: number) {
+    mocks.availability.mockImplementation(async (input: { stockItemIds: string[] }) => ({
+      ok: true,
+      data: Object.fromEntries((input.stockItemIds ?? []).map((id) => [id, { store, visible: store }])),
+    }));
+  }
+
+  async function addBlackSmallMobile(user: ReturnType<typeof userEvent.setup>) {
+    const card = await screen.findByTestId('order-picker-mobile-card');
+    if (card.getAttribute('data-expanded') !== 'true') {
+      await user.click(within(card).getByTestId('order-picker-mobile-card-toggle'));
+    }
+    await user.click(await screen.findByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
+    await user.click(within(card).getByRole('button', { name: /Add/ }));
+  }
+
+  it('confirms a new line and every quantity increment on mobile', async () => {
+    const user = userEvent.setup();
+    render(<StatefulPicker />);
+
+    await addBlackSmallMobile(user);
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('TOTE-BLK-S added.');
+    expect(mocks.toastWarning).not.toHaveBeenCalled();
+    expect(mocks.toastError).not.toHaveBeenCalled();
+
+    await addBlackSmallMobile(user);
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(2);
+    expect(mocks.toastSuccess).toHaveBeenLastCalledWith('TOTE-BLK-S quantity updated to 2.');
+
+    await addBlackSmallMobile(user);
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(3);
+    expect(mocks.toastSuccess).toHaveBeenLastCalledWith('TOTE-BLK-S quantity updated to 3.');
+  });
+
+  it('warns once on the first short online add, then confirms later increments', async () => {
+    availabilityFigures(0);
+    const user = userEvent.setup();
+    render(<StatefulPicker />);
+
+    await addBlackSmallMobile(user);
+    expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
+    expect(mocks.toastWarning.mock.calls[0]?.[0]).toContain('TOTE-BLK-S');
+    expect(mocks.toastWarning.mock.calls[0]?.[0]).toContain('no stock at this store');
+    // The warning replaces the confirmation for that click — no double toast.
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+
+    await addBlackSmallMobile(user);
+    expect(mocks.toastWarning).toHaveBeenCalledTimes(1);
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('TOTE-BLK-S quantity updated to 2.');
+  });
+
+  it('keeps the in-store over-availability refusal as an error with no success toast', async () => {
+    availabilityFigures(1);
+    const user = userEvent.setup();
+    render(<StatefulPicker channel="IN_STORE" />);
+
+    await addBlackSmallMobile(user);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('TOTE-BLK-S added.');
+
+    await addBlackSmallMobile(user);
+    expect(mocks.toastError).toHaveBeenCalledWith('Only 1 of TOTE-BLK-S available at this store.');
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+  });
+
+  it('confirms adds from the desktop picker body through the same shared path', async () => {
+    mocks.mobile = false;
+    const user = userEvent.setup();
+    render(<StatefulPicker />);
+
+    await user.click(await screen.findByTestId('order-picker-product-sku'));
+    await user.click(await screen.findByRole('button', { name: 'Choose Color: Black' }));
+    await user.click(screen.getByRole('button', { name: 'Choose Size: Small' }));
+    await user.click(await screen.findByRole('button', { name: /^Add$/ }));
+
+    expect(mocks.toastSuccess).toHaveBeenCalledTimes(1);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith('TOTE-BLK-S added.');
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 });

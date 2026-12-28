@@ -379,6 +379,16 @@ export function useOrderProductPicker({
     }
     // `available[id] === undefined` means the figure has not arrived; reserving
     // happens on the server, which is authoritative, so no claim is made here.
+    /*
+     * Every successful add confirms itself with a toast AT THE MOMENT of the
+     * click (never from a state-change effect, which rapid clicks would
+     * coalesce into one announcement). The one exception is the first click
+     * that discovers a shortfall: its warning already tells the operator
+     * what happened, and a second success toast for the same click would
+     * only noise over it — so the warning replaces the confirmation there.
+     * Later increments of an already-short line confirm normally again.
+     */
+    let warnedAboutShortfall = false;
     if (available[variant.stockItemId] !== undefined && nextQuantity > availableUnits) {
       // Online: allowed, but the whole order sits on hold until the units land.
       // Say so once per line rather than once per click.
@@ -387,10 +397,12 @@ export function useOrderProductPicker({
         toast.warning(
           `${variant.sku}: ${availableUnits <= 0 ? 'no stock at this store' : `only ${availableUnits} available`} — short by ${shortBy}. The whole order will wait until ${shortBy === 1 ? 'it arrives' : 'they arrive'}.`,
         );
+        warnedAboutShortfall = true;
       }
     }
     if (existing) {
       onLinesChange(lines.map((line) => (line.variantId === variant.id ? { ...line, quantity: nextQuantity } : line)));
+      if (!warnedAboutShortfall) toast.success(`${variant.sku} quantity updated to ${nextQuantity}.`);
       return;
     }
     onLinesChange([
@@ -419,6 +431,7 @@ export function useOrderProductPicker({
         quantity: 1,
       },
     ]);
+    if (!warnedAboutShortfall) toast.success(`${variant.sku} added.`);
   };
 
   const setQuantity = (variantId: string, quantity: number) => {

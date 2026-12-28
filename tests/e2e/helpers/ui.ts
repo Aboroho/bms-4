@@ -233,6 +233,14 @@ export async function createShippingOrder(page: Page, input: ShippingOrderInput)
      * exists.
      */
     await page.goto(`/orders/${orderId}/edit`);
+    /*
+     * A discount-free line opens with no type chosen ("—") and its amount
+     * input disabled: pick the ৳ type first, which unlocks the amount —
+     * the same two steps an operator takes on the edit form.
+     */
+    const typeTrigger = page.getByLabel(`Discount type for ${input.sku}`).locator('visible=true').first();
+    await typeTrigger.click();
+    await page.getByRole('option', { name: '৳' }).first().click();
     await page.getByLabel(`Discount value for ${input.sku}`).locator('visible=true').first().fill(input.lineDiscount);
     await page.getByRole('button', { name: 'Save changes' }).first().click();
     await page.waitForURL(new RegExp(`/orders/${orderId}$`), { timeout: 90_000 });

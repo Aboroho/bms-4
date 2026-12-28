@@ -213,8 +213,16 @@ export function FieldRow({
       <div
         data-field-row=""
         className={cn(
-          'grid grid-cols-1 gap-3',
-          columnsAt === 'compact' ? '@[19rem]:grid-cols-2' : '@[26rem]:grid-cols-2',
+          /*
+           * `[&>*]:min-w-0` lets a field shrink below its content's
+           * min-content width (a long select value, a date input) instead
+           * of forcing the column — and the page — wider than the
+           * container. Pairing floor: 24rem gives two ~184px columns,
+           * comfortable for selects (whose values truncate gracefully);
+           * below it each field owns a full-width row.
+           */
+          'grid grid-cols-1 gap-3 [&>*]:min-w-0',
+          columnsAt === 'compact' ? '@[19rem]:grid-cols-2' : '@[24rem]:grid-cols-2',
           className,
         )}
       >

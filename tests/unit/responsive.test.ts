@@ -157,7 +157,7 @@ describe('responsive layout', () => {
     // dialogs and drawers, at every viewport.
     expect(formField).toContain('export function FieldRow');
     expect(formField).toContain('@container');
-    expect(formField).toContain("'@[26rem]:grid-cols-2'");
+    expect(formField).toContain("'@[24rem]:grid-cols-2'");
     expect(formField).toContain("'@[19rem]:grid-cols-2'");
 
     // The order form's setup fields and discount pair use it; the old

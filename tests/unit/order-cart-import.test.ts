@@ -84,6 +84,10 @@ describe('cart import into order lines', () => {
     expect(line.unitPrice).toBe('900.00');
     expect(line.listPrice).toBe('1000.00');
     expect(line.available).toBe(7);
+    // A cart line carries no negotiated discount: it starts discount-free
+    // (null type), never with an invented FIXED type and empty amount.
+    expect(line.discountType).toBeNull();
+    expect(line.discountValue).toBe('');
     expect(result.picked).toHaveLength(1);
     expect(result.picked[0]!.quantity).toBe(3);
     expect(result.addedLines).toBe(1);

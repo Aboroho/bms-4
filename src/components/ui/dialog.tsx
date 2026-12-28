@@ -4,9 +4,16 @@ import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useOverlayHistoryGuard } from '@/lib/overlay-history';
 
 function Dialog(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />;
+  /*
+   * Every dialog registers with the shared overlay-history stack (see
+   * `@/lib/overlay-history`): opening one arms the browser Back button to
+   * close it instead of navigating away from the page underneath.
+   */
+  const guard = useOverlayHistoryGuard(props.open, props.defaultOpen, props.onOpenChange);
+  return <DialogPrimitive.Root data-slot="dialog" {...props} open={guard.open} onOpenChange={guard.onOpenChange} />;
 }
 
 function DialogTrigger(props: React.ComponentProps<typeof DialogPrimitive.Trigger>) {

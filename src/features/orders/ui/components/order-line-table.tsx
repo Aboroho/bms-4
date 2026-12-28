@@ -60,7 +60,14 @@ export type OrderDraftLine = {
   listPrice: string;
   quantity: string;
   unitPrice: string;
-  discountType: 'FIXED' | 'PERCENT';
+  /**
+   * Null means the line has NO discount — the only honest default for a
+   * freshly picked line. A type without an amount (or the old forced
+   * `'FIXED'` + `''`) is an invalid discount configuration, so the type
+   * stays null until staff actually choose one; `discountValue` is then
+   * the empty input state (`''`), kept in sync so null type ⟺ empty value.
+   */
+  discountType: 'FIXED' | 'PERCENT' | null;
   discountValue: string;
 };
 
@@ -98,8 +105,11 @@ export function pickedToDraftLines(picked: PickedOrderLine[], available: Record<
     listPrice: line.listPrice,
     quantity: String(line.quantity),
     unitPrice: line.unitPrice,
-    discountType: 'FIXED',
-    discountValue: '',
+    // A picked line carries a discount only when the picker line actually
+    // has one (the detail-page editor's lines do); picker adds have none,
+    // so the draft starts with no discount rather than a phantom FIXED one.
+    discountType: line.discountType ?? null,
+    discountValue: line.discountValue ?? '',
   }));
 }
 
@@ -310,11 +320,22 @@ export function OrderLineTable({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs text-muted-foreground">Line discount</span>
                   <div className="flex items-center gap-1">
-                    <Select value={line.discountType} onValueChange={(value) => update(line.key, { discountType: value as 'FIXED' | 'PERCENT' })}>
+                    <Select
+                      value={line.discountType ?? 'none'}
+                      onValueChange={(value) =>
+                        update(
+                          line.key,
+                          value === 'none'
+                            ? { discountType: null, discountValue: '' }
+                            : { discountType: value as 'FIXED' | 'PERCENT' },
+                        )
+                      }
+                    >
                       <SelectTrigger className="h-9 w-16" aria-label={`Discount type for ${line.sku}`}>
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
+                        <SelectItem value="none">—</SelectItem>
                         <SelectItem value="FIXED">৳</SelectItem>
                         <SelectItem value="PERCENT">%</SelectItem>
                       </SelectContent>
@@ -322,6 +343,7 @@ export function OrderLineTable({
                     <Input
                       value={line.discountValue}
                       onChange={(event) => update(line.key, { discountValue: event.target.value.replace(/[^\d.]/g, '') })}
+                      disabled={line.discountType === null}
                       inputMode="decimal"
                       placeholder="0"
                       className="h-9 w-24 text-right tabular-nums"
@@ -426,11 +448,22 @@ export function OrderLineTable({
                 {!hideLineDiscounts ? (
                   <TableCell>
                     <div className="flex items-center gap-1">
-                      <Select value={line.discountType} onValueChange={(value) => update(line.key, { discountType: value as 'FIXED' | 'PERCENT' })}>
+                      <Select
+                        value={line.discountType ?? 'none'}
+                        onValueChange={(value) =>
+                          update(
+                            line.key,
+                            value === 'none'
+                              ? { discountType: null, discountValue: '' }
+                              : { discountType: value as 'FIXED' | 'PERCENT' },
+                          )
+                        }
+                      >
                         <SelectTrigger className="h-8 w-[68px]" aria-label={`Discount type for ${line.sku}`}>
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>
+                          <SelectItem value="none">—</SelectItem>
                           <SelectItem value="FIXED">৳</SelectItem>
                           <SelectItem value="PERCENT">%</SelectItem>
                         </SelectContent>
@@ -438,6 +471,7 @@ export function OrderLineTable({
                       <Input
                         value={line.discountValue}
                         onChange={(event) => update(line.key, { discountValue: event.target.value.replace(/[^\d.]/g, '') })}
+                        disabled={line.discountType === null}
                         inputMode="decimal"
                         placeholder="0"
                         className="h-8 w-20 text-right tabular-nums"

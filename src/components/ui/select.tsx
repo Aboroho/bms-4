@@ -14,7 +14,13 @@ function SelectTrigger({ className, size = 'default', children, ...props }: Reac
     <SelectPrimitive.Trigger
       data-size={size}
       className={cn(
-        "flex w-fit min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-background px-3 py-1.5 text-sm whitespace-nowrap shadow-xs transition-[color,box-shadow,border-color] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 data-[size=default]:h-10 data-[size=sm]:h-9 data-[placeholder]:text-muted-foreground [&>span:first-child]:min-w-0 [&>span:first-child]:truncate [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        /*
+         * `max-w-full` caps the fit-content width at the containing block:
+         * without it, a long selected value (a store name) sizes the trigger
+         * to its min-content and overflows narrow fields/pages instead of
+         * truncating inside the control.
+         */
+        "flex w-fit max-w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-input bg-background px-3 py-1.5 text-sm whitespace-nowrap shadow-xs transition-[color,box-shadow,border-color] outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-50 data-[size=default]:h-10 data-[size=sm]:h-9 data-[placeholder]:text-muted-foreground [&>span:first-child]:min-w-0 [&>span:first-child]:truncate [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         'aria-invalid:border-destructive dark:bg-input/30 dark:hover:bg-input/50',
         className,
       )}

@@ -113,10 +113,14 @@ export function OrderForm(props: OrderFormProps) {
      * The bottom padding on small screens is room for the fixed action bar: without
      * it the last field of the sidebar sits underneath the bar and cannot be
      * tapped.
+     *
+     * The two-column page layout starts at xl, not lg: at lg widths the fixed
+     * 360px summary column squeezes the form column below FieldRow's pairing
+     * width, stacking fields (Store/Channel) that easily fit side by side.
      */
-    <form onSubmit={onSubmit} className={`grid gap-5 lg:grid-cols-[1fr_360px] ${FORM_ACTION_BAR_SPACE}`} noValidate>
+    <form onSubmit={onSubmit} className={`grid gap-5 xl:grid-cols-[1fr_360px] ${FORM_ACTION_BAR_SPACE}`} noValidate>
       {draftRestored ? (
-        <div className="lg:col-span-2" role="status">
+        <div className="xl:col-span-2" role="status">
           <FormBanner
             tone="info"
             title="Unsaved draft restored"
@@ -132,7 +136,7 @@ export function OrderForm(props: OrderFormProps) {
         </div>
       ) : null}
       {serverError ? (
-        <div className="lg:col-span-2">
+        <div className="xl:col-span-2">
           {/*
             The banner lives at the top of the form, not in the sidebar. On a
             phone the sidebar is far below the button that was pressed, so a
@@ -145,7 +149,7 @@ export function OrderForm(props: OrderFormProps) {
           />
         </div>
       ) : null}
-      <div className="space-y-5 lg:col-span-2">
+      <div className="space-y-5 xl:col-span-2">
         <FormStages stages={stages} />
       </div>
       <div className="space-y-5">
@@ -171,7 +175,7 @@ export function OrderForm(props: OrderFormProps) {
               description={isEdit ? 'An order cannot move between stores once stock is reserved.' : 'Reserves stock from this store.'}
             >
               <Select value={storeId} onValueChange={(value) => form.setValue('storeId', value)} disabled={isEdit || stores.length <= 1}>
-                <SelectTrigger id="storeId">
+                <SelectTrigger id="storeId" className="w-full">
                   <SelectValue placeholder="Choose store" />
                 </SelectTrigger>
                 <SelectContent>
@@ -198,7 +202,7 @@ export function OrderForm(props: OrderFormProps) {
                 onValueChange={(value) => form.setValue('channel', value as FormValues['channel'])}
                 disabled={initial?.channel === 'WEBSITE' || exchange?.channel === 'WEBSITE' || channelOptions.length <= 1}
               >
-                <SelectTrigger id="channel">
+                <SelectTrigger id="channel" className="w-full">
                   <SelectValue placeholder={channelOptions.length === 0 ? 'No channel available' : undefined} />
                 </SelectTrigger>
                 <SelectContent>
@@ -478,7 +482,7 @@ export function OrderForm(props: OrderFormProps) {
         onAdd={handleScanAdd}
       />
 
-      <div className="space-y-4 lg:sticky lg:top-20 lg:self-start">
+      <div className="space-y-4 xl:sticky xl:top-20 xl:self-start">
         <Card id="stage-payment" className="scroll-mt-32">
           <CardHeader>
             <CardTitle className="text-base">4. Payment summary</CardTitle>

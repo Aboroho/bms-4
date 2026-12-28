@@ -4,8 +4,13 @@ import * as React from 'react';
 import * as SheetPrimitive from '@radix-ui/react-dialog';
 import { XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { useOverlayHistoryGuard } from '@/lib/overlay-history';
 
-const Sheet = SheetPrimitive.Root;
+/* Registered with the shared overlay-history stack, like Dialog above. */
+function Sheet(props: React.ComponentProps<typeof SheetPrimitive.Root>) {
+  const guard = useOverlayHistoryGuard(props.open, props.defaultOpen, props.onOpenChange);
+  return <SheetPrimitive.Root {...props} open={guard.open} onOpenChange={guard.onOpenChange} />;
+}
 const SheetTrigger = SheetPrimitive.Trigger;
 const SheetClose = SheetPrimitive.Close;
 

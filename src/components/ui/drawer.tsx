@@ -3,9 +3,12 @@
 import * as React from 'react';
 import { Drawer as DrawerPrimitive } from 'vaul';
 import { cn } from '@/lib/utils';
+import { useOverlayHistoryGuard } from '@/lib/overlay-history';
 
 function Drawer({ shouldScaleBackground = false, ...props }: React.ComponentProps<typeof DrawerPrimitive.Root>) {
-  return <DrawerPrimitive.Root data-slot="drawer" shouldScaleBackground={shouldScaleBackground} {...props} />;
+  /* Registered with the shared overlay-history stack (see `@/lib/overlay-history`). */
+  const guard = useOverlayHistoryGuard(props.open, props.defaultOpen, props.onOpenChange);
+  return <DrawerPrimitive.Root data-slot="drawer" shouldScaleBackground={shouldScaleBackground} {...props} open={guard.open} onOpenChange={guard.onOpenChange} />;
 }
 
 function DrawerTrigger({ ...props }: React.ComponentProps<typeof DrawerPrimitive.Trigger>) {

@@ -590,12 +590,25 @@ export function OrderLineEditor({
                       onChange={(event) => {
                         clearLineFieldError(line.variantId, 'discountValue');
                         clearLineFieldError(line.variantId, 'discountType');
+                        const rawValue = event.target.value.replace(/[^\d.]/g, '');
                         setLines((current) =>
-                          current.map((entry) =>
-                            entry.variantId === line.variantId
-                              ? { ...entry, discountValue: event.target.value.replace(/[^\d.]/g, '') || null }
-                              : entry,
-                          ),
+                          current.map((entry) => {
+                            if (entry.variantId !== line.variantId) return entry;
+                            /*
+                             * Keep the pair coherent: a value without a type
+                             * can never price (and persisted as-is is an
+                             * invalid discount), so typing on a discount-free
+                             * line adopts FIXED — the same default this
+                             * editor's order-level discount uses, there being
+                             * no per-line type control here — and clearing
+                             * the value drops the type back to null.
+                             */
+                            return {
+                              ...entry,
+                              discountValue: rawValue || null,
+                              discountType: rawValue ? (entry.discountType ?? 'FIXED') : null,
+                            };
+                          }),
                         );
                       }}
                       inputMode="decimal"

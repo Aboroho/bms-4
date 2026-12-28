@@ -166,7 +166,8 @@ export function mergeCartIntoLines(params: {
       listPrice: record.listPrice,
       quantity: String(quantity),
       unitPrice: record.unitPrice,
-      discountType: 'FIXED',
+      // Cart records carry no negotiated discount: the line starts clean.
+      discountType: null,
       discountValue: '',
     };
     lines.push(newLine);
