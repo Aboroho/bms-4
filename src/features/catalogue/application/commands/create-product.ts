@@ -8,6 +8,9 @@ import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
 import { allocateUniqueVariantBarcode, assertValidEan13, isBarcodeUniqueConflict } from '@/lib/barcode';
 import { ConflictError, DomainError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
+import { getMediaContext } from '@/features/media/server';
+import { syncProductReferences } from '@/features/media/server';
+
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { decOrNull } from '@/lib/money';
 import { DEFAULT_VARIANT_LABEL, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
@@ -255,6 +258,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         }
       }
 
+      await syncProductReferences(tx, product.id, (await getMediaContext()).urlConfig);
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: product.id } });
       await recordActivity(tx, user, {
         module: 'products',

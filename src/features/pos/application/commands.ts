@@ -16,6 +16,9 @@ import {
   type PrintingSettings,
 } from '@/features/pos/schemas/printing-settings.schema';
 import { readPrintingSettings } from './queries';
+import { withTransaction } from '@/lib/db-utils';
+import { getMediaContext } from '@/features/media/server';
+import { syncPrintSettingReferences } from '@/features/media/server';
 import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 
@@ -64,6 +67,10 @@ export async function savePrintingDocumentSettings(
     create: { key: PRINTING_SETTINGS_KEY, value: merged },
     update: { value: merged },
   });
+  await withTransaction(async (tx) => {
+    const mediaContext = await getMediaContext();
+    await syncPrintSettingReferences(tx, mediaContext.urlConfig);
+  });
 
   await recordActivity(prisma, user, {
     module: 'settings',
@@ -93,6 +100,10 @@ export async function resetPrintingDocumentSettings(
     where: { key: PRINTING_SETTINGS_KEY },
     create: { key: PRINTING_SETTINGS_KEY, value: merged },
     update: { value: merged },
+  });
+  await withTransaction(async (tx) => {
+    const mediaContext = await getMediaContext();
+    await syncPrintSettingReferences(tx, mediaContext.urlConfig);
   });
 
   await recordActivity(prisma, user, {

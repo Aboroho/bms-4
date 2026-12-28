@@ -1,4 +1,6 @@
 'use client';
+import { MediaPickerDialog } from '@/features/media/ui/components/media-picker-dialog';
+import { uploadMediaFiles } from '@/features/media/ui/components/media-upload';
 
 import * as React from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
@@ -14,7 +16,6 @@ import {
   List, ListOrdered, Loader2, Minus, Quote, Redo2, Underline as UnderlineIcon, Undo2,
 } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { DEFAULT_MAX_UPLOAD_BYTES, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
 
 /**
  * Notion-style rich text editor shared by the LONG and SHORT product
@@ -24,7 +25,7 @@ import { DEFAULT_MAX_UPLOAD_BYTES, uploadSizeErrorMessage } from '@/lib/storage/
  *   lists, blockquotes, links, dividers, undo/redo — all from the toolbar,
  *   which scrolls horizontally on phones instead of overflowing the page.
  * - Slash commands: typing "/" on an empty line opens a small insert menu.
- * - Images: inserted through the existing /api/uploads asset system (toolbar
+ * - Images: inserted from the central media library (toolbar opens the picker;
  *   button, paste, or drag-and-drop). Uploaded files become regular stored
  *   assets — the document only ever contains their URL, never base64 data.
  *   A selected image exposes alt text, caption (title), alignment and width.
@@ -34,8 +35,6 @@ import { DEFAULT_MAX_UPLOAD_BYTES, uploadSizeErrorMessage } from '@/lib/storage/
  */
 
 type RichDoc = Record<string, unknown> | null | undefined;
-
-const ALLOWED_UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'];
 
 /** Image node with the extra attributes the server renderer understands. */
 const ProductImage = Image.extend({
@@ -49,28 +48,13 @@ const ProductImage = Image.extend({
 });
 
 async function uploadImage(file: File): Promise<string | null> {
-  if (!ALLOWED_UPLOAD_TYPES.includes(file.type)) {
-    toast.error('Images must be JPEG, PNG, WEBP, GIF or AVIF.');
-    return null;
-  }
-  if (file.size > DEFAULT_MAX_UPLOAD_BYTES) {
-    toast.error(uploadSizeErrorMessage(DEFAULT_MAX_UPLOAD_BYTES));
-    return null;
-  }
-  const body = new FormData();
-  body.append('file', file);
-  try {
-    const response = await fetch('/api/uploads', { method: 'POST', body });
-    const payload = (await response.json().catch(() => ({}))) as { url?: string; error?: string };
-    if (!response.ok || !payload.url) {
-      toast.error(payload.error ?? 'Upload failed.');
-      return null;
-    }
-    return payload.url;
-  } catch {
-    toast.error('Upload failed — check your connection and try again.');
-    return null;
-  }
+  // Uploads go through the central media library; the server enforces the
+  // configured type/size restrictions authoritatively.
+  const results = await uploadMediaFiles([file], null);
+  const result = results[0];
+  if (result?.ok && result.asset) return result.asset.url;
+  toast.error(result?.error ?? 'Upload failed.');
+  return null;
 }
 
 function ToolbarButton({ onClick, active, disabled, label, children }: {
@@ -153,9 +137,10 @@ export function RichTextEditor({ value, onChange, legacyDescription, textLimit, 
     }
   }, []);
 
+  const [mediaPickerOpen, setMediaPickerOpen] = React.useState(false);
   const insertImageDialog = React.useCallback(() => {
     setSlashOpen(false);
-    fileInputRef.current?.click();
+    setMediaPickerOpen(true);
   }, []);
 
   const editor = useEditor({
@@ -403,7 +388,7 @@ export function RichTextEditor({ value, onChange, legacyDescription, textLimit, 
       <input
         ref={fileInputRef}
         type="file"
-        accept={ALLOWED_UPLOAD_TYPES.join(',')}
+        accept="image/*"
         multiple
         className="hidden"
         aria-hidden
@@ -411,6 +396,18 @@ export function RichTextEditor({ value, onChange, legacyDescription, textLimit, 
           const files = Array.from(event.target.files ?? []);
           event.target.value = '';
           void insertUploadedImages(files);
+        }}
+      />
+      <MediaPickerDialog
+        open={mediaPickerOpen}
+        onOpenChange={setMediaPickerOpen}
+        multiple={false}
+        kind="images"
+        title="Insert image from media library"
+        onSelect={(urls) => {
+          const editor = editorRef.current;
+          if (!editor || !urls[0]) return;
+          editor.chain().focus().setImage({ src: urls[0] }).run();
         }}
       />
     </div>

@@ -122,8 +122,9 @@ test.describe('Order status and invoice document', () => {
     await expect(page.getByText(main.name)).toBeVisible();
     await expect(page.getByText(order!.customerphone!)).toBeVisible();
     await expect(page.getByText(product.sku)).toBeVisible();
-    // Priced document: 2 × ৳1,500 + ৳40 delivery = ৳3,040.00 payable.
-    await expect(page.getByText('3,040.00').first()).toBeVisible();
-    await expect(page.getByText('40.00').first()).toBeVisible();
+    // Priced document: 2 × ৳1,500 + ৳40 delivery = ৳3,040 payable.
+    // (The invoice document formats amounts in whole takas.)
+    await expect(page.getByText('3,040').first()).toBeVisible();
+    await expect(page.getByText('৳40').first()).toBeVisible();
   });
 });

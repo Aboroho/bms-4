@@ -2,6 +2,9 @@ import 'server-only';
 
 import { withTransaction } from '@/lib/db-utils';
 import { recordActivity } from '@/lib/activity';
+import { getMediaContext } from '@/features/media/server';
+import { syncProductReferences } from '@/features/media/server';
+
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ConflictError, NotFoundError } from '@/lib/errors';
 
@@ -67,6 +70,7 @@ export async function updateVariantMedia(user: SessionUser, input: UpdateVariant
       await tx.stockItem.updateMany({ where: { variantId: variant.id }, data: { isActive: input.isActive } });
     }
     await syncStockItemProjections(tx, product.id, { variantIds: [variant.id] });
+    await syncProductReferences(tx, product.id, (await getMediaContext()).urlConfig);
     await bumpProductVersion(tx, product.id);
     await recordActivity(tx, user, {
       module: 'products',

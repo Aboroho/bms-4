@@ -12,6 +12,19 @@ vi.mock('@/features/settings/server/actions', () => ({
   saveGeneralSettingsAction: actions.saveGeneralSettingsAction,
 }));
 
+const mediaActions = vi.hoisted(() => ({
+  getMediaCapabilitiesAction: vi.fn(),
+  importMediaFromUrlAction: vi.fn(),
+  listMediaFolderAction: vi.fn(),
+}));
+
+vi.mock('@/features/media/server/actions', () => mediaActions);
+
+vi.mock('@/features/media/ui/components/media-upload', () => ({
+  uploadMediaFiles: vi.fn(async () => []),
+  uploadImagesToMedia: vi.fn(async () => []),
+}));
+
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
   usePathname: () => '/settings/general',
@@ -42,9 +55,37 @@ const settings = (): SettingsMap => ({
   },
   inventory: { lowStockThreshold: 5, adjustmentReasons: [] },
   finance: { orderAttentionHours: 24, refundMethods: [], refundReasons: [], defaultDeliveryCharge: '0.00' },
+  media: {
+    provider: 'LOCAL', baseMediaUrl: '', localRoot: '', s3Endpoint: '', s3Region: 'auto', s3Bucket: '', s3PathStyle: false,
+    maxFileSizeBytes: 10485760, maxFilesPerUpload: 20, allowedMimeTypes: [], allowedExtensions: [],
+    recycleBinRetentionDays: 30, autoPurgeRecycleBin: false,
+  },
 });
 
 beforeEach(() => {
+  vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+    matches: false, media: query, onchange: null,
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
+  }) as MediaQueryList);
+  mediaActions.getMediaCapabilitiesAction.mockResolvedValue({
+    ok: true,
+    data: { canWrite: false, maxFilesPerUpload: 20, maxFileSizeBytes: 10_000_000, allowedExtensions: ['png'] },
+  });
+  mediaActions.listMediaFolderAction.mockResolvedValue({
+    ok: true,
+    data: {
+      mode: 'folder', folder: null,
+      breadcrumbs: [{ id: null, name: 'All files' }],
+      folders: [],
+      assets: [{
+        id: 'a1', folderId: null, filename: 'new-logo.png', originalFilename: 'new-logo.png',
+        storageKey: 'new-logo.png', extension: 'png', mimeType: 'image/png', sizeBytes: 1024,
+        altText: null, url: '/media/new-logo.png', referenceCount: 0, deletedAt: null,
+        createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+      }],
+    },
+  });
   actions.saveGeneralSettingsAction.mockReset();
   actions.saveGeneralSettingsAction.mockResolvedValue({ ok: true });
 });
@@ -66,8 +107,8 @@ describe('General settings branding', () => {
 
   it('offers logo, compact icon and subtitle controls', () => {
     render(<GeneralSettingsForm settings={settings()} canManage />);
-    expect(screen.getByRole('button', { name: 'Choose business logo image' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Choose compact icon image' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Choose business logo from media library' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Choose compact icon from media library' })).toBeTruthy();
     expect(screen.getByLabelText('Dashboard subtitle (optional)')).toBeTruthy();
     expect(document.body.textContent).not.toContain('Shoes & Bags');
   });
@@ -97,13 +138,12 @@ describe('General settings branding', () => {
     });
   });
 
-  it('applies a pasted logo URL from the shared image picker', async () => {
+  it('applies a library image chosen through the shared media picker', async () => {
     const user = userEvent.setup();
     render(<GeneralSettingsForm settings={settings()} canManage />);
 
-    await user.click(screen.getByRole('button', { name: 'Choose business logo image' }));
-    const urlInput = await screen.findByLabelText('Image URL for Business logo');
-    await user.type(urlInput, 'https://example.com/new-logo.png');
+    await user.click(screen.getByRole('button', { name: 'Choose business logo from media library' }));
+    await user.click(await screen.findByRole('option', { name: /new-logo\.png/ }));
     await user.click(screen.getByRole('button', { name: 'Use image' }));
 
     expect(await screen.findByAltText('Selected business logo')).toBeTruthy();
@@ -111,7 +151,7 @@ describe('General settings branding', () => {
     await user.click(screen.getByRole('button', { name: 'Save settings' }));
     await waitFor(() => expect(actions.saveGeneralSettingsAction).toHaveBeenCalled());
     expect(actions.saveGeneralSettingsAction.mock.calls[0][0]).toMatchObject({
-      logoUrl: 'https://example.com/new-logo.png',
+      logoUrl: '/media/new-logo.png',
     });
   });
 });
@@ -121,8 +161,8 @@ describe('General settings view-only mode', () => {
     render(<GeneralSettingsForm settings={settings()} canManage={false} />);
     expect((screen.getByLabelText('Business name') as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByLabelText('Dashboard subtitle (optional)') as HTMLInputElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: 'Choose business logo image' }) as HTMLButtonElement).disabled).toBe(true);
-    expect((screen.getByRole('button', { name: 'Choose compact icon image' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Choose business logo from media library' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Choose compact icon from media library' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'Save settings' })).toBeNull();
     expect(screen.getByText(/can view these settings but not change them/)).toBeTruthy();
     // The preview still renders for viewers.

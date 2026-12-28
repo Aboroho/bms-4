@@ -2,6 +2,9 @@ import 'server-only';
 
 import { withTransaction } from '@/lib/db-utils';
 import { recordActivity } from '@/lib/activity';
+import { getMediaContext } from '@/features/media/server';
+import { syncProductReferences } from '@/features/media/server';
+
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 
 import type { UpdateProductMediaInput } from '@/features/catalogue/schemas/catalogue.schema';
@@ -41,6 +44,7 @@ export async function updateProductMedia(user: SessionUser, input: UpdateProduct
     }
     const primaryImage = media.primaryImage;
     await syncStockItemProjections(tx, product.id);
+    await syncProductReferences(tx, product.id, (await getMediaContext()).urlConfig);
     await bumpProductVersion(tx, product.id);
     await recordActivity(tx, user, {
       module: 'products',

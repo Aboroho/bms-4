@@ -715,8 +715,12 @@ describe('product export then import — a full round-trip', () => {
   it('carries pricing, discount, barcode, images, specifications and tags into a second database state', async () => {
     // A real stored upload, so "the image is here" is a true statement rather
     // than a path that merely looks like one.
-    const { saveUpload } = await import('@/lib/storage');
-    const stored = await saveUpload(new File([new Uint8Array(PNG_BYTES)], 'roundtrip-1.png', { type: 'image/png' }));
+    const { uploadAssetBuffer } = await import('@/features/media/application/assets');
+    const { getMediaContext } = await import('@/features/media/application/context');
+    const { mediaUrlForKey } = await import('@/features/media/domain/keys');
+    const mediaContext = await getMediaContext();
+    const storedAsset = await uploadAssetBuffer(admin, mediaContext, { folderId: null, filename: 'roundtrip-1.png', declaredMimeType: 'image/png', body: Buffer.from(PNG_BYTES) });
+    const stored = { url: mediaUrlForKey(storedAsset.storageKey, mediaContext.urlConfig) };
     const source = await makeProduct({
       title: 'Round trip bag',
       baseSku: 'ROUNDTRIP-1',
@@ -800,9 +804,12 @@ describe('product import — embedded images', () => {
   );
 
   it('embeds a locally stored upload in the workbook and stores it again on import', async () => {
-    const { saveUpload } = await import('@/lib/storage');
-    const file = new File([new Uint8Array(PNG)], 'embedded.png', { type: 'image/png' });
-    const stored = await saveUpload(file);
+    const { uploadAssetBuffer } = await import('@/features/media/application/assets');
+    const { getMediaContext } = await import('@/features/media/application/context');
+    const { mediaUrlForKey } = await import('@/features/media/domain/keys');
+    const mediaContext = await getMediaContext();
+    const storedAsset = await uploadAssetBuffer(admin, mediaContext, { folderId: null, filename: 'embedded.png', declaredMimeType: 'image/png', body: Buffer.from(PNG) });
+    const stored = { url: mediaUrlForKey(storedAsset.storageKey, mediaContext.urlConfig) };
 
     const source = await makeProduct({ title: 'Embedded image bag', baseSku: 'EMBED-1', primaryImage: stored.url, images: [{ url: stored.url, alt: 'front' }] });
     const exported = await buildProductExport(admin, { kind: 'ALL', includeImages: true });
@@ -827,9 +834,9 @@ describe('product import — embedded images', () => {
     const result = await commitProductImport(admin, encode(bytes), {}, preview.previewToken);
     expect(result.uploadedImages).toBe(1);
     const imported = await prisma.productImage.findFirstOrThrow({ where: { productId: result.imported[0].productId! } });
-    // The image was written through the existing upload infrastructure, so it
-    // has a fresh local URL rather than a copied or substituted one.
-    expect(imported.url.startsWith('/api/uploads/')).toBe(true);
+    // The image was written through the media library on import, so it has a
+    // fresh canonical media URL rather than a copied or substituted one.
+    expect(imported.url.startsWith('/media/')).toBe(true);
     expect(imported.alt).toBe('front');
   });
 

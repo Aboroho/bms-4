@@ -22,7 +22,7 @@ export const brandingImageUrlSchema = z
   .refine(
     (value) => {
       if (!value) return true;
-      if (value.startsWith('/api/uploads/')) {
+      if (value.startsWith('/api/uploads/') || value.startsWith('/media/')) {
         return !value.includes('..') && !value.includes('\\');
       }
       try {

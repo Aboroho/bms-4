@@ -2,6 +2,8 @@ import 'server-only';
 
 import { prisma } from '@/lib/db';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
+import { getMediaContext } from '@/features/media/server';
+import { removeReferencesForSource, syncBannerReferences } from '@/features/media/server';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { isValidImageUrl } from '@/lib/storage';
 import { sanitizeEcommerceHtml, isSafeBannerUrl, normalizePageSlug } from '@/features/ecommerce/domain/policies/content';
@@ -174,12 +176,21 @@ export async function upsertEcommerceBanner(user: SessionUser, input: UpsertBann
     endsAt,
     updatedByName: user.name.slice(0, 150),
   };
+  const urlConfig = (await getMediaContext()).urlConfig;
   if (input.bannerId) {
     const existing = await prisma.ecommerceBanner.findFirst({ where: { id: input.bannerId, siteId: input.siteId } });
     if (!existing) throw new NotFoundError('Banner');
-    return prisma.ecommerceBanner.update({ where: { id: existing.id }, data });
+    return withTransaction(async (tx) => {
+      const updated = await tx.ecommerceBanner.update({ where: { id: existing.id }, data });
+      await syncBannerReferences(tx, existing.id, urlConfig);
+      return updated;
+    });
   }
-  return prisma.ecommerceBanner.create({ data: { siteId: input.siteId, ...data, createdByName: user.name.slice(0, 150) } });
+  return withTransaction(async (tx) => {
+    const created = await tx.ecommerceBanner.create({ data: { siteId: input.siteId, ...data, createdByName: user.name.slice(0, 150) } });
+    await syncBannerReferences(tx, created.id, urlConfig);
+    return created;
+  });
 }
 
 export async function setEcommerceBannerActive(user: SessionUser, siteId: string, bannerId: string, isActive: boolean) {
@@ -191,9 +202,13 @@ export async function setEcommerceBannerActive(user: SessionUser, siteId: string
 
 export async function deleteEcommerceBanner(user: SessionUser, siteId: string, bannerId: string) {
   assertPermission(user, 'ecommerce.manage');
-  const deleted = await prisma.ecommerceBanner.deleteMany({ where: { id: bannerId, siteId } });
-  if (deleted.count !== 1) throw new NotFoundError('Banner');
-  return { deleted: true };
+  const result = await withTransaction(async (tx) => {
+    const deleted = await tx.ecommerceBanner.deleteMany({ where: { id: bannerId, siteId } });
+    if (deleted.count !== 1) throw new NotFoundError('Banner');
+    await removeReferencesForSource(tx, 'EcommerceBanner', bannerId);
+    return { deleted: true };
+  });
+  return result;
 }
 
 // ---------------------------------------------------- review moderation (§5)

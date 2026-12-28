@@ -1,40 +1,24 @@
 import { NextResponse } from 'next/server';
+
 import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
-import { readFile } from 'node:fs/promises';
-import path from 'node:path';
-import { resolveUpload } from '@/lib/storage';
 import { getSessionUser } from '@/lib/auth/session';
+import { serveMediaKey } from '@/features/media/server';
 
-
-const MIME: Record<string, string> = {
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.png': 'image/png',
-  '.webp': 'image/webp',
-  '.gif': 'image/gif',
-  '.avif': 'image/avif',
-};
-
-/** Serves locally stored product images. Requires an authenticated session. */
-async function getUpload(_request: Request, { params }: { params: Promise<{ path: string[] }> }) {
+/**
+ * Legacy compatibility shim. Existing database values and hot-linked images
+ * point at /api/uploads/<name>; those URLs resolve through the central media
+ * library (current key or alias) so they keep working after reorganizing,
+ * regardless of the active storage provider.
+ */
+async function getLegacyUpload(request: Request, { params }: { params: Promise<{ path: string[] }> }) {
   const user = await getSessionUser();
   if (!user) return new NextResponse('Unauthorized', { status: 401 });
   const { path: segments } = await params;
-  const relative = segments.join('/');
-  const resolved = resolveUpload(relative);
-  if (!resolved) return new NextResponse('Not found', { status: 404 });
-  try {
-    const file = await readFile(resolved);
-    const type = MIME[path.extname(resolved).toLowerCase()] ?? 'application/octet-stream';
-    return new NextResponse(new Uint8Array(file), {
-      headers: { 'Content-Type': type, 'Cache-Control': 'private, max-age=31536000, immutable' },
-    });
-  } catch {
-    return new NextResponse('Not found', { status: 404 });
-  }
+  const key = segments.map((s) => decodeURIComponent(s)).join('/');
+  return serveMediaKey(request, key, 'legacy');
 }
 
-export const GET = withApiCors(getUpload);
+export const GET = withApiCors(getLegacyUpload);
 
 export function OPTIONS(request: Request) {
   return apiCorsPreflight(request, ['GET']);

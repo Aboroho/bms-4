@@ -36,10 +36,32 @@ export type FinanceSettings = {
   defaultDeliveryCharge: string;
 };
 
+export type MediaSettings = {
+  /** Active storage backend. Switching runs the verified migration flow. */
+  provider: 'LOCAL' | 'S3';
+  /** Public base for canonical media URLs; '' means the relative default "/media". */
+  baseMediaUrl: string;
+  /** Local storage root; '' means UPLOAD_DIR (or ./storage/uploads). */
+  localRoot: string;
+  s3Endpoint: string;
+  s3Region: string;
+  s3Bucket: string;
+  s3PathStyle: boolean;
+  /** Server-side upload restrictions (authoritative; client hints mirror them). */
+  maxFileSizeBytes: number;
+  maxFilesPerUpload: number;
+  allowedMimeTypes: string[];
+  allowedExtensions: string[];
+  /** Recycle-bin retention in days before automatic purge may remove an item. */
+  recycleBinRetentionDays: number;
+  autoPurgeRecycleBin: boolean;
+};
+
 export type SettingsMap = {
   general: GeneralSettings;
   inventory: InventorySettings;
   finance: FinanceSettings;
+  media: MediaSettings;
 };
 
 export const DEFAULT_SETTINGS: SettingsMap = {
@@ -67,6 +89,34 @@ export const DEFAULT_SETTINGS: SettingsMap = {
       'Write-off damaged',
       'Other',
     ],
+  },
+  media: {
+    // Non-secret configuration only. S3 credentials come from the
+    // MEDIA_S3_ACCESS_KEY_ID / MEDIA_S3_SECRET_ACCESS_KEY environment
+    // variables and are never stored in this JSON document.
+    provider: 'LOCAL',
+    baseMediaUrl: '',
+    localRoot: '',
+    s3Endpoint: '',
+    s3Region: 'auto',
+    s3Bucket: '',
+    s3PathStyle: false,
+    maxFileSizeBytes: 10 * 1024 * 1024,
+    maxFilesPerUpload: 20,
+    allowedMimeTypes: [
+      'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif', 'image/svg+xml',
+      'application/pdf', 'text/plain', 'text/markdown', 'text/csv',
+      'video/mp4', 'video/webm', 'audio/mpeg', 'audio/wav', 'audio/ogg', 'video/ogg',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'application/vnd.ms-powerpoint',
+      'application/vnd.openxmlformats-officedocument.presentationml.sheet',
+    ],
+    allowedExtensions: ['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'svg', 'pdf', 'txt', 'md', 'csv', 'mp4', 'webm', 'mp3', 'wav', 'ogg', 'ogv', 'doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'],
+    recycleBinRetentionDays: 30,
+    autoPurgeRecycleBin: false,
   },
   finance: {
     orderAttentionHours: 24,

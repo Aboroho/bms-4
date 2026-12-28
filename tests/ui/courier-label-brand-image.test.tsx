@@ -5,14 +5,39 @@ import userEvent from '@testing-library/user-event';
 import { CourierLabelPanel } from '@/features/pos/ui/components/printing/courier-label-panel';
 import { parsePrintDocumentSettings } from '@/features/pos/shared';
 import type { CourierLabelSettings } from '@/features/pos/schemas/printing-settings.schema';
+import type { MediaAssetDto } from '@/features/media/application/context';
 
 /*
- * The courier-label brand image is picked through the shared ImagePicker
- * (upload or paste URL, preview, remove/replace) and saved into the existing
- * `logoUrl` setting — never a raw URL text field staff must hand-edit.
+ * The courier-label brand image is picked through the shared ImagePicker,
+ * which is backed by the central media library: browse/select an existing
+ * file or upload a new one into the library, then save the canonical URL
+ * into the existing `logoUrl` setting. There is no paste-a-URL bypass —
+ * external images enter through the picker's import action.
  */
 const settings = (patch: Record<string, unknown> = {}) =>
   parsePrintDocumentSettings('courier-label', patch) as CourierLabelSettings;
+
+const mediaActions = vi.hoisted(() => ({
+  getMediaCapabilitiesAction: vi.fn(),
+  importMediaFromUrlAction: vi.fn(),
+  listMediaFolderAction: vi.fn(),
+}));
+const uploadMock = vi.hoisted(() => ({ uploadMediaFiles: vi.fn() }));
+
+vi.mock('@/features/media/server/actions', () => mediaActions);
+vi.mock('@/features/media/ui/components/media-upload', () => ({
+  uploadMediaFiles: uploadMock.uploadMediaFiles,
+  uploadImagesToMedia: vi.fn(async () => []),
+}));
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
+
+const stamp = '2026-01-01T00:00:00.000Z';
+const dto = (filename: string): MediaAssetDto => ({
+  id: `id-${filename}`, folderId: null, filename, originalFilename: filename,
+  storageKey: filename, extension: 'png', mimeType: 'image/png', sizeBytes: 1024,
+  altText: null, url: `/media/${filename}`, referenceCount: 0, deletedAt: null,
+  createdAt: stamp, updatedAt: stamp,
+});
 
 function Harness({ initial, onChange }: { initial: CourierLabelSettings; onChange: (patch: Partial<CourierLabelSettings>) => void }) {
   const [current, setCurrent] = React.useState(initial);
@@ -32,49 +57,66 @@ async function openBrandGroup(user: ReturnType<typeof userEvent.setup>) {
 }
 
 beforeEach(() => {
-  vi.stubGlobal(
-    'fetch',
-    vi.fn(async () => new Response(JSON.stringify({ url: '/uploads/brand-uploaded.png', bytes: 2048 }), { status: 200 })),
-  );
+  vi.clearAllMocks();
+  vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+    matches: false, media: query, onchange: null,
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
+  }) as MediaQueryList);
+  mediaActions.getMediaCapabilitiesAction.mockResolvedValue({
+    ok: true,
+    data: { canWrite: true, maxFilesPerUpload: 20, maxFileSizeBytes: 10_000_000, allowedExtensions: ['png', 'jpg'] },
+  });
+  mediaActions.listMediaFolderAction.mockResolvedValue({
+    ok: true,
+    data: {
+      mode: 'folder', folder: null,
+      breadcrumbs: [{ id: null, name: 'All files' }],
+      folders: [], assets: [dto('brand.png'), dto('brand-uploaded.png')],
+    },
+  });
+  uploadMock.uploadMediaFiles.mockResolvedValue([
+    { filename: 'brand.jpg', ok: true, asset: dto('brand-uploaded.png') },
+  ]);
 });
 
 afterEach(() => {
   cleanup();
-  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('courier label brand image picker', () => {
-  it('pastes an image URL, previews it and saves it into logoUrl', async () => {
+  it('selects a library image, previews it and saves it into logoUrl', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(<Harness initial={settings()} onChange={onChange} />);
     await openBrandGroup(user);
 
-    await user.click(screen.getByRole('button', { name: /choose brand logo image/i }));
-    const urlInput = await screen.findByLabelText(/image url for brand logo/i);
-    await user.type(urlInput, 'https://example.test/brand.png');
-    expect(await screen.findByAltText(/preview brand logo/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /use image/i }));
+    await user.click(screen.getByRole('button', { name: /choose brand logo from media library/i }));
+    await user.click(await screen.findByRole('option', { name: /brand\.png/ }));
+    await user.click(screen.getByRole('button', { name: 'Use image' }));
 
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ logoUrl: 'https://example.test/brand.png' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ logoUrl: '/media/brand.png' }));
     // The picker now shows the saved image as its thumbnail preview.
     expect(await screen.findByAltText(/selected brand logo/i)).toBeInTheDocument();
   });
 
-  it('uploads a file through /api/uploads and saves the returned URL', async () => {
+  it('uploads a file into the library through the picker and saves the canonical URL', async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     render(<Harness initial={settings()} onChange={onChange} />);
     await openBrandGroup(user);
 
-    await user.click(screen.getByRole('button', { name: /choose brand logo image/i }));
-    const fileInput = await screen.findByLabelText(/upload brand image/i);
+    await user.click(screen.getByRole('button', { name: /choose brand logo from media library/i }));
+    const fileInput = await screen.findByRole('option', { name: /brand\.png/ }).then(() =>
+      document.querySelector<HTMLInputElement>('input[type="file"]')!);
     const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 'brand.jpg', { type: 'image/jpeg' });
     await user.upload(fileInput, file);
+    await waitFor(() => expect(uploadMock.uploadMediaFiles).toHaveBeenCalled());
 
-    await user.click(await screen.findByRole('button', { name: /use image/i }));
-    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ logoUrl: '/uploads/brand-uploaded.png' }));
-    expect(vi.mocked(fetch)).toHaveBeenCalledWith('/api/uploads', expect.objectContaining({ method: 'POST' }));
+    await user.click(await screen.findByRole('option', { name: /brand-uploaded\.png/ }));
+    await user.click(screen.getByRole('button', { name: 'Use image' }));
+    await waitFor(() => expect(onChange).toHaveBeenCalledWith({ logoUrl: '/media/brand-uploaded.png' }));
   });
 
   it('removes the saved brand image back to an empty logoUrl', async () => {
@@ -84,8 +126,7 @@ describe('courier label brand image picker', () => {
     await openBrandGroup(user);
 
     expect(screen.getByAltText(/selected brand logo/i)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /change brand logo image/i }));
-    await user.click(await screen.findByRole('button', { name: /remove image/i }));
+    await user.click(screen.getByRole('button', { name: /remove brand logo image/i }));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({ logoUrl: '' }));
   });
 

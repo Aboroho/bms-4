@@ -57,7 +57,7 @@ function safeImageSrc(value: string): string | null {
   const trimmed = value.trim();
   // Uploaded assets served from this origin, or plain http(s). Never data:
   // URLs — base64 images must not be embedded in stored content.
-  if (trimmed.startsWith('/api/uploads/')) return trimmed;
+  if (trimmed.startsWith('/api/uploads/') || trimmed.startsWith('/media/')) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed);

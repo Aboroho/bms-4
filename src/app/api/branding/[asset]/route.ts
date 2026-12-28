@@ -3,6 +3,9 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { resolveUpload } from '@/lib/storage';
+import { getMediaContext } from '@/features/media/server';
+import { resolveAssetForKey } from '@/features/media/server';
+import { storageKeyFromUrl } from '@/features/media/domain/keys';
 import { getDashboardBranding } from '@/lib/settings';
 import { brandingMonogramSvg, type DashboardBranding } from '@/lib/branding';
 
@@ -48,6 +51,27 @@ function monogramResponse(branding: DashboardBranding): NextResponse {
  * influences the path — it comes from the saved settings only.
  */
 async function serveConfigured(url: string, branding: DashboardBranding): Promise<NextResponse> {
+  // Managed library files (canonical /media/… or legacy /api/uploads/…) are
+  // streamed from whichever backend is active; the configured value is the
+  // only thing that chooses the file, so this public route stays narrow.
+  const context = await getMediaContext().catch(() => null);
+  const key = context ? storageKeyFromUrl(url, context.urlConfig) : null;
+  if (key && context) {
+    const resolved = await resolveAssetForKey(key).catch(() => null);
+    if (resolved) {
+      try {
+        const read = await context.provider.get(resolved.asset.storageKey);
+        const chunks: Buffer[] = [];
+        for await (const chunk of read.body) chunks.push(chunk as Buffer);
+        return new NextResponse(Buffer.concat(chunks), {
+          headers: { 'Content-Type': resolved.asset.mimeType, 'Cache-Control': CACHE_CONTROL },
+        });
+      } catch {
+        // fall through to monogram
+      }
+    }
+    return monogramResponse(branding);
+  }
   if (url.startsWith('/api/uploads/')) {
     const resolved = resolveUpload(url.slice('/api/uploads/'.length));
     const type = resolved ? MIME[path.extname(resolved).toLowerCase()] : undefined;

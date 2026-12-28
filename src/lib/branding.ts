@@ -53,7 +53,12 @@ export function brandingInitials(branding: Pick<DashboardBranding, 'name'>): str
 }
 
 export function isLocalUploadUrl(url: string): boolean {
-  return url.startsWith('/api/uploads/');
+  return url.startsWith('/api/uploads/') || url.startsWith('/media/');
+}
+
+/** True for any URL served by the central media library (canonical or legacy). */
+export function isManagedMediaUrl(url: string): boolean {
+  return isLocalUploadUrl(url);
 }
 
 /**

@@ -4,6 +4,7 @@ import { prisma, type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
+import { removeReferencesForSource } from '@/features/media/server';
 import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
@@ -165,7 +166,15 @@ export async function deleteProductPermanently(user: SessionUser, productId: str
      * (category, brand, attribute, attribute value, category field) is touched.
      */
     if (attributeIds.length > 0) {
+      const attributeValueRowIds = (await tx.productAttributeValue.findMany({ where: { productAttributeId: { in: attributeIds } }, select: { id: true } })).map((row) => row.id);
+      if (attributeValueRowIds.length > 0) {
+        await removeReferencesForSource(tx, 'ProductAttributeValue', attributeValueRowIds);
+      }
       await tx.productAttributeValue.deleteMany({ where: { productAttributeId: { in: attributeIds } } });
+    }
+    await removeReferencesForSource(tx, 'Product', productId);
+    if (variantIds.length > 0) {
+      await removeReferencesForSource(tx, 'ProductVariant', variantIds);
     }
     await tx.productAttribute.deleteMany({ where: { productId } });
     await tx.productCategoryAttribute.deleteMany({ where: { productId } });

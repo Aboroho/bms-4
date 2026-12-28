@@ -105,6 +105,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Meta Messaging', href: '/settings/meta', icon: 'MessageCircle', permission: 'meta.settings.view' },
       { label: 'Printing Settings', href: '/settings/printing', icon: 'Printer', permission: 'printing.settings.view' },
       { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'business.settings.view' },
+      { label: 'Media Library', href: '/media', icon: 'Images', permission: 'media.read' },
+      { label: 'Media Settings', href: '/settings/media', icon: 'FolderOpen', permission: 'media.settings.manage' },
       { label: 'Activity', href: '/activity', icon: 'History', permission: 'activity.view' },
     ],
   },

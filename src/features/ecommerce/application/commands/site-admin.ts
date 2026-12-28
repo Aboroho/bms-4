@@ -6,6 +6,8 @@ import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 
 import { recordActivity } from '@/lib/activity';
+import { getMediaContext } from '@/features/media/server';
+import { syncSiteReferences } from '@/features/media/server';
 import { encryptEcommerceSecret } from '@/features/ecommerce/infrastructure/credentials';
 import { assertHttpsPublicWebhookUrl } from '@/features/ecommerce/infrastructure/webhook-security';
 import type { CreateEcommerceSiteInput, UpdateEcommerceSiteInput } from '@/features/ecommerce/schemas/ecommerce.schema';
@@ -104,7 +106,8 @@ export async function updateEcommerceSite(user: SessionUser, input: UpdateEcomme
         reason: 'Customer-facing pre-order message edited from the CMS dashboard.',
       });
     }
-    return { siteId: input.siteId, updated: true };
+await syncSiteReferences(tx, input.siteId, (await getMediaContext()).urlConfig);
+          return { siteId: input.siteId, updated: true };
   });
   await invalidateCacheDomainsAfterCommit([CACHE_DOMAINS.ecommercePublicCatalogue, CACHE_DOMAINS.ecommercePublicConfig]);
   return result;

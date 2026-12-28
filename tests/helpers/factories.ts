@@ -20,6 +20,8 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
   // Parcel membership also references orders, while packaged orders reference
   // their batch, so its child rows and back-reference are cleared first below.
   const tables = [
+    // Media library children first (references/aliases -> assets -> folders).
+    'MediaAlias', 'MediaReference', 'MediaAsset', 'MediaFolder',
     'EcommerceCustomerSession', 'EcommerceCart', 'EcommerceProductReview',
     // EcommercePayment references EcommerceOrder with ON DELETE RESTRICT.
     'EcommercePayment', 'EcommerceOrder',

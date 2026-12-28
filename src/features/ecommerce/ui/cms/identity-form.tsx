@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { updateEcommerceSiteAction } from '@/features/ecommerce/server/actions';
 import { actionError, SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
+import { ImagePicker } from '@/components/shared/image-picker';
 import type { SiteDetail } from '@/features/ecommerce/ui/components/admin-shared';
 
 /** Site identity, SEO and customer-facing pre-order message (CMS → General, §2/§3). */
@@ -43,7 +44,7 @@ export function CmsIdentityForm({ site, canManage }: { site: SiteDetail; canMana
   return <form onSubmit={save} className="space-y-4">
     <SectionCard title="Storefront identity" description="How this storefront presents itself. These values are returned by the public site/config API.">
       <div className="grid gap-3 sm:grid-cols-2">
-        <div className="space-y-1"><Label htmlFor="cms-logo-url">Logo URL</Label><Input id="cms-logo-url" value={logoUrl} onChange={(event) => setLogoUrl(event.target.value)} placeholder="https://… or /api/uploads/…" maxLength={1000} disabled={!canManage} /></div>
+        <div className="space-y-1"><Label>Storefront logo</Label><ImagePicker label="Storefront logo" value={logoUrl || null} onChange={(url) => setLogoUrl(url ?? '')} disabled={!canManage} hint="From the media library. External logos: import them there first." /></div>
         <div className="space-y-1"><Label htmlFor="cms-contact-email">Contact email</Label><Input id="cms-contact-email" type="email" value={contactEmail} onChange={(event) => setContactEmail(event.target.value)} maxLength={191} disabled={!canManage} /></div>
         <div className="space-y-1"><Label htmlFor="cms-contact-phone">Contact phone</Label><Input id="cms-contact-phone" value={contactPhone} onChange={(event) => setContactPhone(event.target.value)} maxLength={30} disabled={!canManage} /></div>
       </div>

@@ -1,265 +1,98 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { describe, expect, it } from 'vitest';
 
-/*
- * Image upload size validation.
+import { DEFAULT_SETTINGS, type MediaSettings } from '@/lib/settings';
+import { validateUploadContent, formatBytes } from '@/features/media/application/assets';
+
+/**
+ * Media upload validation (formerly the env-driven upload-limit suite).
  *
- * The bug this pins down: `Number(process.env.MAX_UPLOAD_BYTES ?? 5MB)` turned
- * the empty string shipped in .env.example into 0 bytes, so every image was
- * rejected as too large. The shared parser must fall back to the 5 MB default
- * for missing, blank and invalid values, honour valid positive integers, and
- * the API route and the storage layer must enforce the SAME resolved limit —
- * accepting a file exactly at the limit and rejecting anything larger.
+ * Limits now live in Media settings (AppSetting JSON, admin-editable) and
+ * are enforced server-side by `validateUploadContent` for every upload
+ * path. These tests pin: the settings defaults are safe, exactly-at-limit
+ * is accepted, over-limit is rejected with the limit stated, disallowed
+ * extensions/MIME types are refused, and content sniffing defeats renamed
+ * files.
  */
 
-vi.mock('@/lib/auth/authorize', () => ({
-  requireAnyPermission: vi.fn(async () => ({ id: 'user-1', name: 'Tester', isSuperAdmin: true })),
-}));
+const settings = (patch: Partial<MediaSettings> = {}): MediaSettings => ({
+  ...DEFAULT_SETTINGS.media,
+  ...patch,
+});
 
-import {
-  DEFAULT_MAX_UPLOAD_BYTES,
-  formatUploadLimit,
-  maxUploadBytes,
-  parseMaxUploadBytes,
-  uploadSizeErrorMessage,
-} from '@/lib/storage/upload-limit';
-import { saveUpload } from '@/lib/storage';
-import { POST } from '@/app/api/uploads/route';
-import { requireAnyPermission } from '@/lib/auth/authorize';
+const PNG_HEAD = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+const JPEG_HEAD = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4]);
 
-const FIVE_MB = 5 * 1024 * 1024; // 5_242_880
-const originalMaxUploadBytes = process.env.MAX_UPLOAD_BYTES;
-const originalUploadDir = process.env.UPLOAD_DIR;
-let uploadRoot: string;
-
-/** A JPEG-typed file of exactly `bytes` bytes with a valid JPEG signature. */
-function jpegFile(bytes: number, name = 'photo.jpg'): File {
-  const buffer = new Uint8Array(bytes);
-  if (bytes >= 3) {
-    buffer[0] = 0xff;
-    buffer[1] = 0xd8;
-    buffer[2] = 0xff;
-  }
-  return new File([buffer], name, { type: 'image/jpeg' });
+function validate(filename: string, head: Uint8Array, sizeBytes: number, s: MediaSettings = settings()) {
+  return validateUploadContent({ filename, declaredMimeType: 'application/octet-stream', head, sizeBytes, settings: s });
 }
 
-function uploadRequest(file: File): Request {
-  const body = new FormData();
-  body.append('file', file);
-  return new Request('https://bms.test/api/uploads', { method: 'POST', body });
-}
-
-beforeEach(() => {
-  uploadRoot = mkdtempSync(path.join(tmpdir(), 'bms-upload-limit-'));
-  process.env.UPLOAD_DIR = uploadRoot;
-  delete process.env.MAX_UPLOAD_BYTES;
-});
-
-afterEach(() => {
-  if (originalMaxUploadBytes === undefined) delete process.env.MAX_UPLOAD_BYTES;
-  else process.env.MAX_UPLOAD_BYTES = originalMaxUploadBytes;
-  if (originalUploadDir === undefined) delete process.env.UPLOAD_DIR;
-  else process.env.UPLOAD_DIR = originalUploadDir;
-  rmSync(uploadRoot, { recursive: true, force: true });
-});
-
-describe('parseMaxUploadBytes', () => {
-  it('uses the 5 MB default for a missing (undefined) value', () => {
-    expect(parseMaxUploadBytes(undefined)).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes(null)).toBe(FIVE_MB);
-  });
-
-  it('uses the 5 MB default for empty and whitespace-only values — never zero', () => {
-    expect(parseMaxUploadBytes('')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('   ')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('\t\n')).toBe(FIVE_MB);
-  });
-
-  it('falls back to the default for invalid, zero and negative values', () => {
-    expect(parseMaxUploadBytes('abc')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('0')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('-5')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('-5242880')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('12.5')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('1e6')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('5MB')).toBe(FIVE_MB);
-    expect(parseMaxUploadBytes('Infinity')).toBe(FIVE_MB);
-  });
-
-  it('interprets valid positive integer values as bytes, trimmed', () => {
-    expect(parseMaxUploadBytes('1')).toBe(1);
-    expect(parseMaxUploadBytes('1048576')).toBe(1048576);
-    expect(parseMaxUploadBytes('  2097152  ')).toBe(2097152);
-  });
-
-  it('exposes the shared default as exactly 5,242,880 bytes', () => {
-    expect(DEFAULT_MAX_UPLOAD_BYTES).toBe(5_242_880);
-  });
-
-  it('formats and describes the limit clearly', () => {
-    expect(formatUploadLimit(FIVE_MB)).toBe('5 MB');
-    expect(formatUploadLimit(1024 * 1024)).toBe('1 MB');
-    expect(formatUploadLimit(512 * 1024)).toBe('512 KB');
-    expect(formatUploadLimit(820)).toBe('820 bytes');
-    expect(uploadSizeErrorMessage()).toContain('5 MB');
+describe('media settings defaults', () => {
+  it('default to local storage with a 10 MB limit and a sane allow-list', () => {
+    const media = DEFAULT_SETTINGS.media;
+    expect(media.provider).toBe('LOCAL');
+    expect(media.maxFileSizeBytes).toBe(10 * 1024 * 1024);
+    expect(media.allowedExtensions).toContain('png');
+    expect(media.allowedMimeTypes).toContain('image/png');
+    expect(media.recycleBinRetentionDays).toBeGreaterThan(0);
   });
 });
 
-describe('maxUploadBytes environment resolution', () => {
-  it('reads process.env.MAX_UPLOAD_BYTES per call and falls back safely', () => {
-    delete process.env.MAX_UPLOAD_BYTES;
-    expect(maxUploadBytes()).toBe(FIVE_MB);
-    process.env.MAX_UPLOAD_BYTES = '';
-    expect(maxUploadBytes()).toBe(FIVE_MB); // the .env.example bug: '' must never become 0
-    process.env.MAX_UPLOAD_BYTES = '   ';
-    expect(maxUploadBytes()).toBe(FIVE_MB);
-    process.env.MAX_UPLOAD_BYTES = 'not-a-number';
-    expect(maxUploadBytes()).toBe(FIVE_MB);
-    process.env.MAX_UPLOAD_BYTES = '0';
-    expect(maxUploadBytes()).toBe(FIVE_MB);
-    process.env.MAX_UPLOAD_BYTES = '-1';
-    expect(maxUploadBytes()).toBe(FIVE_MB);
-    process.env.MAX_UPLOAD_BYTES = '1048576';
-    expect(maxUploadBytes()).toBe(1048576);
+describe('validateUploadContent size enforcement', () => {
+  it('accepts a file exactly at the configured limit', () => {
+    const limit = settings().maxFileSizeBytes;
+    expect(validate('photo.png', PNG_HEAD, limit)).toMatchObject({ mimeType: 'image/png' });
+  });
+
+  it('rejects one byte over with a message stating the limit', () => {
+    const limit = settings().maxFileSizeBytes;
+    expect(() => validate('photo.png', PNG_HEAD, limit + 1)).toThrow(/too large/i);
+    expect(() => validate('photo.png', PNG_HEAD, limit + 1)).toThrow(/10 MB/);
+  });
+
+  it('honours a smaller configured limit exactly', () => {
+    const custom = settings({ maxFileSizeBytes: 1024 * 1024 });
+    expect(validate('photo.jpg', JPEG_HEAD, 1024 * 1024, custom)).toMatchObject({ mimeType: 'image/jpeg' });
+    expect(() => validate('photo.jpg', JPEG_HEAD, 1024 * 1024 + 1, custom)).toThrow(/1 MB/);
   });
 });
 
-describe('saveUpload (storage) size enforcement', () => {
-  it('accepts a file exactly at the 5 MB default limit', async () => {
-    const stored = await saveUpload(jpegFile(FIVE_MB));
-    expect(stored.bytes).toBe(FIVE_MB);
-    expect(stored.url).toMatch(/^\/api\/uploads\/.+\.jpg$/);
-    expect(readdirSync(uploadRoot)).toHaveLength(1);
+describe('validateUploadContent type enforcement', () => {
+  it('rejects disallowed extensions even with valid image content', () => {
+    expect(() => validate('photo.bmp', PNG_HEAD, 100)).toThrow(/not allowed/i);
+    expect(() => validate('shell.php', PNG_HEAD, 100)).toThrow(/not allowed/i);
   });
 
-  it('rejects a file one byte over the 5 MB limit with a message stating the limit', async () => {
-    await expect(saveUpload(jpegFile(FIVE_MB + 1))).rejects.toThrow(/too large/i);
-    await expect(saveUpload(jpegFile(FIVE_MB + 1))).rejects.toThrow(/5 MB/);
-    expect(readdirSync(uploadRoot)).toHaveLength(0);
+  it('rejects renamed executables: content must match the extension', () => {
+    const exeHead = new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 1]);
+    expect(() => validate('photo.png', exeHead, 100)).toThrow(/could not be verified|does not match/i);
   });
 
-  it('a blank MAX_UPLOAD_BYTES never disables uploads — 5 MB files still succeed', async () => {
-    process.env.MAX_UPLOAD_BYTES = '';
-    const stored = await saveUpload(jpegFile(FIVE_MB));
-    expect(stored.bytes).toBe(FIVE_MB);
+  it('rejects content whose sniffed family disagrees with the extension', () => {
+    expect(() => validate('photo.jpg', PNG_HEAD, 100)).toThrow(/does not match/i);
   });
 
-  it('honours a valid custom byte limit exactly at and one byte over', async () => {
-    process.env.MAX_UPLOAD_BYTES = '1048576'; // 1 MB
-    const stored = await saveUpload(jpegFile(1048576));
-    expect(stored.bytes).toBe(1048576);
-    await expect(saveUpload(jpegFile(1048577))).rejects.toThrow(/1 MB/);
-  });
-});
-
-describe('POST /api/uploads size enforcement', () => {
-  it('accepts a file exactly at the 5 MB limit', async () => {
-    const response = await POST(uploadRequest(jpegFile(FIVE_MB)));
-    expect(response.status).toBe(200);
-    const body = (await response.json()) as { url?: string; bytes?: number };
-    expect(body.bytes).toBe(FIVE_MB);
-    expect(body.url).toMatch(/^\/api\/uploads\//);
+  it('accepts jpg and jpeg interchangeably', () => {
+    expect(validate('a.jpg', JPEG_HEAD, 10)).toMatchObject({ extension: 'jpg' });
+    expect(validate('a.jpeg', JPEG_HEAD, 10)).toMatchObject({ extension: 'jpeg' });
   });
 
-  it('rejects a file exceeding 5 MB with HTTP 413 and a clear message', async () => {
-    const response = await POST(uploadRequest(jpegFile(FIVE_MB + 1)));
-    expect(response.status).toBe(413);
-    const body = (await response.json()) as { error?: string };
-    expect(body.error).toMatch(/too large/i);
-    expect(body.error).toContain('5 MB');
+  it('accepts documents by signature (PDF, OOXML zip family)', () => {
+    const pdf = new Uint8Array(Buffer.from('%PDF-1.7\n'));
+    expect(validate('doc.pdf', pdf, 100)).toMatchObject({ mimeType: 'application/pdf' });
+    const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2]);
+    expect(validate('sheet.xlsx', zip, 100)).toMatchObject({ extension: 'xlsx' });
+    expect(() => validate('archive.zip', zip, 100)).toThrow(/not allowed/i);
   });
 
-  it('a blank MAX_UPLOAD_BYTES never disables uploads through the API', async () => {
-    process.env.MAX_UPLOAD_BYTES = '';
-    const response = await POST(uploadRequest(jpegFile(FIVE_MB)));
-    expect(response.status).toBe(200);
-  });
-
-  it('API and storage resolve the identical limit for a custom override', async () => {
-    process.env.MAX_UPLOAD_BYTES = '1048576';
-    // Exactly at the limit: accepted by both layers.
-    expect((await POST(uploadRequest(jpegFile(1048576)))).status).toBe(200);
-    await expect(saveUpload(jpegFile(1048576))).resolves.toMatchObject({ bytes: 1048576 });
-    // One byte over: rejected by both layers with the same stated limit.
-    const response = await POST(uploadRequest(jpegFile(1048577)));
-    expect(response.status).toBe(413);
-    expect(((await response.json()) as { error?: string }).error).toContain('1 MB');
-    await expect(saveUpload(jpegFile(1048577))).rejects.toThrow(/1 MB/);
-  });
-
-  it('keeps the existing MIME type and file-signature validation', async () => {
-    const wrongType = new File([new Uint8Array(10)], 'x.txt', { type: 'text/plain' });
-    expect((await POST(uploadRequest(wrongType))).status).toBe(415);
-    const wrongSignature = new File([new Uint8Array(10)], 'x.jpg', { type: 'image/jpeg' });
-    expect((await POST(uploadRequest(wrongSignature))).status).toBe(415);
-    expect((await POST(new Request('https://bms.test/api/uploads', { method: 'POST', body: new FormData() }))).status).toBe(400);
+  it('accepts text files only when the content really is text', () => {
+    expect(validate('notes.txt', new TextEncoder().encode('hello\n'), 6)).toMatchObject({ mimeType: expect.stringContaining('text/plain') });
+    expect(() => validate('notes.txt', PNG_HEAD, 12)).toThrow(/does not match/i);
   });
 });
 
-describe('one shared limit across the codebase (source contracts)', () => {
-  const read = (file: string) => readFileSync(file, 'utf8');
-
-  it('the API route and the storage module both use the shared resolver and never parse the env themselves', () => {
-    for (const file of ['src/app/api/uploads/route.ts', 'src/lib/storage/index.ts']) {
-      const source = read(file);
-      expect(source).toMatch(/from '@\/lib\/storage\/upload-limit'|from '\.\/upload-limit'/);
-      expect(source).toContain('maxUploadBytes()');
-      expect(source).not.toMatch(/Number\(process\.env\.MAX_UPLOAD_BYTES/);
-      expect(source).not.toMatch(/5 \* 1024 \* 1024/);
-    }
-  });
-
-  it('every client upload entry point uses the shared 5 MB default instead of a hardcoded limit', () => {
-    for (const file of [
-      'src/components/shared/image-picker.tsx',
-      'src/features/catalogue/ui/components/product-media-manager.tsx',
-      'src/features/catalogue/ui/components/rich-text-editor.tsx',
-      'src/features/ecommerce/ui/cms/banners-manager.tsx',
-    ]) {
-      const source = read(file);
-      expect(source, file).toContain('DEFAULT_MAX_UPLOAD_BYTES');
-      expect(source, file).toContain('uploadSizeErrorMessage');
-      expect(source, file).not.toMatch(/5 \* 1024 \* 1024/);
-    }
-  });
-
-  it('.env.example documents the 5 MB default instead of an empty value that becomes zero', () => {
-    const env = read('.env.example');
-    expect(env).toContain('MAX_UPLOAD_BYTES="5242880"');
-    expect(env).not.toContain('MAX_UPLOAD_BYTES=""');
-  });
-
-  it('both compose files pass MAX_UPLOAD_BYTES with the 5242880 default', () => {
-    for (const file of ['compose.yaml', 'compose.dev.yaml']) {
-      expect(read(file), file).toContain('MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-5242880}');
-    }
-  });
-});
-
-describe('upload authorization', () => {
-  const mockRequireAnyPermission = vi.mocked(requireAnyPermission);
-
-  beforeEach(() => {
-    mockRequireAnyPermission.mockResolvedValue({ id: 'user-1', name: 'Tester', isSuperAdmin: false } as never);
-  });
-
-  it('allows printing-settings managers to upload the courier brand image (narrow additive permission)', async () => {
-    const response = await POST(uploadRequest(jpegFile(1024, 'brand.jpg')));
-    expect(response.status).toBe(200);
-    const keys = mockRequireAnyPermission.mock.calls.at(-1) ?? [];
-    expect(keys).toContain('printing.settings.manage');
-    // The existing catalogue permissions are unchanged.
-    expect(keys).toContain('products.create');
-    expect(keys).toContain('products.media.manage');
-    expect(keys).toContain('ecommerce.manage');
-  });
-
-  it('still rejects callers without any upload permission and stores nothing', async () => {
-    mockRequireAnyPermission.mockRejectedValueOnce(new Error('Forbidden'));
-    const response = await POST(uploadRequest(jpegFile(1024, 'brand.jpg')));
-    expect(response.status).toBe(403);
-    expect(readdirSync(uploadRoot)).toHaveLength(0);
+describe('formatBytes', () => {
+  it('formats limits the way settings messages do', () => {
+    expect(formatBytes(10 * 1024 * 1024)).toBe('10 MB');
+    expect(formatBytes(1536)).toBe('1536 bytes');
   });
 });

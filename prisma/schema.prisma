@@ -3536,3 +3536,96 @@ model CommunicationAttachment {
 
   @@index([messageId])
 }
+
+enum MediaStorageProvider {
+  LOCAL
+  S3
+}
+
+/// A logical folder in the central media library. `path` is the normalized
+/// storage-key prefix of the folder (its ancestors' names joined with "/"),
+/// denormalized so subtree queries and provider key rewrites stay cheap.
+/// The implicit root folder has no row and an empty path.
+model MediaFolder {
+  id          String       @id @default(cuid())
+  name        String       @db.VarChar(200)
+  parentId    String?
+  parent      MediaFolder? @relation("MediaFolderChildren", fields: [parentId], references: [id], onDelete: Restrict)
+  children    MediaFolder[] @relation("MediaFolderChildren")
+  path        String       @unique @db.VarChar(1000)
+  createdById String?      @db.VarChar(64)
+  updatedById String?      @db.VarChar(64)
+  deletedAt   DateTime?    @db.Timestamptz(3)
+  deletedById String?      @db.VarChar(64)
+  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime     @updatedAt @db.Timestamptz(3)
+  assets      MediaAsset[]
+
+  @@index([parentId])
+  @@index([deletedAt])
+}
+
+/// A managed file. `storageKey` is the canonical provider-independent key
+/// (for example "products/shoes/product-001.webp") and `storageProvider`
+/// records which backend physically holds the object. Rows are the
+/// authoritative catalogue — storage is never discovered by scanning alone
+/// (scanning only seeds rows via the register/backfill flow).
+model MediaAsset {
+  id               String               @id @default(cuid())
+  folderId         String?
+  folder           MediaFolder?         @relation(fields: [folderId], references: [id], onDelete: Restrict)
+  originalFilename String               @db.VarChar(300)
+  filename         String               @db.VarChar(300)
+  storageKey       String               @unique @db.VarChar(1000)
+  extension        String               @db.VarChar(20)
+  mimeType         String               @db.VarChar(150)
+  sizeBytes        Int
+  checksum         String               @db.VarChar(64)
+  altText          String?              @db.VarChar(500)
+  storageProvider  MediaStorageProvider @default(LOCAL)
+  deletedAt        DateTime?            @db.Timestamptz(3)
+  deletedById      String?              @db.VarChar(64)
+  createdById      String?              @db.VarChar(64)
+  updatedById      String?              @db.VarChar(64)
+  createdAt        DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime             @updatedAt @db.Timestamptz(3)
+  references       MediaReference[]
+  aliases          MediaAlias[]
+
+  @@index([folderId, deletedAt])
+  @@index([deletedAt])
+  @@index([mimeType])
+}
+
+/// One actual application reference to a managed file: which entity uses it
+/// and through which field. Counts are always derived from these rows, never
+/// maintained as a running counter. `url` is the exact value stored on the
+/// entity (legacy "/api/uploads/…" or canonical media URL) for audit.
+/// `sourceId` is polymorphic (no FK) because sources span many tables.
+model MediaReference {
+  id         String     @id @default(cuid())
+  assetId    String
+  asset      MediaAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  sourceType String     @db.VarChar(60)
+  sourceId   String     @db.VarChar(100)
+  fieldName  String     @db.VarChar(80)
+  url        String     @db.VarChar(1000)
+  createdAt  DateTime   @default(now()) @db.Timestamptz(3)
+
+  @@unique([assetId, sourceType, sourceId, fieldName, url])
+  @@index([sourceType, sourceId])
+  @@index([assetId])
+}
+
+/// Compatibility alias: a storage key a file used to live under (before a
+/// rename or move). Serving resolves these so previously distributed URLs —
+/// legacy "/api/uploads/…" ones included — keep working after reorganizing.
+model MediaAlias {
+  id        String     @id @default(cuid())
+  legacyKey String     @unique @db.VarChar(1000)
+  assetId   String
+  asset     MediaAsset @relation(fields: [assetId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now()) @db.Timestamptz(3)
+
+  @@index([assetId])
+}

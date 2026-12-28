@@ -7,7 +7,9 @@ import { can, requireGlobalPermission } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 import { NotFoundError, ValidationError } from '@/lib/errors';
 import { resolveUpload } from '@/lib/storage';
-import { maxUploadBytes } from '@/lib/storage/upload-limit';
+import { getMediaContext } from '@/features/media/server';
+import { resolveAssetForKey } from '@/features/media/server';
+import { storageKeyFromUrl } from '@/features/media/domain/keys';
 import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
 import { productExportFilterSchema, type ProductExportFilterInput } from '@/features/catalogue/schemas/transfer.schema';
 import {
@@ -575,7 +577,7 @@ async function embedImages(
   const images: XlsxImage[] = [];
   const cache = new Map<string, { data: Uint8Array; format: 'png' | 'jpeg' | 'gif' | 'webp' } | { error: string }>();
   let totalBytes = 0;
-  const maxImageBytes = maxUploadBytes();
+  const maxImageBytes = (await getMediaContext()).settings.maxFileSizeBytes;
 
   for (const entry of pending) {
     const row = model.images[entry.rowIndex - 1];
@@ -618,18 +620,32 @@ async function embedImages(
 }
 
 async function readUploadForEmbedding(url: string, maxImageBytes: number): Promise<{ data: Uint8Array; format: 'png' | 'jpeg' | 'gif' | 'webp' } | { error: string }> {
-  if (!url.startsWith('/api/uploads/')) {
+  const context = await getMediaContext().catch(() => null);
+  const key = context ? storageKeyFromUrl(url, context.urlConfig) : null;
+  if (!key || !context) {
     return { error: 'The image is stored outside this application, so only its URL is included.' };
   }
-  const relative = url.slice('/api/uploads/'.length);
-  // Refuses traversal and absolute paths; the same guard the upload route uses.
-  const resolved = resolveUpload(relative);
-  if (!resolved) return { error: 'The stored image path is not readable.' };
   try {
-    const stat = await fs.stat(resolved);
+    const resolved = await resolveAssetForKey(key);
+    if (resolved) {
+      const head = await context.provider.head(resolved.asset.storageKey);
+      if (!head) return { error: 'The stored image file is missing.' };
+      if (head.sizeBytes > maxImageBytes) return { error: 'The stored image is larger than the upload size limit.' };
+      const read = await context.provider.get(resolved.asset.storageKey);
+      const chunks: Buffer[] = [];
+      for await (const chunk of read.body) chunks.push(chunk as Buffer);
+      const data = Buffer.concat(chunks);
+      const format = detectFormat(data);
+      if (!format) return { error: 'The stored file is not a supported image.' };
+      return { data: new Uint8Array(data), format };
+    }
+    // Unregistered legacy file (pre-backfill) on local storage.
+    const localPath = resolveUpload(key);
+    if (!localPath) return { error: 'The stored image path is not readable.' };
+    const stat = await fs.stat(localPath);
     if (!stat.isFile()) return { error: 'The stored image is not a file.' };
     if (stat.size > maxImageBytes) return { error: 'The stored image is larger than the upload size limit.' };
-    const data = await fs.readFile(resolved);
+    const data = await fs.readFile(localPath);
     const format = detectFormat(data);
     if (!format) return { error: 'The stored file is not a supported image.' };
     return { data: new Uint8Array(data), format };

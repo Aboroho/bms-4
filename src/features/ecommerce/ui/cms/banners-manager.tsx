@@ -1,7 +1,6 @@
 'use client';
 
 import * as React from 'react';
-import { DEFAULT_MAX_UPLOAD_BYTES, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -11,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { deleteEcommerceBannerAction, setEcommerceBannerActiveAction, upsertEcommerceBannerAction } from '@/features/ecommerce/server/cms-actions';
 import { actionError, SectionCard } from '@/features/ecommerce/ui/components/admin-shared';
+import { ImagePicker } from '@/components/shared/image-picker';
 
 export type AdminBannerRow = {
   id: string;
@@ -45,7 +45,6 @@ export function CmsBannersManager({ siteId, banners, canManage }: { siteId: stri
   const [isActive, setIsActive] = React.useState(true);
   const [startsAt, setStartsAt] = React.useState('');
   const [endsAt, setEndsAt] = React.useState('');
-  const [uploading, setUploading] = React.useState<'desktop' | 'mobile' | null>(null);
 
   const resetForm = () => {
     setEditingId(null); setTitle(''); setDescription(''); setImageUrl(''); setMobileImageUrl('');
@@ -61,26 +60,9 @@ export function CmsBannersManager({ siteId, banners, canManage }: { siteId: stri
     setEndsAt(banner.endsAt ? banner.endsAt.slice(0, 16) : '');
   };
 
-  const upload = async (file: File, target: 'desktop' | 'mobile') => {
-    setUploading(target);
-    try {
-      // Shared 5 MB default pre-check — the same limit every upload entry
-      // point uses; the server enforces the configured value authoritatively.
-      if (file.size > DEFAULT_MAX_UPLOAD_BYTES) { toast.error(uploadSizeErrorMessage(DEFAULT_MAX_UPLOAD_BYTES)); return; }
-      const formData = new FormData();
-      formData.append('file', file);
-      const response = await fetch('/api/uploads', { method: 'POST', body: formData });
-      const payload = await response.json().catch(() => null) as { url?: string; error?: string } | null;
-      if (!response.ok || !payload?.url) { toast.error(payload?.error ?? 'The image could not be uploaded.'); return; }
-      if (target === 'desktop') setImageUrl(payload.url); else setMobileImageUrl(payload.url);
-      toast.success('Image uploaded.');
-    } finally {
-      setUploading(null);
-    }
-  };
-
   const save = (event: React.FormEvent) => {
     event.preventDefault();
+    if (!imageUrl.trim()) { toast.error('Choose a desktop banner image from the media library.'); return; }
     startTransition(async () => {
       const result = await upsertEcommerceBannerAction({
         siteId,
@@ -152,16 +134,14 @@ export function CmsBannersManager({ siteId, banners, canManage }: { siteId: stri
         <div className="space-y-1"><Label htmlFor="cms-banner-description">Description (optional)</Label><Textarea id="cms-banner-description" value={description} onChange={(event) => setDescription(event.target.value)} maxLength={500} rows={2} /></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
-            <Label htmlFor="cms-banner-image">Desktop image URL</Label>
-            <Input id="cms-banner-image" value={imageUrl} onChange={(event) => setImageUrl(event.target.value)} required maxLength={1000} placeholder="https://… or /api/uploads/…" />
-            <input aria-label="Upload desktop banner image" type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file, 'desktop'); }} disabled={uploading !== null} className="mt-1 block w-full text-xs" />
-            {uploading === 'desktop' ? <p className="text-xs text-muted-foreground">Uploading…</p> : null}
+            <Label>Desktop image</Label>
+            <ImagePicker label="Desktop banner image" value={imageUrl || null} onChange={(url) => setImageUrl(url ?? '')} />
+            <p className="text-xs text-muted-foreground">Picked from the media library (upload there if needed).</p>
           </div>
           <div className="space-y-1">
-            <Label htmlFor="cms-banner-mobile-image">Mobile image URL (optional)</Label>
-            <Input id="cms-banner-mobile-image" value={mobileImageUrl} onChange={(event) => setMobileImageUrl(event.target.value)} maxLength={1000} placeholder="https://… or /api/uploads/…" />
-            <input aria-label="Upload mobile banner image" type="file" accept="image/*" onChange={(event) => { const file = event.target.files?.[0]; if (file) void upload(file, 'mobile'); }} disabled={uploading !== null} className="mt-1 block w-full text-xs" />
-            {uploading === 'mobile' ? <p className="text-xs text-muted-foreground">Uploading…</p> : null}
+            <Label>Mobile image (optional)</Label>
+            <ImagePicker label="Mobile banner image" value={mobileImageUrl || null} onChange={(url) => setMobileImageUrl(url ?? '')} />
+            <p className="text-xs text-muted-foreground">Falls back to the desktop image when empty.</p>
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-3">
@@ -176,7 +156,7 @@ export function CmsBannersManager({ siteId, banners, canManage }: { siteId: stri
           <label className="flex items-center gap-2 self-end pb-2 text-sm"><input type="checkbox" checked={isActive} onChange={(event) => setIsActive(event.target.checked)} />Active</label>
         </div>
         <div className="flex gap-2">
-          <Button type="submit" disabled={pending || uploading !== null}>{pending ? 'Saving…' : editingId ? 'Save banner' : 'Create banner'}</Button>
+          <Button type="submit" disabled={pending}>{pending ? 'Saving…' : editingId ? 'Save banner' : 'Create banner'}</Button>
           {editingId ? <Button type="button" variant="outline" onClick={resetForm} disabled={pending}>Cancel edit</Button> : null}
         </div>
       </form>

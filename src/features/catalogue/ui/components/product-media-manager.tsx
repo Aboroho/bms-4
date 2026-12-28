@@ -3,11 +3,13 @@ import { PreviewableImage } from '@/components/shared/image-preview';
 
 import * as React from 'react';
 import { toast } from 'sonner';
-import { ArrowLeft, ArrowRight, ImagePlus, Link2, Loader2, Plus, RefreshCw, Star, Trash2, UploadCloud } from 'lucide-react';
+import { ArrowLeft, ArrowRight, ImagePlus, Images, Link2, Loader2, Plus, RefreshCw, Star, Trash2, UploadCloud } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { isValidImageUrl } from '@/components/shared/image-picker';
-import { DEFAULT_MAX_UPLOAD_BYTES, formatUploadLimit, uploadSizeErrorMessage } from '@/lib/storage/upload-limit';
+import { MediaPickerDialog } from '@/features/media/ui/components/media-picker-dialog';
+import { uploadMediaFiles } from '@/features/media/ui/components/media-upload';
+import { importMediaFromUrlAction } from '@/features/media/server/actions';
 import { MAX_IMAGES_PER_PRODUCT } from '@/features/catalogue/domain/constants';
 import { cn } from '@/lib/utils';
 
@@ -39,35 +41,6 @@ type UploadItem = {
   error?: string;
 };
 
-const ALLOWED_UPLOAD_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'];
-
-function uploadWithProgress(
-  file: File,
-  onProgress: (percent: number) => void,
-): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
-  return new Promise((resolve) => {
-    const xhr = new XMLHttpRequest();
-    const body = new FormData();
-    body.append('file', file);
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100));
-    };
-    xhr.onload = () => {
-      let payload: { url?: string; error?: string } = {};
-      try {
-        payload = JSON.parse(xhr.responseText) as { url?: string; error?: string };
-      } catch {
-        /* fall through */
-      }
-      if (xhr.status >= 200 && xhr.status < 300 && payload.url) resolve({ ok: true, url: payload.url });
-      else resolve({ ok: false, error: payload.error ?? 'Upload failed.' });
-    };
-    xhr.onerror = () => resolve({ ok: false, error: 'Network error — check the connection and retry.' });
-    xhr.open('POST', '/api/uploads');
-    xhr.send(body);
-  });
-}
-
 export function ProductMediaManager({
   primaryImage,
   images,
@@ -96,14 +69,15 @@ export function ProductMediaManager({
   const startUpload = React.useCallback(
     async (item: UploadItem) => {
       setUploads((current) => current.map((entry) => (entry.key === item.key ? { ...entry, status: 'uploading', progress: 0, error: undefined } : entry)));
-      const result = await uploadWithProgress(item.file, (percent) =>
+      const results = await uploadMediaFiles([item.file], null, (percent) =>
         setUploads((current) => current.map((entry) => (entry.key === item.key ? { ...entry, progress: percent } : entry))),
       );
-      if (result.ok) {
+      const result = results[0];
+      if (result?.ok && result.asset) {
         setUploads((current) => current.filter((entry) => entry.key !== item.key));
-        onChangeRef.current.appendImage(result.url);
+        onChangeRef.current.appendImage(result.asset.url);
       } else {
-        setUploads((current) => current.map((entry) => (entry.key === item.key ? { ...entry, status: 'error', error: result.error } : entry)));
+        setUploads((current) => current.map((entry) => (entry.key === item.key ? { ...entry, status: 'error', error: result?.error ?? 'Upload failed.' } : entry)));
       }
     },
     [],
@@ -136,14 +110,6 @@ export function ProductMediaManager({
         toast.error(`A product may have at most ${MAX_IMAGES_PER_PRODUCT} images.`);
         break;
       }
-      if (!ALLOWED_UPLOAD_TYPES.includes(file.type)) {
-        toast.error(`${file.name}: images must be JPEG, PNG, WEBP, GIF or AVIF.`);
-        continue;
-      }
-      if (file.size > DEFAULT_MAX_UPLOAD_BYTES) {
-        toast.error(`${file.name}: ${uploadSizeErrorMessage(DEFAULT_MAX_UPLOAD_BYTES)}`);
-        continue;
-      }
       accepted.push({ key: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).slice(2)}`, file, progress: 0, status: 'uploading' });
     }
     if (accepted.length === 0) return;
@@ -151,10 +117,29 @@ export function ProductMediaManager({
     for (const item of accepted) void startUpload(item);
   };
 
-  const addUrl = () => {
+  const [importingUrl, setImportingUrl] = React.useState(false);
+  const [pickerOpen, setPickerOpen] = React.useState(false);
+  const addUrl = async () => {
     const url = urlDraft.trim();
     if (!isValidImageUrl(url)) {
-      toast.error('Enter a valid image URL (https://… or an uploaded /api/uploads path).');
+      toast.error('Enter a valid image URL (https://… or a media library path).');
+      return;
+    }
+    // Already a library URL (legacy uploads or canonical media) — attach as-is.
+    // External URLs are imported into the library first (SSRF-guarded) so the
+    // gallery never hot-links arbitrary third-party files.
+    const isManaged = url.startsWith('/api/uploads/') || url.startsWith('/media/');
+    if (!isManaged) {
+      setImportingUrl(true);
+      const res = await importMediaFromUrlAction({ url, folderId: null });
+      setImportingUrl(false);
+      if (!res.ok) {
+        toast.error(res.error);
+        return;
+      }
+      if (onAddUrl) onAddUrl(res.data.asset.url);
+      else onChangeRef.current.appendImage(res.data.asset.url);
+      setUrlDraft('');
       return;
     }
     if (onAddUrl) onAddUrl(url);
@@ -240,9 +225,14 @@ export function ProductMediaManager({
           <p className="text-sm font-medium">
             Gallery <span className="font-normal text-muted-foreground">({images.length}/{MAX_IMAGES_PER_PRODUCT})</span>
           </p>
-          <Button type="button" variant="outline" size="sm" disabled={remainingSlots <= 0} onClick={() => fileInputRef.current?.click()}>
-            <ImagePlus className="size-4" /> Upload images
-          </Button>
+          <span className="flex gap-2">
+            <Button type="button" variant="outline" size="sm" disabled={remainingSlots <= 0} onClick={() => setPickerOpen(true)}>
+              <Images className="size-4" /> Media library
+            </Button>
+            <Button type="button" variant="outline" size="sm" disabled={remainingSlots <= 0} onClick={() => fileInputRef.current?.click()}>
+              <ImagePlus className="size-4" /> Upload images
+            </Button>
+          </span>
         </div>
 
         <div
@@ -268,7 +258,7 @@ export function ProductMediaManager({
             >
               <UploadCloud className="size-6" aria-hidden />
               <span className="text-sm font-medium">Drag images here or click to browse</span>
-              <span className="text-xs">JPEG, PNG, WEBP, GIF or AVIF · up to {formatUploadLimit(DEFAULT_MAX_UPLOAD_BYTES)} each</span>
+              <span className="text-xs">JPEG, PNG, WEBP, GIF or AVIF · limits set in Media settings</span>
             </button>
           ) : (
             <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4">
@@ -374,10 +364,10 @@ export function ProductMediaManager({
             onKeyDown={(event) => {
               if (event.key !== 'Enter') return;
               event.preventDefault();
-              addUrl();
+              void addUrl();
             }}
           />
-          <Button type="button" variant="outline" size="sm" disabled={!urlDraft.trim() || remainingSlots <= 0} onClick={addUrl}>
+          <Button type="button" variant="outline" size="sm" disabled={!urlDraft.trim() || importingUrl || remainingSlots <= 0} onClick={() => void addUrl()}>
             <Plus className="size-3.5" /> <Link2 className="size-3.5" /> Add URL
           </Button>
         </div>
@@ -389,7 +379,7 @@ export function ProductMediaManager({
       <input
         ref={fileInputRef}
         type="file"
-        accept={ALLOWED_UPLOAD_TYPES.join(',')}
+        accept="image/*"
         multiple
         className="hidden"
         aria-hidden
@@ -397,6 +387,30 @@ export function ProductMediaManager({
           const files = Array.from(event.target.files ?? []);
           event.target.value = '';
           addFiles(files);
+        }}
+      />
+      <MediaPickerDialog
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        multiple
+        kind="images"
+        title="Choose product images from the media library"
+        onSelect={(urls) => {
+          let added = 0;
+          if (onAddUrl) {
+            for (const url of urls) {
+              if (images.some((image) => image.url === url) || added >= remainingSlots) continue;
+              onAddUrl(url);
+              added += 1;
+            }
+          } else {
+            const fresh = urls.filter((url) => !images.some((image) => image.url === url)).slice(0, remainingSlots);
+            if (fresh.length > 0) {
+              onChange({ primaryImage, images: [...images, ...fresh.map((url) => ({ url }))] });
+              added = fresh.length;
+            }
+          }
+          if (urls.length > added) toast.info(`Added ${added} image${added === 1 ? '' : 's'} (gallery cap or duplicates reached).`);
         }}
       />
     </div>

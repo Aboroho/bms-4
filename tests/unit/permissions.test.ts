@@ -173,3 +173,50 @@ describe('permission labels', () => {
     expect(permissionLabel('legacy.weird_action')).not.toContain('_');
   });
 });
+
+describe('media library permissions', () => {
+  const MEDIA_KEYS = [
+    'media.read',
+    'media.write',
+    'media.edit',
+    'media.delete',
+    'media.restore',
+    'media.permanent_delete',
+    'media.settings.manage',
+  ] as const;
+
+  it('registers every media capability as a GLOBAL permission', () => {
+    for (const key of MEDIA_KEYS) {
+      expect(ALL_PERMISSION_KEYS).toContain(key);
+      expect(permissionScope(key)).toBe('GLOBAL');
+    }
+  });
+
+  it('marks destructive media actions elevated and the rest standard', () => {
+    expect(isElevated('media.delete')).toBe(true);
+    expect(isElevated('media.permanent_delete')).toBe(true);
+    expect(isElevated('media.settings.manage')).toBe(true);
+    expect(isElevated('media.read')).toBe(false);
+    expect(isElevated('media.write')).toBe(false);
+    expect(isElevated('media.edit')).toBe(false);
+    expect(isElevated('media.restore')).toBe(false);
+  });
+
+  it('requires media.read for every other media capability', () => {
+    for (const key of MEDIA_KEYS) {
+      if (key === 'media.read') continue;
+      const definition = PERMISSIONS.find((permission) => permission.key === key);
+      expect(definition?.dependencies?.mode).toBe('allOf');
+      const requirements = definition?.dependencies?.requires ?? [];
+      expect(requirements).toContainEqual(expect.objectContaining({ key: 'media.read', scope: 'GLOBAL' }));
+    }
+  });
+
+  it('keeps product media management separate from library permissions', () => {
+    // Selecting/uploading product images still needs the catalogue permission;
+    // library organize/delete rights are never implied by it.
+    const definition = PERMISSIONS.find((permission) => permission.key === 'products.media.manage');
+    expect(definition?.scope).toBe('GLOBAL');
+    expect(isElevated('products.media.manage')).toBe(false);
+  });
+});

@@ -10,7 +10,9 @@ import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
 import { DomainError, ValidationError } from '@/lib/errors';
 import type { SessionUser } from '@/lib/auth/session';
 import { createProduct } from '@/features/catalogue/application/commands/create-product';
-import { saveUpload } from '@/lib/storage';
+import { getMediaContext } from '@/features/media/server';
+import { uploadAssetBuffer } from '@/features/media/server';
+import { mediaUrlForKey } from '@/features/media/domain/keys';
 import type { CreateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
 import type { ImportOptions } from '@/features/catalogue/schemas/transfer.schema';
 import type { TransferWorkbook } from '@/features/catalogue/domain/transfer/transfer-model';
@@ -169,9 +171,14 @@ export async function commitImportPlan(
     if (!binary) continue;
     try {
       // A fresh view over the bytes keeps the File constructor's type happy.
-      const file = new File([new Uint8Array(binary.data)], imageFileName(image.key, binary.format), { type: `image/${binary.format}` });
-      const stored = await saveUpload(file);
-      uploadedUrlByImageKey.set(image.key, stored.url);
+      const mediaContext = await getMediaContext();
+      const asset = await uploadAssetBuffer(context.user, mediaContext, {
+        folderId: null,
+        filename: imageFileName(image.key, binary.format),
+        declaredMimeType: `image/${binary.format}`,
+        body: Buffer.from(binary.data),
+      });
+      uploadedUrlByImageKey.set(image.key, mediaUrlForKey(asset.storageKey, mediaContext.urlConfig));
       result.uploadedImages += 1;
     } catch (error) {
       plan.issues.push({

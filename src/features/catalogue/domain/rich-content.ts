@@ -49,7 +49,7 @@ function sanitizeLinkHref(value: Json | undefined): string | null {
 function sanitizeImageSrc(value: Json | undefined): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
-  if (trimmed.startsWith('/api/uploads/')) return trimmed;
+  if (trimmed.startsWith('/api/uploads/') || trimmed.startsWith('/media/')) return trimmed;
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const url = new URL(trimmed);

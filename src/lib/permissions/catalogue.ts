@@ -108,6 +108,14 @@ export type PermissionKey =
   // Global settings and store targeting
   | 'business.settings.view'
   | 'business.settings.manage'
+  // Central media library (GLOBAL — a shared business resource)
+  | 'media.read'
+  | 'media.write'
+  | 'media.edit'
+  | 'media.delete'
+  | 'media.restore'
+  | 'media.permanent_delete'
+  | 'media.settings.manage'
   | 'stores.operation.override'
   | 'activity.view'
   // Ecommerce
@@ -362,6 +370,22 @@ export const PERMISSIONS: PermissionDefinition[] = [
     riskLevel: 'ELEVATED',
     accessMode: 'GLOBAL',
   },
+  /*
+   * Central media library. Capabilities are deliberately granular: selecting
+   * an existing file (read) must not imply uploading (write), reorganizing
+   * (edit), trashing (delete) or permanently destroying files. Every other
+   * capability requires media.read. None of these keys is granted
+   * automatically with product or other entity permissions — an administrator
+   * grants them per role, and entity editing keeps its own permission.
+   */
+  { key: 'media.read', label: 'Browse media library', description: 'Browse, search, preview and select existing files in the central media library.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
+  { key: 'media.write', label: 'Upload media', description: 'Upload files and create folders in the media library.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.edit', label: 'Organize media', description: 'Rename, move and copy files and folders, and edit media metadata such as default alt text.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.delete', label: 'Move media to recycle bin', description: 'Move unreferenced files and folders into the recycle bin (soft delete).', group: 'Media', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.restore', label: 'Restore media', description: 'Restore files and folders from the recycle bin.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.permanent_delete', label: 'Permanently delete media', description: 'Permanently delete trashed files and empty the recycle bin. Referenced files can never be permanently deleted.', group: 'Media', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.settings.manage', label: 'Manage media settings', description: 'Configure the storage backend, upload restrictions and recycle-bin policy. Storage credentials come from the environment and are never stored here.', group: 'Media', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+
   { key: 'activity.view', label: 'View activity history', description: 'Open the activity screen. Store-owned rows are still filtered by store authorization.', group: 'Administration', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL_ENTITY_WITH_STORE_DATA' },
 
   { key: 'ecommerce.view', label: 'View ecommerce sites', description: 'Browse ecommerce sites and the API documentation.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },

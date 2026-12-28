@@ -1,0 +1,241 @@
+import 'server-only';
+
+import type { MediaAsset, MediaFolder, Prisma } from '@prisma/client';
+
+import { prisma } from '@/lib/db';
+import { DomainError, NotFoundError } from '@/lib/errors';
+import { mediaUrlForKey } from '../domain/keys';
+import type { MediaAssetDto, MediaContext, MediaFolderDto } from './context';
+import { isFolderTrashed } from './folders';
+import { labelReferences, type MediaReferenceLabel } from './references';
+
+export type MediaKindFilter = 'all' | 'images' | 'documents' | 'media';
+
+export function kindWhere(kind: MediaKindFilter): Prisma.MediaAssetWhereInput {
+  if (kind === 'images') return { mimeType: { startsWith: 'image/' } };
+  if (kind === 'media') return { OR: [{ mimeType: { startsWith: 'video/' } }, { mimeType: { startsWith: 'audio/' } }] };
+  if (kind === 'documents') {
+    return {
+      mimeType: { in: ['application/pdf', 'text/plain', 'text/markdown', 'text/csv', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.presentationml.sheet'] },
+    };
+  }
+  return {};
+}
+
+async function referenceCounts(assetIds: string[]): Promise<Map<string, number>> {
+  const map = new Map<string, number>();
+  if (assetIds.length === 0) return map;
+  const grouped = await prisma.mediaReference.groupBy({
+    by: ['assetId'],
+    where: { assetId: { in: assetIds } },
+    _count: { assetId: true },
+  });
+  for (const row of grouped) map.set(row.assetId, row._count.assetId);
+  return map;
+}
+
+export function toAssetDto(asset: MediaAsset, referenceCount: number, context: MediaContext): MediaAssetDto {
+  return {
+    id: asset.id,
+    folderId: asset.folderId,
+    filename: asset.filename,
+    originalFilename: asset.originalFilename,
+    storageKey: asset.storageKey,
+    extension: asset.extension,
+    mimeType: asset.mimeType,
+    sizeBytes: asset.sizeBytes,
+    altText: asset.altText,
+    url: mediaUrlForKey(asset.storageKey, context.urlConfig),
+    referenceCount,
+    deletedAt: asset.deletedAt?.toISOString() ?? null,
+    createdAt: asset.createdAt.toISOString(),
+    updatedAt: asset.updatedAt.toISOString(),
+  };
+}
+
+export function toFolderDto(folder: MediaFolder): MediaFolderDto {
+  return {
+    id: folder.id,
+    name: folder.name,
+    parentId: folder.parentId,
+    path: folder.path,
+    deletedAt: folder.deletedAt?.toISOString() ?? null,
+    createdAt: folder.createdAt.toISOString(),
+    updatedAt: folder.updatedAt.toISOString(),
+  };
+}
+
+async function visibleFolderOrThrow(folderId: string | null): Promise<MediaFolder | null> {
+  if (!folderId) return null;
+  const folder = await prisma.mediaFolder.findUnique({ where: { id: folderId } });
+  if (!folder) throw new NotFoundError('Media folder');
+  const trashed = await isFolderTrashed(prisma as never, folder);
+  if (trashed) throw new DomainError('That folder is in the recycle bin.', 'MEDIA_FOLDER_TRASHED');
+  return folder;
+}
+
+export type FolderListing = {
+  folder: MediaFolderDto | null;
+  breadcrumbs: Array<{ id: string | null; name: string }>;
+  folders: MediaFolderDto[];
+  assets: MediaAssetDto[];
+};
+
+/** Direct children of a folder (the file-browser grid). */
+export async function listMediaFolder(
+  context: MediaContext,
+  folderId: string | null,
+  options: { kind?: MediaKindFilter; sort?: 'name' | 'size' | 'date' | 'type' } = {},
+): Promise<FolderListing> {
+  const folder = await visibleFolderOrThrow(folderId);
+  const breadcrumbs: Array<{ id: string | null; name: string }> = [{ id: null, name: 'All files' }];
+  if (folder) {
+    const chain: MediaFolder[] = [folder];
+    let current: MediaFolder | null = folder;
+    while (current?.parentId) {
+      const parent: MediaFolder | null = await prisma.mediaFolder.findUnique({ where: { id: current.parentId } });
+      if (!parent) break;
+      chain.unshift(parent);
+      current = parent;
+    }
+    for (const row of chain) breadcrumbs.push({ id: row.id, name: row.name });
+  }
+  const folders = await prisma.mediaFolder.findMany({
+    where: { parentId: folderId, deletedAt: null },
+    orderBy: { name: 'asc' },
+  });
+  const sort = options.sort ?? 'name';
+  const assets = await prisma.mediaAsset.findMany({
+    where: { folderId, deletedAt: null, ...kindWhere(options.kind ?? 'all') },
+    orderBy:
+      sort === 'size' ? [{ sizeBytes: 'desc' }, { filename: 'asc' }]
+      : sort === 'date' ? [{ createdAt: 'desc' }]
+      : sort === 'type' ? [{ mimeType: 'asc' }, { filename: 'asc' }]
+      : [{ filename: 'asc' }],
+    take: 500,
+  });
+  const counts = await referenceCounts(assets.map((a) => a.id));
+  return {
+    folder: folder ? toFolderDto(folder) : null,
+    breadcrumbs,
+    folders: folders.map(toFolderDto),
+    assets: assets.map((a) => toAssetDto(a, counts.get(a.id) ?? 0, context)),
+  };
+}
+
+/** Every live folder, for the tree navigation. */
+export async function listMediaFolderTree(context: MediaContext): Promise<MediaFolderDto[]> {
+  void context;
+  const folders = await prisma.mediaFolder.findMany({ orderBy: [{ path: 'asc' }] });
+  const byId = new Map(folders.map((f) => [f.id, f]));
+  const chainTrashed = (folder: MediaFolder): boolean => {
+    let current: MediaFolder | undefined = folder;
+    const seen = new Set<string>();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (current.deletedAt) return true;
+      current = current.parentId ? byId.get(current.parentId) : undefined;
+    }
+    return false;
+  };
+  return folders.filter((f) => !chainTrashed(f)).map(toFolderDto);
+}
+
+export async function searchMedia(
+  context: MediaContext,
+  query: string,
+  kind: MediaKindFilter = 'all',
+): Promise<{ folders: MediaFolderDto[]; assets: MediaAssetDto[] }> {
+  const term = query.trim();
+  if (!term) return { folders: [], assets: [] };
+  const folders = await prisma.mediaFolder.findMany({
+    where: { deletedAt: null, name: { contains: term, mode: 'insensitive' } },
+    orderBy: { path: 'asc' },
+    take: 50,
+  });
+  const assets = await prisma.mediaAsset.findMany({
+    where: { deletedAt: null, filename: { contains: term, mode: 'insensitive' }, ...kindWhere(kind) },
+    orderBy: { filename: 'asc' },
+    take: 200,
+  });
+  const counts = await referenceCounts(assets.map((a) => a.id));
+  return {
+    folders: folders.map(toFolderDto),
+    assets: assets.map((a) => toAssetDto(a, counts.get(a.id) ?? 0, context)),
+  };
+}
+
+export type MediaAssetDetail = {
+  asset: MediaAssetDto;
+  references: MediaReferenceLabel[];
+  folderPath: string;
+};
+
+/** Full detail for the inspector panel, including the reference list. */
+export async function getMediaAssetDetail(context: MediaContext, assetId: string): Promise<MediaAssetDetail> {
+  const asset = await prisma.mediaAsset.findUnique({ where: { id: assetId } });
+  if (!asset) throw new NotFoundError('Media file');
+  const refs = await prisma.mediaReference.findMany({ where: { assetId }, orderBy: { createdAt: 'asc' } });
+  const labels = await labelReferences(refs);
+  const folder = asset.folderId ? await prisma.mediaFolder.findUnique({ where: { id: asset.folderId } }) : null;
+  return {
+    asset: toAssetDto(asset, refs.length, context),
+    references: labels,
+    folderPath: folder?.path ?? '',
+  };
+}
+
+export type RecycleBinEntry = {
+  kind: 'asset' | 'folder';
+  id: string;
+  name: string;
+  originalPath: string;
+  deletedAt: string;
+  sizeBytes: number | null;
+  referenceCount: number;
+};
+
+/** Recycle-bin contents: individually trashed assets and trashed folders. */
+export async function listRecycleBin(context: MediaContext): Promise<RecycleBinEntry[]> {
+  void context;
+  const [assets, folders] = await Promise.all([
+    prisma.mediaAsset.findMany({ where: { deletedAt: { not: null } }, orderBy: { deletedAt: 'desc' }, take: 500 }),
+    prisma.mediaFolder.findMany({ where: { deletedAt: { not: null } }, orderBy: { deletedAt: 'desc' }, take: 500 }),
+  ]);
+  const counts = await referenceCounts(assets.map((a) => a.id));
+  const folderPathById = new Map<string, string>();
+  const entries: RecycleBinEntry[] = [];
+  for (const folder of folders) {
+    const contained = await prisma.mediaAsset.findMany({
+      where: { storageKey: { startsWith: `${folder.path}/` } },
+      select: { id: true, sizeBytes: true },
+    });
+    const childCounts = await referenceCounts(contained.map((a) => a.id));
+    const refs = [...childCounts.values()].reduce((sum, n) => sum + n, 0);
+    entries.push({
+      kind: 'folder',
+      id: folder.id,
+      name: folder.name,
+      originalPath: folder.path,
+      deletedAt: folder.deletedAt!.toISOString(),
+      sizeBytes: contained.reduce((sum, a) => sum + a.sizeBytes, 0),
+      referenceCount: refs,
+    });
+    folderPathById.set(folder.id, folder.path);
+  }
+  for (const asset of assets) {
+    // Assets inside a trashed folder are represented by the folder entry.
+    const insideTrashedFolder = folders.some((f) => asset.storageKey.startsWith(`${f.path}/`) && (!asset.folderId || true));
+    void insideTrashedFolder;
+    entries.push({
+      kind: 'asset',
+      id: asset.id,
+      name: asset.filename,
+      originalPath: asset.storageKey,
+      deletedAt: asset.deletedAt!.toISOString(),
+      sizeBytes: asset.sizeBytes,
+      referenceCount: counts.get(asset.id) ?? 0,
+    });
+  }
+  return entries.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+}

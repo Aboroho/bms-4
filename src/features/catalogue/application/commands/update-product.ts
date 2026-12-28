@@ -6,6 +6,9 @@ import { withTransaction } from '@/lib/db-utils';
 import { isBarcodeUniqueConflict } from '@/lib/barcode';
 import { DomainError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
+import { getMediaContext } from '@/features/media/server';
+import { syncProductReferences } from '@/features/media/server';
+
 import { decOrNull } from '@/lib/money';
 import type { UpdateProductInput } from '@/features/catalogue/schemas/catalogue.schema';
 import { normalizeProductMedia } from '@/features/catalogue/domain/media';
@@ -144,6 +147,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
               });
             }
 
+            await syncProductReferences(tx, current.id, (await getMediaContext()).urlConfig);
             await recordActivity(tx, user, {
               module: 'products',
               action: 'PRODUCT_UPDATED',

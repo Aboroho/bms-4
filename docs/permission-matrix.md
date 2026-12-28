@@ -202,9 +202,9 @@ requires `exchanges.receive`.
 
 <!-- BEGIN GENERATED: catalogue tables -->
 
-**156 keys** (47 GLOBAL / 109 STORE).
+**170 keys** (56 GLOBAL / 114 STORE).
 
-ELEVATED: `products.delete`, `customers.delete`, `suppliers.delete`, `stores.manage`, `stores.operation.override`, `ecommerce.playground`, `ecommerce.manage`, `ecommerce.keys.manage`, `ecommerce.tracking.retry`, `ecommerce.attribution.correct`, `orders.delete`, `orders.status.override`, `orders.edit_after_dispatch`, `orders.stock_override`, `exchanges.goods_receipt_override`, `refunds.override`, `inventory.override`, `transfers.reverse`, `courier.settings.manage`, `courier.webhooks.raw.view`, `courier.webhooks.retry`, `meta.settings.manage`, `communications.identity.manage`, `store.payments.manage`, `accounting_batches.revert`, `reports.profit`.
+ELEVATED: `products.delete`, `products.export`, `products.import`, `customers.delete`, `suppliers.delete`, `stores.manage`, `stores.operation.override`, `media.delete`, `media.permanent_delete`, `media.settings.manage`, `ecommerce.playground`, `ecommerce.manage`, `ecommerce.keys.manage`, `ecommerce.tracking.retry`, `ecommerce.attribution.correct`, `orders.delete`, `orders.status.override`, `orders.edit_after_dispatch`, `orders.stock_override`, `orders.change_code`, `exchanges.goods_receipt_override`, `refunds.override`, `inventory.override`, `transfers.reverse`, `courier.settings.manage`, `courier.webhooks.raw.view`, `courier.webhooks.retry`, `meta.settings.manage`, `communications.identity.manage`, `store.payments.manage`, `accounting_batches.revert`, `reports.profit`.
 
 SYSTEM: `roles.elevated.manage`.
 
@@ -222,6 +222,8 @@ SYSTEM: `roles.elevated.manage`.
 | `products.archive` | Archive products | STANDARD | GLOBAL | — |
 | `products.restore` | Restore archived products | STANDARD | GLOBAL | — |
 | `products.delete` | Permanently delete products | ELEVATED | GLOBAL | — |
+| `products.export` | Export products | ELEVATED | GLOBAL | — |
+| `products.import` | Import products | ELEVATED | GLOBAL | — |
 | `catalog.categories.manage` | Manage categories | STANDARD | GLOBAL | — |
 | `catalog.brands.manage` | Manage brands | STANDARD | GLOBAL | — |
 | `catalog.attributes.manage` | Manage attributes | STANDARD | GLOBAL | — |
@@ -267,6 +269,18 @@ SYSTEM: `roles.elevated.manage`.
 | `stores.operation.override` | Override target store for one operation | ELEVATED | GLOBAL | — |
 | `activity.view` | View activity history | STANDARD | GLOBAL_ENTITY_WITH_STORE_DATA | — |
 
+### Media (GLOBAL)
+
+| Key | Label | Risk | Access mode | Dependencies |
+| --- | --- | --- | --- | --- |
+| `media.read` | Browse media library | STANDARD | GLOBAL | — |
+| `media.write` | Upload media | STANDARD | GLOBAL | all of: `media.read` (global role) |
+| `media.edit` | Organize media | STANDARD | GLOBAL | all of: `media.read` (global role) |
+| `media.delete` | Move media to recycle bin | ELEVATED | GLOBAL | all of: `media.read` (global role) |
+| `media.restore` | Restore media | STANDARD | GLOBAL | all of: `media.read` (global role) |
+| `media.permanent_delete` | Permanently delete media | ELEVATED | GLOBAL | all of: `media.read` (global role) |
+| `media.settings.manage` | Manage media settings | ELEVATED | GLOBAL | all of: `media.read` (global role) |
+
 ### Ecommerce (GLOBAL)
 
 | Key | Label | Risk | Access mode | Dependencies |
@@ -286,6 +300,10 @@ SYSTEM: `roles.elevated.manage`.
 | --- | --- | --- | --- | --- |
 | `orders.view` | View orders | STANDARD | ACTIVE_STORE | — |
 | `orders.create` | Create orders | STANDARD | ACTIVE_STORE | all of: `products.lookup` (global role), `customers.lookup` (global role), `inventory.stock.view` (same store) |
+| `orders.create.in_store` | Create in-store orders | STANDARD | ACTIVE_STORE | all of: `orders.create` (same store) |
+| `orders.create.facebook` | Create Facebook orders | STANDARD | ACTIVE_STORE | all of: `orders.create` (same store) |
+| `orders.create.website` | Create website orders | STANDARD | ACTIVE_STORE | all of: `orders.create` (same store) |
+| `orders.create.other` | Create other-channel orders | STANDARD | ACTIVE_STORE | all of: `orders.create` (same store) |
 | `orders.edit` | Edit orders | STANDARD | RESOURCE_STORE | all of: `orders.view` (same store) |
 | `orders.edit_price` | Override prices | STANDARD | RESOURCE_STORE | any of: `orders.create` (same store), `orders.edit` (same store) |
 | `orders.labels.manage` | Manage order labels | STANDARD | RESOURCE_STORE | all of: `orders.view` (same store) |
@@ -297,6 +315,7 @@ SYSTEM: `roles.elevated.manage`.
 | `orders.status.override` | Override order status | ELEVATED | RESOURCE_STORE | all of: `orders.view` (same store) |
 | `orders.edit_after_dispatch` | Edit after dispatch | ELEVATED | RESOURCE_STORE | all of: `orders.view` (same store), `orders.edit` (same store) |
 | `orders.stock_override` | Confirm despite shortage | ELEVATED | RESOURCE_STORE | all of: `orders.view` (same store), `orders.confirm` (same store) |
+| `orders.change_code` | Change order code | ELEVATED | RESOURCE_STORE | all of: `orders.view` (same store) |
 | `invoices.print` | Print invoices | STANDARD | RESOURCE_STORE | all of: `orders.view` (same store) |
 
 ### Returns (STORE)

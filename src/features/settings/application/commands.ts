@@ -4,6 +4,9 @@ import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { saveSettings, type SettingsMap } from '@/lib/settings';
+import { withTransaction } from '@/lib/db-utils';
+import { getMediaContext } from '@/features/media/server';
+import { syncGeneralSettingsReferences } from '@/features/media/server';
 
 import { slugify } from '@/features/settings/schemas/settings.schema';
 import { can } from '@/lib/auth/authorize';
@@ -180,6 +183,10 @@ export async function saveGeneralSettings(
   await saveSettings('general', input.general);
   await saveSettings('inventory', input.inventory);
   await saveSettings('finance', input.finance);
+  await withTransaction(async (tx) => {
+    const mediaContext = await getMediaContext();
+    await syncGeneralSettingsReferences(tx, mediaContext.urlConfig);
+  });
   await recordActivity(prisma, user, {
     module: 'settings',
     action: 'SETTINGS_UPDATED',

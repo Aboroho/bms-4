@@ -645,7 +645,7 @@ export async function buildImportPlan(
    * `resolveUpload`, which refuses traversal and absolute paths.
    */
   const localUploadExists = (url: string): boolean => {
-    const relative = url.slice('/api/uploads/'.length);
+    const relative = url.startsWith('/media/') ? url.slice('/media/'.length) : url.slice('/api/uploads/'.length);
     const resolved = resolveUpload(relative);
     if (!resolved) return false;
     try {
@@ -658,11 +658,11 @@ export async function buildImportPlan(
   const plannedImages: PlannedImage[] = workbook.images.map((image) => {
     const embedded = context.embeddedImageKeys.has(image.key);
     const url = image.url.trim();
-    const internal = url.startsWith('/api/uploads/');
+    const internal = url.startsWith('/api/uploads/') || url.startsWith('/media/');
     let problem: string | null = null;
     if (!url && !embedded) problem = 'This image row has neither a URL nor an embedded image.';
     else if (!embedded && !internal && !isValidImageUrl(url)) problem = 'The image URL is not an http(s) or uploaded-image URL and will not be imported.';
-    else if (!embedded && internal && !localUploadExists(url)) problem = 'The image is stored on the exporting system and was not embedded in this workbook, so it cannot be carried over.';
+    else if (!embedded && internal && url.startsWith('/api/uploads/') && !localUploadExists(url)) problem = 'The image is stored on the exporting system and was not embedded in this workbook, so it cannot be carried over.';
 
     return {
       key: image.key,

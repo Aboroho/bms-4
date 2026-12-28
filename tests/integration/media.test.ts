@@ -1,0 +1,484 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+import fs from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import type { AddressInfo } from 'node:net';
+
+import { createTestClient } from './setup';
+import { createCategory, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createProduct } from '@/features/catalogue/server';
+import { updateProductMedia } from '@/features/catalogue/application/commands/update-product-media';
+import { DEFAULT_SETTINGS, saveSettings, type MediaSettings } from '@/lib/settings';
+import { LocalStorageProvider } from '@/features/media/infrastructure/local-storage';
+import { S3StorageProvider } from '@/features/media/infrastructure/s3-storage';
+import type { MediaContext } from '@/features/media/application/context';
+import {
+  moveMediaAssets,
+  permanentDeleteMediaAsset,
+  renameMediaAsset,
+  resolveAssetForKey,
+  restoreMediaAssets,
+  trashMediaAssets,
+  updateMediaAssetMetadata,
+  uploadAssetBuffer,
+} from '@/features/media/application/assets';
+import {
+  copyMediaFolder,
+  createMediaFolder,
+  moveMediaFolder,
+  permanentDeleteMediaFolder,
+  renameMediaFolder,
+  trashMediaFolder,
+} from '@/features/media/application/folders';
+import { getMediaAssetDetail, listMediaFolder } from '@/features/media/application/library';
+import { registerExistingMediaFiles } from '@/features/media/application/register';
+import { migrateMediaProvider } from '@/features/media/application/migrate';
+import { mediaUrlForKey } from '@/features/media/domain/keys';
+
+const PNG_BYTES = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhqbHAAAAAElFTkSuQmCC',
+  'base64',
+);
+
+let prisma: PrismaClient;
+let admin: Awaited<ReturnType<typeof createUserContext>>;
+let tmpRoot: string;
+let s3Server: http.Server;
+let s3Endpoint = '';
+
+/** Minimal in-memory S3 (path-style) good enough for the SDK operations we use. */
+function startStubS3(): Promise<http.Server> {
+  const objects = new Map<string, { body: Buffer; contentType: string }>();
+  const keyOf = (req: http.IncomingMessage): string => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const parts = url.pathname.split('/').filter(Boolean);
+    return parts.slice(1).map(decodeURIComponent).join('/');
+  };
+  const xmlEscape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const parts = url.pathname.split('/').filter(Boolean);
+    const bucket = parts[0] ?? '';
+    const key = keyOf(req);
+    const chunks: Buffer[] = [];
+    req.on('data', (c: Buffer) => chunks.push(c));
+    req.on('end', () => {
+      const body = Buffer.concat(chunks);
+      const sendXml = (status: number, xml: string) => {
+        res.writeHead(status, { 'Content-Type': 'application/xml' });
+        res.end(xml);
+      };
+      const notFound = () => sendXml(404, `<?xml version="1.0" encoding="UTF-8"?><Error><Code>NoSuchKey</Code><Message>missing</Message></Error>`);
+      if (req.method === 'HEAD') {
+        if (!key) { res.writeHead(200); res.end(); return; }
+        const obj = objects.get(key);
+        if (!obj) { res.writeHead(404); res.end(); return; }
+        res.writeHead(200, { 'Content-Length': obj.body.length, 'Content-Type': obj.contentType, ETag: '"etag"' });
+        res.end();
+        return;
+      }
+      if (req.method === 'PUT') {
+        const copySource = req.headers['x-amz-copy-source'];
+        if (copySource) {
+          const srcKey = decodeURIComponent(String(copySource).replace(/^\//, '')).split('/').slice(1).join('/');
+          const src = objects.get(srcKey);
+          if (!src) return notFound();
+          objects.set(key, { body: Buffer.from(src.body), contentType: src.contentType });
+        } else {
+          objects.set(key, { body, contentType: String(req.headers['content-type'] ?? 'application/octet-stream') });
+        }
+        res.writeHead(200, { ETag: '"etag"' });
+        res.end(`<?xml version="1.0" encoding="UTF-8"?><CopyObjectResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><ETag>"etag"</ETag><LastModified>2026-01-01T00:00:00.000Z</LastModified></CopyObjectResult>`);
+        return;
+      }
+      if ((req.method === 'DELETE' || req.method === 'POST') && url.searchParams.has('delete')) {
+        const text = body.toString('utf8');
+        const keys = [...text.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => m[1]);
+        for (const k of keys) objects.delete(k);
+        sendXml(200, `<?xml version="1.0" encoding="UTF-8"?><DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">${keys.map((k) => `<Deleted><Key>${xmlEscape(k)}</Key></Deleted>`).join('')}</DeleteResult>`);
+        return;
+      }
+      if (req.method === 'DELETE') {
+        objects.delete(key);
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.method === 'GET' && !key) {
+        const prefix = url.searchParams.get('prefix') ?? '';
+        const contents = [...objects.entries()]
+          .filter(([k]) => k.startsWith(prefix))
+          .map(([k, v]) => `<Contents><Key>${xmlEscape(k)}</Key><Size>${v.body.length}</Size><ETag>"etag"</ETag><StorageClass>STANDARD</StorageClass></Contents>`)
+          .join('');
+        sendXml(200, `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Name>${bucket}</Name><Prefix>${xmlEscape(prefix)}</Prefix><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>${contents}</ListBucketResult>`);
+        return;
+      }
+      if (req.method === 'GET') {
+        const obj = objects.get(key);
+        if (!obj) return notFound();
+        const range = req.headers.range;
+        const match = range?.match(/bytes=(\d+)-(\d*)/);
+        if (match) {
+          const start = Number(match[1]);
+          const end = match[2] ? Number(match[2]) : obj.body.length - 1;
+          const slice = obj.body.subarray(start, end + 1);
+          res.writeHead(206, {
+            'Content-Type': obj.contentType,
+            'Content-Length': slice.length,
+            'Content-Range': `bytes ${start}-${end}/${obj.body.length}`,
+            ETag: '"etag"',
+          });
+          res.end(slice);
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': obj.contentType, 'Content-Length': obj.body.length, ETag: '"etag"' });
+        res.end(obj.body);
+        return;
+      }
+      res.writeHead(501);
+      res.end();
+    });
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server)));
+}
+
+function localContext(patch: Partial<MediaSettings> = {}): MediaContext {
+  const settings: MediaSettings = { ...DEFAULT_SETTINGS.media, ...patch, provider: 'LOCAL' };
+  return {
+    settings,
+    provider: new LocalStorageProvider(tmpRoot),
+    urlConfig: { baseMediaUrl: settings.baseMediaUrl },
+    baseUrl: '/media',
+  };
+}
+
+function s3Context(): MediaContext {
+  const settings: MediaSettings = {
+    ...DEFAULT_SETTINGS.media,
+    provider: 'S3',
+    s3Endpoint,
+    s3Bucket: 'test-bucket',
+    s3Region: 'auto',
+    s3PathStyle: true,
+  };
+  return {
+    settings,
+    provider: new S3StorageProvider({
+      endpoint: s3Endpoint,
+      region: 'auto',
+      bucket: 'test-bucket',
+      pathStyle: true,
+      accessKeyId: 'test-key',
+      secretAccessKey: 'test-secret',
+    }),
+    urlConfig: { baseMediaUrl: '' },
+    baseUrl: '/media',
+  };
+}
+
+async function uploadPng(ctx: MediaContext, filename = 'photo.png', folderId: string | null = null) {
+  return uploadAssetBuffer(admin, ctx, {
+    folderId,
+    filename,
+    declaredMimeType: 'image/png',
+    body: PNG_BYTES,
+  });
+}
+
+async function makeProductWithImage(url: string) {
+  const category = await createCategory(prisma);
+  const { id } = await createProduct(admin, {
+    title: 'Media shoe',
+    baseSku: unique('MED').toUpperCase(),
+    productType: 'REGULAR',
+    categoryId: category.id,
+    brandId: null,
+    description: null,
+    sellingPrice: '1000.00',
+    discountPrice: null,
+    lowStockThreshold: null,
+    isFeatured: false,
+    primaryImage: url,
+    images: [{ url }],
+    seoTitle: null,
+    seoDescription: null,
+    attributeIds: [],
+    variants: [],
+  });
+  return id;
+}
+
+beforeAll(async () => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+  s3Server?.close();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
+  tmpRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'bms-media-it-'));
+  await saveSettings('media', { ...DEFAULT_SETTINGS.media });
+});
+
+afterEach(async () => {
+  await fs.rm(tmpRoot, { recursive: true, force: true }).catch(() => undefined);
+});
+
+describe('media library — local provider', () => {
+  it('uploads into real folders and lists the hierarchy', async () => {
+    const ctx = localContext();
+    const products = await createMediaFolder(admin, ctx, { name: 'products', parentId: null });
+    const shoes = await createMediaFolder(admin, ctx, { name: 'shoes', parentId: products.id });
+    expect(existsSync(path.join(tmpRoot, 'products', 'shoes'))).toBe(true);
+    const asset = await uploadPng(ctx, 'shoe.png', shoes.id);
+    expect(asset.storageKey).toBe('products/shoes/shoe.png');
+    expect(existsSync(path.join(tmpRoot, 'products', 'shoes', 'shoe.png'))).toBe(true);
+    const listing = await listMediaFolder(ctx, shoes.id);
+    expect(listing.assets.map((a) => a.filename)).toEqual(['shoe.png']);
+    expect(listing.breadcrumbs.map((b) => b.name)).toEqual(['All files', 'products', 'shoes']);
+  });
+
+  it('dedupes duplicate filenames and validates content', async () => {
+    const ctx = localContext();
+    const first = await uploadPng(ctx, 'dup.png');
+    const second = await uploadPng(ctx, 'dup.png');
+    expect(second.filename).toBe('dup-2.png');
+    expect(first.id).not.toBe(second.id);
+    await expect(uploadAssetBuffer(admin, ctx, { folderId: null, filename: 'evil.php', declaredMimeType: 'image/png', body: PNG_BYTES })).rejects.toThrow(/not allowed/i);
+    await expect(uploadAssetBuffer(admin, ctx, { folderId: null, filename: 'fake.png', declaredMimeType: 'image/png', body: Buffer.from('MZ executable') })).rejects.toThrow(/could not be verified/i);
+  });
+
+  it('enforces the configured size limit', async () => {
+    const ctx = localContext({ maxFileSizeBytes: 16 });
+    await expect(uploadPng(ctx)).rejects.toThrow(/too large/i);
+  });
+
+  it('renames/moves with aliases so old URLs still resolve', async () => {
+    const ctx = localContext();
+    const folder = await createMediaFolder(admin, ctx, { name: 'inbox', parentId: null });
+    const asset = await uploadPng(ctx, 'old-name.png', folder.id);
+    const oldKey = asset.storageKey;
+    const url = mediaUrlForKey(oldKey, ctx.urlConfig);
+    await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'new-name.png' });
+    const resolved = await resolveAssetForKey(oldKey);
+    expect(resolved?.asset.id).toBe(asset.id);
+    expect(resolved?.canonical).toBe(false);
+    expect(storageKeyOf(url)).toBe(oldKey);
+    // Move to another folder: alias chain keeps resolving.
+    const moved = await moveMediaAssets(admin, ctx, { assetIds: [asset.id], folderId: null });
+    expect(moved[0].storageKey).toBe('new-name.png');
+    const resolved2 = await resolveAssetForKey(oldKey);
+    expect(resolved2?.asset.id).toBe(asset.id);
+  });
+
+  it('rejects folder moves into descendants and copies folders recursively', async () => {
+    const ctx = localContext();
+    const a = await createMediaFolder(admin, ctx, { name: 'a', parentId: null });
+    const b = await createMediaFolder(admin, ctx, { name: 'b', parentId: a.id });
+    await uploadPng(ctx, 'pic.png', b.id);
+    await expect(moveMediaFolder(admin, ctx, { folderId: a.id, parentId: b.id })).rejects.toThrow(/itself or one of its descendants/i);
+    const copy = await copyMediaFolder(admin, ctx, { folderId: a.id, parentId: null });
+    expect(copy.name).toContain('copy');
+    const copiedAssets = await prisma.mediaAsset.findMany({ where: { storageKey: { startsWith: `${copy.path}/` } } });
+    expect(copiedAssets).toHaveLength(1);
+    expect(copiedAssets[0].storageKey).toBe(`${copy.path}/b/pic.png`);
+    const refs = await prisma.mediaReference.count({ where: { assetId: copiedAssets[0].id } });
+    expect(refs).toBe(0);
+  });
+
+  it('renames folders and rewrites keys with aliases', async () => {
+    const ctx = localContext();
+    const folder = await createMediaFolder(admin, ctx, { name: 'before', parentId: null });
+    const asset = await uploadPng(ctx, 'x.png', folder.id);
+    await renameMediaFolder(admin, ctx, { folderId: folder.id, name: 'after' });
+    const updated = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: asset.id } });
+    expect(updated.storageKey).toBe('after/x.png');
+    expect((await resolveAssetForKey('before/x.png'))?.asset.id).toBe(asset.id);
+    expect(existsSync(path.join(tmpRoot, 'after', 'x.png'))).toBe(true);
+    expect(existsSync(path.join(tmpRoot, 'before', 'x.png'))).toBe(false);
+  });
+});
+
+function storageKeyOf(url: string): string {
+  return url.replace('/media/', '');
+}
+
+describe('media references and recycle bin rules', () => {
+  it('tracks product references, blocks trashing referenced files, then allows the full lifecycle', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'shoe.png');
+    const url = mediaUrlForKey(asset.storageKey, ctx.urlConfig);
+    const productId = await makeProductWithImage(url);
+
+    const detail = await getMediaAssetDetail(ctx, asset.id);
+    expect(detail.asset.referenceCount).toBe(2); // primary + gallery
+    expect(detail.references.some((r) => r.detail.startsWith('Primary image'))).toBe(true);
+    expect(detail.references.some((r) => r.detail.startsWith('Gallery image'))).toBe(true);
+
+    await expect(trashMediaAssets(admin, [asset.id])).rejects.toMatchObject({ code: 'MEDIA_REFERENCED' });
+
+    // Remove the application references through the existing command.
+    await updateProductMedia(admin, { productId, primaryImage: null, images: [] });
+    expect(await prisma.mediaReference.count({ where: { assetId: asset.id } })).toBe(0);
+
+    const trashed = await trashMediaAssets(admin, [asset.id]);
+    expect(trashed[0].deletedAt).not.toBeNull();
+    // Physical file stays put in the bin.
+    expect(existsSync(path.join(tmpRoot, asset.storageKey))).toBe(true);
+    expect(await resolveAssetForKey(asset.storageKey)).toBeNull();
+
+    const restored = await restoreMediaAssets(admin, [asset.id]);
+    expect(restored[0].deletedAt).toBeNull();
+    expect((await resolveAssetForKey(asset.storageKey))?.asset.id).toBe(asset.id);
+
+    await trashMediaAssets(admin, [asset.id]);
+    await permanentDeleteMediaAsset(admin, ctx, asset.id);
+    expect(existsSync(path.join(tmpRoot, asset.storageKey))).toBe(false);
+    expect(await prisma.mediaAsset.findUnique({ where: { id: asset.id } })).toBeNull();
+  });
+
+  it('blocks permanent deletion of referenced files even from the bin', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'keep.png');
+    const url = mediaUrlForKey(asset.storageKey, ctx.urlConfig);
+    await makeProductWithImage(url);
+    // Force-trash at the DB level to prove the permanent-delete guard itself.
+    await prisma.mediaAsset.update({ where: { id: asset.id }, data: { deletedAt: new Date() } });
+    await expect(permanentDeleteMediaAsset(admin, ctx, asset.id)).rejects.toMatchObject({ code: 'MEDIA_REFERENCED' });
+    expect(existsSync(path.join(tmpRoot, asset.storageKey))).toBe(true);
+  });
+
+  it('refuses to trash a folder containing referenced files', async () => {
+    const ctx = localContext();
+    const folder = await createMediaFolder(admin, ctx, { name: 'lookbook', parentId: null });
+    const asset = await uploadPng(ctx, 'look.png', folder.id);
+    const url = mediaUrlForKey(asset.storageKey, ctx.urlConfig);
+    await makeProductWithImage(url);
+    await expect(trashMediaFolder(admin, { folderId: folder.id })).rejects.toMatchObject({ code: 'MEDIA_REFERENCED' });
+  });
+
+  it('permanently deletes a trashed folder subtree', async () => {
+    const ctx = localContext();
+    const folder = await createMediaFolder(admin, ctx, { name: 'temp', parentId: null });
+    await uploadPng(ctx, 't.png', folder.id);
+    await trashMediaFolder(admin, { folderId: folder.id });
+    await permanentDeleteMediaFolder(admin, ctx, folder.id);
+    expect(await prisma.mediaFolder.count({ where: { path: { startsWith: 'temp' } } })).toBe(0);
+    expect(await prisma.mediaAsset.count({ where: { storageKey: { startsWith: 'temp/' } } })).toBe(0);
+    expect(existsSync(path.join(tmpRoot, 'temp'))).toBe(false);
+  });
+
+  it('updates default alt text without touching product alt text', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'alt.png');
+    const updated = await updateMediaAssetMetadata(admin, { assetId: asset.id, altText: 'A red shoe' });
+    expect(updated.altText).toBe('A red shoe');
+  });
+});
+
+describe('backfill — registering pre-existing files', () => {
+  it('registers legacy flat files and rebuilds their references', async () => {
+    const ctx = localContext();
+    await fs.mkdir(path.join(tmpRoot, 'products'), { recursive: true });
+    await fs.writeFile(path.join(tmpRoot, 'legacy.jpg'), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]));
+    await fs.writeFile(path.join(tmpRoot, 'products', 'nested.png'), PNG_BYTES);
+    const legacyUrl = '/api/uploads/legacy.jpg';
+    await makeProductWithImage(legacyUrl);
+    // Not registered yet: no asset, no references.
+    expect(await prisma.mediaReference.count()).toBe(0);
+    const result = await registerExistingMediaFiles(ctx, admin.id);
+    expect(result.assetsCreated).toBe(2);
+    const asset = await prisma.mediaAsset.findUniqueOrThrow({ where: { storageKey: 'legacy.jpg' } });
+    expect(await prisma.mediaReference.count({ where: { assetId: asset.id } })).toBeGreaterThan(0);
+    // Legacy URL still resolves to the same asset.
+    expect((await resolveAssetForKey('legacy.jpg'))?.asset.id).toBe(asset.id);
+  });
+});
+
+describe('S3-compatible provider (stubbed)', () => {
+  beforeAll(async () => {
+    s3Server = await startStubS3();
+    s3Endpoint = `http://127.0.0.1:${(s3Server.address() as AddressInfo).port}`;
+    process.env.MEDIA_S3_ACCESS_KEY_ID = 'test-key';
+    process.env.MEDIA_S3_SECRET_ACCESS_KEY = 'test-secret';
+  });
+
+  afterAll(() => {
+    delete process.env.MEDIA_S3_ACCESS_KEY_ID;
+    delete process.env.MEDIA_S3_SECRET_ACCESS_KEY;
+  });
+
+  it('supports the full object lifecycle against a path-style endpoint', async () => {
+    const provider = s3Context().provider;
+    await provider.createFolder('products/shoes');
+    await provider.put('products/shoes/a.png', PNG_BYTES, 'image/png');
+    expect(await provider.exists('products/shoes/a.png')).toBe(true);
+    const read = await provider.get('products/shoes/a.png');
+    const chunks: Buffer[] = [];
+    for await (const chunk of read.body) chunks.push(chunk as Buffer);
+    expect(Buffer.concat(chunks).equals(PNG_BYTES)).toBe(true);
+    const ranged = await provider.get('products/shoes/a.png', { start: 0, end: 3 });
+    const rangedChunks: Buffer[] = [];
+    for await (const chunk of ranged.body) rangedChunks.push(chunk as Buffer);
+    expect(Buffer.concat(rangedChunks).equals(PNG_BYTES.subarray(0, 4))).toBe(true);
+    await provider.copy('products/shoes/a.png', 'products/shoes/b.png');
+    await provider.move('products/shoes/b.png', 'products/shoes/c.png');
+    expect(await provider.exists('products/shoes/b.png')).toBe(false);
+    const listed = await provider.listPrefix('products');
+    expect(listed.map((e) => e.key).sort()).toContain('products/shoes/c.png');
+    await provider.removePrefix('products');
+    expect(await provider.exists('products/shoes/a.png')).toBe(false);
+    const verify = await provider.verify();
+    expect(verify.ok).toBe(true);
+  });
+
+  it('migrates the library local → S3 with verification and URL stability', async () => {
+    const local = localContext();
+    const folder = await createMediaFolder(admin, local, { name: 'mig', parentId: null });
+    const asset = await uploadPng(local, 'pic.png', folder.id);
+    const urlBefore = mediaUrlForKey(asset.storageKey, local.urlConfig);
+    await saveSettings('media', {
+      ...DEFAULT_SETTINGS.media,
+      provider: 'LOCAL',
+      s3Endpoint,
+      s3Bucket: 'test-bucket',
+      s3Region: 'auto',
+      s3PathStyle: true,
+    });
+    const result = await migrateMediaProvider(admin, local, 'S3');
+    expect(result.migrated).toBe(1);
+    const migrated = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: asset.id } });
+    expect(migrated.storageProvider).toBe('S3');
+    const { getSettings } = await import('@/lib/settings');
+    expect((await getSettings()).media.provider).toBe('S3');
+    // Same canonical URL, now served from S3.
+    const s3 = s3Context();
+    expect(mediaUrlForKey(migrated.storageKey, s3.urlConfig)).toBe(urlBefore);
+    const read = await s3.provider.get(migrated.storageKey);
+    const chunks: Buffer[] = [];
+    for await (const chunk of read.body) chunks.push(chunk as Buffer);
+    expect(Buffer.concat(chunks).equals(PNG_BYTES)).toBe(true);
+    // Local original remains as the pre-migration copy until ops remove it.
+    expect(existsSync(path.join(tmpRoot, migrated.storageKey))).toBe(true);
+  });
+
+  it('serves uploads and folders end-to-end on the S3 context', async () => {
+    const ctx = s3Context();
+    const folder = await createMediaFolder(admin, ctx, { name: 'cloud', parentId: null });
+    const asset = await uploadPng(ctx, 'sky.png', folder.id);
+    expect(asset.storageProvider).toBe('S3');
+    const listing = await listMediaFolder(ctx, folder.id);
+    expect(listing.assets).toHaveLength(1);
+    await permanentDeleteMediaFolder(admin, ctx, folder.id).catch(() => undefined);
+    await trashMediaFolder(admin, { folderId: folder.id });
+    await permanentDeleteMediaFolder(admin, ctx, folder.id);
+    expect(await ctx.provider.exists('cloud/sky.png')).toBe(false);
+  });
+});
