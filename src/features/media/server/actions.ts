@@ -21,7 +21,7 @@ import {
   moveMediaFolder,
   permanentDeleteMediaFolder,
   renameMediaFolder,
-  restoreMediaFolder,
+  restoreMediaFolders,
   trashMediaFolder,
 } from '../application/folders';
 import {
@@ -217,13 +217,19 @@ export const trashMediaAssetsAction = globalAction(
 export const trashMediaFoldersAction = globalAction(
   { permissions: ['media.delete'], schema: folderIdsSchema, module: 'media', action: 'TRASH_FOLDERS', entityType: 'MediaFolder' },
   async ({ input, user }) => {
-    let count = 0;
+    // Per-item reporting: folders are independent operations, so one
+    // referenced folder must not hide (or falsely claim) the others.
+    const results: Array<{ folderId: string; ok: boolean; error?: string }> = [];
     for (const folderId of input.folderIds) {
-      await trashMediaFolder(user, { folderId });
-      count += 1;
+      try {
+        await trashMediaFolder(user, { folderId });
+        results.push({ folderId, ok: true });
+      } catch (error) {
+        results.push({ folderId, ok: false, error: error instanceof Error ? error.message : 'Could not delete this folder.' });
+      }
     }
     refresh();
-    return { count };
+    return { count: results.filter((r) => r.ok).length, results };
   },
 );
 
@@ -233,10 +239,10 @@ export const trashMediaFoldersAction = globalAction(
 export const restoreMediaAction = globalAction(
   { permissions: ['media.restore'], schema: restoreSchema, module: 'media', action: 'RESTORE', entityType: 'MediaAsset' },
   async ({ input, user }) => {
-    if (input.assetIds.length) await restoreMediaAssets(user, input.assetIds);
-    for (const folderId of input.folderIds) await restoreMediaFolder(user, folderId);
+    const restoredAssets = input.assetIds.length ? (await restoreMediaAssets(user, input.assetIds)).length : 0;
+    const restoredFolders = input.folderIds.length ? (await restoreMediaFolders(user, input.folderIds)).length : 0;
     refresh();
-    return { restoredAssets: input.assetIds.length, restoredFolders: input.folderIds.length };
+    return { restoredAssets, restoredFolders };
   },
 );
 
@@ -244,9 +250,17 @@ export const permanentDeleteMediaAssetsAction = globalAction(
   { permissions: ['media.permanent_delete'], schema: assetIdsSchema, module: 'media', action: 'PERMANENT_DELETE_ASSETS', entityType: 'MediaAsset' },
   async ({ input, user }) => {
     const context = await getMediaContext();
-    for (const assetId of input.assetIds) await permanentDeleteMediaAsset(user, context, assetId);
+    const results: Array<{ assetId: string; ok: boolean; error?: string }> = [];
+    for (const assetId of input.assetIds) {
+      try {
+        await permanentDeleteMediaAsset(user, context, assetId);
+        results.push({ assetId, ok: true });
+      } catch (error) {
+        results.push({ assetId, ok: false, error: error instanceof Error ? error.message : 'Could not permanently delete this file.' });
+      }
+    }
     refresh();
-    return { count: input.assetIds.length };
+    return { count: results.filter((r) => r.ok).length, results };
   },
 );
 
@@ -254,9 +268,17 @@ export const permanentDeleteMediaFoldersAction = globalAction(
   { permissions: ['media.permanent_delete'], schema: folderIdsSchema, module: 'media', action: 'PERMANENT_DELETE_FOLDERS', entityType: 'MediaFolder' },
   async ({ input, user }) => {
     const context = await getMediaContext();
-    for (const folderId of input.folderIds) await permanentDeleteMediaFolder(user, context, folderId);
+    const results: Array<{ folderId: string; ok: boolean; error?: string }> = [];
+    for (const folderId of input.folderIds) {
+      try {
+        await permanentDeleteMediaFolder(user, context, folderId);
+        results.push({ folderId, ok: true });
+      } catch (error) {
+        results.push({ folderId, ok: false, error: error instanceof Error ? error.message : 'Could not permanently delete this folder.' });
+      }
+    }
     refresh();
-    return { count: input.folderIds.length };
+    return { count: results.filter((r) => r.ok).length, results };
   },
 );
 

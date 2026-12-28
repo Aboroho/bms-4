@@ -264,6 +264,25 @@ export class LocalStorageProvider implements StorageProvider {
     }
   }
 
+  /**
+   * Backstop for copy/move: refuses to overwrite an existing destination so
+   * a raced or mis-planned rename can never destroy another file's bytes.
+   * Services pre-check the catalogue; this guards the storage layer itself.
+   */
+  private async assertDestinationAbsent(absolute: string, keyForError: string): Promise<void> {
+    let stat: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      stat = await fs.lstat(absolute);
+    } catch (error) {
+      if (isMissing(error)) return;
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      throw symlinkEscapeError(keyForError, path.basename(absolute));
+    }
+    throw new Error(`Storage destination already exists: ${keyForError}`);
+  }
+
   /** Rejects only a symlink final component (prefix renames may land on an empty directory). */
   private async assertNotSymlinkFinal(absolute: string, keyForError: string): Promise<void> {
     let stat: Awaited<ReturnType<typeof fs.lstat>>;
@@ -537,6 +556,7 @@ export class LocalStorageProvider implements StorageProvider {
     const to = await this.resolveForKey(toKey);
     await this.assertSafeComponents(from.root, from.segments, fromKey);
     await this.assertSafeComponents(to.root, to.segments, toKey);
+    await this.assertDestinationAbsent(to.absolute, toKey);
     const parent = await this.ensureDirectory(to.root, to.segments.slice(0, -1), toKey);
     await this.copyFileResolved(from.absolute, fromKey, parent, to.absolute, toKey);
   }
@@ -547,6 +567,7 @@ export class LocalStorageProvider implements StorageProvider {
     await this.assertSafeComponents(from.root, from.segments, fromKey);
     await this.assertSafeComponents(to.root, to.segments, toKey);
     const parent = await this.ensureDirectory(to.root, to.segments.slice(0, -1), toKey);
+    await this.assertDestinationAbsent(to.absolute, toKey);
     try {
       await this.assertFinalReplaceable(to.absolute, toKey);
       await fs.rename(from.absolute, to.absolute);

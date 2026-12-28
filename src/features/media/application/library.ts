@@ -158,10 +158,24 @@ export async function searchMedia(
     orderBy: { filename: 'asc' },
     take: 200,
   });
+  // A live row under a trashed ancestor is not openable from search results;
+  // filter the whole chain in one pass over the folder table.
+  const allFolders = await prisma.mediaFolder.findMany({ select: { id: true, parentId: true, deletedAt: true } });
+  const folderByIdMap = new Map(allFolders.map((f) => [f.id, f]));
+  const chainTrashed = (folderId: string | null): boolean => {
+    let current = folderId ? folderByIdMap.get(folderId) : undefined;
+    const seen = new Set<string>();
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id);
+      if (current.deletedAt) return true;
+      current = current.parentId ? folderByIdMap.get(current.parentId) : undefined;
+    }
+    return false;
+  };
   const counts = await referenceCounts(assets.map((a) => a.id));
   return {
-    folders: folders.map(toFolderDto),
-    assets: assets.map((a) => toAssetDto(a, counts.get(a.id) ?? 0, context)),
+    folders: folders.filter((f) => !chainTrashed(f.id)).map(toFolderDto),
+    assets: assets.filter((a) => !chainTrashed(a.folderId)).map((a) => toAssetDto(a, counts.get(a.id) ?? 0, context)),
   };
 }
 
@@ -195,38 +209,54 @@ export type RecycleBinEntry = {
   referenceCount: number;
 };
 
-/** Recycle-bin contents: individually trashed assets and trashed folders. */
+/**
+ * Recycle-bin contents: individually trashed assets and trashed folders.
+ * Assets that sit inside a trashed folder are represented by that folder's
+ * entry only — listing them again as standalone entries would duplicate
+ * them and offer a restore that secretly resurrects the whole folder.
+ */
 export async function listRecycleBin(context: MediaContext): Promise<RecycleBinEntry[]> {
   void context;
   const [assets, folders] = await Promise.all([
     prisma.mediaAsset.findMany({ where: { deletedAt: { not: null } }, orderBy: { deletedAt: 'desc' }, take: 500 }),
     prisma.mediaFolder.findMany({ where: { deletedAt: { not: null } }, orderBy: { deletedAt: 'desc' }, take: 500 }),
   ]);
-  const counts = await referenceCounts(assets.map((a) => a.id));
-  const folderPathById = new Map<string, string>();
-  const entries: RecycleBinEntry[] = [];
-  for (const folder of folders) {
-    const contained = await prisma.mediaAsset.findMany({
-      where: { storageKey: { startsWith: `${folder.path}/` } },
-      select: { id: true, sizeBytes: true },
-    });
-    const childCounts = await referenceCounts(contained.map((a) => a.id));
-    const refs = [...childCounts.values()].reduce((sum, n) => sum + n, 0);
-    entries.push({
-      kind: 'folder',
-      id: folder.id,
-      name: folder.name,
-      originalPath: folder.path,
-      deletedAt: folder.deletedAt!.toISOString(),
-      sizeBytes: contained.reduce((sum, a) => sum + a.sizeBytes, 0),
-      referenceCount: refs,
-    });
-    folderPathById.set(folder.id, folder.path);
+  // Shallowest trashed folder first: a contained asset belongs to the
+  // topmost trashed ancestor so sizes/references are never double-counted
+  // when nested folders were trashed independently.
+  const trashedByPathLength = [...folders].sort((a, b) => a.path.length - b.path.length);
+  const insideTrashedFolder = (storageKey: string): boolean =>
+    trashedByPathLength.some((f) => storageKey.startsWith(`${f.path}/`));
+
+  const contained = trashedByPathLength.length > 0
+    ? await prisma.mediaAsset.findMany({
+        where: { OR: trashedByPathLength.map((f) => ({ storageKey: { startsWith: `${f.path}/` } })) },
+        select: { id: true, storageKey: true, sizeBytes: true },
+      })
+    : [];
+  const containedCounts = await referenceCounts(contained.map((a) => a.id));
+  const folderRollup = new Map<string, { sizeBytes: number; referenceCount: number }>();
+  for (const asset of contained) {
+    const owner = trashedByPathLength.find((f) => asset.storageKey.startsWith(`${f.path}/`));
+    if (!owner) continue;
+    const rollup = folderRollup.get(owner.id) ?? { sizeBytes: 0, referenceCount: 0 };
+    rollup.sizeBytes += asset.sizeBytes;
+    rollup.referenceCount += containedCounts.get(asset.id) ?? 0;
+    folderRollup.set(owner.id, rollup);
   }
+
+  const entries: RecycleBinEntry[] = folders.map((folder) => ({
+    kind: 'folder' as const,
+    id: folder.id,
+    name: folder.name,
+    originalPath: folder.path,
+    deletedAt: folder.deletedAt!.toISOString(),
+    sizeBytes: folderRollup.get(folder.id)?.sizeBytes ?? 0,
+    referenceCount: folderRollup.get(folder.id)?.referenceCount ?? 0,
+  }));
+  const counts = await referenceCounts(assets.map((a) => a.id));
   for (const asset of assets) {
-    // Assets inside a trashed folder are represented by the folder entry.
-    const insideTrashedFolder = folders.some((f) => asset.storageKey.startsWith(`${f.path}/`) && (!asset.folderId || true));
-    void insideTrashedFolder;
+    if (insideTrashedFolder(asset.storageKey)) continue;
     entries.push({
       kind: 'asset',
       id: asset.id,

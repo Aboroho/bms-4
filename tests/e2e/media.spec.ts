@@ -33,11 +33,11 @@ test.describe('media manager lifecycle', () => {
 
     // --- Create a folder in the library -------------------------------------
     await page.goto('/media');
-    await expect(page.getByRole('button', { name: /New folder/ })).toBeVisible();
-    await page.getByRole('button', { name: /New folder/ }).click();
+    await expect(page.getByRole('button', { name: /New folder/ }).first()).toBeVisible();
+    await page.getByRole('button', { name: /New folder/ }).first().click();
     await page.locator('#media-new-folder').fill(folderName);
     await page.getByRole('button', { name: 'Create folder' }).click();
-    await page.getByRole('button', { name: `Open folder ${folderName}` }).click();
+    await page.getByRole('button', { name: `Open folder ${folderName}` }).dblclick();
 
     // --- Upload a real file into it -----------------------------------------
     await page.locator('input[type="file"]').first().setInputFiles({
@@ -99,14 +99,14 @@ test.describe('media manager lifecycle', () => {
 
     // --- Renaming keeps the old URL resolving --------------------------------
     await page.goto('/media');
-    await page.getByRole('button', { name: `Open folder ${folderName}` }).click();
+    await page.getByRole('button', { name: `Open folder ${folderName}` }).dblclick();
     await page.getByRole('button', { name: `Select ${filename}` }).click();
     await expect(page.getByText('Used by')).toBeVisible();
     await expect(page.getByText(productTitle)).toBeVisible();
 
     await page.getByRole('button', { name: 'Rename', exact: true }).click();
-    await page.locator('#media-rename').fill(renamed);
-    await page.getByRole('button', { name: 'Rename', exact: true }).last().click();
+    await page.getByLabel('New name').fill(renamed);
+    await page.getByLabel('New name').press('Enter');
     await expect(page.getByRole('button', { name: `Select ${renamed}` })).toBeVisible({ timeout: 15_000 });
 
     const legacy = await page.request.get(oldUrl, { maxRedirects: 0 });
@@ -137,7 +137,7 @@ test.describe('media manager lifecycle', () => {
     }, { timeout: 15_000 }).toBe(0);
 
     await page.goto('/media');
-    await page.getByRole('button', { name: `Open folder ${folderName}` }).click();
+    await page.getByRole('button', { name: `Open folder ${folderName}` }).dblclick();
     await page.getByRole('button', { name: `Select ${renamed}` }).click();
     await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
     await page.getByRole('button', { name: 'Move to recycle bin' }).click();
@@ -150,7 +150,7 @@ test.describe('media manager lifecycle', () => {
     await expect(page.getByText(`Was: ${folderName}/${renamed}`)).toHaveCount(0, { timeout: 15_000 });
 
     await page.goto('/media');
-    await page.getByRole('button', { name: `Open folder ${folderName}` }).click();
+    await page.getByRole('button', { name: `Open folder ${folderName}` }).dblclick();
     await page.getByRole('button', { name: `Select ${renamed}` }).click();
     await page.getByRole('button', { name: 'Delete', exact: true }).first().click();
     await page.getByRole('button', { name: 'Move to recycle bin' }).click();
@@ -175,6 +175,280 @@ test.describe('media manager lifecycle', () => {
     await expect(page.getByRole('button', { name: 'Upload files' })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole('button', { name: /Recycle bin/ })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Back one folder' })).toHaveCount(0);
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(wide).toBe(false);
+  });
+});
+
+async function createFolderViaUi(page: import('@playwright/test').Page, name: string) {
+  await page.getByRole('button', { name: /New folder/ }).first().click();
+  await page.locator('#media-new-folder').fill(name);
+  await page.getByRole('button', { name: 'Create folder' }).click();
+  await expect(page.getByRole('button', { name: `Open folder ${name}` })).toBeVisible({ timeout: 15_000 });
+}
+
+async function uploadViaUi(page: import('@playwright/test').Page, filename: string) {
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: filename,
+    mimeType: 'image/png',
+    buffer: PNG_1X1,
+  });
+  await expect(page.getByRole('button', { name: `Select ${filename}` })).toBeVisible({ timeout: 15_000 });
+}
+
+test.describe('media manager interactions', () => {
+  test.beforeEach(async ({ page }) => {
+    await signIn(page);
+  });
+
+  test('folders first in grid, list and search; opening a search folder navigates there', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const folderName = `mm-fold-${stamp}`;
+    await page.goto('/media');
+    await createFolderViaUi(page, folderName);
+    // A root file whose name sorts before the folder alphabetically.
+    await uploadViaUi(page, `aaa-${stamp}.png`);
+
+    // Grid: the folder card precedes the file card.
+    const gridCards = page.getByRole('button', { name: new RegExp(`Open folder ${folderName}|Select aaa-${stamp}\\.png`) });
+    await expect(gridCards.first()).toHaveAccessibleName(new RegExp(folderName));
+
+    // List view: folder row still first.
+    await page.getByRole('button', { name: 'List view' }).click();
+    const rows = page.getByRole('button', { name: new RegExp(`Open folder ${folderName}|Select aaa-${stamp}\\.png`) });
+    await expect(rows.first()).toHaveAccessibleName(new RegExp(folderName));
+
+    // Search: matching folder is listed (with its path) and opens on click.
+    await page.getByLabel('Search media library').fill(folderName);
+    const hit = page.getByRole('button', { name: `Open folder ${folderName}` });
+    await expect(hit).toBeVisible({ timeout: 15_000 });
+    await expect(hit).toContainText(folderName);
+    await hit.click();
+    await expect.poll(() => page.url()).toContain('folder=');
+    await expect(page.getByRole('button', { name: 'Back to library' })).toHaveCount(0);
+    await expect(page.getByText('This folder is empty.')).toBeVisible();
+  });
+
+  test('single click selects without opening; double click previews; context menu closes on browser Back', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const filename = `click-${stamp}.png`;
+    await page.goto('/media');
+    await uploadViaUi(page, filename);
+
+    const card = page.getByRole('button', { name: `Select ${filename}` });
+    await card.click();
+    await expect(card).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    await card.dblclick();
+    await expect(page.getByRole('dialog').first()).toBeVisible({ timeout: 15_000 });
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    // Right-click opens the action menu; browser Back closes the menu
+    // before it would navigate away.
+    await card.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Preview' })).toBeVisible();
+    await page.goBack();
+    await expect(page.getByRole('menuitem', { name: 'Preview' })).toHaveCount(0);
+    await expect(card).toBeVisible();
+  });
+
+  test('inline rename: stem pre-selected, extension kept when omitted, Esc cancels, errors stay inline', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const filename = `before-${stamp}.png`;
+    await page.goto('/media');
+    await uploadViaUi(page, filename);
+
+    await page.getByRole('button', { name: `Select ${filename}` }).click();
+    await page.keyboard.press('F2');
+    const input = page.getByLabel('New name');
+    await expect(input).toBeVisible();
+    const sel = await input.evaluate((el: HTMLInputElement) => ({ start: el.selectionStart, end: el.selectionEnd }));
+    expect(sel.start).toBe(0);
+    expect(sel.end).toBe(filename.length - '.png'.length);
+
+    // Invalid name: inline error, editor stays open.
+    await input.fill('bad/name.png');
+    await input.press('Enter');
+    await expect(page.getByRole('alert').filter({ hasText: /valid file name/i })).toBeVisible();
+    await expect(input).toBeVisible();
+
+    // Esc cancels without changes.
+    await page.keyboard.press('Escape');
+    await expect(page.getByLabel('New name')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: `Select ${filename}` })).toBeVisible();
+
+    // Extensionless rename keeps the existing extension.
+    await page.getByRole('button', { name: `Select ${filename}` }).click();
+    await page.keyboard.press('F2');
+    await page.getByLabel('New name').fill(`after-${stamp}`);
+    await page.getByLabel('New name').press('Enter');
+    await expect(page.getByRole('button', { name: `Select after-${stamp}.png` })).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('multi-select: ctrl toggle, shift range, select-all, counts, Esc clears, bulk trash', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    await page.goto('/media');
+    await createFolderViaUi(page, `mm-multi-${stamp}`);
+    await page.getByRole('button', { name: `Open folder mm-multi-${stamp}` }).dblclick();
+    const names = [`m1-${stamp}.png`, `m2-${stamp}.png`, `m3-${stamp}.png`];
+    for (const n of names) await uploadViaUi(page, n);
+
+    const bar = page.getByRole('toolbar', { name: 'Selected items' });
+    await page.getByRole('button', { name: `Select ${names[0]}` }).click();
+    await page.getByRole('button', { name: `Select ${names[2]}` }).click({ modifiers: ['Control'] });
+    await expect(bar).toContainText('2 selected');
+
+    // Shift extends a contiguous range from the anchor.
+    await page.getByRole('button', { name: `Select ${names[1]}` }).click({ modifiers: ['Shift'] });
+    await expect(bar).toContainText('3 selected');
+
+    await page.keyboard.press('Escape');
+    await expect(bar).toHaveCount(0);
+
+    await page.keyboard.press('Control+a');
+    await expect(bar).toContainText('3 selected');
+
+    await bar.getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('button', { name: 'Move to recycle bin' }).click();
+    for (const n of names) {
+      await expect(page.getByRole('button', { name: `Select ${n}` })).toHaveCount(0);
+    }
+  });
+
+  test('history: internal back/forward, breadcrumb up, deep link, refresh and invalid folder', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const parentName = `hist-parent-${stamp}`;
+    const childName = `hist-child-${stamp}`;
+    await page.goto('/media');
+    await createFolderViaUi(page, parentName);
+    await page.getByRole('button', { name: `Open folder ${parentName}` }).dblclick();
+    await createFolderViaUi(page, childName);
+    const childRow = await one<{ id: string }>('SELECT id FROM "MediaFolder" WHERE name = $1', [childName]);
+    expect(childRow?.id).toBeTruthy();
+
+    await page.getByRole('button', { name: `Open folder ${childName}` }).dblclick();
+    // Wait for THIS folder's id in the URL: a plain 'folder=' check passes
+    // immediately on the parent URL while the child push is still pending,
+    // and an instant Back click then races the navigation commit.
+    await expect.poll(() => page.url()).toContain(`folder=${childRow!.id}`);
+
+    // Internal Back → parent; Forward → child; Up → parent.
+    await page.getByRole('button', { name: 'Back' }).click();
+    await expect(page.getByRole('button', { name: `Open folder ${childName}` })).toBeVisible();
+    await page.getByRole('button', { name: 'Forward' }).click();
+    await expect(page.getByText('This folder is empty.')).toBeVisible();
+    await page.getByRole('button', { name: 'Up one level' }).click();
+    await expect(page.getByRole('button', { name: `Open folder ${childName}` })).toBeVisible();
+
+    // Deep link + refresh keeps the folder and correct breadcrumbs.
+    await page.goto(`/media?folder=${childRow!.id}`);
+    await expect(
+      page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: parentName, exact: true }),
+    ).toBeVisible({ timeout: 15_000 });
+    await page.reload();
+    await expect(page.getByText('This folder is empty.')).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => page.url()).toContain(`folder=${childRow!.id}`);
+
+    // Browser Back returns to the previous media folder.
+    await page.goBack();
+    await expect(page.getByRole('button', { name: `Open folder ${childName}` })).toBeVisible({ timeout: 15_000 });
+
+    // Unknown folder id: clean landing on the root with a cleaned URL.
+    await page.goto('/media?folder=doesnotexist123');
+    await expect(page.getByRole('button', { name: `Open folder ${parentName}` })).toBeVisible({ timeout: 15_000 });
+    await expect.poll(() => page.url()).not.toContain('doesnotexist123');
+  });
+
+  test('drag and drop moves a file into a folder', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const folderName = `dropdest-${stamp}`;
+    const filename = `dropme-${stamp}.png`;
+    await page.goto('/media');
+    await createFolderViaUi(page, folderName);
+    await uploadViaUi(page, filename);
+
+    await page.evaluate(() => {
+      const file = document.querySelector<HTMLElement>('[aria-label^="Select dropme-"]');
+      const folder = document.querySelector<HTMLElement>('[aria-label^="Open folder dropdest-"]');
+      if (!file || !folder) throw new Error('drag source/target missing');
+      const dt = new DataTransfer();
+      file.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+      folder.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      folder.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      file.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+    });
+
+    await expect(page.getByRole('button', { name: `Select ${filename}` })).toHaveCount(0, { timeout: 15_000 });
+    await page.getByRole('button', { name: `Open folder ${folderName}` }).dblclick();
+    await expect(page.getByRole('button', { name: `Select ${filename}` })).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('mobile: long-press selects, tap toggles without navigating, view choice persists', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile', 'Mobile project only.');
+    const stamp = Date.now();
+    const folderName = `mmobile-${stamp}`;
+    const filename = `mtouch-${stamp}.png`;
+    await page.goto('/media');
+    await createFolderViaUi(page, folderName);
+    await uploadViaUi(page, filename);
+
+    const press = async (selector: string) => {
+      await page.evaluate((sel) => {
+        const el = document.querySelector<HTMLElement>(sel);
+        if (!el) throw new Error(`missing ${sel}`);
+        const rect = el.getBoundingClientRect();
+        const init: PointerEventInit = {
+          bubbles: true,
+          cancelable: true,
+          pointerType: 'touch',
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+          isPrimary: true,
+        };
+        el.dispatchEvent(new PointerEvent('pointerdown', init));
+      }, selector);
+      await page.waitForTimeout(650);
+      await page.evaluate((sel) => {
+        const el = document.querySelector<HTMLElement>(sel);
+        el?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerType: 'touch', isPrimary: true }));
+      }, selector);
+    };
+
+    await press(`[aria-label="Select ${filename}"]`);
+    const bar = page.getByRole('toolbar', { name: 'Selected items' });
+    await expect(bar).toBeVisible({ timeout: 15_000 });
+    await expect(bar).toContainText('1 selected');
+
+    // Tap on the folder while selection is active toggles — never navigates.
+    await page.getByRole('button', { name: `Open folder ${folderName}` }).tap();
+    await expect(bar).toContainText('2 selected');
+    expect(page.url()).not.toContain('folder=');
+
+    // Clear, then a tap opens the folder again.
+    await bar.getByRole('button', { name: 'Clear' }).tap();
+    await expect(bar).toHaveCount(0);
+    await page.getByRole('button', { name: `Open folder ${folderName}` }).tap();
+    await expect.poll(() => page.url()).toContain('folder=');
+
+    // Browser Back returns to the root listing.
+    await page.goBack();
+    await expect(page.getByRole('button', { name: `Open folder ${folderName}` })).toBeVisible({ timeout: 15_000 });
+    expect(page.url()).not.toContain('folder=');
+
+    // View choice persists across reloads.
+    await page.getByRole('button', { name: 'List view' }).tap();
+    await expect(page.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true');
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
+
     const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
     expect(wide).toBe(false);
   });

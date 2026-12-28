@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { MediaManager, type MediaCapabilities } from '@/features/media/ui/components/media-manager';
 import type { MediaAssetDto, MediaFolderDto } from '@/features/media/application/context';
@@ -27,6 +27,24 @@ const actions = vi.hoisted(() => ({
 }));
 
 vi.mock('@/features/media/server/actions', () => actions);
+
+// The router object must be a stable singleton: the manager memoizes
+// navigation callbacks on it, and a fresh object per render would make
+// its data-loading effect refire after every render.
+const routerStub = vi.hoisted(() => ({
+  push: vi.fn(),
+  replace: vi.fn(),
+  back: vi.fn(),
+  forward: vi.fn(),
+  refresh: vi.fn(),
+  prefetch: vi.fn(),
+}));
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => routerStub,
+  usePathname: () => '/media',
+  useSearchParams: () => new URLSearchParams(),
+}));
 
 vi.mock('@/features/media/ui/components/media-upload', () => ({
   uploadMediaFiles: vi.fn(async () => []),
@@ -125,19 +143,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// Desktop opens folders on double-click (two quick clicks); a single
+// click only selects.
+function dblClick(el: HTMLElement) {
+  fireEvent.click(el);
+  fireEvent.click(el);
+}
+
 describe('MediaManager (desktop)', () => {
   it('renders the folder tree and navigates into folders', async () => {
     render(<MediaManager capabilities={full} />);
     const open = await screen.findByRole('button', { name: /Open folder products/ });
     expect(screen.getByRole('button', { name: /New folder/ })).toBeInTheDocument();
-    fireEvent.click(open);
+    dblClick(open);
     expect(await screen.findByText('shoe.png')).toBeInTheDocument();
     expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('products');
   });
 
   it('shows file details, reference count and where the file is used', async () => {
     render(<MediaManager capabilities={full} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Open folder products/ }));
+    dblClick(await screen.findByRole('button', { name: /Open folder products/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Select shoe\.png/ }));
     expect(await screen.findByText('Used by')).toBeInTheDocument();
     expect(screen.getAllByText('Product: Media shoe')).toHaveLength(2);
@@ -147,9 +172,11 @@ describe('MediaManager (desktop)', () => {
 
   it('requires confirmation before trashing and calls the trash action', async () => {
     render(<MediaManager capabilities={full} />);
-    fireEvent.click(await screen.findByRole('button', { name: /Open folder products/ }));
+    dblClick(await screen.findByRole('button', { name: /Open folder products/ }));
     fireEvent.click(await screen.findByRole('button', { name: /Select shoe\.png/ }));
-    fireEvent.click(await screen.findByRole('button', { name: /^Delete$/ }));
+    // Both the selection toolbar and the details panel offer Delete;
+    // the toolbar is the bulk-action path under test.
+    fireEvent.click(within(await screen.findByRole('toolbar', { name: 'Selected items' })).getByRole('button', { name: /^Delete$/ }));
     expect(await screen.findByText('Move to recycle bin?')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Move to recycle bin' }));
     await waitFor(() => expect(actions.trashMediaAssetsAction).toHaveBeenCalledWith({ assetIds: ['a1'] }));
@@ -165,7 +192,7 @@ describe('MediaManager (desktop)', () => {
   it('shows the recycle bin with original locations and restores items', async () => {
     render(<MediaManager capabilities={full} />);
     await screen.findByRole('button', { name: /Open folder products/ });
-    fireEvent.click(screen.getByRole('button', { name: /Recycle bin/ }));
+    fireEvent.click(screen.getAllByRole('button', { name: /Recycle bin/ })[0]!);
     expect(await screen.findByText('old.png')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Restore old\.png|Restore/ }));
     await waitFor(() => expect(actions.restoreMediaAction).toHaveBeenCalled());
@@ -183,10 +210,10 @@ describe('MediaManager (mobile)', () => {
     stubViewport(true);
     render(<MediaManager capabilities={full} />);
     expect(await screen.findByRole('button', { name: 'Upload files' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Recycle bin/ })).toBeInTheDocument();
-    // No back button at the root; folders still open by tap.
-    expect(screen.queryByRole('button', { name: 'Back one folder' })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Recycle bin/ }).length).toBeGreaterThan(0);
+    // Back is disabled at the root; folders still open by tap.
+    expect(screen.getByRole('button', { name: 'Back' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: /Open folder products/ }));
-    expect(await screen.findByRole('button', { name: 'Back one folder' })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Back' })).toBeEnabled());
   });
 });

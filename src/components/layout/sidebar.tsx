@@ -24,7 +24,14 @@ export function SidebarNav({
 }: {
   groups: NavGroup[];
   collapsed: boolean;
-  onNavigate?: () => void;
+  /**
+   * Link-click handler (mobile drawer only). Receives the anchor click
+   * event so the drawer can own the navigation hand-off (see
+   * `MobileNavDrawer`): plain clicks navigate via the router while the
+   * drawer releases its history sentinel silently; modified clicks keep
+   * native behaviour. The desktop sidebar passes nothing.
+   */
+  onNavigate?: (event: React.MouseEvent<HTMLAnchorElement>) => void;
   /** The configured business identity (General settings), shared by every surface. */
   branding: DashboardBranding;
   /** Who is signed in, so the sidebar can offer the way to their profile. */
@@ -62,7 +69,7 @@ export function SidebarNav({
 
   return (
     <nav aria-label="Main navigation" className="flex h-full flex-col">
-      <div className={cn('flex h-16 items-center gap-3 border-b border-sidebar-border bg-gradient-to-r from-sidebar-primary/[0.04] to-transparent px-4', collapsed && 'justify-center px-2')}>
+      <div className={cn('flex h-16 shrink-0 items-center gap-3 border-b border-sidebar-border bg-gradient-to-r from-sidebar-primary/[0.04] to-transparent px-4', collapsed && 'justify-center px-2')}>
         {collapsed ? (
           <BrandMark branding={branding} variant="compact" imgClassName="size-9" monogramClassName="size-9 text-xs" />
         ) : (
@@ -77,7 +84,16 @@ export function SidebarNav({
           </>
         )}
       </div>
-      <div className="scrollbar-thin flex-1 space-y-5 overflow-y-auto px-2.5 py-4">
+      {/*
+        Scroll region: `min-h-0` is load-bearing — as a flex item with the
+        default min-height:auto this div refuses to shrink below its
+        content, so the column overflows and overflow-y-auto never engages
+        (bottom items clipped/unreachable on short screens, both in the
+        drawer and the desktop sidebar). overscroll-contain keeps touch
+        overscroll from chaining to the page behind; touch-action: pan-y
+        keeps vertical touch pans scrolling the list natively.
+      */}
+      <div className="scrollbar-thin min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain px-2.5 py-4 [touch-action:pan-y]">
         {storeSwitcher && !collapsed ? <div className="px-1">{storeSwitcher}</div> : null}
         {groups.map((group) => (
           <div key={group.label}>
@@ -129,7 +145,7 @@ export function SidebarNav({
         the only way to reach /profile at all without opening a dropdown.
       */}
       {user ? (
-        <div className={cn('border-t p-2', collapsed && 'px-1')}>
+        <div className={cn('shrink-0 border-t p-2', collapsed && 'px-1')}>
           <Link
             href="/profile"
             onClick={onNavigate}
