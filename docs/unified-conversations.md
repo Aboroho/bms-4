@@ -283,7 +283,7 @@ receipts/watermarks and WhatsApp sent/delivered/read/failed statuses.
 
 ## Data model additions (communication tables only)
 
-Baseline schema additions (in `20261226120000_init`):
+Baseline schema additions (in `20261001000000_first_production_baseline`):
 
 - `CommunicationAccount`: `wabaId`, `phoneNumberId` (WhatsApp identifiers; the
   encrypted token reuses the existing column).

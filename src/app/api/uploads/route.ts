@@ -33,11 +33,18 @@ async function postLegacyUpload(request: Request) {
   if (!allowed) {
     return NextResponse.json({ error: 'You do not have permission to upload images.' }, { status: 403 });
   }
+  const context = await getMediaContext();
+  // Pre-parse length gate: formData() buffers the body, so an honestly
+  // declared oversized upload is refused before parsing (+1 MiB multipart
+  // overhead). uploadAssetBuffer still enforces the exact cap per file.
+  const declaredLength = Number(request.headers.get('content-length'));
+  if (Number.isFinite(declaredLength) && declaredLength > context.settings.maxFileSizeBytes + 1024 * 1024) {
+    return NextResponse.json({ error: 'The upload exceeds the maximum file size.' }, { status: 413 });
+  }
   const formData = await request.formData().catch(() => null);
   const file = formData?.get('file');
   if (!(file instanceof File)) return NextResponse.json({ error: 'No file uploaded.' }, { status: 400 });
   try {
-    const context = await getMediaContext();
     const body = Buffer.from(await file.arrayBuffer());
     const asset = await uploadAssetBuffer(user, context, {
       folderId: null,

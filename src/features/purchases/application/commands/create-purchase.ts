@@ -9,16 +9,13 @@ import { parseBusinessDate } from '@/lib/dates';
 import { applyMovements } from '@/features/inventory/server';
 
 import type { PurchaseInput } from '@/features/purchases/schemas/purchases.schema';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { can, canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 export async function createPurchase(user: SessionUser, input: PurchaseInput): Promise<{ id: string; code: string }> {
-  if (!user.isSuperAdmin && !can(user, 'purchases.create')) {
-    throw new ForbiddenError('You need the "purchases.create" permission.');
-  }
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.create');
-    if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to this purchase store.');
+    if (!canInStore(user, input.storeId, 'purchases.create')) throw new ForbiddenError('You need the "purchases.create" permission in that store.');
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, deletedAt: true } });
     if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
 

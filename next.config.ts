@@ -16,6 +16,45 @@ const buildCpus = ((): number | undefined => {
   return undefined;
 })();
 
+/**
+ * Baseline security headers for every response. The CSP is deliberately
+ * scoped to what this app actually loads: same-origin scripts/styles (Next's
+ * inline bootstrap requires `'unsafe-inline'`; `'unsafe-eval'` is dev-only),
+ * images/media from the media library or S3 (`https:`), fonts/data/blob where
+ * the UI needs them, and no framing of this app by other origins. Media file
+ * responses additionally set their own restrictive `sandbox` CSP in
+ * `src/features/media/application/serving.ts`.
+ */
+const isProduction = process.env.NODE_ENV === 'production';
+const contentSecurityPolicy = [
+  "default-src 'self'",
+  `script-src 'self' 'unsafe-inline'${isProduction ? '' : " 'unsafe-eval'"}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' blob: https:",
+  "font-src 'self' data:",
+  "connect-src 'self' https: wss:",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "frame-src 'self' https:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+const securityHeaders = [
+  { key: 'Content-Security-Policy', value: contentSecurityPolicy },
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+  { key: 'X-Frame-Options', value: 'DENY' },
+  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+  // Barcode scanning legitimately needs the camera (same-origin only).
+  { key: 'Permissions-Policy', value: 'camera=(self), microphone=(), geolocation=(), payment=()' },
+  ...(isProduction
+    ? [{ key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' }]
+    : []),
+];
+
 const nextConfig: NextConfig = {
   output: "standalone",
   /**
@@ -51,6 +90,9 @@ const nextConfig: NextConfig = {
    * external links are forwarded to the canonical `/courier-payment` route;
    * `/payment` is never a route of this application.
    */
+  async headers() {
+    return [{ source: '/:path*', headers: securityHeaders }];
+  },
   async redirects() {
     return [
       { source: "/payments", destination: "/courier-payment", permanent: true },

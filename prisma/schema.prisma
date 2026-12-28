@@ -827,6 +827,7 @@ model EcommerceCustomerAccount {
   @@unique([siteId, phone])
   @@unique([id, siteId])
   @@index([siteId, isActive])
+  @@index([customerId])
 }
 
 model EcommerceCustomerSession {
@@ -841,6 +842,7 @@ model EcommerceCustomerSession {
   createdAt  DateTime                 @default(now()) @db.Timestamptz(3)
 
   @@index([siteId, accountId, expiresAt])
+  @@index([accountId])
 }
 
 model EcommerceOrder {
@@ -864,6 +866,7 @@ model EcommerceOrder {
   @@index([siteId, customerAccountId, createdAt])
   @@index([siteId, isTest, createdAt])
   @@index([siteId, paymentStatus, createdAt])
+  @@index([customerAccountId])
 }
 
 model EcommerceIdempotencyRecord {
@@ -971,6 +974,7 @@ model EcommerceCart {
   updatedAt         DateTime                  @updatedAt @db.Timestamptz(3)
 
   @@index([siteId, customerAccountId, expiresAt])
+  @@index([customerAccountId])
 }
 
 /// A minimal site-scoped coupon definition used only by Ecommerce checkout.
@@ -1199,6 +1203,9 @@ model EcommerceProductReview {
   @@unique([siteId, productId, customerAccountId])
   @@index([siteId, productId, status])
   @@index([siteId, status, createdAt])
+  @@index([customerAccountId])
+  @@index([orderId])
+  @@index([productId])
 }
 
 /// A site-scoped wishlist owned either by an authenticated customer account
@@ -1218,6 +1225,7 @@ model EcommerceWishlist {
 
   @@unique([siteId, customerAccountId])
   @@index([siteId, expiresAt])
+  @@index([customerAccountId])
 }
 
 model EcommerceWishlistItem {
@@ -1245,6 +1253,7 @@ model EcommercePasswordResetToken {
   createdAt DateTime                 @default(now()) @db.Timestamptz(3)
 
   @@index([siteId, accountId, expiresAt])
+  @@index([accountId])
 }
 
 /// Fixed-window rate limiting for public ecommerce endpoints (login, password
@@ -1340,6 +1349,7 @@ model ProductCategoryAttribute {
 
   @@unique([productId, categoryAttributeId])
   @@index([categoryAttributeId, value])
+  @@index([optionId])
 }
 
 /// A reusable category-level size chart (informational — purchasable sizes
@@ -1535,6 +1545,7 @@ model ProductAttribute {
 
   @@unique([productId, attributeId])
   @@index([productId, imagePriority])
+  @@index([attributeId])
 }
 
 model ProductAttributeValue {
@@ -1549,6 +1560,7 @@ model ProductAttributeValue {
   imageUrl           String?          @db.VarChar(1000)
 
   @@unique([productAttributeId, attributeValueId])
+  @@index([attributeValueId])
 }
 
 model ProductVariant {
@@ -1681,6 +1693,7 @@ model InventoryRack {
 
   @@unique([storeId, number], map: "inventory_rack_store_number")
   @@index([storeId])
+  @@index([updatedById])
 }
 
 /// Stored physical quantity for one sellable item in one rack. Zero rows may be
@@ -2133,6 +2146,7 @@ model PurchaseReceiptLine {
   @@unique([receiptId, purchaseLineId])
   @@index([receiptId, deletedAt])
   @@index([purchaseLineId])
+  @@index([stockItemId])
 }
 
 // Customers
@@ -2372,6 +2386,7 @@ model OrderLine {
   @@index([orderId])
   @@index([stockItemId])
   @@index([status])
+  @@index([sourceOrderLineId])
 }
 
 model OrderStatusHistory {
@@ -2475,6 +2490,7 @@ model ExchangeLink {
   @@unique([originalLineId, exchangeOrderId])
   @@index([originalOrderId])
   @@index([originalLineId])
+  @@index([exchangeOrderId])
 }
 
 model Refund {
@@ -2499,6 +2515,7 @@ model Refund {
 
   @@index([orderId])
   @@index([refundDate])
+  @@index([orderLineId])
 }
 
 // ---------------------------------------------------------------------------
@@ -2679,6 +2696,7 @@ model CourierEvent {
   @@index([processed])
   @@index([consignmentId])
   @@index([invoice])
+  @@index([storeId])
 }
 
 /// One HTTP delivery attempt on a courier webhook endpoint — including attempts
@@ -2749,6 +2767,8 @@ model CourierWebhookRequest {
   @@index([idempotencyKey])
   @@index([consignmentId])
   @@index([invoice])
+  @@index([courierAccountId])
+  @@index([storeId])
 }
 
 /// Result of the adapter's authentication step for one request attempt.
@@ -3036,6 +3056,7 @@ model Expense {
   @@index([createdAt])
   @@index([storeId, createdAt])
   @@index([salaryUserId])
+  @@index([accountingBatchId])
 }
 
 model AccountingBatch {
@@ -3146,6 +3167,7 @@ model Notification {
   @@index([storeId, isRead])
   @@index([createdAt])
   @@index([code, entityId])
+  @@index([orderId])
 }
 
 model IdempotencyKey {
@@ -3392,6 +3414,7 @@ model CommunicationConversation {
   @@index([externalConversationId])
   @@index([orderId])
   @@index([lastMessageAt])
+  @@index([identityId])
 }
 
 model CommunicationMessage {

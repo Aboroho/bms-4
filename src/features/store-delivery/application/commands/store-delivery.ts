@@ -12,16 +12,16 @@ import {
   storeDistrictKey,
 } from '@/features/store-delivery/domain/store-delivery.policy';
 import type { PermissionKey } from '@/lib/permissions';
-import { can } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * Store delivery charges are configuration, so they reuse the existing
  * `settings.manage` grant rather than introducing a second permission system.
  */
-function assertPermission(user: SessionUser, permission: PermissionKey) {
-  if (!user.isSuperAdmin && !can(user, permission)) {
-    throw new ForbiddenError(`You need the "${permission}" permission to perform this action.`);
+function assertPermission(user: SessionUser, storeId: string, permission: PermissionKey) {
+  if (!canInStore(user, storeId, permission)) {
+    throw new ForbiddenError(`You need the "${permission}" permission in that store to perform this action.`);
   }
 }
 
@@ -162,7 +162,7 @@ export async function updateStoreDefaultDeliveryCharge(
   user: SessionUser,
   input: { storeId: string; defaultDeliveryCharge: string },
 ) {
-  assertPermission(user, 'store.delivery.manage');
+  assertPermission(user, input.storeId, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const store = await requireStore(tx, input.storeId);
     const before = await snapshot(tx, store.id);
@@ -187,7 +187,7 @@ export async function updateStoreDefaultDeliveryCharge(
 }
 
 export async function createStoreDeliveryGroup(user: SessionUser, input: GroupInput & { storeId: string }) {
-  assertPermission(user, 'store.delivery.manage');
+  assertPermission(user, input.storeId, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const store = await requireStore(tx, input.storeId);
     await assertGroupRules(tx, store.id, input);
@@ -214,13 +214,13 @@ export async function createStoreDeliveryGroup(user: SessionUser, input: GroupIn
 }
 
 export async function updateStoreDeliveryGroup(user: SessionUser, input: GroupInput & { groupId: string }) {
-  assertPermission(user, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const existing = await tx.storeDeliveryChargeGroup.findUnique({
       where: { id: input.groupId },
       select: { id: true, storeId: true },
     });
     if (!existing) throw new NotFoundError('Delivery group');
+    assertPermission(user, existing.storeId, 'store.delivery.manage');
     const store = await requireStore(tx, existing.storeId);
     await assertGroupRules(tx, store.id, input, existing.id);
     const before = await snapshot(tx, store.id);
@@ -246,13 +246,13 @@ export async function updateStoreDeliveryGroup(user: SessionUser, input: GroupIn
 }
 
 export async function deleteStoreDeliveryGroup(user: SessionUser, input: { groupId: string }) {
-  assertPermission(user, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const existing = await tx.storeDeliveryChargeGroup.findUnique({
       where: { id: input.groupId },
       select: { id: true, name: true, storeId: true, districts: { select: { district: true } } },
     });
     if (!existing) throw new NotFoundError('Delivery group');
+    assertPermission(user, existing.storeId, 'store.delivery.manage');
     const store = await requireStore(tx, existing.storeId);
     const before = await snapshot(tx, store.id);
     await tx.storeDeliveryChargeGroup.delete({ where: { id: existing.id } });
@@ -280,13 +280,13 @@ export async function moveStoreDeliveryGroup(
   user: SessionUser,
   input: { groupId: string; direction: 'up' | 'down' },
 ) {
-  assertPermission(user, 'store.delivery.manage');
   const result = await withTransaction(async (tx) => {
     const existing = await tx.storeDeliveryChargeGroup.findUnique({
       where: { id: input.groupId },
       select: { id: true, storeId: true, priority: true },
     });
     if (!existing) throw new NotFoundError('Delivery group');
+    assertPermission(user, existing.storeId, 'store.delivery.manage');
     const store = await requireStore(tx, existing.storeId);
     const neighbour = await tx.storeDeliveryChargeGroup.findFirst({
       where: {

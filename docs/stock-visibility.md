@@ -1,6 +1,6 @@
 # Stock visibility, store assignments and the Stock page
 
-This document covers the three store assignments, the `inventory.stock.view` permission,
+This document covers the two permission-derived store scopes, the `inventory.stock.view` permission,
 the read-only `/stock` page, the two-scope stock notation, and the availability rules that
 decide an order's opening status and its `Store transfer requested` label.
 
@@ -9,57 +9,55 @@ catalogue, [`api/internal-api.md`](api/internal-api.md) for the actions the page
 order picker call, and [`inventory-workflow.md`](inventory-workflow.md) for the existing
 inventory screens, which are unchanged.
 
-## 1. Three store assignments
+## 1. Two permission-derived store scopes
 
-A user can now carry three independent store assignments. They are stored in three tables
-and are never written to each other.
+There are no assignment tables for order creation or stock visibility. Both
+scopes are **derived from the caller's effective STORE permissions** — the
+permissions a user's `UserStoreRole` rows grant in each store — by
+`resolveStoreScopes()` in `src/lib/auth/store-scopes.ts`:
 
-| Assignment | Table | Governs | Read by |
+| Scope | Derived from | Governs | Read by |
 |---|---|---|---|
-| Legacy | `UserStore` | inventory, purchases, transfers, returns, every existing store-scoped flow | `SessionUser.storeIds`, `getStoreContext()`, `canAccessStore()` |
-| Order creation (A) | `UserOrderStore` | which stores an operator may place an order **from** | `resolveStoreScopes().orderStoreIds` |
-| Stock visibility (B) | `UserStockViewStore` | which stores' balances an operator may **see** | `resolveStoreScopes().stockViewStoreIds` |
+| Order creation (A) | stores holding `orders.create` | which stores an operator may place an order **from** | `resolveStoreScopes().orderStoreIds` |
+| Stock visibility (B) | stores holding `inventory.stock.view` | which stores' balances an operator may **see** (Stock page, order picker) | `resolveStoreScopes().stockViewStoreIds` |
 
 Rules:
 
-- The legacy assignment is untouched. Nothing in this change reads it for order creation or
-  for stock visibility, so inventory, purchasing and transfer behaviour is identical to
-  before.
-- The two new assignments are additive: migration `20261221130000_user_order_and_stock_view_store_assignments`
-  creates both tables and backfills each of them from `UserStore` exactly once. Existing
-  `UserStore` rows are never modified or deleted.
-- A store may appear in both new assignments; each table keeps its own row, and the union
-  used for display and for availability is deduplicated.
-- Editing one assignment rewrites only that assignment. The user-management form submits the
-  two keys separately, and the update command only replaces the assignment whose key is
-  present in the payload.
-- Both new tables cascade on user and store delete, and are unique on `(userId, storeId)`.
+- `orders.create` declares `inventory.stock.view` **in the same store** as a
+  catalogue prerequisite, so the order set is always a subset of the stock
+  set. Granting order creation in a store automatically makes that store's
+  stock visible there; the converse is not true.
+- Stock visibility is **not** inventory management. `inventory.stock.view`
+  never satisfies `inventory.view` (the Inventory pages' scope, resolved
+  separately by `resolveInventoryViewStoreIds()`), and `inventory.view`
+  never substitutes for stock visibility.
+- Membership alone grants nothing: holding a `UserStoreRole` row in a store
+  without the permission is not access to either scope, and selecting a
+  store as active never grants a permission the caller lacks there.
+- Both scopes are restricted to **active, non-deleted stores** at resolution
+  time, so a stale assignment to a closed branch can never widen access.
 
 ### Administrators
 
-An administrator implicitly holds **all active stores** for both scopes. No assignment rows
-are created for them, and none are required: `resolveStoreScopes()` returns empty arrays for
-an administrator, and every consumer treats an empty list as "all active stores" — exactly
-the existing convention for `SessionUser.storeIds`. Authorization is therefore not weakened:
-a non-administrator without a row simply cannot use that store for either scope.
+A Super Administrator holds every STORE permission in every active store, so
+both scopes resolve to all active store ids automatically. No rows need to
+exist for them beyond their account.
 
 ### Resolution
 
-`src/lib/auth/store-scopes.ts` exposes `resolveStoreScopes(user)`, which is memoised per
-request (React `cache()`) so a single server action or loader resolves the scopes once:
+`src/lib/auth/store-scopes.ts` exposes `resolveStoreScopes(user)`, which is
+memoised per request (React `cache()`) so a single server action or loader
+resolves the scopes once:
 
-- `orderStoreIds` — administrator → all active store ids; otherwise the `UserOrderStore` rows.
-- `stockViewStoreIds` — administrator → all active store ids; otherwise the `UserStockViewStore` rows.
+- `orderStoreIds` — stores holding `orders.create`, restricted to active stores.
+- `stockViewStoreIds` — stores holding `inventory.stock.view`, restricted to active stores.
 - `visibleStoreIds` — the deduplicated union of both, which is what availability and the
   Stock page use.
 - `canOrderFrom(storeId)` / `requireOrderStore(storeId)` — the order-creation check.
 
-Store ids that are unknown or inactive are dropped at resolution time, so a stale assignment
-can never widen access.
-
 ## 2. `inventory.stock.view` ("View Stock")
 
-- Registered in `src/lib/permissions/index.ts` (`PermissionKey` union + `PERMISSIONS` array),
+- Registered in `src/lib/permissions/catalogue.ts` (the `PermissionKey` union + catalogue),
   group **Inventory**, `adminOnly: false`.
 - Seeded by `prisma/seed.ts` and `scripts/seed-production.ts`, which both iterate `PERMISSIONS`.
 - Grantable through the existing role/permission administration screens.

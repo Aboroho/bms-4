@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const schema = readFileSync('prisma/schema.prisma', 'utf8');
-const migration = readFileSync('prisma/migrations/20261226120000_init/migration.sql', 'utf8');
+const migration = readFileSync('prisma/migrations/20261001000000_first_production_baseline/migration.sql', 'utf8');
 const migrationLock = readFileSync('prisma/migrations/migration_lock.toml', 'utf8');
 
 describe('PostgreSQL baseline migration', () => {

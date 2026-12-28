@@ -30,7 +30,12 @@ function pngUpload(): Request {
 beforeEach(() => {
   vi.clearAllMocks();
   session.getSessionUser.mockResolvedValue({ id: 'user-1', name: 'Tester', isSuperAdmin: false });
-  context.getMediaContext.mockResolvedValue({ urlConfig: { baseMediaUrl: '' } });
+  // The route reads settings.maxFileSizeBytes for its pre-parse length gate,
+  // so the mock mirrors the real MediaContext shape (settings always present).
+  context.getMediaContext.mockResolvedValue({
+    urlConfig: { baseMediaUrl: '' },
+    settings: { maxFileSizeBytes: 5 * 1024 * 1024, maxFilesPerUpload: 10 },
+  });
   assets.uploadAssetBuffer.mockResolvedValue(fakeAsset);
 });
 

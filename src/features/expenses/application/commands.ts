@@ -8,14 +8,23 @@ import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { refreshAccountingBatchSummary } from '@/features/financials/server';
 import { deleteExpenseSchema, validatedCreateExpenseSchema, validatedUpdateExpenseSchema } from '@/features/expenses/schemas/expenses.schema';
-import { EXPENSE_SELECT, ExpenseRecord, requireExpensePermission } from './queries';
-import { hasStoreAccess } from '@/lib/auth/authorize';
+import { EXPENSE_SELECT, ExpenseRecord } from './queries';
+import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 export async function createExpense(user: SessionUser, raw: unknown): Promise<ExpenseRecord> {
-  requireExpensePermission(user, 'expenses.create');
+  // Denial outranks validation (the action-guard invariant): authorize the
+  // claimed target store from the raw payload before schema parsing, then
+  // re-check authoritatively on the parsed input below.
+  const claimedStoreId =
+    typeof raw === 'object' && raw !== null ? (raw as { storeId?: unknown }).storeId : undefined;
+  if (typeof claimedStoreId === 'string' && claimedStoreId && !canInStore(user, claimedStoreId, 'expenses.create')) {
+    throw new ForbiddenError('You need the "expenses.create" permission in that store to manage expenses.');
+  }
   const input = validatedCreateExpenseSchema.parse(raw);
-  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!canInStore(user, input.storeId, 'expenses.create')) {
+    throw new ForbiddenError('You need the "expenses.create" permission in that store to manage expenses.');
+  }
   await validateStore(input.storeId);
   await validateSalaryUser(input.salaryUserId ?? null);
 
@@ -56,15 +65,19 @@ export async function createExpense(user: SessionUser, raw: unknown): Promise<Ex
 }
 
 export async function updateExpense(user: SessionUser, raw: unknown): Promise<ExpenseRecord> {
-  requireExpensePermission(user, 'expenses.edit');
   const input = validatedUpdateExpenseSchema.parse(raw);
-  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
   await validateStore(input.storeId);
   await validateSalaryUser(input.salaryUserId ?? null);
 
   return prisma.$transaction(async (tx) => {
     const current = await tx.expense.findUnique({ where: { id: input.expenseId }, select: EXPENSE_SELECT });
     if (!current) throw new NotFoundError('Expense');
+    // The expense's current store and its destination store must both grant
+    // the edit permission — moving an expense into a store the user cannot
+    // manage expenses in is denied, as is editing one they cannot manage.
+    if (!canInStore(user, current.storeId, 'expenses.edit') || !canInStore(user, input.storeId, 'expenses.edit')) {
+      throw new ForbiddenError('You need the "expenses.edit" permission in that store to manage expenses.');
+    }
     assertMutable(current);
     const changed = await tx.expense.updateMany({
       where: { id: current.id, accountingStatus: 'NOT_ACCOUNTED' },
@@ -96,11 +109,13 @@ export async function updateExpense(user: SessionUser, raw: unknown): Promise<Ex
 }
 
 export async function deleteExpense(user: SessionUser, raw: unknown): Promise<void> {
-  requireExpensePermission(user, 'expenses.delete');
   const input = deleteExpenseSchema.parse(raw);
   await prisma.$transaction(async (tx) => {
     const current = await tx.expense.findUnique({ where: { id: input.expenseId }, select: EXPENSE_SELECT });
     if (!current) throw new NotFoundError('Expense');
+    if (!canInStore(user, current.storeId, 'expenses.delete')) {
+      throw new ForbiddenError('You need the "expenses.delete" permission in that store to manage expenses.');
+    }
     assertMutable(current);
     const deleted = await tx.expense.deleteMany({ where: { id: current.id, accountingStatus: 'NOT_ACCOUNTED' } });
     if (deleted.count !== 1) throw new ConflictError('This expense was accounted while it was being deleted.');

@@ -79,6 +79,13 @@ services:
       # never point this outside the mount or uploads would not persist.
       UPLOAD_DIR: /app/storage
       MAX_UPLOAD_BYTES: ${MAX_UPLOAD_BYTES:-5242880}
+      # Media library: S3 credentials (env-only secrets, never settings JSON;
+      # empty = local storage / instance credentials) and the recycle-bin
+      # purge cron secret (>= 32 bytes; the cron route fails closed without it).
+      MEDIA_S3_ACCESS_KEY_ID: ${MEDIA_S3_ACCESS_KEY_ID:-}
+      MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:-}
+      MEDIA_S3_SESSION_TOKEN: ${MEDIA_S3_SESSION_TOKEN:-}
+      MEDIA_CRON_SECRET: ${MEDIA_CRON_SECRET:-}
     ports:
       - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
     volumes:

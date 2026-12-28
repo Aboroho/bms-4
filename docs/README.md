@@ -21,9 +21,9 @@ catalogue are the source of truth when anything here disagrees.
 - [Data-preserving upgrades](operations/data-preserving-upgrades.md) — how
   schema changes reach real databases without risking business data, including
   the single-baseline migration model.
-- [Permission adoption procedure](permission-adoption-procedure.md) — how the
-  permission baseline reaches fresh and pre-existing databases, with the
-  reviewed data-preserving SQL in [sql/permission-baseline-adoption.sql](sql/permission-baseline-adoption.sql).
+- [Permission adoption procedure](permission-adoption-procedure.md) — the
+  first-production permission bootstrap: baseline initialisation, role
+  seeding, and how the store scopes are derived from permissions.
 
 ## Contents
 
@@ -59,7 +59,6 @@ catalogue are the source of truth when anything here disagrees.
 - `permission-matrix.md`
 - `purchase-workflow.md`
 - `security-performance.md`
-- `sql/permission-baseline-adoption.sql`
 - `stock-visibility.md`
 - `unified-conversations.md`
 - `user-journeys.md`

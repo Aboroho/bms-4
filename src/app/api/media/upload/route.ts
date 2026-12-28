@@ -22,12 +22,24 @@ async function postMediaUpload(request: Request) {
   } catch {
     return NextResponse.json({ error: 'You do not have permission to upload media.' }, { status: 403 });
   }
+  const context = await getMediaContext();
+  // Pre-parse length gate: formData() buffers the whole multipart body, so
+  // an honestly declared oversized request is refused before parsing
+  // (+1 MiB multipart overhead; per-file caps still apply after parsing).
+  const declaredLength = Number(request.headers.get('content-length'));
+  const maxDeclaredBytes =
+    context.settings.maxFilesPerUpload * context.settings.maxFileSizeBytes + 1024 * 1024;
+  if (Number.isFinite(declaredLength) && declaredLength > maxDeclaredBytes) {
+    return NextResponse.json(
+      { error: 'The upload exceeds the maximum size for this request.' },
+      { status: 400 },
+    );
+  }
   const formData = await request.formData().catch(() => null);
   if (!formData) return NextResponse.json({ error: 'Invalid upload request.' }, { status: 400 });
   const files = formData.getAll('file').filter((v): v is File => v instanceof File);
   if (files.length === 0) return NextResponse.json({ error: 'No file uploaded.' }, { status: 400 });
 
-  const context = await getMediaContext();
   if (files.length > context.settings.maxFilesPerUpload) {
     return NextResponse.json(
       { error: `You can upload at most ${context.settings.maxFilesPerUpload} files at once.` },

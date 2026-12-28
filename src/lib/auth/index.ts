@@ -27,16 +27,23 @@ function trustedOrigins(): string[] {
     .map((value) => value.trim())
     .filter(Boolean);
   const defaults = ['http://localhost:3000', 'http://127.0.0.1:3000'];
-  // Loopback dev/test servers (preview on 3003, the e2e orchestrator on 3100).
-  // Trusting loopback origins is CSRF-safe: a remote page cannot forge an
-  // Origin header, and only local tooling ever sends these.
-  for (const port of [3003, 3100]) {
-    defaults.push(`http://localhost:${port}`, `http://127.0.0.1:${port}`);
-  }
   if (process.env.BETTER_AUTH_URL) defaults.push(process.env.BETTER_AUTH_URL);
-  // Host-suffix patterns for the hosted preview domains (http and https).
-  for (const suffix of ['.e2b.app', '.arena.ai']) {
-    defaults.push(`https://*${suffix}`, `http://*${suffix}`);
+  /*
+   * Sandbox/preview conveniences are DEVELOPMENT-ONLY: in production the
+   * preview host suffixes are NOT trusted (anyone can register a subdomain),
+   * and loopback test ports are not trusted either. Preview/test deployments
+   * that need their origin trusted set BETTER_AUTH_TRUSTED_ORIGINS explicitly
+   * (the e2e/perf orchestrators already do).
+   */
+  if (process.env.NODE_ENV !== 'production') {
+    // Loopback dev/test servers (preview on 3003, the e2e orchestrator on 3100).
+    for (const port of [3003, 3100]) {
+      defaults.push(`http://localhost:${port}`, `http://127.0.0.1:${port}`);
+    }
+    // Host-suffix patterns for the hosted preview domains (http and https).
+    for (const suffix of ['.e2b.app', '.arena.ai']) {
+      defaults.push(`https://*${suffix}`, `http://*${suffix}`);
+    }
   }
   return Array.from(new Set([...defaults, ...configured]));
 }

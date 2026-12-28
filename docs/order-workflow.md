@@ -75,11 +75,11 @@ In Return & delivery, each allocation's **Status transition history** is collaps
 
 ## Order-creation store scope
 
-Order creation is authorised only by the dedicated **order-creation store assignments** (`UserOrderStore`, resolved by `resolveStoreScopes` → `orderStoreIds`). Legacy `UserStore` membership, `primaryStoreId` and the store-selection cookie never grant order-creation access, and `inventory.view` never substitutes for stock visibility. See [`stock-visibility.md`](stock-visibility.md) for the three-scope model.
+Order creation is authorised only by the **order-creation store scope**: the stores where the caller's roles grant `orders.create`, resolved server-side by `resolveStoreScopes` → `orderStoreIds` and restricted to active stores. There is no separate assignment table; store membership (`UserStoreRole` rows without the permission), `primaryStoreId` and the store-selection cookie never grant order-creation access, and `inventory.view` never substitutes for stock visibility. See [`stock-visibility.md`](stock-visibility.md) for the scope model.
 
 - `/orders/new` lists only assigned stores, defaults the store selector to an assigned store, and renders a clear refusal instead of the form when the account has no order-creation store.
 - The Create Order entries (sidebar navigation, Orders header, Overview quick links and mobile FAB) are hidden when there is no order-creation store assignment.
-- `createOrder` independently enforces `orders.create` **and** `scopes.orderStoreIds.includes(input.storeId)`; a zero-assignment account cannot create an order through any path.
+- `createOrder` independently enforces the order-creation scope (`scopes.orderStoreIds.includes(input.storeId)`) **and** the channel permission in the target store (`canInStore(user, input.storeId, orders.create.<channel>)`); an account holding `orders.create` in no store cannot create an order through any path.
 
 ## Post-dispatch outcomes
 

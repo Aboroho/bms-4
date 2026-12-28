@@ -16,7 +16,7 @@ jobs:
   checks:
     name: Typecheck, lint, tests, architecture, build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     env:
       # Build-time placeholder; the app is not booted against a live database in CI.
       DATABASE_URL: postgresql://user:pass@127.0.0.1:5432/bms_test
@@ -58,6 +58,140 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  # Full-database lint: validates the Prisma schema, applies the single
+  # first-production baseline to a COMPLETELY EMPTY PostgreSQL, asserts the
+  # schema matches the baseline (tables/enums/columns plus the database-only
+  # CHECK, partial unique index, cache functions and triggers), proves a
+  # second deploy is a no-op, and boots the production seed. This is the
+  # first-production release gate: if this job fails, the release cannot be
+  # initialised from an empty database.
+  db-baseline:
+    name: Fresh-database baseline
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bms
+          POSTGRES_PASSWORD: bmspass
+          POSTGRES_DB: bms_baseline_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bms" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://bms:bmspass@127.0.0.1:5432/bms_baseline_test?schema=public
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Validate schema
+        run: npx prisma validate
+      - name: Generate Prisma client
+        run: npx prisma generate
+      - name: Apply baseline to the empty database
+        run: npx prisma migrate deploy
+      - name: Verify baseline objects
+        run: node scripts/verify-db-baseline.mjs
+      - name: Second deploy must be a no-op
+        run: npx prisma migrate deploy
+      - name: Migration status must be clean
+        run: npx prisma migrate status
+      - name: Production seed against the fresh baseline
+        env:
+          NODE_ENV: production
+          SEED_ADMIN_EMAIL: admin@example.test
+          SEED_ADMIN_NAME: Release Admin
+          SEED_ADMIN_USERNAME: releaseadmin
+          SEED_ADMIN_PASSWORD: release-admin-password-123
+          SEED_STORE_NAME: Main Store
+          SEED_STORE_CODE: MAIN
+        run: npm run db:seed:prod
+
+  # Integration tests against an isolated PostgreSQL created fresh by the
+  # test-db script (migrate deploy on an empty database, then the suite).
+  integration:
+    name: Integration tests (PostgreSQL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: bms
+          POSTGRES_PASSWORD: bmspass
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U bms" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgresql://bms:bmspass@127.0.0.1:5432/bms_integration_test?schema=public
+      TEST_DB_NAME: bms_integration_test
+      TEST_DB_RESET_CONFIRM: bms_integration_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Prepare isolated test database
+        run: node scripts/test-db.mjs
+      - name: Integration tests
+        run: npm run test:integration
+
+  # Real-browser E2E. scripts/e2e-browser.mjs extracts the npm-hosted Chromium
+  # (@sparticuz/chromium, Amazon Linux shared libraries) under /tmp and starts
+  # its OWN disposable embedded-PostgreSQL on port 5434 (named bms_e2e_test),
+  # so no service container is needed here. The browser is launched by
+  # Playwright with executablePath pointing at the extracted binary, because
+  # Playwright's own Chromium build needs the apt libraries this runner image
+  # lacks; scripts/e2e-browser.mjs installs a launch-option shim for that.
+  e2e:
+    name: Browser E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # --ignore-scripts skips the symlink install script that
+      # @embedded-postgres/linux-x64 needs at runtime; run it explicitly.
+      - name: Prepare embedded PostgreSQL binaries
+        run: npm rebuild @embedded-postgres/linux-x64
+      - name: Browser E2E suite
+        env:
+          # The orchestrator's embedded PostgreSQL listens on 5434 (default);
+          # point it at a fresh port so a stray listener cannot collide.
+          E2E_PG_PORT: "55434"
+          E2E_WEB_PORT: "3100"
+        run: npm run test:e2e:browser
+
+  # Runtime dependency audit: high/critical findings in PRODUCTION
+  # dependencies fail the build. Dev-only transitive findings are reported
+  # but must not block (npm audit --omit=dev governs the exit code).
+  dependency-audit:
+    name: Dependency audit (production)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
 
   # Lightweight query-budget suite on pull requests: it seeds a small dataset
   # (120 orders) and asserts database round-trip budgets, so an N+1 or an

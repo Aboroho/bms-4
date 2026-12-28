@@ -49,32 +49,33 @@ npx prisma migrate status
 - If a migration fails, fix it forward (a new migration); do not edit an
   already-applied migration file.
 
-## Migration history consolidation (2026-12-26)
+## First-production baseline
 
-The checked-in migration history is now a **single baseline migration**,
-`prisma/migrations/20261226120000_init/migration.sql`, generated from the
-current `prisma/schema.prisma`. It contains every table, enum, index, foreign
-key and constraint, plus the database-only SQL block appended at the end of
-the file (the inventory typed-line `CHECK`, the Ready Parcel partial unique
-index, and the order-cache invalidation functions/triggers) preserved from
-the previous history.
+The checked-in migration history is a **single baseline migration**,
+`prisma/migrations/20261001000000_first_production_baseline/migration.sql`,
+generated from an empty datamodel (`prisma migrate diff --from-empty
+--to-schema prisma/schema.prisma --script`) plus the database-only SQL block
+appended at the end of the file (the inventory typed-line `CHECK`, the Ready
+Parcel partial unique index, and the order-cache invalidation
+functions/triggers) carried over from the previous history. Earlier
+incremental histories and one-off data backfills were deliberately discarded:
+**there is no production database yet**, and the baseline's job is to
+initialise a completely empty PostgreSQL for the first production deployment.
 
 Consequences operators must respect:
 
-- **Fresh databases** (development, test, new deployments) are provisioned by
-  `prisma migrate deploy` applying the baseline, followed by the appropriate
-  seed. This is the only supported use of the baseline.
-- **Existing databases created from earlier migration histories are not
-  compatible.** Their `_prisma_migrations` records describe a different
-  history, and `migrate deploy` would try to apply the baseline on top of a
-  populated schema. Do **not** run `db:migrate` against such a database, and
-  do not reset it to make the baseline fit unless every row is expendable.
-- Bringing an existing business database to the current schema requires a
-  separately reviewed, data-preserving migration plan for that database —
-  backup first, transform in place, verify row counts and invariants, then
-  register the baseline as applied. The reviewed permission-schema adoption
-  path in `docs/permission-adoption-procedure.md` (with
-  `docs/sql/permission-baseline-adoption.sql`) covers databases that predate
-  the Phase-2 permission schema; anything newer needs its own reviewed diff.
-- New schema changes after this consolidation follow the normal forward-only
+- **First production (and every fresh database)** is provisioned by
+  `prisma migrate deploy` applying the baseline, then the production seed
+  (`npm run db:seed:prod`). Verify the result with
+  `node scripts/verify-db-baseline.mjs` and `npx prisma migrate status`.
+  CI proves this path on every push/pull request (the `db-baseline` job).
+- **Databases created after first production** carry their history forward
+  normally: new schema changes are new forward-only migrations appended after
+  the baseline, applied with `migrate deploy`. Never edit the baseline (or any
+  applied migration) once a database that matters has applied it.
+- A database populated from any earlier, pre-baseline history is **not** a
+  supported upgrade source: there is nothing to preserve from it for the
+  first production release. Do not run `db:migrate` against such a database,
+  and do not reset it to make the baseline fit unless every row is expendable.
+- New schema changes after first production follow the normal forward-only
   flow: `db:migrate:dev` locally, review, commit, then `migrate deploy`.

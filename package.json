@@ -105,5 +105,10 @@
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "effect": "3.22.6",
+    "mysql2": "3.27.0",
+    "postcss": "8.5.35"
   }
 }

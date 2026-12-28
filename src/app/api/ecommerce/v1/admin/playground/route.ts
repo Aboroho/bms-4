@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { apiFailure, apiSuccess, ApiRequestError, requireApiPermission, requireApiUser } from '@/lib/api/http';
 import { withApiCors } from '@/lib/api/cors';
+import { readBoundedBody } from '@/lib/api/bounded-body';
 import { handleEcommerceApiRequest } from '@/lib/ecommerce/api';
 import { createShortLivedPlaygroundCredential, deleteShortLivedPlaygroundCredential, getEcommerceSiteAdmin } from '@/features/ecommerce/server';
 import {
@@ -83,6 +84,8 @@ function sanitize(value: unknown): unknown {
 const RETURNED_RESPONSE_HEADERS = ['content-type', 'cache-control', 'etag', 'content-disposition', 'retry-after', 'vary'] as const;
 
 const PLAYGROUND_BASE_URL = new URL('https://playground.invalid/');
+/** Playground payloads are small JSON documents; cap the streamed body at 1 MiB. */
+const MAX_PLAYGROUND_BODY_BYTES = 1024 * 1024;
 const SECRET_QUERY_KEYS = new Set(['token', 'apikey', 'accesstoken', 'password', 'secret', 'signature', 'key', 'auth', 'authorization']);
 const OPENAPI_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']);
 const SAFE_CUSTOM_HEADERS = new Set(['if-match', 'if-none-match', 'accept-language', 'x-requested-with']);
@@ -218,7 +221,21 @@ async function handle(request: Request): Promise<Response> {
   try {
     user = await requireApiUser(request);
     requireApiPermission(user, 'ecommerce.playground');
-    const input = playgroundRequestSchema.parse(await request.json());
+    // Stream-cap the body before parsing: `request.json()` would buffer an
+    // arbitrarily large payload whole. The cap mirrors the Meta webhook.
+    const rawBody = await readBoundedBody(request, MAX_PLAYGROUND_BODY_BYTES);
+    if (!rawBody.ok) {
+      throw rawBody.reason === 'too-large'
+        ? new ApiRequestError(413, 'PAYLOAD_TOO_LARGE', 'The playground request body exceeds 1 MiB.')
+        : new ApiRequestError(400, 'VALIDATION', 'The playground request body could not be read completely.');
+    }
+    let jsonBody: unknown;
+    try {
+      jsonBody = JSON.parse(new TextDecoder().decode(rawBody.body)) as unknown;
+    } catch {
+      throw new ApiRequestError(422, 'VALIDATION', 'The playground request body must be valid JSON.');
+    }
+    const input = playgroundRequestSchema.parse(jsonBody);
 
     // The site must be one this user may access. This is resolved and
     // authorized server-side — a site id in the request is never proof of access.

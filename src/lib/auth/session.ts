@@ -146,11 +146,13 @@ export async function loadUser(userId: string): Promise<SessionUser | null> {
         },
       },
       storeRoleAssignments: {
-        // Soft-deleted stores are excluded from every session: the assignment
-        // row itself is preserved (soft deletion never removes it), but it no
-        // longer grants a store scope, appears in the switcher, or resolves as
-        // the active store. Restoring the store brings the scope back.
-        where: { store: { deletedAt: null } },
+        // Inactive and soft-deleted stores are excluded from every session:
+        // the assignment row itself is preserved, but it no longer grants a
+        // store scope, appears in the switcher, or resolves as the active
+        // store. Reactivating (or restoring) the store brings the scope back.
+        // Because the exclusion happens here, a stale or forged active-store
+        // cookie naming an inactive/deleted store can never resolve to it.
+        where: { store: { deletedAt: null, isActive: true } },
         orderBy: { storeId: 'asc' },
         select: {
           storeId: true,
@@ -252,10 +254,10 @@ export async function resolveActiveStore(user: SessionUser, storeId?: string | n
   }
 
   // The cookie is only honoured for a store the user actually holds a Store
-  // Role in — a forged cookie can never widen access. Soft-deleted stores hold
-  // no resolvable scope (their assignments are filtered out when the session is
-  // built), so a stale cookie pointing at a deleted store is safely ignored and
-  // the user's next permitted store resolves instead.
+  // Role in — a forged cookie can never widen access. Inactive and
+  // soft-deleted stores hold no resolvable scope (their assignments are
+  // filtered out when the session is built), so a stale cookie pointing at one
+  // is safely ignored and the user's next permitted store resolves instead.
   if (fromCookie && assigned.has(fromCookie)) return fromCookie;
   return user.storeRoles[0]?.storeId ?? null;
 }
@@ -401,5 +403,9 @@ export async function getStoreContext(): Promise<StoreContext> {
     return { stores, activeStoreId: 'all', isAllStores: true };
   }
   const resolved = await resolveActiveStore(user, requested && requested !== 'all' ? requested : null);
-  return { stores, activeStoreId: resolved ?? '', isAllStores: false };
+  // Final validation against the selectable set: a stale cookie (or a session
+  // built before a store was deactivated) must never leave an inactive,
+  // deleted, or unassigned store selected.
+  const activeStoreId = resolved && allowed.has(resolved) ? resolved : (stores[0]?.id ?? resolved ?? '');
+  return { stores, activeStoreId, isAllStores: false };
 }

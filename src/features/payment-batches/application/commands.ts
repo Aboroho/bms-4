@@ -23,8 +23,7 @@ import {
   renamePaymentBatchSchema,
   resyncPaymentBatchSchema,
 } from '@/features/payment-batches/schemas/payment-batches.schema';
-import { requirePaymentBatchPermission } from './queries';
-import { hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**
@@ -101,9 +100,16 @@ async function refreshPaymentBatchTotals(tx: Tx, paymentBatchId: string): Promis
 }
 
 export async function createPaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string; orderCount: number }> {
-  requirePaymentBatchPermission(user, 'payments.batches.create');
+  // Denial outranks validation (the action-guard invariant): authorize the
+  // claimed target store from the raw payload before schema parsing, then
+  // re-check authoritatively on the parsed input below.
+  const claimedStoreId =
+    typeof raw === 'object' && raw !== null ? (raw as { storeId?: unknown }).storeId : undefined;
+  if (typeof claimedStoreId === 'string' && claimedStoreId && !canInStore(user, claimedStoreId, 'payments.batches.create')) {
+    throw new ForbiddenError('You need the "payments.batches.create" permission in that store for this action.');
+  }
   const input = createPaymentBatchSchema.parse(raw);
-  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!canInStore(user, input.storeId, 'payments.batches.create')) throw new ForbiddenError('You need the "payments.batches.create" permission in that store for this action.');
   if (input.orderIds.length === 0) throw new ValidationError('Select at least one eligible order.');
 
   return prisma.$transaction(async (tx) => {
@@ -209,11 +215,10 @@ export async function createPaymentBatch(user: SessionUser, raw: unknown): Promi
  * reported before the sync but are never used as a fallback afterwards.
  */
 export async function resyncPaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; orderCount: number; staleBefore: number }> {
-  requirePaymentBatchPermission(user, 'payments.batches.manage');
   const input = resyncPaymentBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
     const rows = await tx.paymentBatchOrder.findMany({
       where: { paymentBatchId: batch.id },
       select: { id: true, orderId: true, isStale: true },
@@ -282,11 +287,10 @@ export async function addOrdersToPaymentBatch(
   user: SessionUser,
   raw: unknown,
 ): Promise<{ id: string; orderIds: string[]; orderCodes: string[] }> {
-  requirePaymentBatchPermission(user, 'payments.batches.manage');
   const input = addPaymentBatchOrdersSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
 
     const orderIds = [...input.orderIds].sort();
     for (const orderId of orderIds) {
@@ -371,11 +375,10 @@ export async function addOrdersToPaymentBatch(
 }
 
 export async function removeOrderFromPaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; orderId: string }> {
-  requirePaymentBatchPermission(user, 'payments.batches.manage');
   const input = removePaymentBatchOrderSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
     if (!(await lockOrderRow(tx, input.orderId))) throw new NotFoundError('Order');
     const row = await tx.paymentBatchOrder.findUnique({
       where: { orderId: input.orderId },
@@ -400,11 +403,10 @@ export async function removeOrderFromPaymentBatch(user: SessionUser, raw: unknow
 }
 
 export async function renamePaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; title: string | null }> {
-  requirePaymentBatchPermission(user, 'payments.batches.manage');
   const input = renamePaymentBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
     const title = input.title?.trim() || null;
     await tx.paymentBatch.update({ where: { id: batch.id }, data: { title } });
     await recordActivity(tx, user, {
@@ -421,11 +423,10 @@ export async function renamePaymentBatch(user: SessionUser, raw: unknown): Promi
 }
 
 export async function deletePaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string }> {
-  requirePaymentBatchPermission(user, 'payments.batches.manage');
   const input = deletePaymentBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
-    if (!hasStoreAccess(user, batch.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
     if (batch.accountingBatchId) {
       await tx.paymentBatch.update({ where: { id: batch.id }, data: { accountingBatchId: null } });
       await refreshAccountingBatchSummary(tx, batch.accountingBatchId);

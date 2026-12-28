@@ -69,4 +69,4 @@ Store
 
 ## Migration caveat
 
-The single baseline migration (`20261226120000_init`) includes the payment enums, order payment columns/indexes, payment tables, analytics config and visitor sessions. Databases created before the consolidation are not upgraded by it (see [data-preserving upgrades](operations/data-preserving-upgrades.md)).
+The single baseline migration (`20261001000000_first_production_baseline`) includes the payment enums, order payment columns/indexes, payment tables, analytics config and visitor sessions. It provisions new, empty databases; schema changes after first production are appended as forward-only migrations (see [data-preserving upgrades](operations/data-preserving-upgrades.md)).

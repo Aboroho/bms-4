@@ -1,8 +1,6 @@
 import 'server-only';
 
 import crypto from 'node:crypto';
-import { lookup } from 'node:dns/promises';
-import net from 'node:net';
 
 import type { MediaAsset, Prisma } from '@prisma/client';
 
@@ -25,6 +23,7 @@ import {
 } from '../domain/keys';
 import type { MediaContext } from './context';
 import { assertFolderLive, folderById, folderPath } from './folders';
+import { fetchMediaUrl } from '../infrastructure/safe-fetch';
 
 type Tx = Prisma.TransactionClient;
 
@@ -503,54 +502,18 @@ export async function resolveAssetForKey(key: string): Promise<ResolvedMediaObje
 
 // ---------------------------------------------------------------------------
 // Import from URL (SSRF-guarded): explicit user action, never automatic.
+// Resolution, classification, DNS pinning, redirect re-validation, timeouts
+// and streaming size enforcement live in `../infrastructure/safe-fetch`
+// (`fetchMediaUrl`); this layer adds content validation via the normal
+// upload pipeline (magic-byte sniffing is authoritative there).
 
-function isPrivateAddress(ip: string): boolean {
-  if (net.isIP(ip) === 6) {
-    const lower = ip.toLowerCase();
-    return lower === '::1' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe8') || lower.startsWith('fe9') || lower.startsWith('fea') || lower.startsWith('feb') || lower === '::';
-  }
-  const parts = ip.split('.').map(Number);
-  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
-  const [a, b] = parts;
-  return (
-    a === 0 || a === 10 || a === 127 ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 169 && b === 254) ||
-    (a === 100 && b >= 64 && b <= 127) ||
-    a >= 224
-  );
-}
-
-async function assertPublicFetchTarget(rawUrl: string): Promise<URL> {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new DomainError('Enter a valid http(s) URL to import.', 'VALIDATION');
-  }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new DomainError('Only http(s) URLs can be imported.', 'VALIDATION');
-  }
-  if (parsed.username || parsed.password) {
-    throw new DomainError('URLs with embedded credentials cannot be imported.', 'VALIDATION');
-  }
-  const hostname = parsed.hostname.toLowerCase();
-  if (hostname === 'localhost' || hostname.endsWith('.local') || hostname.endsWith('.internal')) {
-    throw new DomainError('That URL points to a non-public host and cannot be imported.', 'MEDIA_IMPORT_BLOCKED');
-  }
-  if (net.isIP(hostname)) {
-    if (isPrivateAddress(hostname)) {
-      throw new DomainError('That URL points to a non-public address and cannot be imported.', 'MEDIA_IMPORT_BLOCKED');
-    }
-    return parsed;
-  }
-  const records = await lookup(hostname, { all: true }).catch(() => []);
-  if (records.length === 0) throw new DomainError('The URL host could not be resolved.', 'VALIDATION');
-  if (records.some((record) => isPrivateAddress(record.address))) {
-    throw new DomainError('That URL resolves to a non-public address and cannot be imported.', 'MEDIA_IMPORT_BLOCKED');
-  }
-  return parsed;
+function declaredContentTypeAllowed(declared: string, allowedMimeTypes: readonly string[]): boolean {
+  const base = declared.split(';')[0]?.trim().toLowerCase();
+  if (!base || base === 'application/octet-stream') return true;
+  return allowedMimeTypes.some((allowed) => {
+    const pattern = allowed.trim().toLowerCase();
+    return pattern === base || (pattern.endsWith('/*') && base.startsWith(pattern.slice(0, -1)));
+  });
 }
 
 export async function importAssetFromUrl(
@@ -558,42 +521,19 @@ export async function importAssetFromUrl(
   context: MediaContext,
   input: { url: string; folderId: string | null; filename?: string },
 ): Promise<MediaAsset> {
-  let target = await assertPublicFetchTarget(input.url);
-  let response: Response | null = null;
-  for (let hop = 0; hop <= 3; hop += 1) {
-    response = await fetch(target, {
-      redirect: 'manual',
-      signal: AbortSignal.timeout(20_000),
-      headers: { accept: 'image/*,application/pdf,*/*;q=0.1' },
-    }).catch(() => null);
-    if (!response) throw new DomainError('The URL could not be downloaded.', 'MEDIA_IMPORT_FAILED');
-    if (response.status >= 300 && response.status < 400) {
-      const location = response.headers.get('location');
-      if (!location) throw new DomainError('The URL redirected without a destination.', 'MEDIA_IMPORT_FAILED');
-      target = await assertPublicFetchTarget(new URL(location, target).toString());
-      continue;
-    }
-    break;
+  const downloaded = await fetchMediaUrl(input.url, {
+    maxBytes: context.settings.maxFileSizeBytes,
+    timeoutMs: 20_000,
+    headers: { accept: 'image/*,application/pdf,*/*;q=0.1' },
+  });
+  if (downloaded.status < 200 || downloaded.status >= 300) {
+    throw new DomainError(`Download failed (HTTP ${downloaded.status}).`, 'MEDIA_IMPORT_FAILED');
   }
-  if (!response || !response.ok || !response.body) {
-    throw new DomainError(`Download failed (HTTP ${response?.status ?? 'error'}).`, 'MEDIA_IMPORT_FAILED');
+  const declaredMimeType = downloaded.headers['content-type'] ?? '';
+  if (!declaredContentTypeAllowed(declaredMimeType, context.settings.allowedMimeTypes)) {
+    throw new DomainError('The URL did not return an allowed file type.', 'MEDIA_TYPE_NOT_ALLOWED');
   }
-  const maxBytes = context.settings.maxFileSizeBytes;
-  const chunks: Buffer[] = [];
-  let total = 0;
-  const reader = response.body.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      throw new DomainError(`The downloaded file exceeds the ${formatBytes(maxBytes)} import limit.`, 'MEDIA_FILE_TOO_LARGE');
-    }
-    chunks.push(Buffer.from(value));
-  }
-  const body = Buffer.concat(chunks);
-  const fromUrl = target.pathname.split('/').pop() ?? '';
+  const fromUrl = downloaded.finalUrl.pathname.split('/').pop() ?? '';
   let decoded = fromUrl;
   try {
     decoded = decodeURIComponent(fromUrl);
@@ -604,8 +544,7 @@ export async function importAssetFromUrl(
   return uploadAssetBuffer(user, context, {
     folderId: input.folderId,
     filename,
-    declaredMimeType: response.headers.get('content-type') ?? '',
-    body,
+    declaredMimeType,
+    body: downloaded.body,
   });
 }
-

@@ -7,7 +7,7 @@ import { recordActivity } from '@/lib/activity';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { parseBusinessDate } from '@/lib/dates';
 import { applyMovements, reverseMovements } from '@/features/inventory/application/movement.service';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 
@@ -137,10 +137,7 @@ export async function postTransferInTx(
 }
 
 export async function createTransfer(user: SessionUser, input: TransferInput): Promise<{ id: string; code: string }> {
-  if (!user.isSuperAdmin && !can(user, 'transfers.create')) {
-    throw new ForbiddenError('You need the "transfers.create" permission to transfer stock.');
-  }
-  requireStores(user, input.fromStoreId, input.toStoreId);
+  requireStores(user, input.fromStoreId, input.toStoreId, 'transfers.create');
 
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'transfer.create');
@@ -173,9 +170,6 @@ export async function reverseTransfer(
   user: SessionUser,
   input: { transferId: string; reason: string },
 ): Promise<{ code: string }> {
-  if (!user.isSuperAdmin && !can(user, 'transfers.reverse')) {
-    throw new ForbiddenError('You need the "transfers.reverse" permission to reverse a transfer.');
-  }
   if (input.reason.trim().length < 5) throw new ValidationError('A reason of at least 5 characters is required.', { reason: ['Required'] });
 
   return withTransaction(async (tx) => {
@@ -184,7 +178,7 @@ export async function reverseTransfer(
       select: { id: true, code: true, status: true, fromStoreId: true, toStoreId: true, version: true, lines: { select: { id: true } } },
     });
     if (!transfer) throw new NotFoundError('Transfer');
-    requireStores(user, transfer.fromStoreId, transfer.toStoreId);
+    requireStores(user, transfer.fromStoreId, transfer.toStoreId, 'transfers.reverse');
     if (transfer.status !== 'POSTED') throw new DomainError('Only a posted transfer can be reversed.', 'INVALID_STATUS');
 
     const movementRows = await tx.inventoryMovement.findMany({
@@ -234,9 +228,20 @@ export async function reverseTransfer(
   });
 }
 
-function requireStores(user: SessionUser, fromStoreId: string, toStoreId: string): void {
-  if (!hasStoreAccess(user, fromStoreId) || !hasStoreAccess(user, toStoreId)) {
-    throw new ForbiddenError('You do not have access to one of those stores.');
+/**
+ * A transfer touches two stores, so the operation's permission must hold in
+ * EACH of them. Membership in both stores is not sufficient, and holding the
+ * permission only in the globally selected store must never authorise a
+ * transfer into or out of a store where the user lacks it.
+ */
+function requireStores(
+  user: SessionUser,
+  fromStoreId: string,
+  toStoreId: string,
+  permission: 'transfers.create' | 'transfers.reverse',
+): void {
+  if (!canInStore(user, fromStoreId, permission) || !canInStore(user, toStoreId, permission)) {
+    throw new ForbiddenError(`You need the "${permission}" permission in both stores for this operation.`);
   }
   if (fromStoreId === toStoreId) throw new ValidationError('Choose two different stores.', { toStoreId: ['Same store'] });
 }

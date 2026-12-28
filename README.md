@@ -5,7 +5,7 @@ inventory, purchasing, orders, courier status, returns, settlement, reporting an
 administration — built as a lean modular monolith.
 
 - **Stack**: Next.js 15 (App Router, React 19), TypeScript strict, Tailwind v4 +
-  hand-written shadcn-style UI primitives, Prisma 6 on PostgreSQL, better-auth,
+  hand-written shadcn-style UI primitives, Prisma 7.10.1 on PostgreSQL, better-auth,
   Zod, Vitest.
 - **Money**: `DECIMAL(14,2)` everywhere, all arithmetic in `src/lib/money.ts`
   (half-up rounding). Currency is BDT.
@@ -44,7 +44,7 @@ Next.js process, set `DATABASE_URL` in the local, untracked `.env`; Redis remain
 optional and uses `REDIS_URL` only when `CACHE_ENABLED=true`.
 
 The checked-in migration history is a single baseline migration
-(`prisma/migrations/20261226120000_init`) generated from the current
+(`prisma/migrations/20261001000000_first_production_baseline`) generated from the current
 `prisma/schema.prisma`, plus the database-only SQL block described under
 [Changing the Prisma schema](#changing-the-prisma-schema). It provisions a
 fresh, empty database; it is not a data conversion or upgrade path for an
@@ -566,7 +566,7 @@ Exchange History contains only the direct previous order and direct replacement
 orders, in separate sections with linked quantities, statuses,
 receipt/disposition counts and links to open each order.
 
-**Current PostgreSQL baseline.** `prisma/migrations/20261226120000_init/migration.sql` is the single checked-in migration. It was generated from the current `prisma/schema.prisma` (Prisma 7.10.1) and contains every enum, table, index, foreign key and timestamp precision, plus the reviewed database-only typed-line `CHECK`, Ready Parcel partial unique index, and order-cache trigger functions appended at the end of the file. Earlier incremental histories were consolidated into this baseline, which rewrites migration history: it provisions a new, empty database only — it is not a data-transfer migration or an upgrade for a database that has previous migration records or business data. Such databases need a separately reviewed, data-preserving migration (see `docs/operations/data-preserving-upgrades.md`). `npm run db:migrate` applies the baseline; run the development or production seed only after it succeeds.
+**Current PostgreSQL baseline.** `prisma/migrations/20261001000000_first_production_baseline/migration.sql` is the single checked-in migration. It was generated from the current `prisma/schema.prisma` (Prisma 7.10.1) and contains every enum, table, index, foreign key and timestamp precision, plus the reviewed database-only typed-line `CHECK`, Ready Parcel partial unique index, and order-cache trigger functions appended at the end of the file. Earlier incremental histories were consolidated into this baseline, which rewrites migration history: it provisions a new, empty database only — it is not a data-transfer migration or an upgrade path for a database that already carries business data. There is no production database yet: this baseline is how the first production database is initialised, from a completely empty PostgreSQL. Databases created after first production carry their history forward with new forward-only migrations (see `docs/operations/data-preserving-upgrades.md`). `npm run db:migrate` applies the baseline; run the development or production seed only after it succeeds. CI proves all of this on every push and pull request: the `db-baseline` job applies the baseline to an empty PostgreSQL, verifies every table, enum and database-only object (`scripts/verify-db-baseline.mjs`), confirms a second deploy is a no-op, and runs the production seed.
 
 **Courier setup.** Settings → Courier lists the providers registered in
 `src/integrations/courier`; each adapter declares its credential fields and

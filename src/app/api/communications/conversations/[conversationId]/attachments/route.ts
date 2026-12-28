@@ -28,6 +28,20 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
   const { conversationId } = await context.params;
   try {
     const user = await getPermittedUser();
+    // Reject by declared length BEFORE formData() buffers the whole multipart
+    // body in memory (the authoritative per-file cap is re-checked after
+    // parsing and again in the staging command). +1 MiB covers boundaries.
+    const declaredLength = Number(request.headers.get('content-length'));
+    if (Number.isFinite(declaredLength) && declaredLength > OPERATIONAL_MAX_ATTACHMENT_BYTES + 1024 * 1024) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Attachments are limited to ${Math.round(OPERATIONAL_MAX_ATTACHMENT_BYTES / (1024 * 1024))}MB in the chat.`,
+          code: 'VALIDATION',
+        },
+        { status: 413 },
+      );
+    }
     const formData = await request.formData().catch(() => null);
     const file = formData?.get('file');
     if (!(file instanceof File)) {

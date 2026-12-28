@@ -10,7 +10,7 @@ import type { DeletePurchaseReceiptInput } from '@/features/purchases/schemas/pu
 import { pendingOf } from '../../domain/purchase-rules';
 import { lockPurchaseRow, refreshPurchaseStatus } from './update-purchase';
 import { PURCHASE_MOVEMENT_SELECT, reversalInput, planReceiptReversals, type PurchaseMovement } from './receipt-corrections-shared';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
@@ -23,9 +23,6 @@ export async function deletePurchaseReceipt(
   user: SessionUser,
   input: DeletePurchaseReceiptInput,
 ): Promise<{ reversed: number; alreadyDeleted: boolean }> {
-  if (!user.isSuperAdmin && !can(user, 'purchases.receive')) {
-    throw new ForbiddenError('You need the "purchases.receive" permission.');
-  }
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
 
   return withTransaction(async (tx) => {
@@ -43,7 +40,7 @@ export async function deletePurchaseReceipt(
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
-    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!canInStore(user, purchase.storeId, 'purchases.receive')) throw new ForbiddenError('You need the "purchases.receive" permission in this purchase\'s store.');
     if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') {
       throw new DomainError('Receipts on a completed or cancelled purchase cannot be deleted.', 'INVALID_STATUS');
     }

@@ -53,7 +53,7 @@ Meta, Google and TikTok event delivery uses the existing Ecommerce tracking conf
 - `ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY` must encode exactly 32 bytes (64 hex characters or base64). Rotation requires a deliberate decrypt/re-encrypt plan for existing secrets.
 - `API_CORS_ORIGINS` is an explicit comma-separated HTTP(S) origin allowlist. CORS is not authentication; site origin checks and credentials still apply.
 - `ECOMMERCE_CRON_SECRET` must be at least 32 bytes for the tracking retry/pruning endpoint.
-- Payment and visitor-session tables are part of the single baseline migration (`prisma/migrations/20261226120000_init/migration.sql`), which provisions new databases. Existing databases need a reviewed data-preserving migration instead (see [data-preserving upgrades](operations/data-preserving-upgrades.md)).
+- Payment and visitor-session tables are part of the single baseline migration (`prisma/migrations/20261001000000_first_production_baseline/migration.sql`), which provisions new databases. Databases created after first production evolve by appending forward-only migrations instead (see [data-preserving upgrades](operations/data-preserving-upgrades.md)).
 
 ## Known scope limits
 

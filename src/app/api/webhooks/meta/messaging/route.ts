@@ -10,6 +10,7 @@ import {
   type WebhookDeliveryDiagnostics,
 } from '@/features/communications/server';
 import { normalizeMetaWebhookPayload } from '@/features/communications/domain/webhook-normalize';
+import { readBoundedBody } from '@/lib/api/bounded-body';
 
 /**
  * Shared Meta messaging webhook endpoint (Facebook Messenger, Instagram and
@@ -105,15 +106,19 @@ export async function POST(request: Request) {
   const config = metaAppConfig();
 
   // Read the raw bytes FIRST — the signature covers exactly these bytes, and
-  // the body is never re-serialized JSON before verification.
-  const declared = Number(request.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_WEBHOOK_BYTES) {
-    return NextResponse.json({ accepted: false, reason: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  // the body is never re-serialized JSON before verification. The size limit
+  // is enforced WHILE streaming (`readBoundedBody` cancels the reader past
+  // the cap): `Content-Length` alone is only an early hint, and a chunked
+  // oversized body must never be buffered whole in memory.
+  const read = await readBoundedBody(request, MAX_WEBHOOK_BYTES);
+  if (!read.ok) {
+    if (read.reason === 'too-large') {
+      return NextResponse.json({ accepted: false, reason: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
+    // The sender went away mid-body; 5xx preserves Meta's retry semantics.
+    return NextResponse.json({ accepted: false, reason: 'BODY_READ_FAILED' }, { status: 500 });
   }
-  const rawBody = new Uint8Array(await request.arrayBuffer());
-  if (rawBody.byteLength > MAX_WEBHOOK_BYTES) {
-    return NextResponse.json({ accepted: false, reason: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
-  }
+  const rawBody = read.body;
 
   const signature = verifyWebhookSignature({
     rawBody,

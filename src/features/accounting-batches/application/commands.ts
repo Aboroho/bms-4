@@ -18,8 +18,8 @@ import {
   deleteAccountingBatchSchema,
   reverseAccountingBatchSchema,
 } from '@/features/accounting-batches/schemas/accounting-batches.schema';
-import { requireBatchPermission } from './queries';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
+import type { PermissionKey } from '@/lib/permissions';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**
@@ -47,9 +47,16 @@ async function lockSources(tx: Tx, batchId: string): Promise<{ paymentBatchIds: 
 }
 
 export async function createAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string }> {
-  requireBatchPermission(user, 'accounting_batches.create');
+  // Denial outranks validation (the action-guard invariant): authorize the
+  // claimed target store from the raw payload before schema parsing, then
+  // re-check authoritatively on the parsed input below.
+  const claimedStoreId =
+    typeof raw === 'object' && raw !== null ? (raw as { storeId?: unknown }).storeId : undefined;
+  if (typeof claimedStoreId === 'string' && claimedStoreId && !canInStore(user, claimedStoreId, 'accounting_batches.create')) {
+    throw new ForbiddenError('You need the "accounting_batches.create" permission in that store for this action.');
+  }
   const input = createAccountingBatchSchema.parse(raw);
-  if (!hasStoreAccess(user, input.storeId)) throw new ForbiddenError('You do not have access to that store.');
+  if (!canInStore(user, input.storeId, 'accounting_batches.create')) throw new ForbiddenError('You need the "accounting_batches.create" permission in that store for this action.');
   if (input.paymentBatchIds.length + input.expenseIds.length === 0) {
     throw new ValidationError('Select at least one eligible record for the batch.');
   }
@@ -139,8 +146,34 @@ export async function createAccountingBatch(user: SessionUser, raw: unknown): Pr
   });
 }
 
+
+/**
+ * Pre-validation authorization for resource commands: resolve the batch's
+ * owning store from the raw payload's id and require `permission` there, so
+ * a denial outranks schema errors (the action-guard invariant). A missing
+ * or malformed id falls through to schema parsing and the existing
+ * NOT_FOUND handling inside the transaction. The in-transaction check on
+ * the locked row remains authoritative.
+ */
+async function assertBatchPermissionFromRaw(
+  user: SessionUser,
+  raw: unknown,
+  permission: PermissionKey,
+): Promise<void> {
+  const batchId =
+    typeof raw === 'object' && raw !== null ? (raw as { batchId?: unknown }).batchId : undefined;
+  if (typeof batchId !== 'string' || !batchId) return;
+  const batch = await prisma.accountingBatch.findUnique({
+    where: { id: batchId },
+    select: { storeId: true },
+  });
+  if (batch && !canInStore(user, batch.storeId, permission)) {
+    throw new ForbiddenError(`You need the "${permission}" permission in that store for this action.`);
+  }
+}
+
 export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string; profitLossAmount: string }> {
-  requireBatchPermission(user, 'accounting_batches.finalize');
+  await assertBatchPermissionFromRaw(user, raw, 'accounting_batches.finalize');
   const input = accountingBatchIdSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const before = await tx.accountingBatch.findUnique({
@@ -148,7 +181,7 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
       select: { id: true, reference: true, accountingPeriod: true, accountingStatus: true, storeId: true },
     });
     if (!before) throw new NotFoundError('Accounting batch');
-    if (!hasStoreAccess(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!canInStore(user, before.storeId, 'accounting_batches.finalize')) throw new ForbiddenError('You need the "accounting_batches.finalize" permission in that store for this action.');
     if (before.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('This batch has already been accounted.');
     if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
     const sources = await lockSources(tx, before.id);
@@ -253,12 +286,12 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
 
 /** Reopening requires a reason, releases every source, and keeps the audit trail. */
 export async function reopenAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string; released: { paymentBatchIds: string[]; expenseIds: string[] } }> {
-  requireBatchPermission(user, 'accounting_batches.revert');
+  await assertBatchPermissionFromRaw(user, raw, 'accounting_batches.revert');
   const input = reverseAccountingBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true, storeId: true } });
     if (!before) throw new NotFoundError('Accounting batch');
-    if (!hasStoreAccess(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!canInStore(user, before.storeId, 'accounting_batches.revert')) throw new ForbiddenError('You need the "accounting_batches.revert" permission in that store for this action.');
     if (before.accountingStatus !== 'ACCOUNTED') throw new ConflictError('Only a closed batch can be reopened.');
     if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
     const sources = await lockSources(tx, before.id);
@@ -328,12 +361,12 @@ export async function reopenAccountingBatch(user: SessionUser, raw: unknown): Pr
 export const reverseAccountingBatch = reopenAccountingBatch;
 
 export async function deleteAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string }> {
-  requireBatchPermission(user, 'accounting_batches.delete');
+  await assertBatchPermissionFromRaw(user, raw, 'accounting_batches.delete');
   const input = deleteAccountingBatchSchema.parse(raw);
   return prisma.$transaction(async (tx) => {
     const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true, storeId: true } });
     if (!before) throw new NotFoundError('Accounting batch');
-    if (!hasStoreAccess(user, before.storeId)) throw new ForbiddenError('You do not have access to that store.');
+    if (!canInStore(user, before.storeId, 'accounting_batches.delete')) throw new ForbiddenError('You need the "accounting_batches.delete" permission in that store for this action.');
     if (before.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('Accounted batches cannot be deleted.');
     if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
     const sources = await lockSources(tx, before.id);

@@ -21,12 +21,18 @@ import { correctPurchaseReceipt, deletePurchaseReceipt, editPurchaseReceipt, rec
 import { createPurchase } from '@/features/purchases/application/commands/create-purchase';
 import { editPurchase, updatePurchase, updatePurchaseEdit } from '@/features/purchases/application/commands/update-purchase';
 import { receivePurchase } from '@/features/purchases/application/commands/receive-purchase';
-import { storeAction } from '@/lib/action-guard';
-import { requireStoreAccess } from '@/lib/auth/session';
+import { resourceStoreAction, storeAction } from '@/lib/action-guard';
+import { prisma } from '@/lib/db';
 
-export const createPurchaseAction = storeAction({ permissions: ['purchases.create'], schema: purchaseSchema, module: 'purchases', action: 'CREATE', entityType: 'Purchase' },
+/** The store that owns the purchase addressed by the payload, resolved server-side. */
+async function purchaseStoreFromInput(input: { purchaseId?: unknown }): Promise<string | null> {
+  if (typeof input?.purchaseId !== 'string' || !input.purchaseId) return null;
+  const purchase = await prisma.purchase.findUnique({ where: { id: input.purchaseId }, select: { storeId: true } });
+  return purchase?.storeId ?? null;
+}
+
+export const createPurchaseAction = storeAction({ permissions: ['purchases.create'], schema: purchaseSchema, module: 'purchases', action: 'CREATE', entityType: 'Purchase', targetStoreFromInput: (input) => input.storeId },
   async ({ input, user }) => {
-    await requireStoreAccess(input.storeId, user);
     const result = await createPurchase(user, input);
     revalidatePath('/purchases');
     revalidatePath('/inventory');
@@ -34,7 +40,7 @@ export const createPurchaseAction = storeAction({ permissions: ['purchases.creat
   },
 );
 
-export const updatePurchaseAction = storeAction({ permissions: ['purchases.edit'], schema: purchaseHeaderSchema, module: 'purchases', action: 'UPDATE', entityType: 'Purchase' },
+export const updatePurchaseAction = resourceStoreAction({ permissions: ['purchases.edit'], schema: purchaseHeaderSchema, module: 'purchases', action: 'UPDATE', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     await updatePurchase(user, input);
     revalidatePath('/purchases');
@@ -43,7 +49,7 @@ export const updatePurchaseAction = storeAction({ permissions: ['purchases.edit'
   },
 );
 
-export const receivePurchaseAction = storeAction({ permissions: ['purchases.receive'], schema: receivePurchaseSchema, module: 'purchases', action: 'RECEIVE', entityType: 'Purchase' },
+export const receivePurchaseAction = resourceStoreAction({ permissions: ['purchases.receive'], schema: receivePurchaseSchema, module: 'purchases', action: 'RECEIVE', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await receivePurchase(user, input);
     revalidatePath('/purchases');
@@ -58,7 +64,7 @@ export const receivePurchaseAction = storeAction({ permissions: ['purchases.rece
  * Completing a purchase records every remaining pending unit as Lost in air.
  * It is the only way a purchase becomes Complete (policy §3.5).
  */
-export const completePurchaseAction = storeAction({ permissions: ['purchases.complete'], schema: completePurchaseSchema, module: 'purchases', action: 'COMPLETE', entityType: 'Purchase' },
+export const completePurchaseAction = resourceStoreAction({ permissions: ['purchases.complete'], schema: completePurchaseSchema, module: 'purchases', action: 'COMPLETE', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await completePurchase(user, input);
     revalidatePath('/purchases');
@@ -72,7 +78,7 @@ export const completePurchaseAction = storeAction({ permissions: ['purchases.com
  * Extra received (policy §3.3.2): quantity beyond the order, corrected freely
  * once the whole order has arrived.
  */
-export const recordExtraReceivedAction = storeAction({ permissions: ['purchases.extra_received'], schema: extraReceivedSchema, module: 'purchases', action: 'EXTRA_RECEIVED', entityType: 'Purchase' },
+export const recordExtraReceivedAction = resourceStoreAction({ permissions: ['purchases.extra_received'], schema: extraReceivedSchema, module: 'purchases', action: 'EXTRA_RECEIVED', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await recordExtraReceived(user, input);
     revalidatePath('/purchases');
@@ -87,7 +93,7 @@ export const recordExtraReceivedAction = storeAction({ permissions: ['purchases.
  * Cancelling (policy §3.7) reverses every movement the purchase wrote and keeps
  * the document. It is refused when the stock has already left Available.
  */
-export const cancelPurchaseAction = storeAction({ permissions: ['purchases.cancel'], schema: cancelPurchaseSchema, module: 'purchases', action: 'CANCEL', entityType: 'Purchase' },
+export const cancelPurchaseAction = resourceStoreAction({ permissions: ['purchases.cancel'], schema: cancelPurchaseSchema, module: 'purchases', action: 'CANCEL', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await cancelPurchase(user, input);
     revalidatePath('/purchases');
@@ -99,7 +105,7 @@ export const cancelPurchaseAction = storeAction({ permissions: ['purchases.cance
 );
 
 /** Ordered-quantity edit (policy §3.7); the store and variants stay fixed. */
-export const editPurchaseAction = storeAction({ permissions: ['purchases.edit'], schema: purchaseEditSchema, module: 'purchases', action: 'EDIT_LINES', entityType: 'Purchase' },
+export const editPurchaseAction = resourceStoreAction({ permissions: ['purchases.edit'], schema: purchaseEditSchema, module: 'purchases', action: 'EDIT_LINES', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     await editPurchase(user, input);
     revalidatePath('/purchases');
@@ -111,7 +117,7 @@ export const editPurchaseAction = storeAction({ permissions: ['purchases.edit'],
 );
 
 /** The edit form's one save: header fields and ordered quantities in one transaction. */
-export const savePurchaseEditAction = storeAction({ permissions: ['purchases.edit'], schema: purchaseFormEditSchema, module: 'purchases', action: 'EDIT', entityType: 'Purchase' },
+export const savePurchaseEditAction = resourceStoreAction({ permissions: ['purchases.edit'], schema: purchaseFormEditSchema, module: 'purchases', action: 'EDIT', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     await updatePurchaseEdit(
       user,
@@ -130,7 +136,7 @@ export const savePurchaseEditAction = storeAction({ permissions: ['purchases.edi
  * Receipt correction (policy §3.5): quantity recorded as received went back to
  * the vendor, so it returns Available → In air and is pending again.
  */
-export const correctReceiptAction = storeAction({ permissions: ['purchases.receive'], schema: correctReceiptSchema, module: 'purchases', action: 'RECEIPT_CORRECT', entityType: 'Purchase' },
+export const correctReceiptAction = resourceStoreAction({ permissions: ['purchases.receive'], schema: correctReceiptSchema, module: 'purchases', action: 'RECEIPT_CORRECT', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await correctPurchaseReceipt(user, input);
     revalidatePath('/purchases');
@@ -142,7 +148,7 @@ export const correctReceiptAction = storeAction({ permissions: ['purchases.recei
 );
 
 /** Item edits preserve receipt costs and append ledger movements/reversals. */
-export const editPurchaseReceiptAction = storeAction({ permissions: ['purchases.receive'], schema: editPurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_ITEMS_EDIT', entityType: 'Purchase' },
+export const editPurchaseReceiptAction = resourceStoreAction({ permissions: ['purchases.receive'], schema: editPurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_ITEMS_EDIT', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await editPurchaseReceipt(user, input);
     revalidatePath('/purchases');
@@ -154,7 +160,7 @@ export const editPurchaseReceiptAction = storeAction({ permissions: ['purchases.
 );
 
 /** Soft-deletes a receipt and compensates its active movements atomically. */
-export const deletePurchaseReceiptAction = storeAction({ permissions: ['purchases.receive'], schema: deletePurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_DELETE', entityType: 'Purchase' },
+export const deletePurchaseReceiptAction = resourceStoreAction({ permissions: ['purchases.receive'], schema: deletePurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_DELETE', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await deletePurchaseReceipt(user, input);
     revalidatePath('/purchases');

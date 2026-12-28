@@ -39,6 +39,30 @@ automatically, transitively.
   administrator selected himself is never mistaken for an automatic one and
   survives the removal of its dependants.
 
+## Store-target authorization
+
+Permission checks are always made against the store the operation actually
+touches, never against the caller's currently-selected (active) store:
+
+- **Creation** operations check `canInStore(user, targetStoreId, permission)`
+  for the store named in the request (`storeAction` with
+  `targetStoreFromInput`, plus the same check inside the command).
+- **Resource** operations (post, reverse, delete, receive, ...) load the
+  record and derive its owning store(s) from the database server-side
+  (`resourceStoreAction`), never from client input. Transfers require the
+  permission in **both** source and destination stores independently;
+  reversal re-verifies both original stores.
+- Mere membership (`hasStoreAccess`) is not a permission and never
+  substitutes for one. Switching the active store grants nothing; the
+  selection is only a UI default and is re-validated against the caller's
+  active assignments on every request, so a stale or manipulated `bms_store`
+  cookie cannot widen access. Inactive or deleted stores are never usable.
+- GLOBAL permissions never satisfy a store-scoped check and STORE
+  permissions never satisfy a global one; only super administrators cross
+  scopes. Order creation additionally requires the order-creation scope
+  (`orders.create` stores, a subset of `inventory.stock.view` stores — see
+  `docs/stock-visibility.md`).
+
 ## `anyOf` dependencies
 
 An `anyOf` group is an alternative, never a checklist. The Role Editor asks the

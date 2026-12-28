@@ -11,7 +11,7 @@ import { pendingOf } from '../../domain/purchase-rules';
 import { lockPurchaseRow } from './update-purchase';
 import { PURCHASE_MOVEMENT_SELECT, PurchaseMovement, reversalInput } from './receipt-corrections';
 import { ensurePurchaseInAir } from './receive-purchase';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
@@ -23,9 +23,6 @@ import { type SessionUser } from '@/lib/auth/session';
  * is idempotent: it never writes a second movement.
  */
 export async function completePurchase(user: SessionUser, input: { purchaseId: string; reason?: string | null; idempotencyKey?: string | null }): Promise<{ lost: number; alreadyComplete: boolean }> {
-  if (!user.isSuperAdmin && !can(user, 'purchases.complete')) {
-    throw new ForbiddenError('You need the "purchases.complete" permission.');
-  }
   return withTransaction(async (tx) => {
     await lockPurchaseRow(tx, input.purchaseId);
     const purchase = await tx.purchase.findUnique({
@@ -39,7 +36,7 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
-    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!canInStore(user, purchase.storeId, 'purchases.complete')) throw new ForbiddenError('You need the "purchases.complete" permission in this purchase\'s store.');
     if (purchase.status === 'CANCELLED') throw new DomainError('A cancelled purchase cannot be completed.', 'INVALID_STATUS');
     if (purchase.status === 'COMPLETE') {
       await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.complete');
@@ -108,9 +105,6 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
  * negative (§6).
  */
 export async function cancelPurchase(user: SessionUser, input: { purchaseId: string; reason: string; idempotencyKey?: string | null }): Promise<{ reversed: number }> {
-  if (!user.isSuperAdmin && !can(user, 'purchases.cancel')) {
-    throw new ForbiddenError('You need the "purchases.cancel" permission.');
-  }
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
   return withTransaction(async (tx) => {
     await lockPurchaseRow(tx, input.purchaseId);
@@ -126,7 +120,7 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
-    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!canInStore(user, purchase.storeId, 'purchases.cancel')) throw new ForbiddenError('You need the "purchases.cancel" permission in this purchase\'s store.');
     if (purchase.status === 'COMPLETE') throw new DomainError('Only an open purchase can be cancelled.', 'INVALID_STATUS');
     if (purchase.status === 'CANCELLED') {
       await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.cancel');

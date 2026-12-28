@@ -12,7 +12,7 @@ import type { MovementInput } from '@/features/inventory/shared';
 import type { PurchaseEditInput, PurchaseHeaderInput } from '@/features/purchases/schemas/purchases.schema';
 import { derivePurchaseStatus, pendingOf } from '../../domain/purchase-rules';
 import { canViewCosts } from './create-purchase';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
@@ -20,9 +20,6 @@ import { type SessionUser } from '@/lib/auth/session';
  * never change, and line quantities move through `editPurchase` (§3.2, §3.7).
  */
 export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInput): Promise<void> {
-  if (!user.isSuperAdmin && !can(user, 'purchases.edit')) {
-    throw new ForbiddenError('You need the "purchases.edit" permission.');
-  }
   const showCosts = canViewCosts(user);
   await withTransaction(async (tx) => {
     await updatePurchaseHeaderTx(tx, user, input, showCosts);
@@ -38,9 +35,6 @@ export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInp
  * remove it and add another instead. Adding a line orders it (Null → In air).
  */
 export async function editPurchase(user: SessionUser, input: PurchaseEditInput): Promise<void> {
-  if (!user.isSuperAdmin && !can(user, 'purchases.edit')) {
-    throw new ForbiddenError('You need the "purchases.edit" permission.');
-  }
   await withTransaction(async (tx) => {
     await editPurchaseLinesTx(tx, user, input);
   });
@@ -57,9 +51,6 @@ export async function updatePurchaseEdit(
   header: PurchaseHeaderInput,
   lines: PurchaseEditInput,
 ): Promise<void> {
-  if (!user.isSuperAdmin && !can(user, 'purchases.edit')) {
-    throw new ForbiddenError('You need the "purchases.edit" permission.');
-  }
   if (header.purchaseId !== lines.purchaseId) throw new ValidationError('The header and lines belong to different purchases.');
   const showCosts = canViewCosts(user);
   await withTransaction(async (tx) => {
@@ -89,7 +80,7 @@ async function updatePurchaseHeaderTx(tx: Tx, user: SessionUser, input: Purchase
     select: { id: true, version: true, status: true, code: true, storeId: true },
   });
   if (!purchase) throw new NotFoundError('Purchase');
-  if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+  if (!canInStore(user, purchase.storeId, 'purchases.edit')) throw new ForbiddenError('You need the "purchases.edit" permission in this purchase\'s store.');
   if (purchase.version !== input.expectedVersion) throw new VersionConflictError('purchase');
   if (purchase.status === 'COMPLETE' || purchase.status === 'CANCELLED') {
     throw new DomainError('A closed purchase cannot be edited.', 'INVALID_STATUS');
@@ -132,7 +123,7 @@ async function editPurchaseLinesTx(tx: Tx, user: SessionUser, input: PurchaseEdi
       },
     });
     if (!purchase) throw new NotFoundError('Purchase');
-    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!canInStore(user, purchase.storeId, 'purchases.edit')) throw new ForbiddenError('You need the "purchases.edit" permission in this purchase\'s store.');
     if (purchase.version !== input.expectedVersion) throw new VersionConflictError('purchase');
     if (purchase.status === 'CANCELLED') throw new DomainError('A cancelled purchase cannot be edited.', 'INVALID_STATUS');
     /*

@@ -16,7 +16,7 @@ import type { ReceivePurchaseInput } from '@/features/purchases/schemas/purchase
 import { pendingOf } from '../../domain/purchase-rules';
 import { canViewCosts } from './create-purchase';
 import { lockPurchaseRow, refreshPurchaseStatus } from './update-purchase';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 export type ReceiptResult = { receiptId: string; code: string };
@@ -28,9 +28,6 @@ export type ReceiptResult = { receiptId: string; code: string };
  * received*, which is its own action with its own rules (§3.3.2).
  */
 export async function receivePurchase(user: SessionUser, input: ReceivePurchaseInput): Promise<ReceiptResult> {
-  if (!user.isSuperAdmin && !can(user, 'purchases.receive')) {
-    throw new ForbiddenError('You need the "purchases.receive" permission.');
-  }
   return withTransaction(async (tx) => {
     await lockPurchaseRow(tx, input.purchaseId);
     const purchase = await tx.purchase.findUnique({
@@ -46,7 +43,7 @@ export async function receivePurchase(user: SessionUser, input: ReceivePurchaseI
     });
     if (!purchase) throw new NotFoundError('Purchase');
     // The store comes from the purchase; access is checked against that store.
-    if (!hasStoreAccess(user, purchase.storeId)) throw new ForbiddenError('You do not have access to this purchase\'s store.');
+    if (!canInStore(user, purchase.storeId, 'purchases.receive')) throw new ForbiddenError('You need the "purchases.receive" permission in this purchase\'s store.');
     if (purchase.status === 'COMPLETE') throw new DomainError('This purchase is already complete.', 'INVALID_STATUS');
     if (purchase.status === 'CANCELLED') throw new DomainError('This purchase was cancelled.', 'INVALID_STATUS');
 

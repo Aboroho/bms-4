@@ -11,7 +11,6 @@ import {
   getStoresWithPermission,
   requireActiveStorePermission,
   requireGlobalPermission,
-  requireStorePermission,
   requireStoresPermission,
 } from '@/lib/auth/authorize';
 import { permissionLabel, permissionScope, type PermissionKey } from '@/lib/permissions';
@@ -70,7 +69,65 @@ type StoreGuardOptions<TInput> = GuardOptions<TInput, unknown> & {
    * runs, so a forged body can never widen access.
    */
   targetStoreFromInput?: (input: TInput) => string | null | undefined;
+  /**
+   * Every target store of a multi-store operation (for example both endpoints
+   * of an inter-store transfer). The declared permissions must hold in EACH
+   * listed store; membership in a store is never sufficient.
+   */
+  targetStoresFromInput?: (input: TInput) => string | string[] | null | undefined;
 };
+
+/**
+ * Input fields that name the store an operation acts on. When a `storeAction`
+ * declares no explicit target, these fields are detected automatically and the
+ * declared permissions are authorised against each detected store — never
+ * merely against the globally selected store. This makes the guard fail
+ * closed for every present and future call site whose payload carries its
+ * target store, instead of relying on each declaration being remembered.
+ */
+const AUTO_TARGET_STORE_FIELDS = ['storeId', 'fromStoreId', 'toStoreId'] as const;
+
+function autoTargetStores(input: unknown): string[] {
+  if (!input || typeof input !== 'object') return [];
+  const record = input as Record<string, unknown>;
+  const out: string[] = [];
+  for (const field of AUTO_TARGET_STORE_FIELDS) {
+    const value = record[field];
+    if (typeof value === 'string' && value.length > 0 && !out.includes(value)) out.push(value);
+  }
+  return out;
+}
+
+/**
+ * The declared target stores of a payload, or null when the action declares
+ * none (in which case auto-detection applies). A declaration that yields no
+ * store is an empty list: the operation then runs against the active store,
+ * exactly as before.
+ */
+function declaredTargetStores<TInput>(
+  options: StoreGuardOptions<TInput>,
+  input: unknown,
+): string[] | null {
+  try {
+    if (options.targetStoresFromInput) {
+      const value = options.targetStoresFromInput(input as TInput);
+      const list = Array.isArray(value) ? value : value ? [value] : [];
+      return [...new Set(list.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0))];
+    }
+    if (options.targetStoreFromInput) {
+      const value = options.targetStoreFromInput(input as TInput);
+      return typeof value === 'string' && value.length > 0 ? [value] : [];
+    }
+  } catch {
+    return [];
+  }
+  return null;
+}
+
+/** Declared targets when declared, otherwise the auto-detected target fields. */
+function resolveTargetStores<TInput>(options: StoreGuardOptions<TInput>, input: unknown): string[] {
+  return declaredTargetStores(options, input) ?? autoTargetStores(input);
+}
 
 function assertScopes(keys: PermissionKey[], expected: 'GLOBAL' | 'STORE', where: string): void {
   for (const key of keys) {
@@ -97,24 +154,6 @@ async function denialAudit(
     });
   } catch {
     // A failed audit write must never mask the denial itself.
-  }
-}
-
-/**
- * Fail-closed pre-parse read of the target store, used ONLY to decide which
- * permission set must pass before validation. Never trusted for the actual
- * command — the parsed input decides that in step 4.
- */
-function sniffRawStore<TInput>(
-  extract: ((input: TInput) => string | null | undefined) | undefined,
-  rawInput: unknown,
-): string | null {
-  if (!extract) return null;
-  try {
-    const value = extract(rawInput as TInput);
-    return typeof value === 'string' && value.length > 0 ? value : null;
-  } catch {
-    return null;
   }
 }
 
@@ -268,7 +307,17 @@ export function resourceStoreAction<TInput, TOutput>(
   };
 }
 
-/** Guards a command that operates on store-owned data. */
+/**
+ * Guards a command that operates on store-owned data.
+ *
+ * The declared permissions are authorised against the operation's TARGET
+ * store(s) — declared via `targetStoreFromInput`/`targetStoresFromInput`, or
+ * auto-detected from the payload's `storeId`/`fromStoreId`/`toStoreId` fields
+ * — never merely against the globally selected store. Holding the permission
+ * in the selected store while targeting another store the caller is merely a
+ * member of is therefore denied before the command runs. Only a payload that
+ * names no target store at all falls back to the active store.
+ */
 export function storeAction<TInput, TOutput>(
   options: StoreGuardOptions<TInput>,
   handler: CommandHandler<TInput, TOutput>,
@@ -281,10 +330,10 @@ export function storeAction<TInput, TOutput>(
       // 2. denial outranks validation: check permissions before parsing, so a
       //    caller without permission cannot use invalid payloads to probe the
       //    schema. The pre-check only ever denies early — the authoritative
-      //    store check in step 4 still runs on the parsed input.
-      const rawExplicit = sniffRawStore(options.targetStoreFromInput, rawInput);
+      //    target-store check in step 4 still runs on the parsed input.
+      const rawTargets = resolveTargetStores(options, rawInput);
       try {
-        if (rawExplicit) requireStorePermission(user, rawExplicit, ...options.permissions);
+        if (rawTargets.length > 0) requireStoresPermission(user, rawTargets, ...options.permissions);
         else requireActiveStorePermission(user, ...options.permissions);
       } catch (error) {
         await denialAudit(user, options, options.permissions); // 6. denial audit
@@ -294,12 +343,14 @@ export function storeAction<TInput, TOutput>(
       if (!parsed.success) {
         throw new ValidationError('Please fix the highlighted fields.', fieldErrors(parsed.error));
       }
-      // 4. authoritative target store from the parsed input, never from raw data
-      const explicit = options.targetStoreFromInput?.(parsed.data) ?? null;
-      const storeId = explicit ?? user.activeStoreId;
-      if (explicit && explicit !== rawExplicit) {
+      // 4. authoritative target store(s) from the parsed input, never raw data.
+      //    Re-checked unconditionally: the pre-parse sniff can miss a target a
+      //    schema transform produces, and membership is never a substitute.
+      const targets = resolveTargetStores(options, parsed.data);
+      const storeId = targets[0] ?? user.activeStoreId;
+      if (targets.length > 0) {
         try {
-          requireStorePermission(user, explicit, ...options.permissions);
+          requireStoresPermission(user, targets, ...options.permissions);
         } catch (error) {
           await denialAudit(user, options, options.permissions);
           throw error;

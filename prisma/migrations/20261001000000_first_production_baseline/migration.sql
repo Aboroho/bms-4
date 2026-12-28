@@ -1,13 +1,28 @@
--- Initial PostgreSQL baseline for Shoes and Bags BMS.
--- Generated from prisma/schema.prisma with prisma migrate diff --from-empty
--- plus the database-only SQL block at the end of this file (inventory
--- typed-line CHECK constraint, Ready Parcel partial unique index and the
--- order-cache invalidation functions and triggers) preserved from the
--- previous migration history.
--- This baseline provisions a new empty database only. Existing databases
--- from earlier migration histories must NOT apply it as an upgrade. See
--- docs/operations/data-preserving-upgrades.md before migrating any
--- populated database.
+-- BMS first-production baseline migration.
+--
+-- Generated with Prisma 7 (`prisma migrate diff --from-empty --to-schema
+-- prisma/schema.prisma --script`) so the complete current schema — every
+-- table, enum, index, unique/foreign-key constraint and default — can be
+-- created from an empty PostgreSQL database. Verified at creation time to be
+-- exactly equivalent to the previous migration history applied in order
+-- (empty `migrate diff` from those migrations to the schema).
+--
+-- The final section preserves the database-only objects the Prisma schema
+-- cannot express, carried over unchanged from the previous history:
+--   * "InventoryMovement_exact_typed_line_ref" CHECK constraint — each
+--     inventory movement references exactly the line its reference type allows.
+--   * "ReadyParcelBatch_one_unfinished_per_store" partial unique index — at
+--     most one unfinished (IN_PROGRESS/PAUSED) ready-parcel batch per store.
+--   * `bms_enqueue_order_cache_invalidation` / `bms_order_cache_row_trigger`
+--     functions and their `bms_order_cache_*` triggers — transactional
+--     invalidation of the optional order-detail cache via OrderCacheOutbox.
+--
+-- Data backfills from the previous history are intentionally NOT carried
+-- over: a first-production database starts empty.
+--
+-- Every foreign-key column carries a leading index (the gaps found by
+-- the first-production consistency audit were added to the schema),
+-- so FK joins and cascade deletes never seq-scan.
 
 -- CreateSchema
 CREATE SCHEMA IF NOT EXISTS "public";
@@ -154,10 +169,16 @@ CREATE TYPE "CommunicationPlatform" AS ENUM ('MESSENGER', 'INSTAGRAM', 'WHATSAPP
 CREATE TYPE "CommunicationAccountStatus" AS ENUM ('CONNECTED', 'ERROR', 'DISCONNECTED');
 
 -- CreateEnum
+CREATE TYPE "CommunicationProfileLookupStatus" AS ENUM ('NOT_ATTEMPTED', 'IN_PROGRESS', 'SUCCEEDED', 'FAILED');
+
+-- CreateEnum
 CREATE TYPE "CommunicationDirection" AS ENUM ('INBOUND', 'OUTBOUND');
 
 -- CreateEnum
 CREATE TYPE "CommunicationMessageStatus" AS ENUM ('RECEIVED', 'PENDING', 'SENDING', 'SENT', 'DELIVERED', 'READ', 'FAILED');
+
+-- CreateEnum
+CREATE TYPE "MediaStorageProvider" AS ENUM ('LOCAL', 'S3');
 
 -- CreateTable
 CREATE TABLE "User" (
@@ -2220,7 +2241,11 @@ CREATE TABLE "CommunicationAccount" (
     "connectionStatus" "CommunicationAccountStatus" NOT NULL DEFAULT 'CONNECTED',
     "lastVerifiedAt" TIMESTAMPTZ(3),
     "lastError" VARCHAR(500),
+    "webhookStatus" VARCHAR(40),
+    "webhookLastError" VARCHAR(500),
+    "webhookVerifiedAt" TIMESTAMPTZ(3),
     "metadata" JSONB,
+    "removedAt" TIMESTAMPTZ(3),
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
@@ -2235,6 +2260,9 @@ CREATE TABLE "CommunicationIdentity" (
     "customerId" TEXT,
     "displayName" VARCHAR(200),
     "username" VARCHAR(120),
+    "profileLookupStatus" "CommunicationProfileLookupStatus" NOT NULL DEFAULT 'NOT_ATTEMPTED',
+    "profileLookupAttemptedAt" TIMESTAMPTZ(3),
+    "profileLookupError" VARCHAR(300),
     "metadata" JSONB,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
@@ -2248,6 +2276,7 @@ CREATE TABLE "CommunicationConversation" (
     "accountId" TEXT NOT NULL,
     "identityId" TEXT NOT NULL,
     "externalConversationId" VARCHAR(128),
+    "metaInboxSelectedItemId" VARCHAR(64),
     "verifiedInboxUrl" VARCHAR(1000),
     "orderId" TEXT,
     "lastMessageAt" TIMESTAMPTZ(3),
@@ -2278,6 +2307,14 @@ CREATE TABLE "CommunicationMessage" (
     "sentByName" VARCHAR(150),
     "failureCode" VARCHAR(60),
     "failureMessage" VARCHAR(500),
+    "templateName" VARCHAR(200),
+    "templateLanguageCode" VARCHAR(20),
+    "retriedFromMessageId" VARCHAR(64),
+    "replyToMessageId" VARCHAR(64),
+    "replyToExternalId" VARCHAR(128),
+    "replyToSenderName" VARCHAR(150),
+    "replyToPreviewText" VARCHAR(300),
+    "replyToMessageType" VARCHAR(30),
     "deliveredAt" TIMESTAMPTZ(3),
     "readAt" TIMESTAMPTZ(3),
     "orderReference" VARCHAR(60),
@@ -2287,6 +2324,20 @@ CREATE TABLE "CommunicationMessage" (
     "updatedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "CommunicationMessage_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "CommunicationPendingStatus" (
+    "id" TEXT NOT NULL,
+    "accountId" TEXT NOT NULL,
+    "externalMessageId" VARCHAR(128) NOT NULL,
+    "kind" VARCHAR(20) NOT NULL,
+    "failureCode" VARCHAR(60),
+    "failureMessage" VARCHAR(500),
+    "occurredAt" TIMESTAMPTZ(3) NOT NULL,
+    "receivedAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "CommunicationPendingStatus_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateTable
@@ -2308,6 +2359,7 @@ CREATE TABLE "CommunicationAttachment" (
     "externalAttachmentId" VARCHAR(128),
     "type" VARCHAR(40) NOT NULL,
     "url" VARCHAR(2000),
+    "storageKey" VARCHAR(500),
     "mimeType" VARCHAR(120),
     "filename" VARCHAR(255),
     "sizeBytes" INTEGER,
@@ -2315,6 +2367,68 @@ CREATE TABLE "CommunicationAttachment" (
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
     CONSTRAINT "CommunicationAttachment_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "MediaFolder" (
+    "id" TEXT NOT NULL,
+    "name" VARCHAR(200) NOT NULL,
+    "parentId" TEXT,
+    "path" VARCHAR(1000) NOT NULL,
+    "createdById" VARCHAR(64),
+    "updatedById" VARCHAR(64),
+    "deletedAt" TIMESTAMPTZ(3),
+    "deletedById" VARCHAR(64),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "MediaFolder_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "MediaAsset" (
+    "id" TEXT NOT NULL,
+    "folderId" TEXT,
+    "originalFilename" VARCHAR(300) NOT NULL,
+    "filename" VARCHAR(300) NOT NULL,
+    "storageKey" VARCHAR(1000) NOT NULL,
+    "extension" VARCHAR(20) NOT NULL,
+    "mimeType" VARCHAR(150) NOT NULL,
+    "sizeBytes" INTEGER NOT NULL,
+    "checksum" VARCHAR(64) NOT NULL,
+    "altText" VARCHAR(500),
+    "storageProvider" "MediaStorageProvider" NOT NULL DEFAULT 'LOCAL',
+    "deletedAt" TIMESTAMPTZ(3),
+    "deletedById" VARCHAR(64),
+    "createdById" VARCHAR(64),
+    "updatedById" VARCHAR(64),
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    "updatedAt" TIMESTAMPTZ(3) NOT NULL,
+
+    CONSTRAINT "MediaAsset_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "MediaReference" (
+    "id" TEXT NOT NULL,
+    "assetId" TEXT NOT NULL,
+    "sourceType" VARCHAR(60) NOT NULL,
+    "sourceId" VARCHAR(100) NOT NULL,
+    "fieldName" VARCHAR(80) NOT NULL,
+    "url" VARCHAR(1000) NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "MediaReference_pkey" PRIMARY KEY ("id")
+);
+
+-- CreateTable
+CREATE TABLE "MediaAlias" (
+    "id" TEXT NOT NULL,
+    "legacyKey" VARCHAR(1000) NOT NULL,
+    "assetId" TEXT NOT NULL,
+    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "MediaAlias_pkey" PRIMARY KEY ("id")
 );
 
 -- CreateIndex
@@ -2432,6 +2546,9 @@ CREATE INDEX "EcommerceApiCredential_siteId_isTest_createdById_idx" ON "Ecommerc
 CREATE INDEX "EcommerceCustomerAccount_siteId_isActive_idx" ON "EcommerceCustomerAccount"("siteId", "isActive");
 
 -- CreateIndex
+CREATE INDEX "EcommerceCustomerAccount_customerId_idx" ON "EcommerceCustomerAccount"("customerId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "EcommerceCustomerAccount_siteId_customerId_key" ON "EcommerceCustomerAccount"("siteId", "customerId");
 
 -- CreateIndex
@@ -2450,6 +2567,9 @@ CREATE UNIQUE INDEX "EcommerceCustomerSession_tokenHash_key" ON "EcommerceCustom
 CREATE INDEX "EcommerceCustomerSession_siteId_accountId_expiresAt_idx" ON "EcommerceCustomerSession"("siteId", "accountId", "expiresAt");
 
 -- CreateIndex
+CREATE INDEX "EcommerceCustomerSession_accountId_idx" ON "EcommerceCustomerSession"("accountId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "EcommerceOrder_orderId_key" ON "EcommerceOrder"("orderId");
 
 -- CreateIndex
@@ -2460,6 +2580,9 @@ CREATE INDEX "EcommerceOrder_siteId_isTest_createdAt_idx" ON "EcommerceOrder"("s
 
 -- CreateIndex
 CREATE INDEX "EcommerceOrder_siteId_paymentStatus_createdAt_idx" ON "EcommerceOrder"("siteId", "paymentStatus", "createdAt");
+
+-- CreateIndex
+CREATE INDEX "EcommerceOrder_customerAccountId_idx" ON "EcommerceOrder"("customerAccountId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "EcommerceOrder_siteId_externalOrderId_key" ON "EcommerceOrder"("siteId", "externalOrderId");
@@ -2502,6 +2625,9 @@ CREATE UNIQUE INDEX "EcommerceCart_tokenHash_key" ON "EcommerceCart"("tokenHash"
 
 -- CreateIndex
 CREATE INDEX "EcommerceCart_siteId_customerAccountId_expiresAt_idx" ON "EcommerceCart"("siteId", "customerAccountId", "expiresAt");
+
+-- CreateIndex
+CREATE INDEX "EcommerceCart_customerAccountId_idx" ON "EcommerceCart"("customerAccountId");
 
 -- CreateIndex
 CREATE INDEX "EcommerceCoupon_siteId_isActive_expiresAt_idx" ON "EcommerceCoupon"("siteId", "isActive", "expiresAt");
@@ -2561,6 +2687,15 @@ CREATE INDEX "EcommerceProductReview_siteId_productId_status_idx" ON "EcommerceP
 CREATE INDEX "EcommerceProductReview_siteId_status_createdAt_idx" ON "EcommerceProductReview"("siteId", "status", "createdAt");
 
 -- CreateIndex
+CREATE INDEX "EcommerceProductReview_customerAccountId_idx" ON "EcommerceProductReview"("customerAccountId");
+
+-- CreateIndex
+CREATE INDEX "EcommerceProductReview_orderId_idx" ON "EcommerceProductReview"("orderId");
+
+-- CreateIndex
+CREATE INDEX "EcommerceProductReview_productId_idx" ON "EcommerceProductReview"("productId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "EcommerceProductReview_siteId_productId_customerAccountId_key" ON "EcommerceProductReview"("siteId", "productId", "customerAccountId");
 
 -- CreateIndex
@@ -2568,6 +2703,9 @@ CREATE UNIQUE INDEX "EcommerceWishlist_guestTokenHash_key" ON "EcommerceWishlist
 
 -- CreateIndex
 CREATE INDEX "EcommerceWishlist_siteId_expiresAt_idx" ON "EcommerceWishlist"("siteId", "expiresAt");
+
+-- CreateIndex
+CREATE INDEX "EcommerceWishlist_customerAccountId_idx" ON "EcommerceWishlist"("customerAccountId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "EcommerceWishlist_siteId_customerAccountId_key" ON "EcommerceWishlist"("siteId", "customerAccountId");
@@ -2583,6 +2721,9 @@ CREATE UNIQUE INDEX "EcommercePasswordResetToken_tokenHash_key" ON "EcommercePas
 
 -- CreateIndex
 CREATE INDEX "EcommercePasswordResetToken_siteId_accountId_expiresAt_idx" ON "EcommercePasswordResetToken"("siteId", "accountId", "expiresAt");
+
+-- CreateIndex
+CREATE INDEX "EcommercePasswordResetToken_accountId_idx" ON "EcommercePasswordResetToken"("accountId");
 
 -- CreateIndex
 CREATE INDEX "EcommerceRateLimitCounter_windowStart_idx" ON "EcommerceRateLimitCounter"("windowStart");
@@ -2607,6 +2748,9 @@ CREATE UNIQUE INDEX "CategoryAttributeOption_categoryAttributeId_value_key" ON "
 
 -- CreateIndex
 CREATE INDEX "ProductCategoryAttribute_categoryAttributeId_value_idx" ON "ProductCategoryAttribute"("categoryAttributeId", "value");
+
+-- CreateIndex
+CREATE INDEX "ProductCategoryAttribute_optionId_idx" ON "ProductCategoryAttribute"("optionId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ProductCategoryAttribute_productId_categoryAttributeId_key" ON "ProductCategoryAttribute"("productId", "categoryAttributeId");
@@ -2669,7 +2813,13 @@ CREATE INDEX "ProductImage_productId_idx" ON "ProductImage"("productId");
 CREATE INDEX "ProductAttribute_productId_imagePriority_idx" ON "ProductAttribute"("productId", "imagePriority");
 
 -- CreateIndex
+CREATE INDEX "ProductAttribute_attributeId_idx" ON "ProductAttribute"("attributeId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "ProductAttribute_productId_attributeId_key" ON "ProductAttribute"("productId", "attributeId");
+
+-- CreateIndex
+CREATE INDEX "ProductAttributeValue_attributeValueId_idx" ON "ProductAttributeValue"("attributeValueId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "ProductAttributeValue_productAttributeId_attributeValueId_key" ON "ProductAttributeValue"("productAttributeId", "attributeValueId");
@@ -2718,6 +2868,9 @@ CREATE UNIQUE INDEX "balance_variant_bucket_store" ON "InventoryBalance"("stockI
 
 -- CreateIndex
 CREATE INDEX "InventoryRack_storeId_idx" ON "InventoryRack"("storeId");
+
+-- CreateIndex
+CREATE INDEX "InventoryRack_updatedById_idx" ON "InventoryRack"("updatedById");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "inventory_rack_store_number" ON "InventoryRack"("storeId", "number");
@@ -2894,6 +3047,9 @@ CREATE INDEX "PurchaseReceiptLine_receiptId_deletedAt_idx" ON "PurchaseReceiptLi
 CREATE INDEX "PurchaseReceiptLine_purchaseLineId_idx" ON "PurchaseReceiptLine"("purchaseLineId");
 
 -- CreateIndex
+CREATE INDEX "PurchaseReceiptLine_stockItemId_idx" ON "PurchaseReceiptLine"("stockItemId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "PurchaseReceiptLine_receiptId_purchaseLineId_key" ON "PurchaseReceiptLine"("receiptId", "purchaseLineId");
 
 -- CreateIndex
@@ -2975,6 +3131,9 @@ CREATE INDEX "OrderLine_stockItemId_idx" ON "OrderLine"("stockItemId");
 CREATE INDEX "OrderLine_status_idx" ON "OrderLine"("status");
 
 -- CreateIndex
+CREATE INDEX "OrderLine_sourceOrderLineId_idx" ON "OrderLine"("sourceOrderLineId");
+
+-- CreateIndex
 CREATE INDEX "OrderStatusHistory_orderId_createdAt_idx" ON "OrderStatusHistory"("orderId", "createdAt");
 
 -- CreateIndex
@@ -3002,6 +3161,9 @@ CREATE INDEX "ExchangeLink_originalOrderId_idx" ON "ExchangeLink"("originalOrder
 CREATE INDEX "ExchangeLink_originalLineId_idx" ON "ExchangeLink"("originalLineId");
 
 -- CreateIndex
+CREATE INDEX "ExchangeLink_exchangeOrderId_idx" ON "ExchangeLink"("exchangeOrderId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "ExchangeLink_originalLineId_exchangeOrderId_key" ON "ExchangeLink"("originalLineId", "exchangeOrderId");
 
 -- CreateIndex
@@ -3012,6 +3174,9 @@ CREATE INDEX "Refund_orderId_idx" ON "Refund"("orderId");
 
 -- CreateIndex
 CREATE INDEX "Refund_refundDate_idx" ON "Refund"("refundDate");
+
+-- CreateIndex
+CREATE INDEX "Refund_orderLineId_idx" ON "Refund"("orderLineId");
 
 -- CreateIndex
 CREATE INDEX "CourierAccount_storeId_idx" ON "CourierAccount"("storeId");
@@ -3068,6 +3233,9 @@ CREATE INDEX "CourierEvent_consignmentId_idx" ON "CourierEvent"("consignmentId")
 CREATE INDEX "CourierEvent_invoice_idx" ON "CourierEvent"("invoice");
 
 -- CreateIndex
+CREATE INDEX "CourierEvent_storeId_idx" ON "CourierEvent"("storeId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "CourierEvent_provider_providerEventId_key" ON "CourierEvent"("provider", "providerEventId");
 
 -- CreateIndex
@@ -3096,6 +3264,12 @@ CREATE INDEX "CourierWebhookRequest_consignmentId_idx" ON "CourierWebhookRequest
 
 -- CreateIndex
 CREATE INDEX "CourierWebhookRequest_invoice_idx" ON "CourierWebhookRequest"("invoice");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_courierAccountId_idx" ON "CourierWebhookRequest"("courierAccountId");
+
+-- CreateIndex
+CREATE INDEX "CourierWebhookRequest_storeId_idx" ON "CourierWebhookRequest"("storeId");
 
 -- CreateIndex
 CREATE INDEX "CourierPayment_storeId_idx" ON "CourierPayment"("storeId");
@@ -3173,6 +3347,9 @@ CREATE INDEX "Expense_storeId_createdAt_idx" ON "Expense"("storeId", "createdAt"
 CREATE INDEX "Expense_salaryUserId_idx" ON "Expense"("salaryUserId");
 
 -- CreateIndex
+CREATE INDEX "Expense_accountingBatchId_idx" ON "Expense"("accountingBatchId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "AccountingBatch_reference_key" ON "AccountingBatch"("reference");
 
 -- CreateIndex
@@ -3210,6 +3387,9 @@ CREATE INDEX "Notification_createdAt_idx" ON "Notification"("createdAt");
 
 -- CreateIndex
 CREATE INDEX "Notification_code_entityId_idx" ON "Notification"("code", "entityId");
+
+-- CreateIndex
+CREATE INDEX "Notification_orderId_idx" ON "Notification"("orderId");
 
 -- CreateIndex
 CREATE UNIQUE INDEX "IdempotencyKey_key_key" ON "IdempotencyKey"("key");
@@ -3251,7 +3431,13 @@ CREATE INDEX "CommunicationConversation_orderId_idx" ON "CommunicationConversati
 CREATE INDEX "CommunicationConversation_lastMessageAt_idx" ON "CommunicationConversation"("lastMessageAt");
 
 -- CreateIndex
+CREATE INDEX "CommunicationConversation_identityId_idx" ON "CommunicationConversation"("identityId");
+
+-- CreateIndex
 CREATE UNIQUE INDEX "CommunicationConversation_accountId_identityId_key" ON "CommunicationConversation"("accountId", "identityId");
+
+-- CreateIndex
+CREATE INDEX "CommunicationMessage_replyToMessageId_idx" ON "CommunicationMessage"("replyToMessageId");
 
 -- CreateIndex
 CREATE INDEX "CommunicationMessage_orderId_idx" ON "CommunicationMessage"("orderId");
@@ -3272,6 +3458,12 @@ CREATE UNIQUE INDEX "CommunicationMessage_conversationId_externalMessageId_key" 
 CREATE UNIQUE INDEX "CommunicationMessage_conversationId_requestId_key" ON "CommunicationMessage"("conversationId", "requestId");
 
 -- CreateIndex
+CREATE INDEX "CommunicationPendingStatus_accountId_receivedAt_idx" ON "CommunicationPendingStatus"("accountId", "receivedAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "CommunicationPendingStatus_accountId_externalMessageId_kind_key" ON "CommunicationPendingStatus"("accountId", "externalMessageId", "kind");
+
+-- CreateIndex
 CREATE INDEX "CommunicationReadState_userId_idx" ON "CommunicationReadState"("userId");
 
 -- CreateIndex
@@ -3279,6 +3471,42 @@ CREATE UNIQUE INDEX "CommunicationReadState_conversationId_userId_key" ON "Commu
 
 -- CreateIndex
 CREATE INDEX "CommunicationAttachment_messageId_idx" ON "CommunicationAttachment"("messageId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "MediaFolder_path_key" ON "MediaFolder"("path");
+
+-- CreateIndex
+CREATE INDEX "MediaFolder_parentId_idx" ON "MediaFolder"("parentId");
+
+-- CreateIndex
+CREATE INDEX "MediaFolder_deletedAt_idx" ON "MediaFolder"("deletedAt");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "MediaAsset_storageKey_key" ON "MediaAsset"("storageKey");
+
+-- CreateIndex
+CREATE INDEX "MediaAsset_folderId_deletedAt_idx" ON "MediaAsset"("folderId", "deletedAt");
+
+-- CreateIndex
+CREATE INDEX "MediaAsset_deletedAt_idx" ON "MediaAsset"("deletedAt");
+
+-- CreateIndex
+CREATE INDEX "MediaAsset_mimeType_idx" ON "MediaAsset"("mimeType");
+
+-- CreateIndex
+CREATE INDEX "MediaReference_sourceType_sourceId_idx" ON "MediaReference"("sourceType", "sourceId");
+
+-- CreateIndex
+CREATE INDEX "MediaReference_assetId_idx" ON "MediaReference"("assetId");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "MediaReference_assetId_sourceType_sourceId_fieldName_url_key" ON "MediaReference"("assetId", "sourceType", "sourceId", "fieldName", "url");
+
+-- CreateIndex
+CREATE UNIQUE INDEX "MediaAlias_legacyKey_key" ON "MediaAlias"("legacyKey");
+
+-- CreateIndex
+CREATE INDEX "MediaAlias_assetId_idx" ON "MediaAlias"("assetId");
 
 -- AddForeignKey
 ALTER TABLE "User" ADD CONSTRAINT "User_globalRoleId_fkey" FOREIGN KEY ("globalRoleId") REFERENCES "Role"("id") ON DELETE SET NULL ON UPDATE CASCADE;
@@ -3779,7 +4007,13 @@ ALTER TABLE "CommunicationConversation" ADD CONSTRAINT "CommunicationConversatio
 ALTER TABLE "CommunicationMessage" ADD CONSTRAINT "CommunicationMessage_conversationId_fkey" FOREIGN KEY ("conversationId") REFERENCES "CommunicationConversation"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
+ALTER TABLE "CommunicationMessage" ADD CONSTRAINT "CommunicationMessage_replyToMessageId_fkey" FOREIGN KEY ("replyToMessageId") REFERENCES "CommunicationMessage"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
 ALTER TABLE "CommunicationMessage" ADD CONSTRAINT "CommunicationMessage_orderId_fkey" FOREIGN KEY ("orderId") REFERENCES "Order"("id") ON DELETE SET NULL ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "CommunicationPendingStatus" ADD CONSTRAINT "CommunicationPendingStatus_accountId_fkey" FOREIGN KEY ("accountId") REFERENCES "CommunicationAccount"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
 -- AddForeignKey
 ALTER TABLE "CommunicationReadState" ADD CONSTRAINT "CommunicationReadState_conversationId_fkey" FOREIGN KEY ("conversationId") REFERENCES "CommunicationConversation"("id") ON DELETE CASCADE ON UPDATE CASCADE;
@@ -3787,11 +4021,21 @@ ALTER TABLE "CommunicationReadState" ADD CONSTRAINT "CommunicationReadState_conv
 -- AddForeignKey
 ALTER TABLE "CommunicationAttachment" ADD CONSTRAINT "CommunicationAttachment_messageId_fkey" FOREIGN KEY ("messageId") REFERENCES "CommunicationMessage"("id") ON DELETE CASCADE ON UPDATE CASCADE;
 
+-- AddForeignKey
+ALTER TABLE "MediaFolder" ADD CONSTRAINT "MediaFolder_parentId_fkey" FOREIGN KEY ("parentId") REFERENCES "MediaFolder"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
--- Database-only SQL preserved from the previous migration history.
--- Prisma cannot express these objects in the schema yet the application
--- relies on them so keep this block when regenerating the baseline.
--- Database-only inventory movement type/line invariant (not expressible in Prisma).
+-- AddForeignKey
+ALTER TABLE "MediaAsset" ADD CONSTRAINT "MediaAsset_folderId_fkey" FOREIGN KEY ("folderId") REFERENCES "MediaFolder"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "MediaReference" ADD CONSTRAINT "MediaReference_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES "MediaAsset"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- AddForeignKey
+ALTER TABLE "MediaAlias" ADD CONSTRAINT "MediaAlias_assetId_fkey" FOREIGN KEY ("assetId") REFERENCES "MediaAsset"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+
+-- Database-only objects (not expressible in the Prisma schema - see header).
+-- ---------------------------------------------------------------------------
+
 -- Database-only policy: each inventory movement must reference exactly the
 -- document line(s) allowed by its reference type.
 ALTER TABLE "InventoryMovement" ADD CONSTRAINT "InventoryMovement_exact_typed_line_ref" CHECK (
