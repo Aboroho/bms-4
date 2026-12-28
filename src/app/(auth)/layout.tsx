@@ -6,6 +6,17 @@ import { getDashboardBranding } from '@/lib/settings';
 import { dashboardMetadata } from '@/lib/branding';
 
 /**
+ * Branding (business name/logo/favicon/title below) is read from PostgreSQL
+ * on every request, so this segment must render dynamically — never
+ * prerender. Without this, `next build` executes generateMetadata/the
+ * layout while attempting static generation and queries the database
+ * (unreachable by design in the Docker builder, whose DATABASE_URL is a
+ * placeholder). Dynamic rendering keeps production builds independent of
+ * a live database; runtime settings reads are unchanged.
+ */
+export const dynamic = 'force-dynamic';
+
+/**
  * Authentication-segment metadata: the sign-in title, application name and
  * favicon follow the configured business identity, and the layout below
  * renders the same configured name/logo — all before authentication.

@@ -9,7 +9,11 @@
 # generate is a host-dev convenience; --ignore-scripts keeps it from running
 # (twice) here. Generation needs no live database (prisma.config.ts tolerates
 # a missing DATABASE_URL); the URL below is a placeholder for tooling that
-# inspects it. The npm cache mount persists downloads across image builds.
+# inspects it. The builder stage reuses the same placeholder and never dials
+# it either: no page queries the database during `next build` because every
+# database-backed segment (auth, dashboard, Ecommerce site admin) declares
+# `force-dynamic` and renders per request. The npm cache mount persists
+# downloads across image builds.
 # ---------------------------------------------------------------------------
 FROM node:22-bookworm-slim AS deps
 WORKDIR /app
