@@ -45,7 +45,7 @@ function mockGraphClient(): MetaGraphClient {
     fetchPageAppSubscriptions: async () => [{ appId: 'test-app-id', subscribedFields: ['messages', 'message_echoes', 'message_deliveries', 'message_reads'] }],
     testConnection: async () => ({ name: 'Verified' }),
     fetchMessengerUserProfile: async () => ({ firstName: null, lastName: null, name: null }),
-    resolveConversationId: async () => ({ conversationId: null, error: null }),
+    resolveConversationId: async () => ({ conversationId: null, metaInboxSelectedItemId: null, error: null }),
     fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801700000000', verifiedName: 'Store' }),
     subscribeWabaWebhooks: async () => undefined,

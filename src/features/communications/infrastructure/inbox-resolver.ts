@@ -17,14 +17,20 @@ import { buildInboxUrl, type InboxUrlResult } from '../domain/inbox-url';
  * CLICK time:
  *
  *  1. a verified URL cached on the conversation always wins;
- *  2. a previously resolved conversation/thread ID is reused (cache — the
- *     Graph API is asked at most once per conversation, ever);
- *  3. otherwise the official Page Conversations API
+ *  2. previously resolved identifiers are reused (cache): the Graph
+ *     conversation ID (`externalConversationId`, `t_...`) and, for
+ *     Messenger, the Business Suite inbox item ID
+ *     (`metaInboxSelectedItemId`) — two SEPARATE identifiers that are never
+ *     substituted for each other;
+ *  3. otherwise (either identifier missing for Messenger; the thread ID
+ *     missing for Instagram) the official Page Conversations API
  *     (GET /{page-id}/conversations?user_id=…&platform=messenger|instagram)
- *     is consulted best-effort and a successful thread ID is persisted;
+ *     is consulted best-effort and whatever it returns is persisted
+ *     independently — the conversation ID always when present, the item ID
+ *     only when the response carries a valid inbox link;
  *  4. every failure degrades to the asset-inbox fallback link, and with
  *     nothing resolvable the result is null — never a broken link, never an
- *     invented URL.
+ *     invented or guessed conversation link.
  *
  * Authorization is the caller's responsibility (the route requires
  * `communications.history.view` in the conversation's account store).
@@ -68,16 +74,22 @@ export async function resolveConversationInboxLink(
       : conversation.account.externalAccountId;
 
   let threadId = conversation.externalConversationId;
+  let selectedItemId = conversation.metaInboxSelectedItemId;
 
-  // One best-effort Graph call per conversation, only when nothing is cached,
-  // the account is connected and credentials exist. A refusal (permission gap,
-  // changed API) simply leaves threadId null — the fallback link is used.
-  if (
-    !threadId &&
+  /*
+   * One best-effort Graph call per conversation, only while an identifier is
+   * still missing, the account is connected and credentials exist. Messenger
+   * needs BOTH identifiers cached before the API is skipped; when both are
+   * stored no request is made at all. A refusal (permission gap, changed
+   * API) simply leaves the missing identifier null — the fallback link is
+   * used and nothing is fabricated.
+   */
+  const needsResolution =
     platform !== 'WHATSAPP' &&
     conversation.account.connectionStatus === 'CONNECTED' &&
-    conversation.account.encryptedAccessToken
-  ) {
+    Boolean(conversation.account.encryptedAccessToken) &&
+    (platform === 'INSTAGRAM' ? !threadId : !threadId || !selectedItemId);
+  if (needsResolution) {
     const token = decryptAccessToken(conversation.account.encryptedAccessToken);
     const pageId = conversation.account.facebookPageId ?? conversation.account.externalAccountId;
     if (token && (platform === 'INSTAGRAM' ? conversation.account.facebookPageId || conversation.account.externalAccountId : true)) {
@@ -89,15 +101,27 @@ export async function resolveConversationInboxLink(
           participantId: conversation.identity.externalUserId,
           pageAccessToken: token,
         });
-        // Structured outcome: a resolved thread id is cached permanently; an
-        // empty listing or a refusal (resolved.error, when present) simply
-        // degrades to the Page inbox fallback below — never a broken click.
-        if (resolved.conversationId) {
+        // Structured outcome: resolved identifiers are cached permanently and
+        // independently — the Graph conversation ID when returned, the
+        // Business Suite item ID only when the response carried a valid
+        // inbox link. An empty listing or a refusal (resolved.error, when
+        // present) simply degrades to the Page inbox fallback below — never
+        // a broken click, never an invented conversation link.
+        const data: { externalConversationId?: string; metaInboxSelectedItemId?: string } = {};
+        if (resolved.conversationId && resolved.conversationId !== threadId) {
           threadId = resolved.conversationId;
-          await prisma.communicationConversation.update({
-            where: { id: conversation.id },
-            data: { externalConversationId: resolved.conversationId },
-          });
+          data.externalConversationId = resolved.conversationId;
+        }
+        if (
+          platform === 'MESSENGER' &&
+          resolved.metaInboxSelectedItemId &&
+          resolved.metaInboxSelectedItemId !== selectedItemId
+        ) {
+          selectedItemId = resolved.metaInboxSelectedItemId;
+          data.metaInboxSelectedItemId = resolved.metaInboxSelectedItemId;
+        }
+        if (Object.keys(data).length > 0) {
+          await prisma.communicationConversation.update({ where: { id: conversation.id }, data });
         }
       } catch {
         // Best-effort only — never break the click.
@@ -111,5 +135,6 @@ export async function resolveConversationInboxLink(
     metaBusinessId: conversation.account.metaBusinessId,
     assetId,
     threadId,
+    metaInboxSelectedItemId: selectedItemId,
   });
 }

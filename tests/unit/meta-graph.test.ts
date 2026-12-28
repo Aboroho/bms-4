@@ -29,7 +29,7 @@ describe('Meta Graph client (mocked API)', () => {
     const client = createMetaGraphClient('v27.0', fetchImpl);
     await expect(
       client.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
-    ).resolves.toEqual({ conversationId: 't_thread_1', error: null });
+    ).resolves.toEqual({ conversationId: 't_thread_1', metaInboxSelectedItemId: null, error: null });
   });
 
   it('uses the instagram platform value for Instagram conversations', async () => {
@@ -40,14 +40,14 @@ describe('Meta Graph client (mocked API)', () => {
     const client = createMetaGraphClient('v27.0', fetchImpl);
     await expect(
       client.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'igsid-42', platform: 'INSTAGRAM' }),
-    ).resolves.toEqual({ conversationId: 't_ig_thread', error: null });
+    ).resolves.toEqual({ conversationId: 't_ig_thread', metaInboxSelectedItemId: null, error: null });
   });
 
   it('distinguishes an empty listing (no thread) from an API refusal — never throws either way', async () => {
     const emptyClient = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({ data: [] })));
     await expect(
       emptyClient.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
-    ).resolves.toEqual({ conversationId: null, error: null });
+    ).resolves.toEqual({ conversationId: null, metaInboxSelectedItemId: null, error: null });
 
     const refusingClient = createMetaGraphClient(
       'v27.0',
@@ -73,12 +73,83 @@ describe('Meta Graph client (mocked API)', () => {
     const client = createMetaGraphClient('v27.0', fetchImpl);
     await expect(
       client.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
-    ).resolves.toEqual({ conversationId: 't_real_thread', error: null });
+    ).resolves.toEqual({ conversationId: 't_real_thread', metaInboxSelectedItemId: null, error: null });
 
     const onlyPsid = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({ data: [{ id: 'psid-42' }] })));
     await expect(
       onlyPsid.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
-    ).resolves.toEqual({ conversationId: null, error: null });
+    ).resolves.toEqual({ conversationId: null, metaInboxSelectedItemId: null, error: null });
+  });
+
+  it('extracts the Business Suite item id from the entry link — separately from the Graph conversation id', async () => {
+    // Realistic Page Conversations response shape: the Graph conversation ID
+    // stays available for API calls, and the inbox item ID comes ONLY from
+    // the link's /inbox/{id}/ segment.
+    const client = createMetaGraphClient(
+      'v27.0',
+      vi.fn(async () =>
+        jsonResponse({
+          data: [
+            {
+              id: 't_1653201599299320',
+              snippet: 'Hi there',
+              participants: { data: [{ id: 'psid-42' }] },
+              link: '/DurponiaBD/inbox/61595951237043/',
+            },
+          ],
+        }),
+      ),
+    );
+    await expect(
+      client.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }),
+    ).resolves.toEqual({ conversationId: 't_1653201599299320', metaInboxSelectedItemId: '61595951237043', error: null });
+
+    // An absolute facebook.com link extracts identically.
+    const absolute = createMetaGraphClient(
+      'v27.0',
+      vi.fn(async () => jsonResponse({ data: [{ id: 't_1653201599299320', link: 'https://www.facebook.com/DurponiaBD/inbox/61595951237043/' }] })),
+    );
+    expect(
+      (await absolute.resolveConversationId({ pageId: '111222333', pageAccessToken: 'page-token', participantId: 'psid-42', platform: 'MESSENGER' }))
+        .metaInboxSelectedItemId,
+    ).toBe('61595951237043');
+  });
+
+  it('leaves the item id null when the link is missing, malformed, foreign, or echoes the Page/PSID', async () => {
+    const cases: unknown[][] = [
+      [{ id: 't_1' }], // no link at all — Meta does not always return one
+      [{ id: 't_1', link: 'https://example.com/Page/inbox/61595951237043/' }], // foreign host
+      [{ id: 't_1', link: '/Page/inbox/not-a-number/' }],
+      [{ id: 't_1', link: '/Page/inbox/111222333/' }], // the Page ID itself
+      [{ id: 't_1', link: 42 }], // non-string link
+    ];
+    for (const data of cases) {
+      const client = createMetaGraphClient('v27.0', vi.fn(async () => jsonResponse({ data })));
+      const resolved = await client.resolveConversationId({
+        pageId: '111222333',
+        pageAccessToken: 'page-token',
+        participantId: 'psid-42',
+        platform: 'MESSENGER',
+      });
+      // The Graph conversation ID is still resolved for API use...
+      expect(resolved.conversationId).toBe('t_1');
+      // ...but no Business Suite item ID is ever fabricated from it.
+      expect(resolved.metaInboxSelectedItemId).toBeNull();
+    }
+
+    // Instagram never produces a Messenger item ID, even from an inbox-shaped link.
+    const ig = createMetaGraphClient(
+      'v27.0',
+      vi.fn(async () => jsonResponse({ data: [{ id: 't_ig_1', link: '/SomePage/inbox/61595951237043/' }] })),
+    );
+    const igResolved = await ig.resolveConversationId({
+      pageId: '111222333',
+      pageAccessToken: 'page-token',
+      participantId: 'igsid-42',
+      platform: 'INSTAGRAM',
+    });
+    expect(igResolved.conversationId).toBe('t_ig_1');
+    expect(igResolved.metaInboxSelectedItemId).toBeNull();
   });
 
   it('lists Page candidates with linked Instagram professional accounts', async () => {

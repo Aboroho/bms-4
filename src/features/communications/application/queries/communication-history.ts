@@ -80,6 +80,7 @@ async function conversationViews(params: {
       metaBusinessId: conversation.account.metaBusinessId,
       assetId,
       threadId: conversation.externalConversationId,
+      metaInboxSelectedItemId: conversation.metaInboxSelectedItemId,
     });
     /*
      * When no direct thread link exists yet but the account is connected with

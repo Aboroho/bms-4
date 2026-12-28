@@ -3355,6 +3355,11 @@ model CommunicationConversation {
   /// Meta's conversation/thread ID when it has been resolved through the Graph
   /// API. Cached so customer/order pages never call Meta on every render.
   externalConversationId String? @db.VarChar(128)
+  /// Meta Business Suite inbox item ID used as selected_item_id in Messenger
+  /// deep links, extracted from the Page Conversations API link when Meta
+  /// returns one. A separate identifier from externalConversationId: the
+  /// Graph conversation ID (t_...) must never be used as selected_item_id.
+  metaInboxSelectedItemId String? @db.VarChar(64)
   /// An inbox URL that was verified to open this conversation (or a documented
   /// best-effort deep link); refreshed only when needed.
   verifiedInboxUrl       String? @db.VarChar(1000)

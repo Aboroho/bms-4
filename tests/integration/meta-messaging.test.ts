@@ -76,7 +76,7 @@ function mockGraphClient(overrides: Partial<MetaGraphClient> = {}): MetaGraphCli
     ],
     testConnection: async () => ({ name: 'Verified Page' }),
     fetchMessengerUserProfile: async () => ({ firstName: null, lastName: null, name: null }),
-    resolveConversationId: async () => ({ conversationId: 't_resolved_thread', error: null }),
+    resolveConversationId: async () => ({ conversationId: 't_resolved_thread', metaInboxSelectedItemId: null, error: null }),
     fetchConversationMessages: async () => ({ messages: [], beforeCursor: null, afterCursor: null }),
     verifyWhatsAppNumber: async () => ({ displayPhoneNumber: '+8801...', verifiedName: 'Verified' }),
     subscribeWabaWebhooks: async () => undefined,
@@ -708,11 +708,24 @@ describe('conversation history visibility and store boundaries', () => {
     const unresolved = await customerCommunicationHistory(admin, customer.id);
     expect(unresolved.conversations[0]!.inboxUrl).toBe(`/api/meta/inbox-link/${conversation.id}`);
 
-    // With a business id AND a real resolved thread id the direct link appears.
+    // A Graph conversation ID alone must NEVER become selected_item_id: the
+    // t_... id identifies the thread for Graph API calls, it is not a
+    // Business Suite inbox item ID. With only it cached, the link is the
+    // general business-scoped Page inbox — honest, never misleading.
     await prisma.communicationAccount.update({ where: { id: account.id }, data: { metaBusinessId: '1029384756' } });
     await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { externalConversationId: 't_real_thread' } });
+    const graphOnly = await customerCommunicationHistory(admin, customer.id);
+    expect(graphOnly.conversations[0]!.inboxUrl).toContain('asset_id=');
+    expect(graphOnly.conversations[0]!.inboxUrl).toContain('nav_ref=manage_page_ap_plus_inbox_message_button');
+    expect(graphOnly.conversations[0]!.inboxUrl).not.toContain('selected_item_id');
+    expect(graphOnly.conversations[0]!.inboxUrl).not.toContain('t_real_thread');
+
+    // With the separate Business Suite item ID stored, the direct thread
+    // link appears — aimed by the item ID, with the Graph ID kept out of it.
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { metaInboxSelectedItemId: '61595951237043' } });
     const withThread = await customerCommunicationHistory(admin, customer.id);
-    expect(withThread.conversations[0]!.inboxUrl).toContain('selected_item_id=t_real_thread');
+    expect(withThread.conversations[0]!.inboxUrl).toContain('selected_item_id=61595951237043');
+    expect(withThread.conversations[0]!.inboxUrl).not.toContain('t_real_thread');
 
     // Verified URLs take priority over everything constructed.
     await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { verifiedInboxUrl: 'https://business.facebook.com/latest/inbox/all?verified=1' } });
@@ -721,7 +734,7 @@ describe('conversation history visibility and store boundaries', () => {
 
     // A disconnected account has no credentials: no resolver route, just the
     // plain asset-inbox fallback built from stored fields.
-    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { verifiedInboxUrl: null, externalConversationId: null } });
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { verifiedInboxUrl: null, externalConversationId: null, metaInboxSelectedItemId: null } });
     await disconnectMetaAccount(admin, account.id);
     const disconnected = await customerCommunicationHistory(admin, customer.id);
     expect(disconnected.conversations[0]!.inboxUrl).toContain('asset_id=');
@@ -734,32 +747,60 @@ describe('conversation history visibility and store boundaries', () => {
     await processMetaWebhookEvents([inboundEvent({ accountId: account.id, pageId: PAGE_A, psid: 'psid-31', mid: 'm-71', text: 'Hello' })]);
     const conversation = await prisma.communicationConversation.findFirstOrThrow({ where: { accountId: account.id } });
 
-    // First click: the (mocked) Conversations API returns a thread id, which is cached.
+    // First click: the (mocked) Conversations API returns BOTH identifiers —
+    // the Graph conversation ID and, from its inbox link, the Business
+    // Suite item ID. Both are cached independently; only the item ID is
+    // used as selected_item_id, never the t_... Graph ID.
     const graphCalls: string[] = [];
     const graph = mockGraphClient({
       resolveConversationId: async (params) => {
         graphCalls.push(params.participantId);
-        return { conversationId: 't_from_api', error: null };
+        return { conversationId: 't_from_api', metaInboxSelectedItemId: '61595951237043', error: null };
       },
     });
     const first = await resolveConversationInboxLink(conversation.id, { graphClient: graph });
     expect(first?.kind).toBe('THREAD');
-    expect(first?.url).toContain('selected_item_id=t_from_api');
+    expect(first?.url).toContain('selected_item_id=61595951237043');
+    expect(first?.url).toContain('nav_ref=manage_page_ap_plus_inbox_message_button');
+    expect(first?.url).not.toContain('t_from_api');
     expect(graphCalls).toEqual(['psid-31']);
-    expect((await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } })).externalConversationId).toBe('t_from_api');
+    const storedFirst = await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    expect(storedFirst.externalConversationId).toBe('t_from_api');
+    expect(storedFirst.metaInboxSelectedItemId).toBe('61595951237043');
 
-    // Second click: the cached thread id is reused — the Graph API is NOT called again.
+    // Second click: both identifiers are cached — the Graph API is NOT called again.
     const second = await resolveConversationInboxLink(conversation.id, { graphClient: graph });
-    expect(second?.url).toContain('selected_item_id=t_from_api');
+    expect(second?.url).toContain('selected_item_id=61595951237043');
     expect(graphCalls).toEqual(['psid-31']);
+
+    // With only the Graph conversation ID cached, the resolver asks again
+    // (either identifier missing) — but a link-less response fabricates NO
+    // item ID: the link degrades to the general Page inbox.
+    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { metaInboxSelectedItemId: null } });
+    const linklessGraph = mockGraphClient({
+      resolveConversationId: async (params) => {
+        graphCalls.push(params.participantId);
+        return { conversationId: 't_from_api', metaInboxSelectedItemId: null, error: null };
+      },
+    });
+    const linkless = await resolveConversationInboxLink(conversation.id, { graphClient: linklessGraph });
+    expect(linkless?.kind).toBe('ASSET_INBOX');
+    expect(linkless?.url).not.toContain('selected_item_id');
+    expect(linkless?.url).not.toContain('t_from_api');
+    expect(graphCalls).toEqual(['psid-31', 'psid-31']);
+    const storedLinkless = await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    expect(storedLinkless.externalConversationId).toBe('t_from_api');
+    expect(storedLinkless.metaInboxSelectedItemId).toBeNull();
 
     // A refusing Conversations API degrades to the asset-inbox fallback, never a broken link.
     await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { externalConversationId: null } });
-    const refusingGraph = mockGraphClient({ resolveConversationId: async () => ({ conversationId: null, error: null }) });
+    const refusingGraph = mockGraphClient({ resolveConversationId: async () => ({ conversationId: null, metaInboxSelectedItemId: null, error: null }) });
     const fallback = await resolveConversationInboxLink(conversation.id, { graphClient: refusingGraph });
     expect(fallback?.kind).toBe('ASSET_INBOX');
     expect(fallback?.url).toContain('asset_id=');
-    expect((await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } })).externalConversationId).toBeNull();
+    const storedRefused = await prisma.communicationConversation.findUniqueOrThrow({ where: { id: conversation.id } });
+    expect(storedRefused.externalConversationId).toBeNull();
+    expect(storedRefused.metaInboxSelectedItemId).toBeNull();
 
     // The route itself enforces authorization and redirects when resolvable.
     await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { externalConversationId: 't_cached' } });

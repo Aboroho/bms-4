@@ -110,7 +110,16 @@ export async function syncConversationHistory(
         note: 'Meta could not resolve a conversation thread for this customer (this can happen when the Pages messaging permission is missing). New messages still arrive through the webhook.',
       };
     }
-    await prisma.communicationConversation.update({ where: { id: conversation.id }, data: { externalConversationId: threadId } });
+    // Persist the Business Suite item ID alongside the Graph conversation ID
+    // when Meta's response carried a valid inbox link — the two identifiers
+    // are independent (the t_... id is never a selected_item_id).
+    await prisma.communicationConversation.update({
+      where: { id: conversation.id },
+      data: {
+        externalConversationId: threadId,
+        ...(resolved.metaInboxSelectedItemId ? { metaInboxSelectedItemId: resolved.metaInboxSelectedItemId } : {}),
+      },
+    });
   }
 
   let page;

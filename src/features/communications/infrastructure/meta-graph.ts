@@ -1,5 +1,7 @@
 import 'server-only';
 
+import { extractMetaInboxSelectedItemId } from '../domain/inbox-url';
+
 /**
  * Minimal Meta Graph API adapter for the messaging integration.
  *
@@ -115,9 +117,18 @@ export type MessengerUserProfile = {
  * with `conversationId` null means Meta answered but listed no thread for the
  * participant; a non-null `error` distinguishes a permission/API refusal
  * (code/subcode/fbtrace preserved, token never included).
+ *
+ * `metaInboxSelectedItemId` is the Meta Business Suite inbox item ID
+ * (`selected_item_id`), extracted from the entry's `link`
+ * (`/PageName/inbox/{id}/`) when Meta returns one. It is a DIFFERENT
+ * identifier from `conversationId` (the Graph conversation/thread ID,
+ * `t_...`, used for Graph API calls) and is never derived from it. Null
+ * whenever the response carries no valid inbox link — no item ID is ever
+ * fabricated from the conversation ID, the PSID, or the Page ID.
  */
 export type ResolvedConversationThread = {
   conversationId: string | null;
+  metaInboxSelectedItemId: string | null;
   error: MetaGraphError | null;
 };
 
@@ -631,8 +642,19 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
        * The official Page Conversations API. `user_id` filters by the
        * customer-side participant and `platform` selects Messenger or
        * Instagram, exactly as documented on the Page Conversations reference.
-       * The returned UnifiedThread id is the only thread identifier this
-       * integration ever uses for a direct inbox link.
+       *
+       * Two identifiers are read from the matched entry, kept strictly apart:
+       *  - `id` is the Graph conversation/thread ID (`t_...`) used for Graph
+       *    API calls (message history etc.). It is NOT a Business Suite
+       *    inbox item ID and must never be used as `selected_item_id`.
+       *  - `link`, when Meta returns it, looks like
+       *    `/PageName/inbox/{numericId}/`; the numeric id is the Business
+       *    Suite `selected_item_id` for direct inbox deep links. Meta does
+       *    not always return `link` (shape varies by API version/account),
+       *    so it is extracted with strict validation and left null
+       *    otherwise — never guessed from the conversation id, PSID or Page
+       *    id. Extraction is Messenger-only: Instagram links keep their own
+       *    shape and never produce a Messenger item id.
        *
        * The outcome is structured so callers can tell "Meta listed no thread
        * for this participant" (empty) apart from "Meta refused" (permission
@@ -653,16 +675,22 @@ export function createMetaGraphClient(version: string, fetchImpl: MetaFetch = fe
           const entry = typeof raw === 'object' && raw !== null ? (raw as Record<string, unknown>) : null;
           const id = entry && typeof entry.id === 'string' ? entry.id.trim() : '';
           if (id && id !== participantId && id !== pageId) {
-            return { conversationId: id, error: null };
+            return {
+              conversationId: id,
+              metaInboxSelectedItemId:
+                platform === 'MESSENGER' ? extractMetaInboxSelectedItemId(entry?.link, [participantId, pageId]) : null,
+              error: null,
+            };
           }
         }
-        return { conversationId: null, error: null };
+        return { conversationId: null, metaInboxSelectedItemId: null, error: null };
       } catch (error) {
         // Resolution is best-effort for callers (they fall back to the Page
         // inbox link), but the refusal is now REPORTED, not swallowed.
         const graphError = (error as { metaGraphError?: MetaGraphError })?.metaGraphError ?? null;
         return {
           conversationId: null,
+          metaInboxSelectedItemId: null,
           error: graphError ?? {
             message: error instanceof Error ? error.message.slice(0, 300) : 'Conversation resolution failed.',
             code: null,

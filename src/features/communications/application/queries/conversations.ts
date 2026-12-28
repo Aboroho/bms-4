@@ -250,6 +250,7 @@ export async function conversationContext(user: SessionUser, conversationId: str
     metaBusinessId: conversation.account.metaBusinessId,
     assetId,
     threadId: conversation.externalConversationId,
+    metaInboxSelectedItemId: conversation.metaInboxSelectedItemId,
   });
   /*
    * Same click-time resolution behaviour as customer/order history: with no

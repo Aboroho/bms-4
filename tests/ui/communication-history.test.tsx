@@ -23,7 +23,7 @@ function conversation(overrides: Partial<CommunicationConversationView> = {}): C
     externalUserId: 'psid-101',
     lastMessageAt: '2026-12-20T10:00:00.000Z',
     lastMessagePreview: 'Is my order shipped?',
-    inboxUrl: 'https://business.facebook.com/latest/inbox/all?asset_id=1&business_id=2&selected_item_id=t_1',
+    inboxUrl: 'https://business.facebook.com/latest/inbox/all?asset_id=1&business_id=2&selected_item_id=61595951237043',
   inboxBusinessIdMissing: false,
     messages: [
       {
@@ -74,7 +74,7 @@ describe('CommunicationHistoryList', () => {
     const link = screen.getByRole('link', { name: /Open in Meta Inbox/ });
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', expect.stringContaining('noopener'));
-    expect(link).toHaveAttribute('href', expect.stringContaining('selected_item_id=t_1'));
+    expect(link).toHaveAttribute('href', expect.stringContaining('selected_item_id=61595951237043'));
   });
 
   it('shows a clear unavailable state instead of a broken link', () => {
