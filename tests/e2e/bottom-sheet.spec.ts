@@ -8,7 +8,7 @@ import { signIn } from './helpers';
  * Component tests can assert state attributes, but they cannot see the sheet
  * jump: a height snap back to the default ratio mid-close, an upward
  * transform jump when a drag release zeroes the transform, or an instant
- * (un-animated) expansion when a field receives focus. These cases sample
+ * (un-animated) jump when the keyboard opens. These cases sample
  * the sheet's bounding box with requestAnimationFrame while interacting, in
  * a real browser, and assert the motion itself is clean.
  *
@@ -219,7 +219,7 @@ test.describe('mobile bottom sheet', () => {
     expect(upwardJump, 'sheet top jumped upwards on drag-dismiss release').toBeLessThan(6);
   });
 
-  test('focusing a field expands the sheet smoothly; dragging the handle down blurs it and collapses to default', async ({ page }) => {
+  test('keyboard opening grows the sheet from its fixed bottom edge; hiding it or dragging down restores the pre-focus height', async ({ page }) => {
     skipOnDesktop(page);
     const sheet = await openFiltersSheet(page);
     // The filter form's first visible control is a native <select> (the
@@ -231,26 +231,70 @@ test.describe('mobile bottom sheet', () => {
     await field.evaluate((el) => el.scrollIntoView({ block: 'center' }));
     await expect(field).toBeVisible();
     const before = await sheet.boundingBox();
+    if (!before) throw new Error('sheet is not visible');
 
+    // A real on-screen keyboard shrinks only the VISUAL viewport; the layout
+    // viewport (and therefore the sheet's fixed bottom edge) never moves.
+    // Simulate it exactly — override visualViewport.height and fire resize,
+    // in steps, the way the browser animates keyboard emergence.
+    const setVisualHeight = (height: number) =>
+      page.evaluate((h) => {
+        Object.defineProperty(window.visualViewport!, 'height', { value: h, configurable: true });
+        Object.defineProperty(window.visualViewport!, 'offsetTop', { value: 0, configurable: true });
+        window.visualViewport?.dispatchEvent(new Event('resize'));
+      }, height);
+
+    await field.evaluate((el) => el.focus());
     const samples = await sampleSheetDuring(page, async () => {
-      await field.evaluate((el) => el.focus());
-    }, 800);
+      for (const h of [760, 680, 600, 520, 430]) {
+        await setVisualHeight(h);
+        await page.waitForTimeout(70);
+      }
+    }, 1200);
 
-    await expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full');
-    const after = await sheet.boundingBox();
+    const grown = await sheet.boundingBox();
+    expect(grown, 'sheet grows while the keyboard is open').not.toBeNull();
+    expect(grown!.height).toBeGreaterThan(before.height + 200);
+    expect(Math.abs(grown!.y + grown!.height - VIEWPORT_H), 'bottom edge stays pinned to the layout viewport bottom').toBeLessThanOrEqual(3);
+    expect(await sheet.getAttribute('data-draggable-bottom-sheet-state'), 'the keyboard does not change the sheet mode').toBe('default');
     expect(
-      distinctIntermediateHeights(samples, before?.height ?? 0, after?.height ?? 0),
-      'focus expansion was instant instead of animated',
+      distinctIntermediateHeights(samples, before.height, grown!.height),
+      'keyboard growth was instant instead of tracking the keyboard',
     ).toBeGreaterThanOrEqual(3);
+    for (const sample of samples) {
+      if (sample.h > 0) {
+        expect(Math.abs(sample.bottom - VIEWPORT_H), 'bottom edge moved during keyboard growth').toBeLessThanOrEqual(3);
+      }
+    }
 
-    // While the field is focused (keyboard session), a downward handle drag
-    // must collapse to the default height and blur the field — never dismiss
-    // the sheet outright on the first drag.
+    // Keyboard hides (field blurs, visual viewport grows back in steps):
+    // the sheet returns smoothly to exactly its pre-focus height.
+    await field.evaluate((el) => el.blur());
+    for (const h of [520, 600, 680, 760, 844]) {
+      await setVisualHeight(h);
+      await page.waitForTimeout(70);
+    }
+    await expect
+      .poll(async () => (await sheet.boundingBox())?.height ?? 0)
+      .toBeCloseTo(before.height, 0);
+    expect(await sheet.getAttribute('data-draggable-bottom-sheet-state')).toBe('default');
+
+    // Reopen the keyboard, then drag the handle down: the drag blurs the
+    // field (the browser then closes the keyboard), and once the visual
+    // viewport is restored the sheet is back at its pre-focus height —
+    // never dismissed outright on the first drag.
+    await field.evaluate((el) => el.focus());
+    await setVisualHeight(430);
+    await page.waitForTimeout(300);
     await dragHandle(page, 140);
     await expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
     await expect(sheet).toBeVisible();
     const blurred = await field.evaluate((el) => document.activeElement !== el);
     expect(blurred).toBe(true);
+    await setVisualHeight(844);
+    await expect
+      .poll(async () => (await sheet.boundingBox())?.height ?? 0)
+      .toBeCloseTo(before.height, 0);
   });
 
   test('backdrop tap dismisses the sheet, sliding it away rather than vanishing in place', async ({ page }) => {

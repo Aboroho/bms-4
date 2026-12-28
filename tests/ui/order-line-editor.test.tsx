@@ -19,7 +19,15 @@ import { OrderLineEditor, type EditableLine } from '@/features/orders/ui/compone
 
 const { detailAction, updateLinesAction } = vi.hoisted(() => ({
   detailAction: vi.fn(),
-  updateLinesAction: vi.fn(async () => ({ ok: true, data: { id: 'order-1' } })),
+  updateLinesAction: vi.fn(
+    async () =>
+      ({ ok: true, data: { id: 'order-1' } }) as {
+        ok: boolean;
+        data?: { id: string };
+        error?: string;
+        fieldErrors?: Record<string, string[]>;
+      },
+  ),
 }));
 
 vi.mock('next/navigation', () => ({
@@ -240,5 +248,120 @@ describe('attribute selector layout', () => {
     expect(fieldRows.length).toBeGreaterThan(0);
     expect(screen.getByText(/delivery charge \(৳\)/i)).toBeInTheDocument();
     expect(screen.getByText(/order discount/i)).toBeInTheDocument();
+  });
+});
+
+describe('server validation errors', () => {
+  it('shows a nested line error beside the quantity field instead of the generic message', async () => {
+    detailAction.mockResolvedValue({ ok: true, data: product });
+    updateLinesAction.mockResolvedValueOnce({
+      ok: false,
+      error: 'Please fix the highlighted fields.',
+      fieldErrors: { 'lines.0.quantity': ['Quantity must be at least 1.'] },
+    });
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(screen.getByRole('button', { name: /edit items/i }));
+    await screen.findByText('SHOE-BLK-38');
+
+    await user.click(screen.getByRole('button', { name: /save items/i }));
+
+    // Inline beside the quantity control, wired with aria-invalid/describedby.
+    const quantity = await screen.findByLabelText(/quantity for SHOE-BLK-38/i);
+    expect(quantity).toHaveAttribute('aria-invalid', 'true');
+    expect(quantity).toHaveAttribute('aria-describedby', 'edit-quantity-line-1-error');
+    expect(await screen.findByText('Quantity must be at least 1.')).toBeInTheDocument();
+    // The banner names the field, and the generic sentence never appears.
+    const alerts = screen.getAllByRole('alert').map((alert) => alert.textContent ?? '');
+    expect(alerts.join(' ')).toContain('Quantity — line 1: Quantity must be at least 1.');
+    expect(screen.queryByText('Please fix the highlighted fields.')).toBeNull();
+    // The editor stays open with the errors visible after the failed save.
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('shows a top-level field error beside the delivery charge control', async () => {
+    detailAction.mockResolvedValue({ ok: true, data: product });
+    updateLinesAction.mockResolvedValueOnce({
+      ok: false,
+      error: 'Please fix the highlighted fields.',
+      fieldErrors: { deliveryCharge: ['Delivery charge is invalid.'] },
+    });
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(screen.getByRole('button', { name: /edit items/i }));
+    await screen.findByText('SHOE-BLK-38');
+
+    await user.click(screen.getByRole('button', { name: /save items/i }));
+
+    const delivery = await screen.findByLabelText(/delivery charge \(৳\)/i);
+    expect(delivery).toHaveAttribute('aria-invalid', 'true');
+    expect(delivery).toHaveAttribute('aria-describedby', 'edit-delivery-charge-error');
+    expect(screen.getByText('Delivery charge is invalid.')).toBeInTheDocument();
+    expect(screen.queryByText('Please fix the highlighted fields.')).toBeNull();
+  });
+
+  it('shows a non-field server error verbatim in the banner', async () => {
+    detailAction.mockResolvedValue({ ok: true, data: product });
+    updateLinesAction.mockResolvedValueOnce({
+      ok: false,
+      error: 'This order was changed by another user. Reload and try again.',
+    });
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(screen.getByRole('button', { name: /edit items/i }));
+    await screen.findByText('SHOE-BLK-38');
+
+    await user.click(screen.getByRole('button', { name: /save items/i }));
+
+    expect(
+      await screen.findByText('This order was changed by another user. Reload and try again.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('always shows the reason field, optional for a normal edit', async () => {
+    detailAction.mockResolvedValue({ ok: true, data: product });
+    const user = userEvent.setup();
+    renderEditor();
+    await user.click(screen.getByRole('button', { name: /edit items/i }));
+
+    const reason = await screen.findByLabelText(/reason \(optional\)/i);
+    expect(reason).toBeInTheDocument();
+    expect(screen.queryByText(/restricted edit \(required\)/i)).toBeNull();
+  });
+
+  it('marks the reason required for a restricted edit and shows the server reason error beside it', async () => {
+    detailAction.mockResolvedValue({ ok: true, data: product });
+    updateLinesAction.mockResolvedValueOnce({
+      ok: false,
+      error: 'Please fix the highlighted fields.',
+      fieldErrors: {
+        reason: ['An edit after dispatch, courier booking, or settlement requires a reason of at least 5 characters.'],
+      },
+    });
+    const user = userEvent.setup();
+    renderEditor({ requiresReason: true });
+    await user.click(screen.getByRole('button', { name: /edit items/i }));
+    await screen.findByText('SHOE-BLK-38');
+
+    const reason = screen.getByLabelText(/reason for this restricted edit \(required\)/i);
+    expect(reason).toBeInTheDocument();
+
+    // Save stays disabled until a plausible reason exists.
+    const save = screen.getByRole('button', { name: /save items/i });
+    expect(save).toBeDisabled();
+
+    await user.type(reason, 'courier already booked');
+    expect(save).toBeEnabled();
+    await user.click(save);
+
+    expect(
+      await screen.findByText(
+        'An edit after dispatch, courier booking, or settlement requires a reason of at least 5 characters.',
+      ),
+    ).toBeInTheDocument();
+    expect(reason).toHaveAttribute('aria-invalid', 'true');
+    expect(reason).toHaveAttribute('aria-describedby', 'edit-reason-error');
+    expect(screen.queryByText('Please fix the highlighted fields.')).toBeNull();
   });
 });

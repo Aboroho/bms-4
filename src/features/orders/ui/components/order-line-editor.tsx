@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Textarea } from '@/components/ui/textarea';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
-import { FieldRow } from '@/components/shared/form-field';
+import { FieldError, FieldRow } from '@/components/shared/form-field';
 import { OrderProductPicker, type PickedOrderLine } from '@/features/orders/ui/components//order-product-picker';
 import { sellableSelectionInputFor } from '@/features/orders/ui/components/order-picker-shared';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -18,7 +18,7 @@ import { updateOrderLinesAction } from '@/features/orders/server/actions';
 import { orderCatalogueFilterOptionsAction, orderProductDetailAction } from '@/features/orders/server/picker.actions';
 import type { PickerProduct } from '@/features/orders/application/queries/picker';
 import { reachableValueIds, resolveSelectionAfterChange } from '@/features/catalogue/domain/variant-selection';
-import { actionErrorMessage } from '@/lib/forms/action-error';
+import { GENERIC_FIELD_ERROR, labelForField } from '@/lib/forms/action-error';
 import { payableAfterAdvance, priceOrder } from '@/features/orders/domain/pricing';
 import { formatMoney } from '@/lib/money';
 import { generateIdempotencyKey } from '@/lib/utils';
@@ -125,6 +125,32 @@ export function OrderLineEditor({
   const [pending, setPending] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const [reason, setReason] = React.useState('');
+  /*
+   * Server rejections are shown beside the control that caused them, not
+   * only in the banner: top-level fields by schema path (`deliveryCharge`,
+   * `orderDiscountValue`, `reason`) and line fields by the line's stable
+   * variant key (`lines.2.quantity` at save time becomes the error of the
+   * third row, wherever it is rendered). Anything that cannot be attached
+   * to a visible control stays in the banner, spelled out.
+   */
+  const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>({});
+  const [lineFieldErrors, setLineFieldErrors] = React.useState<Record<string, Record<string, string>>>({});
+
+  const clearFieldError = (path: string) =>
+    setFieldErrors((current) => {
+      if (!(path in current)) return current;
+      const next = { ...current };
+      delete next[path];
+      return next;
+    });
+  const clearLineFieldError = (variantId: string, field: string) =>
+    setLineFieldErrors((current) => {
+      const lineErrors = current[variantId];
+      if (!lineErrors?.[field]) return current;
+      const nextLine = { ...lineErrors };
+      delete nextLine[field];
+      return { ...current, [variantId]: nextLine };
+    });
 
   // Hooks must run before the early return below: `canEdit` is decided by the
   // server-rendered tab, and a conditional hook makes React throw (or silently
@@ -278,6 +304,8 @@ export function OrderLineEditor({
     setDiscountType(orderDiscountType ?? 'FIXED');
     setDiscountValue(orderDiscountValue ?? '');
     setError(null);
+    setFieldErrors({});
+    setLineFieldErrors({});
     setReason('');
     setOpen(true);
   };
@@ -301,7 +329,12 @@ export function OrderLineEditor({
       return;
     }
     if (requiresReason && reason.trim().length < 5) {
-      setError('This restricted order edit needs a reason of at least 5 characters.');
+      // Inline beside the reason control, not only in the banner.
+      setFieldErrors((current) => ({
+        ...current,
+        reason: 'This restricted order edit needs a reason of at least 5 characters.',
+      }));
+      setError(null);
       return;
     }
     setPending(true);
@@ -337,7 +370,50 @@ export function OrderLineEditor({
        * not part of this form. Name what the server actually objected to
        * instead, so the message can be acted on.
        */
-      setError(actionErrorMessage(result, VISIBLE_FIELDS));
+      /*
+       * Route every server error: a path naming a visible control (top-level
+       * field or a `lines.<index>.<field>` entry) is rendered beside that
+       * control and named in the banner as `Label: message`; errors that
+       * cannot be put beside a control are spelled out verbatim. The generic
+       * "Please fix the highlighted fields" is used only when literally no
+       * error text exists anywhere.
+       */
+      const nextFieldErrors: Record<string, string> = {};
+      const nextLineErrors: Record<string, Record<string, string>> = {};
+      const named: string[] = [];
+      for (const [path, messages] of Object.entries(result.fieldErrors ?? {})) {
+        const message = (Array.isArray(messages) ? messages[0] : messages) ?? 'is not valid';
+        const lineMatch = /^lines\.(\d+)\.(\w+)$/.exec(path) || /^lines\.(\d+)$/.exec(path);
+        const lineIndex = lineMatch ? Number(lineMatch[1]) : -1;
+        const line = lineIndex >= 0 ? lines[lineIndex] : undefined;
+        const lineField = lineMatch?.[2];
+        if (line && lineField) {
+          nextLineErrors[line.variantId] = { ...nextLineErrors[line.variantId], [lineField]: message };
+          named.push(`${labelForField(lineField)} — line ${lineIndex + 1}: ${message}`);
+          continue;
+        }
+        if (line && !lineField) {
+          named.push(`Line ${lineIndex + 1}: ${message}`);
+          continue;
+        }
+        if (VISIBLE_FIELDS.includes(path)) {
+          nextFieldErrors[path] = message;
+          named.push(`${labelForField(path)}: ${message}`);
+          continue;
+        }
+        named.push(message);
+      }
+      setFieldErrors(nextFieldErrors);
+      setLineFieldErrors(nextLineErrors);
+      const summary = named.join(' ');
+      if (summary) {
+        setError(summary);
+      } else if (result.error && result.error !== GENERIC_FIELD_ERROR) {
+        // No field detail at all: the server's own sentence is the message.
+        setError(result.error);
+      } else {
+        setError(GENERIC_FIELD_ERROR);
+      }
       return;
     }
     toast.success('Items updated.');
@@ -384,12 +460,15 @@ export function OrderLineEditor({
             </p>
           ) : null}
 
+          <FieldError id="edit-lines" message={fieldErrors.lines} />
+
           <ul className="divide-y rounded-lg border">
             {lines.map((line) => {
               const product = line.productId ? detailByProduct[line.productId] : undefined;
               const editors = product && product.axes.length > 0 ? product : null;
               const editorsUnavailable = Boolean(line.productId) && !product && unavailableProducts.has(line.productId!);
               const selection = editors ? selectionForLine(line) : null;
+              const lineErrors = lineFieldErrors[line.variantId];
               return (
               <li key={line.variantId} className="space-y-2 p-2.5">
                 <div className="flex items-center gap-2.5">
@@ -420,23 +499,32 @@ export function OrderLineEditor({
                       </p>
                     )}
                   </div>
-                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{formatMoney(line.unitPrice)}</span>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Input
-                      value={line.quantity}
-                      onChange={(event) =>
-                        setLines((current) =>
-                          current.map((entry) =>
-                            entry.variantId === line.variantId
-                              ? { ...entry, quantity: Math.max(1, Number(event.target.value.replace(/[^\d]/g, '')) || 1) }
-                              : entry,
-                          ),
-                        )
-                      }
-                      inputMode="numeric"
-                      className="h-8 min-h-8 w-12 px-1 text-center text-sm tabular-nums md:min-h-8 md:text-sm"
-                      aria-label={`Quantity for ${line.sku}`}
-                    />
+                  <span className="flex shrink-0 flex-col items-end">
+                    <span className="text-xs tabular-nums text-muted-foreground">{formatMoney(line.unitPrice)}</span>
+                    <FieldError id={`edit-unit-price-${line.variantId}`} message={lineErrors?.unitPrice} />
+                  </span>
+                  <div className="flex shrink-0 items-start gap-1">
+                    <span className="flex flex-col">
+                      <Input
+                        value={line.quantity}
+                        onChange={(event) => {
+                          clearLineFieldError(line.variantId, 'quantity');
+                          setLines((current) =>
+                            current.map((entry) =>
+                              entry.variantId === line.variantId
+                                ? { ...entry, quantity: Math.max(1, Number(event.target.value.replace(/[^\d]/g, '')) || 1) }
+                                : entry,
+                            ),
+                          );
+                        }}
+                        inputMode="numeric"
+                        className="h-8 min-h-8 w-12 px-1 text-center text-sm tabular-nums md:min-h-8 md:text-sm"
+                        aria-label={`Quantity for ${line.sku}`}
+                        aria-invalid={lineErrors?.quantity ? true : undefined}
+                        aria-describedby={lineErrors?.quantity ? `edit-quantity-${line.variantId}-error` : undefined}
+                      />
+                      <FieldError id={`edit-quantity-${line.variantId}`} message={lineErrors?.quantity} />
+                    </span>
                     <Button
                       type="button"
                       size="icon-sm"
@@ -499,21 +587,33 @@ export function OrderLineEditor({
                     Line discount
                     <Input
                       value={line.discountValue ?? ''}
-                      onChange={(event) =>
+                      onChange={(event) => {
+                        clearLineFieldError(line.variantId, 'discountValue');
+                        clearLineFieldError(line.variantId, 'discountType');
                         setLines((current) =>
                           current.map((entry) =>
                             entry.variantId === line.variantId
                               ? { ...entry, discountValue: event.target.value.replace(/[^\d.]/g, '') || null }
                               : entry,
                           ),
-                        )
-                      }
+                        );
+                      }}
                       inputMode="decimal"
                       placeholder="0.00"
                       className="h-8 w-20 text-right tabular-nums"
                       aria-label={`Discount for ${line.sku}`}
+                      aria-invalid={lineErrors?.discountValue || lineErrors?.discountType ? true : undefined}
+                      aria-describedby={
+                        lineErrors?.discountValue || lineErrors?.discountType
+                          ? `edit-discount-${line.variantId}-error`
+                          : undefined
+                      }
                     />
                   </label>
+                  <FieldError
+                    id={`edit-discount-${line.variantId}`}
+                    message={lineErrors?.discountValue ?? lineErrors?.discountType}
+                  />
                   <span className="ml-auto font-medium tabular-nums">
                     {formatMoney(priceOrder({ lines: [{ ...line, quantity: line.quantity }] }).lines[0]?.lineTotal ?? '0')}
                   </span>
@@ -530,10 +630,16 @@ export function OrderLineEditor({
                 <Input
                   value={delivery}
                   inputMode="decimal"
-                  onChange={(event) => setDelivery(event.target.value.replace(/[^\d.]/g, ''))}
+                  onChange={(event) => {
+                    clearFieldError('deliveryCharge');
+                    setDelivery(event.target.value.replace(/[^\d.]/g, ''));
+                  }}
                   placeholder="0.00"
                   className="h-8 text-right tabular-nums"
+                  aria-invalid={fieldErrors.deliveryCharge ? true : undefined}
+                  aria-describedby={fieldErrors.deliveryCharge ? 'edit-delivery-charge-error' : undefined}
                 />
+                <FieldError id="edit-delivery-charge" message={fieldErrors.deliveryCharge} />
               </label>
             ) : null}
             <label className="space-y-1 text-xs">
@@ -542,13 +648,25 @@ export function OrderLineEditor({
                 <Input
                   value={discountValue}
                   inputMode="decimal"
-                  onChange={(event) => setDiscountValue(event.target.value.replace(/[^\d.]/g, ''))}
+                  onChange={(event) => {
+                    clearFieldError('orderDiscountValue');
+                    clearFieldError('orderDiscountType');
+                    setDiscountValue(event.target.value.replace(/[^\d.]/g, ''));
+                  }}
                   placeholder="0.00"
                   className="h-8 flex-1 text-right tabular-nums"
+                  aria-invalid={fieldErrors.orderDiscountValue || fieldErrors.orderDiscountType ? true : undefined}
+                  aria-describedby={
+                    fieldErrors.orderDiscountValue || fieldErrors.orderDiscountType ? 'edit-order-discount-error' : undefined
+                  }
                 />
                 <select
                   value={discountType}
-                  onChange={(event) => setDiscountType(event.target.value as 'FIXED' | 'PERCENT')}
+                  onChange={(event) => {
+                    clearFieldError('orderDiscountType');
+                    clearFieldError('orderDiscountValue');
+                    setDiscountType(event.target.value as 'FIXED' | 'PERCENT');
+                  }}
                   className="h-8 rounded-md border bg-background px-1.5 text-xs"
                   aria-label="Discount type"
                 >
@@ -556,6 +674,10 @@ export function OrderLineEditor({
                   <option value="PERCENT">%</option>
                 </select>
               </div>
+              <FieldError
+                id="edit-order-discount"
+                message={fieldErrors.orderDiscountValue ?? fieldErrors.orderDiscountType}
+              />
             </label>
           </FieldRow>
 
@@ -596,12 +718,22 @@ export function OrderLineEditor({
           {/* The restricted-edit reason is the LAST section of the form,
               immediately before the dialog footer: staff finish reviewing the
               lines and the money first, then explain the correction. */}
-          {requiresReason ? (
-            <label className="block space-y-1.5 text-xs font-medium">
-              <span>Reason for this restricted edit (required)</span>
-              <Textarea value={reason} onChange={(event) => setReason(event.target.value)} rows={2} maxLength={500} placeholder="Why are the order lines being corrected?" />
-            </label>
-          ) : null}
+          <label className="block space-y-1.5 text-xs font-medium">
+            <span>{requiresReason ? 'Reason for this restricted edit (required)' : 'Reason (optional)'}</span>
+            <Textarea
+              value={reason}
+              onChange={(event) => {
+                clearFieldError('reason');
+                setReason(event.target.value);
+              }}
+              rows={2}
+              maxLength={500}
+              placeholder={requiresReason ? 'Why are the order lines being corrected?' : 'Optional note explaining this change'}
+              aria-invalid={fieldErrors.reason ? true : undefined}
+              aria-describedby={fieldErrors.reason ? 'edit-reason-error' : undefined}
+            />
+            <FieldError id="edit-reason" message={fieldErrors.reason} />
+          </label>
         </div>
       </ResponsiveDialog>
 

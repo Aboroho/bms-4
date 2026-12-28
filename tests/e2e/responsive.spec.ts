@@ -353,7 +353,7 @@ test.describe('@responsive layout geometry', () => {
     expect(await overflowsHorizontally(page), 'grouped fields must not push the page sideways').toBe(false);
   });
 
-  test('bottom navigation stays anchored to the visible viewport when it shrinks (keyboard) while content scrolls', async ({ page }, testInfo) => {
+  test('bottom navigation stays fixed to the layout viewport bottom when the visual viewport shrinks (keyboard) while content scrolls', async ({ page }, testInfo) => {
     test.skip(!testInfo.project.name.includes('mobile'), 'the fixed bottom navigation only exists on the phone project');
     await page.setViewportSize({ width: 390, height: 844 });
     await openRoute(page, '/orders/new', /create order/i);
@@ -367,27 +367,41 @@ test.describe('@responsive layout geometry', () => {
     expect(navBefore, 'bottom navigation is laid out').not.toBeNull();
     expect(Math.abs(navBefore!.y + navBefore!.height - 844), 'nav sits on the viewport bottom edge').toBeLessThanOrEqual(3);
 
-    // Simulate the keyboard opening: the visible viewport shrinks.
-    await page.setViewportSize({ width: 390, height: 430 });
+    // Simulate the keyboard opening exactly as a real device reports it: the
+    // LAYOUT viewport stays 844px tall and only the visual viewport shrinks.
+    // (page.setViewportSize would shrink both, which is a window resize, not
+    // a keyboard.) The nav is pinned to the layout bottom, so it must not
+    // move or flicker at all.
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport!, 'height', { value: 430, configurable: true });
+      Object.defineProperty(window.visualViewport!, 'offsetTop', { value: 0, configurable: true });
+      window.visualViewport?.dispatchEvent(new Event('resize'));
+    });
+    await page.waitForTimeout(200);
     const navKeyboard = await nav.boundingBox();
     expect(navKeyboard).not.toBeNull();
-    expect(Math.abs(navKeyboard!.y + navKeyboard!.height - 430), 'nav re-anchors to the shrunken visible bottom').toBeLessThanOrEqual(3);
+    expect(Math.abs(navKeyboard!.y - navBefore!.y), 'nav does not follow the visual viewport when the keyboard opens').toBeLessThanOrEqual(2);
+    expect(Math.abs(navKeyboard!.y + navKeyboard!.height - 844), 'nav stays on the layout viewport bottom').toBeLessThanOrEqual(3);
 
-    // The focused field is scrollable into the visible area (what the
-    // browser does for a real keyboard), and the nav does not move with it.
+    // The focused field is scrollable into the visible area, and the nav
+    // does not move with it.
     await phoneInput.evaluate((element) => element.scrollIntoView({ block: 'center' }));
     const inputBox = await phoneInput.boundingBox();
     expect(inputBox).not.toBeNull();
     expect(inputBox!.y).toBeGreaterThanOrEqual(-1);
-    expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(431);
+    expect(inputBox!.y + inputBox!.height).toBeLessThanOrEqual(845);
     const navAfterScroll = await nav.boundingBox();
     expect(Math.abs(navAfterScroll!.y - navKeyboard!.y), 'nav is independent of content scroll position').toBeLessThanOrEqual(2);
 
-    // Closing the keyboard (restoring the viewport) restores the layout,
-    // and ordinary scrolling still works afterwards.
-    await page.setViewportSize({ width: 390, height: 844 });
+    // Closing the keyboard (visual viewport restored) leaves the nav exactly
+    // where it always was, and ordinary scrolling still works afterwards.
+    await page.evaluate(() => {
+      Object.defineProperty(window.visualViewport!, 'height', { value: 844, configurable: true });
+      window.visualViewport?.dispatchEvent(new Event('resize'));
+    });
+    await page.waitForTimeout(200);
     const navRestored = await nav.boundingBox();
-    expect(Math.abs(navRestored!.y + navRestored!.height - 844), 'nav returns to the full viewport bottom').toBeLessThanOrEqual(3);
+    expect(Math.abs(navRestored!.y + navRestored!.height - 844), 'nav remains on the layout viewport bottom after the keyboard closes').toBeLessThanOrEqual(3);
     await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
     const navAfterPageScroll = await nav.boundingBox();
     expect(Math.abs(navAfterPageScroll!.y - navRestored!.y), 'nav stays fixed while the page scrolls').toBeLessThanOrEqual(2);

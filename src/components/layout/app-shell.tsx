@@ -261,11 +261,11 @@ function MobileBottomNav({
   return (
     <nav
       aria-label="Quick navigation"
-      /* Bottom offset = layout height − visible height − visible-top offset:
-         zero in the normal layout, and exactly the keyboard height above the
-         visible bottom edge when the keyboard is open — the nav rides the
-         visible viewport's bottom, never the scrolling document's. */
-      className="mobile-bottom-nav fixed inset-x-0 bottom-[calc(100dvh_-_var(--vv-height,100dvh)_-_var(--vv-top,0px))] z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 md:hidden"
+      /* Permanently anchored to the bottom of the LAYOUT viewport
+         (bottom-0, safe-area padding in .mobile-bottom-nav): the nav never
+         follows the visual viewport, so it cannot move, flicker or ride up
+         when the on-screen keyboard opens/closes or the page scrolls. */
+      className="mobile-bottom-nav fixed inset-x-0 bottom-0 z-40 border-t border-border/80 bg-card/95 px-2 pt-1 shadow-[0_-8px_28px_-18px_rgba(15,23,42,0.24)] backdrop-blur-xl supports-[backdrop-filter]:bg-card/85 md:hidden"
     >
       <div
         className="mx-auto grid w-full gap-1"

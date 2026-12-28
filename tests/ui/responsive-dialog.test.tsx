@@ -264,7 +264,7 @@ describe('responsive dialog', () => {
     expect(sheet).toHaveAttribute('data-state', 'open');
   });
 
-  it('expands to the visual viewport on focus, then downward handle drag blurs and returns to default', async () => {
+  it('grows by the keyboard overlap from a fixed bottom anchor on focus, then downward handle drag blurs and returns to default', async () => {
     setViewport(390, 844);
     const previousVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
     const visualViewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0 });
@@ -295,20 +295,25 @@ describe('responsive dialog', () => {
         toJSON: () => ({}),
       });
 
+      // Focus alone does not change the mode or height: growth comes from
+      // the keyboard overlap once the keyboard actually opens.
       act(() => input.focus());
-      await waitFor(() => expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full'));
-      expect(sheetHeight(sheet)).toBeCloseTo(844, 0);
+      expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
+      expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT, 0);
 
-      visualViewport.height = 320;
+      // Keyboard opens (visual viewport shrinks by 244px): the sheet grows
+      // by exactly the overlap, bottom edge pinned at the screen bottom —
+      // its top offset is never used to reposition it.
+      visualViewport.height = 600;
       visualViewport.offsetTop = 24;
       act(() => visualViewport.dispatchEvent(new Event('resize')));
-      expect(sheetHeight(sheet)).toBeCloseTo(320, 0);
-      expect(sheet.style.top).toBe('24px');
-      expect(sheet.style.bottom).toBe('auto');
+      expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT + (844 - 600), 0);
+      expect(sheet.style.bottom).toBe('0px');
+      expect(sheet.style.top).toBe('auto');
       await pauseForGesture(210);
       expect(scrollIntoView).toHaveBeenCalledTimes(1);
 
-      const handle = screen.getByRole('button', { name: 'Collapse bottom sheet' });
+      const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
       pointerDown(handle, 9, 220);
       pointerMove(handle, 9, 250);
       expect(document.activeElement).not.toBe(input);
@@ -322,8 +327,8 @@ describe('responsive dialog', () => {
       visualViewport.offsetTop = 0;
       act(() => visualViewport.dispatchEvent(new Event('resize')));
       await waitFor(() => expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT, 0));
-      expect(sheet.style.top).toBe('auto');
       expect(sheet.style.bottom).toBe('0px');
+      expect(sheet.style.top).toBe('auto');
       pointerUp(handle, 9, 250);
       expect(sheet).toHaveAttribute('data-state', 'open');
     } finally {
@@ -332,7 +337,7 @@ describe('responsive dialog', () => {
     }
   });
 
-  it('keeps the keyboard sheet visible during an upward handle drag and restores the pre-focus state after blur', async () => {
+  it('keeps the keyboard-grown sheet anchored during an upward handle drag and restores the pre-focus height after blur', async () => {
     setViewport(390, 844);
     const previousVisualViewport = Object.getOwnPropertyDescriptor(window, 'visualViewport');
     const visualViewport = Object.assign(new EventTarget(), { height: 844, offsetTop: 0 });
@@ -348,23 +353,35 @@ describe('responsive dialog', () => {
       const sheet = await screen.findByRole('dialog');
       const input = screen.getByRole('textbox', { name: 'Keyboard field' });
       act(() => input.focus());
-      await waitFor(() => expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full'));
+      expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
+      expect(sheetHeight(sheet)).toBeCloseTo(844 * DEFAULT_HEIGHT, 0);
 
+      // Keyboard opens: default height + overlap, capped at the layout
+      // height, bottom edge still pinned at the screen bottom.
       visualViewport.height = 300;
       visualViewport.offsetTop = 28;
       act(() => visualViewport.dispatchEvent(new Event('resize')));
-      expect(sheetHeight(sheet)).toBeCloseTo(300, 0);
-      const handle = screen.getByRole('button', { name: 'Collapse bottom sheet' });
+      expect(sheetHeight(sheet)).toBeCloseTo(844, 0);
+      expect(sheet.style.bottom).toBe('0px');
+      expect(sheet.style.top).toBe('auto');
+      const handle = screen.getByRole('button', { name: 'Expand bottom sheet' });
       pointerDown(handle, 10, 240);
       pointerMove(handle, 10, 170);
       pointerUp(handle, 10, 170);
 
+      // The upward drag does not dismiss the keyboard or the sheet; the
+      // drag settles the mode at 'full', whose height is already the capped
+      // layout height, so the visible geometry is unchanged.
       expect(sheet).toHaveAttribute('data-state', 'open');
       expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full');
-      expect(sheetHeight(sheet)).toBeCloseTo(300, 0);
+      expect(sheetHeight(sheet)).toBeCloseTo(844, 0);
+      expect(sheet.style.bottom).toBe('0px');
       expect(document.querySelector('[data-slot="drawer-overlay"]')).toHaveAttribute('data-state', 'open');
       expect(onOpenChange).not.toHaveBeenCalledWith(false);
 
+      // Keyboard closes while still focused: the full mode keeps the sheet
+      // at layout height; the subsequent blur then restores the height the
+      // sheet had before the focus session began.
       visualViewport.height = 844;
       visualViewport.offsetTop = 0;
       act(() => visualViewport.dispatchEvent(new Event('resize')));

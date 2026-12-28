@@ -15,14 +15,13 @@ import { cn } from '@/lib/utils';
 
 const MIN_DEFAULT_HEIGHT = 0.4;
 const MAX_DEFAULT_HEIGHT = 0.8;
-const FULL_HEIGHT_RATIO = 1;
 const KEYBOARD_OPEN_THRESHOLD = 100;
 const KEYBOARD_REVEAL_DELAY = 180;
 const BLUR_SETTLE_DELAY = 120;
 const DRAG_START_THRESHOLD = 8;
 const MIN_FAST_SWIPE_DISTANCE = 32;
 const FAST_SWIPE_VELOCITY = 0.8;
-const SHEET_TRANSITION = 'height 280ms cubic-bezier(0.22, 1, 0.36, 1), top 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms cubic-bezier(0.22, 1, 0.36, 1)';
+const SHEET_TRANSITION = 'height 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms cubic-bezier(0.22, 1, 0.36, 1)';
 
 const FOCUSABLE_CONTROL_SELECTOR = [
   'input:not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="image"]):not([type="range"]):not([type="color"]):not([type="hidden"])',
@@ -32,8 +31,7 @@ const FOCUSABLE_CONTROL_SELECTOR = [
 ].join(', ');
 
 type SheetMode = 'default' | 'full';
-type Viewport = { height: number; offsetTop: number };
-type SheetPosition = 'bottom' | 'visual';
+type Viewport = { layoutHeight: number; height: number; offsetTop: number };
 type SheetGesture = {
   pointerId: number;
   startX: number;
@@ -57,10 +55,19 @@ type KeyboardSession = {
 
 function getViewport(): Viewport {
   const visualViewport = window.visualViewport;
+  const layoutHeight = Math.max(1, window.innerHeight || visualViewport?.height || 1);
   return {
-    height: Math.max(1, visualViewport?.height ?? window.innerHeight),
+    layoutHeight,
+    height: Math.max(1, visualViewport?.height ?? layoutHeight),
+    // offsetTop is used ONLY to measure which part of the sheet is visible
+    // above the keyboard (reveal bounds) — never to position the sheet.
     offsetTop: visualViewport?.offsetTop ?? 0,
   };
+}
+
+/** Pixels of the layout viewport currently covered by the on-screen keyboard. */
+function keyboardOverlapOf(viewport: Viewport): number {
+  return Math.max(0, viewport.layoutHeight - viewport.height);
 }
 
 function isKeyboardControl(element: Element | null): element is HTMLElement {
@@ -139,39 +146,44 @@ export function DraggableBottomSheet({
     }
   }, []);
 
+  /**
+   * Resting height for a mode, grown by the keyboard overlap while the
+   * keyboard is open. The sheet stays anchored to the bottom of the LAYOUT
+   * viewport at all times, so added height lifts only the top edge; when
+   * the keyboard closes the overlap returns to 0 and the height transition
+   * settles the sheet back to its mode height.
+   */
+  const heightForMode = React.useCallback((nextMode: SheetMode, viewport: Viewport, overlap = 0) => {
+    const base = nextMode === 'full' ? viewport.layoutHeight : viewport.layoutHeight * defaultHeightRatio;
+    return Math.min(viewport.layoutHeight, base + overlap);
+  }, [defaultHeightRatio]);
+
   const writeHeight = React.useCallback((
     height: number,
     viewport: Viewport,
-    options: { position: SheetPosition; transition: string; transform?: string },
+    options: { transition: string; transform?: string },
   ) => {
     const sheet = sheetRef.current;
     heightRef.current = height;
     if (!sheet) return;
 
     sheet.style.height = `${height}px`;
-    sheet.style.maxHeight = `${viewport.height}px`;
+    sheet.style.maxHeight = `${viewport.layoutHeight}px`;
     sheet.style.transition = options.transition;
     sheet.style.transform = options.transform ?? 'translate3d(0, 0, 0)';
-    if (options.position === 'visual') {
-      sheet.style.top = `${viewport.offsetTop}px`;
-      sheet.style.bottom = 'auto';
-    } else {
-      sheet.style.top = 'auto';
-      sheet.style.bottom = '0px';
-    }
+    sheet.style.top = 'auto';
+    sheet.style.bottom = '0px';
   }, []);
 
   const setSheetMode = React.useCallback((
     nextMode: SheetMode,
-    options: { animate?: boolean; position?: SheetPosition; viewport?: Viewport } = {},
+    options: { animate?: boolean; viewport?: Viewport; keyboardOverlap?: number } = {},
   ) => {
     const viewport = options.viewport ?? getViewport();
-    const position = options.position ?? (nextMode === 'full' ? 'visual' : 'bottom');
-    const height = nextMode === 'full' ? viewport.height * FULL_HEIGHT_RATIO : viewport.height * defaultHeightRatio;
+    const height = heightForMode(nextMode, viewport, options.keyboardOverlap ?? 0);
     modeRef.current = nextMode;
     setMode(nextMode);
     writeHeight(height, viewport, {
-      position,
       transition: options.animate === false ? 'none' : SHEET_TRANSITION,
       transform: 'translate3d(0, 0, 0)',
     });
@@ -180,32 +192,26 @@ export function DraggableBottomSheet({
         if (sheetRef.current) sheetRef.current.style.transition = SHEET_TRANSITION;
       });
     }
-  }, [defaultHeightRatio, writeHeight]);
+  }, [heightForMode, writeHeight]);
 
   const attachSheet = React.useCallback((element: HTMLDivElement | null) => {
     sheetRef.current = element;
     setSheetElement(element);
     if (!element || !open) return;
     const viewport = getViewport();
-    const height =
-      defaultMode === 'full' ? viewport.height : viewport.height * defaultHeightRatio;
+    const height = heightForMode(defaultMode, viewport);
     modeRef.current = defaultMode;
     heightRef.current = height;
     element.style.height = `${height}px`;
-    element.style.maxHeight = `${viewport.height}px`;
-    if (defaultMode === 'full') {
-      element.style.top = `${viewport.offsetTop}px`;
-      element.style.bottom = 'auto';
-    } else {
-      element.style.top = 'auto';
-      element.style.bottom = '0px';
-    }
+    element.style.maxHeight = `${viewport.layoutHeight}px`;
+    element.style.top = 'auto';
+    element.style.bottom = '0px';
     element.style.transform = 'translate3d(0, 0, 0)';
     element.style.transition = 'none';
     window.requestAnimationFrame(() => {
       if (sheetRef.current === element) element.style.transition = SHEET_TRANSITION;
     });
-  }, [defaultHeightRatio, defaultMode, open]);
+  }, [defaultMode, heightForMode, open]);
 
   const revealFocusedControl = React.useCallback((target: HTMLElement) => {
     if (!target.isConnected || typeof target.scrollIntoView !== 'function') return;
@@ -249,9 +255,10 @@ export function DraggableBottomSheet({
     }
 
     session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
+    const overlap = keyboardOverlapOf(viewport);
     if (session.dismissToDefault) {
       if (session.keyboardVisible) {
-        setSheetMode('default', { animate: false, position: 'visual', viewport });
+        setSheetMode('default', { animate: false, viewport, keyboardOverlap: overlap });
       } else if (session.pendingBlur || !isKeyboardControl(document.activeElement)) {
         restoreKeyboardSession(session, viewport);
       }
@@ -259,14 +266,14 @@ export function DraggableBottomSheet({
     }
 
     if (document.activeElement === session.target) {
-      setSheetMode('full', { animate: false, position: 'visual', viewport });
+      setSheetMode(modeRef.current, { animate: false, viewport, keyboardOverlap: overlap });
       scheduleFocusedReveal(session.target);
       return;
     }
 
     if (session.pendingBlur) {
       if (session.keyboardVisible) {
-        setSheetMode('full', { animate: false, position: 'visual', viewport });
+        setSheetMode(modeRef.current, { animate: false, viewport, keyboardOverlap: overlap });
       } else {
         restoreKeyboardSession(session, viewport);
       }
@@ -287,8 +294,8 @@ export function DraggableBottomSheet({
     session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
     setSheetMode('default', {
       animate: true,
-      position: session.keyboardVisible ? 'visual' : 'bottom',
       viewport,
+      keyboardOverlap: session.keyboardVisible ? keyboardOverlapOf(viewport) : 0,
     });
   }, [clearTimer, setSheetMode]);
 
@@ -356,7 +363,7 @@ export function DraggableBottomSheet({
    *
    * Close initiation must never touch transform/height: Vaul owns the exit
    * animation and animates transform from the sheet's CURRENT visual
-   * position (mid-drag offset, full height, keyboard-visual position) to
+   * position (mid-drag offset, full height, keyboard-grown position) to
    * fully closed. Resetting transform here raced that animation — the sheet
    * snapped back toward its resting position before sliding away (the
    * visible "jump to the default snap point"), and when Vaul initiated the
@@ -444,7 +451,7 @@ export function DraggableBottomSheet({
       startY: event.clientY,
       startedAt: Date.now(),
       startMode: modeRef.current,
-      viewportHeight: getViewport().height,
+      viewportHeight: getViewport().layoutHeight,
       moved: false,
       cancelled: false,
       dismissedKeyboard: false,
@@ -515,10 +522,9 @@ export function DraggableBottomSheet({
     modeRef.current = defaultMode;
     setMode(defaultMode);
     writeHeight(
-      defaultMode === 'full' ? viewport.height : viewport.height * defaultHeightRatio,
+      heightForMode(defaultMode, viewport),
       viewport,
       {
-        position: defaultMode === 'full' ? 'visual' : 'bottom',
         transition: 'none',
         transform: 'translate3d(0, 0, 0)',
       },
@@ -560,11 +566,15 @@ export function DraggableBottomSheet({
         session.revealScheduled = false;
       }
       session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
-      // Expand with animation when the keyboard is not up yet: the sheet
-      // glides to full height instead of snapping. Once the keyboard starts
-      // resizing the visual viewport, updateViewport's animate:false writes
-      // take over and glue the sheet to the keyboard-adjusted height.
-      setSheetMode('full', { animate: !session.keyboardVisible, position: 'visual', viewport });
+      // The mode does not change on focus: once the keyboard starts
+      // resizing the visual viewport, updateViewport grows the sheet by the
+      // keyboard overlap from its fixed bottom anchor, and the reveal
+      // scrolls the focused control into the visible area.
+      setSheetMode(modeRef.current, {
+        animate: !session.keyboardVisible,
+        viewport,
+        keyboardOverlap: session.keyboardVisible ? keyboardOverlapOf(viewport) : 0,
+      });
       scheduleFocusedReveal(target);
     };
 
@@ -586,8 +596,9 @@ export function DraggableBottomSheet({
         const viewport = getViewport();
         session.keyboardVisible = session.baselineHeight - viewport.height > KEYBOARD_OPEN_THRESHOLD;
         if (session.keyboardVisible) {
-          if (session.dismissToDefault) setSheetMode('default', { animate: false, position: 'visual', viewport });
-          else setSheetMode('full', { animate: false, position: 'visual', viewport });
+          const overlap = keyboardOverlapOf(viewport);
+          if (session.dismissToDefault) setSheetMode('default', { animate: false, viewport, keyboardOverlap: overlap });
+          else setSheetMode(modeRef.current, { animate: false, viewport, keyboardOverlap: overlap });
         } else {
           restoreKeyboardSession(session, viewport);
         }
@@ -613,8 +624,8 @@ export function DraggableBottomSheet({
   }, [
     clearInteractionState,
     clearTimer,
-    defaultHeightRatio,
     defaultMode,
+    heightForMode,
     open,
     restoreKeyboardSession,
     scheduleFocusedReveal,
@@ -639,7 +650,7 @@ export function DraggableBottomSheet({
         data-draggable-bottom-sheet=""
         data-draggable-bottom-sheet-state={mode}
         className={cn(
-          'mt-0 flex w-full flex-col gap-0 overflow-hidden rounded-t-3xl border-x-0 border-b-0 p-0 transition-[height,top,transform] duration-300 ease-out',
+          'mt-0 flex w-full flex-col gap-0 overflow-hidden rounded-t-3xl border-x-0 border-b-0 p-0 transition-[height,transform] duration-300 ease-out',
           className,
         )}
         style={{

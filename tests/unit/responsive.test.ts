@@ -129,11 +129,13 @@ describe('responsive layout', () => {
     expect(styles).toContain('--mobile-fab-clearance');
     expect(styles).toContain('.mobile-bottom-nav');
     expect(styles).toContain('padding-bottom: env(safe-area-inset-bottom, 0px)');
-    expect(shell).toContain('mobile-bottom-nav fixed inset-x-0 bottom-[calc(100dvh_-_var(--vv-height,100dvh)_-_var(--vv-top,0px))]');
-    // The shell publishes the visible viewport (shared visual-viewport hook)
-    // and sizes itself to it on mobile, so the fixed nav anchors to the
-    // visible bottom edge — above the keyboard — instead of drifting with
-    // the layout viewport.
+    // The nav is permanently fixed to the layout viewport's bottom edge
+    // (bottom-0): it must never be positioned from the visual viewport, so
+    // the keyboard cannot move or flicker it.
+    expect(shell).toContain('mobile-bottom-nav fixed inset-x-0 bottom-0 ');
+    expect(shell).not.toContain('bottom-[calc(100dvh_-_var(--vv-height');
+    // The shell still publishes the visible viewport (shared visual-viewport
+    // hook) and sizes its content column to it on mobile.
     expect(shell).toContain("useVisualViewport({ heightVar: '--vv-height', topVar: '--vv-top', target: 'document' })");
     expect(shell).toContain('min-h-[var(--vv-height,100dvh)]');
     expect(styles).toContain('min-height: var(--vv-height, 100dvh)');
