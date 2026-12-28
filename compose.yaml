@@ -96,13 +96,17 @@ services:
       MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:-}
       MEDIA_S3_SESSION_TOKEN: ${MEDIA_S3_SESSION_TOKEN:-}
       MEDIA_CRON_SECRET: ${MEDIA_CRON_SECRET:-}
-    # The image EXPOSEs and listens on container port 3000. Publishing it on
-    # the host keeps the app reachable by the Dokploy reverse proxy (point
-    # the domain at this service, container port 3000) and for direct local
-    # access alike. Set APP_BIND_ADDRESS=127.0.0.1 to keep it host-local
-    # when the proxy runs on the same host.
-    ports:
-      - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
+    # Production publishes NO host port. The app listens on 0.0.0.0:3000
+    # inside the container (image PORT/HOSTNAME) and Dokploy's reverse
+    # proxy reaches it there (domain -> service `app`, container port
+    # 3000). Binding host port 3000 here would collide with any other host
+    # service ("port is already allocated") and bypass the proxy. `expose`
+    # only documents the internal port to other containers/tooling — it
+    # does not publish a host port and is not a substitute for the Dokploy
+    # domain configuration. Local development keeps its published host
+    # port in compose.dev.yaml.
+    expose:
+      - "3000"
     volumes:
       # The whole storage directory is persistent. The volume key/identity is
       # unchanged from the previous uploads-only mount, and files already in

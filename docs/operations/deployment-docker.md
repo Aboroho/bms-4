@@ -101,20 +101,25 @@ before declaring the deploy healthy (see [Verification](#verification)).
 
 ### Dokploy reverse proxy and ports
 
-The image `EXPOSE`s and listens on **container port 3000**. `compose.yaml`
-publishes it on the host:
-
-```yaml
-ports:
-  - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"
-```
+Production publishes **no host port**. The app listens on `0.0.0.0:3000`
+inside its container (the image sets `PORT=3000`/`HOSTNAME=0.0.0.0` and
+`EXPOSE`s 3000; `compose.yaml` also declares `expose: ["3000"]`, which only
+documents the internal port to other containers/tooling — `expose` does not
+publish a host port and is not a substitute for the domain configuration).
+Dokploy's reverse proxy handles all public traffic and reaches the
+container over Docker's internal networking:
 
 - In Dokploy, create the domain for this Compose application pointing at
-  service **`app`**, container port **3000** (the published host port is
-  `APP_PORT`, default `3000`, so the default mapping works as-is).
-- `APP_BIND_ADDRESS=127.0.0.1` keeps the published port host-local when the
-  reverse proxy runs on the same host; leave `0.0.0.0` only when the port
-  must be reachable beyond the host.
+  service **`app`**, container port **3000**.
+- Do **not** add a `ports:` mapping for `app` in production — binding host
+  port 3000 collides with any other service already bound there ("Bind for
+  0.0.0.0:3000 failed: port is already allocated", e.g. a legacy Dokploy
+  Application service) and bypasses the proxy. If you replace an older
+  Application-style service with this Compose service, retire the old one
+  (or its domain/port) so the two never compete for the host port.
+- Local development is the exception: `compose.dev.yaml` publishes the dev
+  server on `${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}` for host
+  access. Those variables are development-only and unused in production.
 - Set `PUBLIC_BASE_URL` (and `BETTER_AUTH_URL` if it differs) to the public
   HTTPS origin of the deployment — auth callbacks and courier/Meta webhook
   URLs are built from it.
@@ -142,8 +147,8 @@ Optional / deployment-shaped:
 | Variable | Default | Purpose |
 |---|---|---|
 | `APP_REDIS_URL` | empty | Redis URL → runtime `REDIS_URL`. Only needed with `CACHE_ENABLED=true`. |
-| `APP_PORT` | `3000` | Host port the container port 3000 is published on. |
-| `APP_BIND_ADDRESS` | `0.0.0.0` | Host address to publish on (`127.0.0.1` = host-local only). |
+| `APP_PORT` | `3000` | **Development only** (`compose.dev.yaml`): host port the dev server publishes on. Unused in production — no host port is published there. |
+| `APP_BIND_ADDRESS` | `0.0.0.0` | **Development only**: host bind address for the dev port. Unused in production. |
 | `NEXT_BUILD_CPUS` | empty | Build-only parallelism cap (build arg, never runtime). |
 
 Removed: the former backend-network variable no longer exists — no
@@ -219,7 +224,10 @@ safety (back up with `pg_dump` first; forward-only `migrate deploy`).
    first-production set from the root `README.md`). No network variable is
    needed or read anymore.
 4. **Domain**: add the domain pointing at service `app`, container port
-   `3000`; set `PUBLIC_BASE_URL` to the public HTTPS origin.
+   `3000` (Dokploy's reverse proxy reaches the container internally —
+   production publishes no host port, so retire any legacy Application
+   service bound to host port 3000 first); set `PUBLIC_BASE_URL` to the
+   public HTTPS origin.
 5. **First boot**: build and run the maintenance migrations + seed (above),
    then start `app`. Remove `SEED_*` values afterwards.
 6. **Verify** (below), then keep the volume backed up on your normal
@@ -260,8 +268,9 @@ s.setTimeout(5000, () => { console.error("TCP TIMEOUT", u.hostname); process.exi
 s.on("error", (e) => { console.error("TCP FAIL", u.hostname, e.message); process.exit(1); });
 '
 
-# App health (any HTTP response — redirect to login is expected pre-auth):
-curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:${APP_PORT:-3000}/
+# App health from inside the container (production publishes no host port;
+# any HTTP response counts — a redirect to login is expected pre-auth):
+docker compose exec app node -e "fetch('http://127.0.0.1:3000/').then(r=>console.log('HTTP',r.status)).catch(e=>{console.error(e.message);process.exit(1)})"
 
 # Logs:
 docker compose logs --tail=100 app
@@ -274,6 +283,12 @@ fails open to PostgreSQL when Redis is enabled but unavailable).
 
 ## Troubleshooting
 
+- **`Bind for 0.0.0.0:3000 failed: port is already allocated`** — something
+  is still publishing host port 3000: a stale Compose revision, a local
+  override with `ports:`, or a legacy Dokploy Application service. The
+  production Compose file publishes **no** host port (only `expose:
+  ["3000"]`); remove the publishing override and retire the competing
+  service, then redeploy.
 - **`network … not found`** — you are running an old Compose revision that
   still declares the external network, or a local override adds one. Use the
   checked-in `compose.yaml` (no external network) and verify any override
