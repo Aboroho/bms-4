@@ -9,6 +9,7 @@ import {
   mimeTypeForExtension,
   nextFreeFilename,
   normalizeStorageKey,
+  resolveRenameFilename,
   sanitizeFilename,
   sanitizeFolderName,
   sniffContentType,
@@ -155,5 +156,38 @@ describe('managed URL extraction', () => {
   it('finds library URLs nested in JSON configuration', () => {
     const json = { logoUrl: '/media/branding/logo.png', deep: [{ u: 'https://ext.test/x.png' }, { u: '/api/uploads/banner.jpg' }] };
     expect(extractManagedUrlsFromJson(json, cfg).sort()).toEqual(['/api/uploads/banner.jpg', '/media/branding/logo.png']);
+  });
+});
+
+describe('resolveRenameFilename', () => {
+  const png = { currentExtension: 'png', currentMimeType: 'image/png' };
+  const jpg = { currentExtension: 'jpg', currentMimeType: 'image/jpeg' };
+
+  it('keeps the existing extension when the user omits it', () => {
+    expect(resolveRenameFilename({ requested: 'holiday', ...png })).toEqual({ ok: true, filename: 'holiday.png' });
+    expect(resolveRenameFilename({ requested: 'holiday.', ...jpg })).toEqual({ ok: true, filename: 'holiday.jpg' });
+  });
+
+  it('accepts the same extension and equivalent-extension swaps', () => {
+    expect(resolveRenameFilename({ requested: 'photo.jpeg', ...jpg })).toEqual({ ok: true, filename: 'photo.jpeg' });
+    expect(resolveRenameFilename({ requested: 'photo.jpg', currentExtension: 'jpeg', currentMimeType: 'image/jpeg' })).toEqual({ ok: true, filename: 'photo.jpg' });
+    // Charset-parameterised stored types still recognise equivalents.
+    expect(resolveRenameFilename({ requested: 'notes.txt', currentExtension: 'txt', currentMimeType: 'text/plain' })).toEqual({ ok: true, filename: 'notes.txt' });
+  });
+
+  it('rejects type-changing extensions', () => {
+    expect(resolveRenameFilename({ requested: 'photo.jpg', ...png })).toEqual({ ok: false, reason: 'type-change' });
+    expect(resolveRenameFilename({ requested: 'sheet.xlsx', currentExtension: 'docx', currentMimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).toEqual({ ok: false, reason: 'type-change' });
+    expect(resolveRenameFilename({ requested: 'notes.md', currentExtension: 'txt', currentMimeType: 'text/plain' })).toEqual({ ok: false, reason: 'type-change' });
+  });
+
+  it('rejects empty, traversal, separator and control-character names', () => {
+    for (const bad of ['', '   ', '.', '..', '.hidden.png', 'a/b.png', 'a\\b.png', '../evil.png', 'bad\u0001name.png', 'bad\u007fname.png']) {
+      expect(resolveRenameFilename({ requested: bad, ...png }).ok, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  it('leaves genuinely extensionless files extensionless', () => {
+    expect(resolveRenameFilename({ requested: 'README', currentExtension: '', currentMimeType: 'text/plain' })).toEqual({ ok: true, filename: 'README' });
   });
 });

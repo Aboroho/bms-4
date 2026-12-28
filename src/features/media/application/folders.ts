@@ -13,6 +13,7 @@ import {
   splitStorageKey,
 } from '../domain/keys';
 import type { MediaContext } from './context';
+import { labelReferences } from './references';
 
 type Tx = Prisma.TransactionClient;
 
@@ -46,15 +47,50 @@ export function folderPath(folder: MediaFolder | null): string {
   return folder?.path ?? '';
 }
 
+/**
+ * Files and folders share one namespace per parent. Every check below
+ * considers rows in ANY state (including trashed): a trashed folder still
+ * owns its storage prefix, so creating a same-named live file would clash
+ * on restore/permanent-delete, and the unique `path`/`storageKey`
+ * constraints would otherwise surface as raw database errors.
+ */
 async function assertSiblingNameFree(tx: Tx, parentId: string | null, name: string, excludeFolderId?: string): Promise<void> {
   const siblings = await tx.mediaFolder.findMany({
-    where: { parentId, deletedAt: null },
+    where: { parentId },
     select: { id: true, name: true },
   });
   const clash = siblings.find((s) => s.id !== excludeFolderId && s.name.toLowerCase() === name.toLowerCase());
   if (clash) {
     throw new ConflictError(`A folder named "${name}" already exists in this location.`, { code: 'MEDIA_NAME_CONFLICT' });
   }
+}
+
+/** True when a folder with this (case-insensitive) name exists under `parentId`, any state. */
+export async function assertNoFolderNamed(tx: Tx, parentId: string | null, name: string, excludeFolderId?: string): Promise<void> {
+  await assertSiblingNameFree(tx, parentId, name, excludeFolderId);
+}
+
+/** True when a file with this (case-insensitive) filename exists under `parentId`, any state. */
+export async function assertNoFileNamed(tx: Tx, parentId: string | null, filename: string): Promise<void> {
+  const clash = await tx.mediaAsset.findFirst({
+    where: { folderId: parentId, filename: { equals: filename, mode: 'insensitive' } },
+    select: { id: true },
+  });
+  if (clash) {
+    throw new ConflictError(`A file named "${filename}" already exists in this location.`, { code: 'MEDIA_NAME_CONFLICT' });
+  }
+}
+
+/** All names (folders + files, any state, lowercased) taken under a parent. */
+export async function siblingTakenNames(tx: Tx, parentId: string | null): Promise<Set<string>> {
+  const [folders, files] = await Promise.all([
+    tx.mediaFolder.findMany({ where: { parentId }, select: { name: true } }),
+    tx.mediaAsset.findMany({ where: { folderId: parentId }, select: { filename: true } }),
+  ]);
+  return new Set([
+    ...folders.map((f) => f.name.toLowerCase()),
+    ...files.map((f) => f.filename.toLowerCase()),
+  ]);
 }
 
 async function descendantFolders(tx: Tx, folder: MediaFolder): Promise<MediaFolder[]> {
@@ -70,16 +106,22 @@ async function subtreeAssetIds(tx: Tx, folder: MediaFolder): Promise<string[]> {
   return assets.map((a) => a.id);
 }
 
-async function referencedBlockers(tx: Tx, assetIds: string[]): Promise<number> {
-  if (assetIds.length === 0) return 0;
-  return tx.mediaReference.count({ where: { assetId: { in: assetIds } } });
-}
-
-function referencedError(count: number): DomainError {
+/**
+ * Builds an actionable error when files inside a folder are still
+ * referenced: names the using records so the user knows what to change,
+ * instead of leaving them to hunt through the whole catalogue.
+ */
+async function referencedFolderError(tx: Tx, folder: MediaFolder, assetIds: string[]): Promise<DomainError | null> {
+  if (assetIds.length === 0) return null;
+  const refs = await tx.mediaReference.findMany({ where: { assetId: { in: assetIds } } });
+  if (refs.length === 0) return null;
+  const labels = await labelReferences(refs);
+  const preview = labels.slice(0, 3).map((l) => l.label).join(', ');
+  const more = labels.length > 3 ? ` and ${labels.length - 3} more` : '';
   return new DomainError(
-    `This item is still referenced by ${count} application record${count === 1 ? '' : 's'}. Remove those references before deleting it.`,
+    `"${folder.name}" cannot be deleted yet: ${refs.length} file${refs.length === 1 ? '' : 's'} inside ${refs.length === 1 ? 'is' : 'are'} still referenced by ${preview}${more}. Remove those references first.`,
     'MEDIA_REFERENCED',
-    { details: { referenceCount: count } },
+    { details: { referenceCount: refs.length, references: labels } },
   );
 }
 
@@ -95,6 +137,7 @@ export async function createMediaFolder(
     const parent = await folderById(tx, input.parentId);
     if (parent) await assertFolderLive(tx, parent);
     await assertSiblingNameFree(tx, input.parentId, name);
+    await assertNoFileNamed(tx, input.parentId, name);
     const path = parent ? `${parent.path}/${name}` : name;
     const normalizedPath = normalizeStorageKey(path);
     if (normalizedPath === null || normalizedPath === '') throw new DomainError('Invalid folder path.', 'VALIDATION');
@@ -160,6 +203,7 @@ export async function renameMediaFolder(
     await assertFolderLive(tx, current);
     if (current.name.toLowerCase() === name.toLowerCase()) return null;
     await assertSiblingNameFree(tx, current.parentId, name, current.id);
+    await assertNoFileNamed(tx, current.parentId, name);
     const parentPath = current.parentId ? (await folderById(tx, current.parentId))?.path ?? '' : '';
     const newPath = parentPath ? `${parentPath}/${name}` : name;
     return { folder: current, newPath };
@@ -204,6 +248,7 @@ export async function moveMediaFolder(
     }
     if (folder.parentId === input.parentId) return null;
     await assertSiblingNameFree(tx, input.parentId, folder.name, folder.id);
+    await assertNoFileNamed(tx, input.parentId, folder.name);
     const newPath = targetParent ? `${targetParent.path}/${folder.name}` : folder.name;
     return { folder, newPath };
   });
@@ -244,8 +289,7 @@ export async function copyMediaFolder(
   await withTransaction(async (tx) => {
     await assertFolderLive(tx, source);
     if (targetParent) await assertFolderLive(tx, targetParent);
-    const siblings = await tx.mediaFolder.findMany({ where: { parentId: input.parentId, deletedAt: null }, select: { name: true } });
-    const taken = new Set(siblings.map((s) => s.name.toLowerCase()));
+    const taken = await siblingTakenNames(tx, input.parentId);
     let n = 1;
     while (taken.has(destName.toLowerCase())) {
       n += 1;
@@ -316,8 +360,8 @@ export async function trashMediaFolder(user: SessionUser, input: { folderId: str
     const folder = await folderById(tx, input.folderId);
     if (!folder) throw new NotFoundError('Media folder');
     if (folder.deletedAt) return folder;
-    const blockers = await referencedBlockers(tx, await subtreeAssetIds(tx, folder));
-    if (blockers > 0) throw referencedError(blockers);
+    const blocked = await referencedFolderError(tx, folder, await subtreeAssetIds(tx, folder));
+    if (blocked) throw blocked;
     const updated = await tx.mediaFolder.update({
       where: { id: folder.id },
       data: { deletedAt: new Date(), deletedById: user.id, updatedById: user.id },
@@ -351,6 +395,20 @@ export async function restoreMediaFolder(user: SessionUser, folderId: string): P
   });
 }
 
+/** Restores each trashed folder (with ancestors); returns only those actually restored. */
+export async function restoreMediaFolders(user: SessionUser, folderIds: string[]): Promise<MediaFolder[]> {
+  const restored: MediaFolder[] = [];
+  for (const folderId of folderIds) {
+    const wasTrashed = await withTransaction(async (tx) => {
+      const folder = await folderById(tx, folderId);
+      return folder?.deletedAt != null;
+    });
+    if (!wasTrashed) continue;
+    restored.push(await restoreMediaFolder(user, folderId));
+  }
+  return restored;
+}
+
 export async function permanentDeleteMediaFolder(
   user: SessionUser | null,
   context: MediaContext,
@@ -362,14 +420,16 @@ export async function permanentDeleteMediaFolder(
     throw new DomainError('Move the folder to the recycle bin before permanently deleting it.', 'MEDIA_NOT_TRASHED');
   }
   await withTransaction(async (tx) => {
-    const blockers = await referencedBlockers(tx, await subtreeAssetIds(tx, folder));
-    if (blockers > 0) throw referencedError(blockers);
+    const blocked = await referencedFolderError(tx, folder, await subtreeAssetIds(tx, folder));
+    if (blocked) throw blocked;
   });
   await context.provider.removePrefix(folder.path);
   await withTransaction(async (tx) => {
     const assets = await tx.mediaAsset.findMany({ where: { storageKey: { startsWith: `${folder.path}/` } }, select: { id: true } });
     await tx.mediaAsset.deleteMany({ where: { id: { in: assets.map((a) => a.id) } } });
-    const folders = await tx.mediaFolder.findMany({ where: { path: { startsWith: folder.path } }, orderBy: { path: 'desc' } });
+    // Exact identity + `path/` boundary only — a bare prefix match would
+    // also delete sibling folders like `images-old` when removing `images`.
+    const folders = await tx.mediaFolder.findMany({ where: { OR: [{ id: folder.id }, { path: { startsWith: `${folder.path}/` } }] }, orderBy: { path: 'desc' } });
     for (const row of folders) {
       await tx.mediaFolder.delete({ where: { id: row.id } });
     }

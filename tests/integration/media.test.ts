@@ -16,6 +16,7 @@ import { LocalStorageProvider } from '@/features/media/infrastructure/local-stor
 import { S3StorageProvider } from '@/features/media/infrastructure/s3-storage';
 import type { MediaContext } from '@/features/media/application/context';
 import {
+  copyMediaAssets,
   moveMediaAssets,
   permanentDeleteMediaAsset,
   renameMediaAsset,
@@ -33,7 +34,7 @@ import {
   renameMediaFolder,
   trashMediaFolder,
 } from '@/features/media/application/folders';
-import { getMediaAssetDetail, listMediaFolder } from '@/features/media/application/library';
+import { getMediaAssetDetail, listMediaFolder, listRecycleBin, searchMedia } from '@/features/media/application/library';
 import { registerExistingMediaFiles } from '@/features/media/application/register';
 import { migrateMediaProvider } from '@/features/media/application/migrate';
 import { mediaUrlForKey } from '@/features/media/domain/keys';
@@ -480,5 +481,156 @@ describe('S3-compatible provider (stubbed)', () => {
     await trashMediaFolder(admin, { folderId: folder.id });
     await permanentDeleteMediaFolder(admin, ctx, folder.id);
     expect(await ctx.provider.exists('cloud/sky.png')).toBe(false);
+  });
+});
+
+describe('media manager correctness — rename, collisions, recycle bin', () => {
+  const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01]);
+
+  async function readAll(ctx: MediaContext, key: string): Promise<Buffer> {
+    const { body } = await ctx.provider.get(key);
+    const chunks: Buffer[] = [];
+    for await (const chunk of body) chunks.push(chunk as Buffer);
+    return Buffer.concat(chunks);
+  }
+
+  async function uploadJpeg(ctx: MediaContext, filename: string, folderId: string | null = null) {
+    return uploadAssetBuffer(admin, ctx, { folderId, filename, declaredMimeType: 'image/jpeg', body: JPEG_BYTES });
+  }
+
+  it('renames without an extension by keeping the existing one, and the old URL still resolves', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'original.png');
+    const renamed = await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'holiday' });
+    expect(renamed.filename).toBe('holiday.png');
+    expect(renamed.storageKey).toBe('holiday.png');
+    expect(await ctx.provider.exists('holiday.png')).toBe(true);
+    expect(await ctx.provider.exists('original.png')).toBe(false);
+    const resolved = await resolveAssetForKey('original.png');
+    expect(resolved?.asset.id).toBe(asset.id);
+    expect(resolved?.canonical).toBe(false);
+  });
+
+  it('allows equivalent extensions (.jpg ↔ .jpeg) but appends the *current* one when omitted', async () => {
+    const ctx = localContext();
+    const asset = await uploadJpeg(ctx, 'photo.jpg');
+    const renamed = await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'photo.jpeg' });
+    expect(renamed.filename).toBe('photo.jpeg');
+    expect(renamed.extension).toBe('jpeg');
+    const again = await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'portrait' });
+    expect(again.filename).toBe('portrait.jpeg');
+  });
+
+  it('rejects type-changing, traversal, separator, empty and control-character renames', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'keep.png');
+    await expect(renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'keep.jpg' })).rejects.toThrow(/must not change the file type/i);
+    await expect(renameMediaAsset(admin, ctx, { assetId: asset.id, filename: '../evil.png' })).rejects.toThrow(/valid file name/i);
+    await expect(renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'a/b.png' })).rejects.toThrow(/valid file name/i);
+    await expect(renameMediaAsset(admin, ctx, { assetId: asset.id, filename: '   ' })).rejects.toThrow(/valid file name/i);
+    await expect(renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'bad\u0001name.png' })).rejects.toThrow(/valid file name/i);
+    const stored = await prisma.mediaAsset.findUnique({ where: { id: asset.id } });
+    expect(stored?.filename).toBe('keep.png');
+    expect(await ctx.provider.exists('keep.png')).toBe(true);
+  });
+
+  it('rejects renames onto an existing file or folder name (shared namespace)', async () => {
+    const ctx = localContext();
+    const folder = await createMediaFolder(admin, ctx, { name: 'taken.png', parentId: null });
+    const other = await uploadPng(ctx, 'other.png');
+    const asset = await uploadPng(ctx, 'mine.png');
+    await expect(renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'other.png' })).rejects.toThrow(/already exists/i);
+    await expect(renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'taken.png' })).rejects.toThrow(/already exists/i);
+    void folder;
+    void other;
+  });
+
+  it('never overwrites a trashed file when a same-named upload arrives', async () => {
+    const ctx = localContext();
+    const first = await uploadPng(ctx, 'keep.png');
+    await trashMediaAssets(admin, [first.id]);
+    const second = await uploadPng(ctx, 'keep.png');
+    expect(second.filename).toBe('keep-2.png');
+    expect((await readAll(ctx, first.storageKey)).equals(PNG_BYTES)).toBe(true);
+  });
+
+  it('copying into the same folder suffixes instead of overwriting the original', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'c.png');
+    const [copy] = await copyMediaAssets(admin, ctx, { assetIds: [asset.id], folderId: null });
+    expect(copy.filename).toBe('c-2.png');
+    expect((await readAll(ctx, 'c.png')).equals(PNG_BYTES)).toBe(true);
+    expect((await readAll(ctx, 'c-2.png')).equals(PNG_BYTES)).toBe(true);
+  });
+
+  it('move validates the whole batch first: destination and intra-batch collisions move nothing', async () => {
+    const ctx = localContext();
+    const a = await createMediaFolder(admin, ctx, { name: 'ma', parentId: null });
+    const b = await createMediaFolder(admin, ctx, { name: 'mb', parentId: null });
+    const inA = await uploadPng(ctx, 'm.png', a.id);
+    await uploadPng(ctx, 'm.png', b.id);
+    await expect(moveMediaAssets(admin, ctx, { assetIds: [inA.id], folderId: b.id })).rejects.toThrow(/already exists in the destination/i);
+    expect(await ctx.provider.exists('ma/m.png')).toBe(true);
+
+    const c = await createMediaFolder(admin, ctx, { name: 'mc', parentId: null });
+    const inC = await uploadPng(ctx, 'm.png', c.id);
+    await expect(moveMediaAssets(admin, ctx, { assetIds: [inA.id, inC.id], folderId: null })).rejects.toThrow(/both named/i);
+    expect(await ctx.provider.exists('ma/m.png')).toBe(true);
+    expect(await ctx.provider.exists('mc/m.png')).toBe(true);
+  });
+
+  it('permanently deleting one folder never touches a sibling with a shared name prefix', async () => {
+    const ctx = localContext();
+    const images = await createMediaFolder(admin, ctx, { name: 'images', parentId: null });
+    const imagesOld = await createMediaFolder(admin, ctx, { name: 'images-old', parentId: null });
+    await uploadPng(ctx, 'a.png', images.id);
+    const survivor = await uploadPng(ctx, 'b.png', imagesOld.id);
+    await trashMediaFolder(admin, { folderId: images.id });
+    await permanentDeleteMediaFolder(admin, ctx, images.id);
+    expect(await prisma.mediaFolder.findUnique({ where: { id: images.id } })).toBeNull();
+    expect(await prisma.mediaFolder.findUnique({ where: { id: imagesOld.id } })).not.toBeNull();
+    expect(await prisma.mediaAsset.findUnique({ where: { id: survivor.id } })).not.toBeNull();
+    expect(await ctx.provider.exists('images-old/b.png')).toBe(true);
+    expect(await ctx.provider.exists('images/a.png')).toBe(false);
+  });
+
+  it('recycle bin does not duplicate assets contained in a trashed folder', async () => {
+    const ctx = localContext();
+    const folder = await createMediaFolder(admin, ctx, { name: 'bin', parentId: null });
+    const inside = await uploadPng(ctx, 'inside.png', folder.id);
+    await trashMediaAssets(admin, [inside.id]);
+    await trashMediaFolder(admin, { folderId: folder.id });
+    const entries = await listRecycleBin(ctx);
+    const folderEntries = entries.filter((e) => e.kind === 'folder');
+    const assetEntries = entries.filter((e) => e.kind === 'asset');
+    expect(folderEntries.map((e) => e.name)).toEqual(['bin']);
+    expect(folderEntries[0].sizeBytes).toBe(PNG_BYTES.length);
+    expect(assetEntries).toHaveLength(0);
+    // Restoring the file restores its folder chain too.
+    await restoreMediaAssets(admin, [inside.id]);
+    expect((await prisma.mediaFolder.findUnique({ where: { id: folder.id } }))?.deletedAt).toBeNull();
+    expect((await prisma.mediaAsset.findUnique({ where: { id: inside.id } }))?.deletedAt).toBeNull();
+  });
+
+  it('bulk trash refuses the whole batch and names every referenced blocker', async () => {
+    const ctx = localContext();
+    const referenced = await uploadPng(ctx, 'blocker.png');
+    const free = await uploadPng(ctx, 'free.png');
+    await makeProductWithImage(mediaUrlForKey(referenced.storageKey, ctx.urlConfig));
+    await expect(trashMediaAssets(admin, [referenced.id, free.id])).rejects.toThrow(/blocker\.png/);
+    expect((await prisma.mediaAsset.findUnique({ where: { id: free.id } }))?.deletedAt).toBeNull();
+    expect((await prisma.mediaAsset.findUnique({ where: { id: referenced.id } }))?.deletedAt).toBeNull();
+  });
+
+  it('search excludes live rows hidden inside a trashed folder chain', async () => {
+    const ctx = localContext();
+    const parent = await createMediaFolder(admin, ctx, { name: 'par', parentId: null });
+    const child = await createMediaFolder(admin, ctx, { name: 'kiddo', parentId: parent.id });
+    await uploadPng(ctx, 'treasure.png', child.id);
+    await trashMediaFolder(admin, { folderId: parent.id });
+    const folderHits = await searchMedia(ctx, 'kiddo');
+    expect(folderHits.folders).toHaveLength(0);
+    const assetHits = await searchMedia(ctx, 'treasure');
+    expect(assetHits.assets).toHaveLength(0);
   });
 });

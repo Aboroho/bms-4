@@ -302,3 +302,52 @@ export function mimeTypeForExtension(extension: string): string {
   };
   return table[ext] ?? 'application/octet-stream';
 }
+
+/** MIME type without parameters (`text/plain; charset=utf-8` → `text/plain`). */
+export function baseMimeType(mimeType: string): string {
+  return mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
+}
+
+export type RenameResolution =
+  | { ok: true; filename: string }
+  | { ok: false; reason: 'invalid' | 'type-change' };
+
+/**
+ * Resolves a user-supplied rename for an existing asset. Rules (server
+ * authoritative — the UI pre-fills the extension but never decides):
+ *
+ * - Names with path separators, control characters or a leading dot are
+ *   rejected outright (never silently rewritten into a different name).
+ * - When the requested name has no extension, the asset's existing
+ *   extension is appended, so renaming `photo.jpg` to `holiday` yields
+ *   `holiday.jpg` instead of an extensionless — and therefore invalid —
+ *   file.
+ * - A different extension is allowed only when it maps to the same MIME
+ *   type as the asset (`.jpg` ↔ `.jpeg`); anything that would change the
+ *   file's type (`.png` → `.jpg`, `.docx` → `.xlsx`) is rejected.
+ */
+export function resolveRenameFilename(input: {
+  requested: string;
+  currentExtension: string;
+  currentMimeType: string;
+}): RenameResolution {
+  const raw = input.requested;
+  if (typeof raw !== 'string') return { ok: false, reason: 'invalid' };
+  if (/[\u0000-\u001f\u007f]/.test(raw) || raw.includes('/') || raw.includes('\\')) {
+    return { ok: false, reason: 'invalid' };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.startsWith('.') || trimmed === '..') return { ok: false, reason: 'invalid' };
+  const sanitized = sanitizeFilename(trimmed);
+  if (!sanitized) return { ok: false, reason: 'invalid' };
+  const ext = extensionOf(sanitized);
+  const currentExt = input.currentExtension.toLowerCase();
+  if (!ext) {
+    return { ok: true, filename: currentExt ? `${sanitized}.${currentExt}` : sanitized };
+  }
+  if (ext === currentExt) return { ok: true, filename: sanitized };
+  if (baseMimeType(mimeTypeForExtension(ext)) === baseMimeType(input.currentMimeType)) {
+    return { ok: true, filename: sanitized };
+  }
+  return { ok: false, reason: 'type-change' };
+}

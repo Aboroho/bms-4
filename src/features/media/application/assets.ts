@@ -16,13 +16,15 @@ import {
   mimeTypeForExtension,
   nextFreeFilename,
   OLE_OFFICE_MIME,
+  resolveRenameFilename,
   sanitizeFilename,
   sniffContentType,
   splitStorageKey,
   ZIP_OFFICE_EXTENSIONS,
 } from '../domain/keys';
 import type { MediaContext } from './context';
-import { assertFolderLive, folderById, folderPath } from './folders';
+import { assertFolderLive, assertNoFolderNamed, folderById, folderPath, siblingTakenNames } from './folders';
+import { labelReferences } from './references';
 import { fetchMediaUrl } from '../infrastructure/safe-fetch';
 
 type Tx = Prisma.TransactionClient;
@@ -99,12 +101,21 @@ export function formatBytes(bytes: number): string {
   return `${bytes} bytes`;
 }
 
-async function folderFileNames(tx: Tx, folderId: string | null): Promise<Set<string>> {
-  const rows = await tx.mediaAsset.findMany({
-    where: { folderId, deletedAt: null },
-    select: { filename: true },
-  });
-  return new Set(rows.map((r) => r.filename.toLowerCase()));
+/**
+ * Actionable "still referenced" error naming the using records, or null
+ * when the asset is unreferenced. Shared by trash and permanent delete.
+ */
+async function referencedErrorForAsset(tx: Tx, asset: MediaAsset, verb: 'deleted' | 'permanently deleted'): Promise<DomainError | null> {
+  const refs = await tx.mediaReference.findMany({ where: { assetId: asset.id } });
+  if (refs.length === 0) return null;
+  const labels = await labelReferences(refs);
+  const preview = labels.slice(0, 3).map((l) => l.label).join(', ');
+  const more = labels.length > 3 ? ` and ${labels.length - 3} more` : '';
+  return new DomainError(
+    `"${asset.filename}" is still referenced by ${refs.length} application record${refs.length === 1 ? '' : 's'} (${preview}${more}) and cannot be ${verb} yet. Remove those references first.`,
+    'MEDIA_REFERENCED',
+    { details: { assetId: asset.id, referenceCount: refs.length, references: labels } },
+  );
 }
 
 export type UploadAssetInput = {
@@ -135,16 +146,24 @@ export async function uploadAssetBuffer(
     settings: context.settings,
   });
   const checksum = crypto.createHash('sha256').update(input.body).digest('hex');
-  const parentPath = await withTransaction(async (tx) => {
+  // One planning transaction: the target folder must be live, and the chosen
+  // name must avoid every sibling — files AND folders, live or trashed —
+  // plus any existing storage key. Picking a trashed file's name here would
+  // overwrite its bytes and then fail on the unique key, destroying data.
+  const { filename, storageKey } = await withTransaction(async (tx) => {
     const folder = await folderById(tx, input.folderId);
     if (folder) await assertFolderLive(tx, folder);
-    return folderPath(folder);
+    const parentPath = folderPath(folder);
+    const taken = await siblingTakenNames(tx, input.folderId);
+    let candidate = nextFreeFilename(sanitized, taken);
+    let key = parentPath ? `${parentPath}/${candidate}` : candidate;
+    while (await tx.mediaAsset.findUnique({ where: { storageKey: key }, select: { id: true } })) {
+      taken.add(candidate.toLowerCase());
+      candidate = nextFreeFilename(sanitized, taken);
+      key = parentPath ? `${parentPath}/${candidate}` : candidate;
+    }
+    return { filename: candidate, storageKey: key };
   });
-  const filename = await withTransaction(async (tx) => {
-    const taken = await folderFileNames(tx, input.folderId);
-    return nextFreeFilename(sanitized, taken);
-  });
-  const storageKey = parentPath ? `${parentPath}/${filename}` : filename;
   await context.provider.put(storageKey, input.body, validated.mimeType);
   try {
     return await withTransaction(async (tx) => {
@@ -183,6 +202,11 @@ async function assetById(tx: Tx, assetId: string): Promise<MediaAsset> {
   return asset;
 }
 
+/**
+ * Files and folders share one namespace, and trashed rows still own their
+ * names/keys — so the free-name check covers every sibling in any state,
+ * plus the folder namespace.
+ */
 async function assertFilenameFreeInFolder(
   tx: Tx,
   folderId: string | null,
@@ -190,12 +214,13 @@ async function assertFilenameFreeInFolder(
   excludeAssetId?: string,
 ): Promise<void> {
   const clash = await tx.mediaAsset.findFirst({
-    where: { folderId, deletedAt: null, filename: { equals: filename, mode: 'insensitive' }, ...(excludeAssetId ? { id: { not: excludeAssetId } } : {}) },
+    where: { folderId, filename: { equals: filename, mode: 'insensitive' }, ...(excludeAssetId ? { id: { not: excludeAssetId } } : {}) },
     select: { id: true },
   });
   if (clash) {
     throw new ConflictError(`A file named "${filename}" already exists in this folder.`, { code: 'MEDIA_NAME_CONFLICT' });
   }
+  await assertNoFolderNamed(tx, folderId, filename);
 }
 
 export async function renameMediaAsset(
@@ -203,19 +228,36 @@ export async function renameMediaAsset(
   context: MediaContext,
   input: { assetId: string; filename: string },
 ): Promise<MediaAsset> {
-  const sanitized = sanitizeFilename(input.filename);
-  if (!sanitized) throw new DomainError('Enter a valid file name.', 'VALIDATION');
   const plan = await withTransaction(async (tx) => {
     const asset = await assetById(tx, input.assetId);
     if (asset.deletedAt) throw new DomainError('Restore the file from the recycle bin before renaming it.', 'MEDIA_ASSET_TRASHED');
-    const newExt = extensionOf(sanitized);
-    const currentMime = mimeTypeForExtension(newExt);
-    if (newExt !== asset.extension && currentMime !== asset.mimeType) {
-      throw new DomainError('Renaming must not change the file type.', 'MEDIA_TYPE_CHANGE');
+    // Server-authoritative rename rules: an omitted extension keeps the
+    // asset's existing one; a different extension must map to the same MIME
+    // type; separators/control characters are rejected, never rewritten.
+    const resolved = resolveRenameFilename({
+      requested: input.filename,
+      currentExtension: asset.extension,
+      currentMimeType: asset.mimeType,
+    });
+    if (!resolved.ok) {
+      if (resolved.reason === 'type-change') {
+        throw new DomainError(
+          'Renaming must not change the file type. Leave the extension unchanged, or use an equivalent one (for example ".jpg" ↔ ".jpeg").',
+          'MEDIA_TYPE_CHANGE',
+        );
+      }
+      throw new DomainError('Enter a valid file name — it cannot be empty or contain slashes or control characters.', 'VALIDATION');
     }
+    const sanitized = resolved.filename;
     await assertFilenameFreeInFolder(tx, asset.folderId, sanitized, asset.id);
     const { folderPath: parent } = splitStorageKey(asset.storageKey);
     const newKey = parent ? `${parent}/${sanitized}` : sanitized;
+    if (newKey !== asset.storageKey) {
+      const keyOwner = await tx.mediaAsset.findUnique({ where: { storageKey: newKey }, select: { id: true } });
+      if (keyOwner && keyOwner.id !== asset.id) {
+        throw new ConflictError(`A file named "${sanitized}" already exists in this folder.`, { code: 'MEDIA_NAME_CONFLICT' });
+      }
+    }
     return { asset, newKey, sanitized };
   });
   if (plan.asset.storageKey === plan.newKey) return plan.asset;
@@ -248,29 +290,63 @@ export async function moveMediaAssets(
   context: MediaContext,
   input: { assetIds: string[]; folderId: string | null },
 ): Promise<MediaAsset[]> {
+  type PlannedMove = { asset: MediaAsset; toKey: string };
+  // Validate everything before touching storage: trashed sources, name
+  // collisions (files and folders share the destination namespace, trashed
+  // rows included) and intra-batch duplicates are all reported together,
+  // and nothing moves when the plan is rejected.
   const plan = await withTransaction(async (tx) => {
     const target = await folderById(tx, input.folderId);
     if (target) await assertFolderLive(tx, target);
     const targetPath = folderPath(target);
-    const assets: MediaAsset[] = [];
+    const targetAssets = await tx.mediaAsset.findMany({
+      where: { folderId: input.folderId },
+      select: { id: true, filename: true },
+    });
+    const targetNameOwner = new Map(targetAssets.map((a) => [a.filename.toLowerCase(), a.id]));
+    const targetFolderNames = new Set(
+      (await tx.mediaFolder.findMany({ where: { parentId: input.folderId }, select: { name: true } })).map((f) => f.name.toLowerCase()),
+    );
+    const problems: string[] = [];
+    const moves: PlannedMove[] = [];
+    const plannedNames = new Set<string>();
     for (const assetId of input.assetIds) {
       const asset = await assetById(tx, assetId);
-      if (asset.deletedAt) throw new DomainError('Restore the file from the recycle bin before moving it.', 'MEDIA_ASSET_TRASHED');
-      if (asset.folderId !== input.folderId) {
-        await assertFilenameFreeInFolder(tx, input.folderId, asset.filename, asset.id);
+      if (asset.deletedAt) {
+        problems.push(`"${asset.filename}" is in the recycle bin — restore it before moving.`);
+        continue;
       }
-      assets.push(asset);
+      const toKey = targetPath ? `${targetPath}/${asset.filename}` : asset.filename;
+      if (toKey === asset.storageKey) {
+        moves.push({ asset, toKey });
+        continue;
+      }
+      const lower = asset.filename.toLowerCase();
+      if (plannedNames.has(lower)) {
+        problems.push(`Two selected files are both named "${asset.filename}" — only one can live in the destination.`);
+      } else if (targetFolderNames.has(lower) || (targetNameOwner.has(lower) && targetNameOwner.get(lower) !== asset.id)) {
+        problems.push(`A file or folder named "${asset.filename}" already exists in the destination.`);
+      }
+      plannedNames.add(lower);
+      moves.push({ asset, toKey });
     }
-    return { assets, targetPath };
+    if (problems.length > 0) {
+      const preview = problems.slice(0, 5).join(' ');
+      throw new DomainError(
+        `Nothing was moved. ${preview}${problems.length > 5 ? ` (+${problems.length - 5} more)` : ''}`,
+        'MEDIA_MOVE_CONFLICT',
+        { details: { problems } },
+      );
+    }
+    return moves;
   });
   // Physical moves first (compensated in reverse on failure), then rows.
   const completed: Array<{ from: string; to: string }> = [];
   try {
-    for (const asset of plan.assets) {
-      const toKey = plan.targetPath ? `${plan.targetPath}/${asset.filename}` : asset.filename;
-      if (toKey !== asset.storageKey) {
-        await context.provider.move(asset.storageKey, toKey);
-        completed.push({ from: asset.storageKey, to: toKey });
+    for (const step of plan) {
+      if (step.toKey !== step.asset.storageKey) {
+        await context.provider.move(step.asset.storageKey, step.toKey);
+        completed.push({ from: step.asset.storageKey, to: step.toKey });
       }
     }
   } catch (error) {
@@ -282,8 +358,8 @@ export async function moveMediaAssets(
   try {
     return await withTransaction(async (tx) => {
       const results: MediaAsset[] = [];
-      for (const asset of plan.assets) {
-        const toKey = plan.targetPath ? `${plan.targetPath}/${asset.filename}` : asset.filename;
+      for (const step of plan) {
+        const { asset, toKey } = step;
         if (toKey !== asset.storageKey) {
           await tx.mediaAlias.upsert({
             where: { legacyKey: asset.storageKey },
@@ -316,25 +392,49 @@ export async function copyMediaAssets(
   context: MediaContext,
   input: { assetIds: string[]; folderId: string | null },
 ): Promise<MediaAsset[]> {
+  type PlannedCopy = { asset: MediaAsset; filename: string; toKey: string };
+  // Copying never overwrites. Every taken name in the destination (files
+  // and folders, any state) plus names claimed earlier in this batch steer
+  // the `-2`, `-3` suffixing, so copying into the source folder produces
+  // suffixed copies instead of clobbering the originals.
   const plan = await withTransaction(async (tx) => {
     const target = await folderById(tx, input.folderId);
     if (target) await assertFolderLive(tx, target);
     const targetPath = folderPath(target);
-    const assets: MediaAsset[] = [];
+    const taken = await siblingTakenNames(tx, input.folderId);
+    const problems: string[] = [];
+    const copies: PlannedCopy[] = [];
     for (const assetId of input.assetIds) {
       const asset = await assetById(tx, assetId);
-      if (asset.deletedAt) throw new DomainError('Restore the file from the recycle bin before copying it.', 'MEDIA_ASSET_TRASHED');
-      await assertFilenameFreeInFolder(tx, input.folderId, asset.filename, asset.folderId === input.folderId ? asset.id : undefined);
-      assets.push(asset);
+      if (asset.deletedAt) {
+        problems.push(`"${asset.filename}" is in the recycle bin — restore it before copying.`);
+        continue;
+      }
+      let filename = nextFreeFilename(asset.filename, taken);
+      let toKey = targetPath ? `${targetPath}/${filename}` : filename;
+      while (await tx.mediaAsset.findUnique({ where: { storageKey: toKey }, select: { id: true } })) {
+        taken.add(filename.toLowerCase());
+        filename = nextFreeFilename(asset.filename, taken);
+        toKey = targetPath ? `${targetPath}/${filename}` : filename;
+      }
+      taken.add(filename.toLowerCase());
+      copies.push({ asset, filename, toKey });
     }
-    return { assets, targetPath };
+    if (problems.length > 0) {
+      const preview = problems.slice(0, 5).join(' ');
+      throw new DomainError(
+        `Nothing was copied. ${preview}${problems.length > 5 ? ` (+${problems.length - 5} more)` : ''}`,
+        'MEDIA_COPY_CONFLICT',
+        { details: { problems } },
+      );
+    }
+    return copies;
   });
   const createdKeys: string[] = [];
   try {
-    for (const asset of plan.assets) {
-      const toKey = plan.targetPath ? `${plan.targetPath}/${asset.filename}` : asset.filename;
-      await context.provider.copy(asset.storageKey, toKey);
-      createdKeys.push(toKey);
+    for (const step of plan) {
+      await context.provider.copy(step.asset.storageKey, step.toKey);
+      createdKeys.push(step.toKey);
     }
   } catch (error) {
     for (const key of createdKeys) await context.provider.delete(key).catch(() => undefined);
@@ -343,19 +443,18 @@ export async function copyMediaAssets(
   try {
     return await withTransaction(async (tx) => {
       const results: MediaAsset[] = [];
-      for (const asset of plan.assets) {
-        const toKey = plan.targetPath ? `${plan.targetPath}/${asset.filename}` : asset.filename;
+      for (const step of plan) {
         const created = await tx.mediaAsset.create({
           data: {
             folderId: input.folderId,
-            originalFilename: asset.originalFilename,
-            filename: asset.filename,
-            storageKey: toKey,
-            extension: asset.extension,
-            mimeType: asset.mimeType,
-            sizeBytes: asset.sizeBytes,
-            checksum: asset.checksum,
-            altText: asset.altText,
+            originalFilename: step.asset.originalFilename,
+            filename: step.filename,
+            storageKey: step.toKey,
+            extension: step.asset.extension,
+            mimeType: step.asset.mimeType,
+            sizeBytes: step.asset.sizeBytes,
+            checksum: step.asset.checksum,
+            altText: step.asset.altText,
             storageProvider: context.provider.kind,
             createdById: user.id,
             updatedById: user.id,
@@ -363,8 +462,8 @@ export async function copyMediaAssets(
         });
         results.push(created);
         await recordActivity(tx, user, {
-          module: 'media', action: 'COPIED', entityType: 'MediaAsset', entityId: created.id, entityRef: toKey,
-          afterData: { from: asset.storageKey },
+          module: 'media', action: 'COPIED', entityType: 'MediaAsset', entityId: created.id, entityRef: step.toKey,
+          afterData: { from: step.asset.storageKey },
         });
       }
       return results;
@@ -394,18 +493,29 @@ export async function updateMediaAssetMetadata(
 
 export async function trashMediaAssets(user: SessionUser, assetIds: string[]): Promise<MediaAsset[]> {
   return withTransaction(async (tx) => {
-    const results: MediaAsset[] = [];
+    // Validate the whole batch first (one transaction covers the soft
+    // deletes, so either everything is trashed or nothing is): collect
+    // every referenced file before refusing, with the using records named.
+    const live: MediaAsset[] = [];
     for (const assetId of assetIds) {
       const asset = await assetById(tx, assetId);
-      if (asset.deletedAt) continue;
-      const refs = await tx.mediaReference.count({ where: { assetId: asset.id } });
-      if (refs > 0) {
-        throw new DomainError(
-          `"${asset.filename}" is referenced by ${refs} application record${refs === 1 ? '' : 's'} and cannot be deleted yet. Remove those references first.`,
-          'MEDIA_REFERENCED',
-          { details: { assetId: asset.id, referenceCount: refs } },
-        );
-      }
+      if (!asset.deletedAt) live.push(asset);
+    }
+    const blocked: Array<{ asset: MediaAsset; error: DomainError }> = [];
+    for (const asset of live) {
+      const error = await referencedErrorForAsset(tx, asset, 'deleted');
+      if (error) blocked.push({ asset, error });
+    }
+    if (blocked.length === 1) throw blocked[0].error;
+    if (blocked.length > 1) {
+      throw new DomainError(
+        `${blocked.length} of these files are still referenced and cannot be deleted: ${blocked.map((b) => `"${b.asset.filename}"`).join(', ')}. Remove those references first — nothing was deleted.`,
+        'MEDIA_REFERENCED',
+        { details: { blockedAssetIds: blocked.map((b) => b.asset.id) } },
+      );
+    }
+    const results: MediaAsset[] = [];
+    for (const asset of live) {
       results.push(await tx.mediaAsset.update({
         where: { id: asset.id },
         data: { deletedAt: new Date(), deletedById: user.id, updatedById: user.id },
@@ -455,14 +565,8 @@ export async function permanentDeleteMediaAsset(
   if (!asset.deletedAt) {
     throw new DomainError('Move the file to the recycle bin before permanently deleting it.', 'MEDIA_NOT_TRASHED');
   }
-  const refs = await withTransaction(async (tx) => tx.mediaReference.count({ where: { assetId: asset.id } }));
-  if (refs > 0) {
-    throw new DomainError(
-      `This file is referenced by ${refs} application record${refs === 1 ? '' : 's'} and can never be permanently deleted while referenced.`,
-      'MEDIA_REFERENCED',
-      { details: { referenceCount: refs } },
-    );
-  }
+  const blocked = await withTransaction(async (tx) => referencedErrorForAsset(tx, asset, 'permanently deleted'));
+  if (blocked) throw blocked;
   await context.provider.delete(asset.storageKey);
   await withTransaction(async (tx) => {
     await tx.mediaAsset.delete({ where: { id: asset.id } });
