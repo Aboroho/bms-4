@@ -7,7 +7,6 @@ import { Separator } from '@/components/ui/separator';
 import { ChangePasswordForm } from '@/features/auth/ui/components//change-password-form';
 import { THEME } from '@/lib/theme';
 import { permissionLabel } from '@/lib/permissions';
-import { can } from '@/lib/auth/authorize';
 import { assignedStoreIds } from '@/lib/auth/session';
 import { requireUser } from '@/lib/auth/session';
 

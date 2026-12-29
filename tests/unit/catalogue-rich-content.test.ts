@@ -5,7 +5,6 @@ import {
   isRichContentEmpty,
   MAX_SHORT_DESCRIPTION_LENGTH,
   normalizeRichContent,
-  renderRichContentToHtml,
   richContentToPlainText,
 } from '@/features/catalogue/domain/rich-content';
 import { sanitizeRichHtml } from '@/lib/rich-text/sanitize';

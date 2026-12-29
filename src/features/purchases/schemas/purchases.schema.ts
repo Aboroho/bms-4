@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { dateInput, idempotencyKey, nonNegativeInt, optionalMoney, optionalPhoneField, optionalText, positiveInt } from '@/lib/validation/primitives';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Purchase documents (policy §10).

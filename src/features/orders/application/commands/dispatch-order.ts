@@ -2,7 +2,7 @@ import 'server-only';
 import type { OrderLineStatus, OrderStatus } from '@prisma/client';
 import { type Tx } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
-import { DomainError, ForbiddenError } from '@/lib/errors';
+import { DomainError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 import { applyLineTransitions } from '@/features/orders/application/commands/order-lines';
@@ -10,7 +10,7 @@ import { recalculateOrderFinancials } from '@/features/financials/server';
 
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
-import { OrderForTransition, loadOrderForTransition, readyParcelMovementIds, requireOrderPermission } from './order-transitions';
+import { OrderForTransition, loadOrderForTransition, readyParcelMovementIds } from './order-transitions';
 import { PRE_DISPATCH_LINE_STATUSES } from '@/features/orders/domain/status';
 import { requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';

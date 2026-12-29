@@ -51,7 +51,6 @@ export function orderLifecycleAvailability({
 export function OrderLifecycleDialog({
   orderId,
   code,
-  status,
   booked = false,
   mode,
   onModeChange,

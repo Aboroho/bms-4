@@ -70,7 +70,7 @@ describe('StoreRowActions lifecycle visibility', () => {
     expect(screen.getByRole('button', { name: /edit/i })).toBeTruthy();
     await openMenu(user, 'Branch 2');
     expect(await screen.findByRole('menuitem', { name: /deactivate/i })).toBeTruthy();
-    screen.queryByRole('menuitem', { name: /move to deleted/i }) === null || (() => { throw new Error('soft delete must not be offered for an active store'); })();
+    if (screen.queryByRole('menuitem', { name: /move to deleted/i })) throw new Error('soft delete must not be offered for an active store');
     expect(screen.queryByRole('menuitem', { name: /delete permanently/i })).toBeNull();
     expect(screen.queryByRole('menuitem', { name: /restore/i })).toBeNull();
   });

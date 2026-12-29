@@ -68,11 +68,6 @@ async function makeProduct(title: string, price = '1000.00', cost: string | null
   return (await prisma.stockItem.findFirstOrThrow({ where: { productId: id } })).id;
 }
 
-async function deliver(orderId: string) {
-  await prisma.order.updateMany({ where: { id: orderId }, data: { status: 'DELIVERED' } });
-  await prisma.orderLine.updateMany({ where: { orderId }, data: { status: 'DELIVERED' } });
-}
-
 /**
  * Moves every dispatched unit to Delivered through the real line-status writer,
  * which is what a courier POD does — so the inventory buckets stay consistent.
@@ -141,30 +136,6 @@ async function makeOrder(storeId: string) {
     idempotencyKey: unique('granular-order'),
   } as never);
   return created;
-}
-
-/** Confirms, books and dispatches a fresh order through the real workflows. */
-async function dispatchFreshOrder(storeId: string) {
-  const order = await makeOrder(storeId);
-  const status = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { status: true } });
-  if (status.status !== 'CONFIRMED' && status.status !== 'READY_TO_DISPATCH' && status.status !== 'DISPATCHED') {
-    await changeOrderStatus(admin, { orderId: order.id, status: 'CONFIRMED' });
-  }
-  const booked = await prisma.courierConsignment.findUnique({ where: { orderId: order.id }, select: { id: true } });
-  if (!booked) {
-    await bookConsignment(admin, {
-      orderId: order.id,
-      recipientName: 'Granular Buyer',
-      recipientPhone: '01712345678',
-      recipientAddress: '1 Granular Road, Bogura',
-      codAmount: '1000.00',
-      note: null,
-      consignmentId: unique('DEMO-G'),
-    } as never);
-  }
-  const ready = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, select: { status: true } });
-  if (ready.status === 'READY_TO_DISPATCH') await markOrderDispatched(admin, { orderId: order.id, confirmRackOutWarning: true } as never);
-  return order;
 }
 
 beforeAll(async () => {

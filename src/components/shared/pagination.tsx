@@ -3,7 +3,6 @@ import { ChevronLeft, ChevronRight, MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { pageWindow } from '@/lib/pagination-pages';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Server-friendly pagination. `makeHref` rebuilds the current URL with a new

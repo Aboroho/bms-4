@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Package, Pencil, SlidersHorizontal, Star, Tag, TrendingDown } from 'lucide-react';
+import { Package, Pencil, Star } from 'lucide-react';
 
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';

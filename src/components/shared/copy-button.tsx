@@ -4,7 +4,6 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import { Check, Copy } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Copies a value to the clipboard.

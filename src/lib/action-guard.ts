@@ -34,7 +34,7 @@ import { permissionLabel, permissionScope, type PermissionKey } from '@/lib/perm
  * is a programming error and fails loudly at module load, so the scope of every
  * call site is declared where the action is written.
  */
-type GuardOptions<TInput, TOutput> = {
+type GuardOptions<TInput> = {
   permissions: PermissionKey[];
   schema: z.ZodType<TInput>;
   module: string;
@@ -42,7 +42,7 @@ type GuardOptions<TInput, TOutput> = {
   entityType?: string;
 };
 
-type ResourceGuardOptions<TInput> = GuardOptions<TInput, unknown> & {
+type ResourceGuardOptions<TInput> = GuardOptions<TInput> & {
   /**
    * Resolves the store (or stores) that own the target record(s), from either
    * the raw payload (pre-parse, fail-closed) or the parsed one (authoritative).
@@ -62,7 +62,7 @@ type CommandHandler<TInput, TOutput> = (args: {
   storeId: string | null;
 }) => Promise<TOutput>;
 
-type StoreGuardOptions<TInput> = GuardOptions<TInput, unknown> & {
+type StoreGuardOptions<TInput> = GuardOptions<TInput> & {
   /**
    * Target store read from the *parsed* input. Returning null/undefined means
    * "the globally selected store". The value is authorised before the command
@@ -168,7 +168,7 @@ function fieldErrors(error: z.ZodError): Record<string, string[]> {
 
 /** Guards a command that only touches business-global data. */
 export function globalAction<TInput, TOutput>(
-  options: GuardOptions<TInput, TOutput>,
+  options: GuardOptions<TInput>,
   handler: CommandHandler<TInput, TOutput>,
 ): (rawInput: unknown) => Promise<ActionResult<TOutput>> {
   assertScopes(options.permissions, 'GLOBAL', `globalAction(${options.module}.${options.action})`);

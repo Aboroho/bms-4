@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
   toastSuccess: vi.fn(),
   toastError: vi.fn(),
   toastPlain: vi.fn(),
-  retryNameAction: vi.fn(async (_input: { conversationId: string }): Promise<RetryNameResult> => ({
+  retryNameAction: vi.fn<(input: { conversationId: string }) => Promise<RetryNameResult>>(async () => ({
     ok: true,
     data: { outcome: 'updated', displayName: 'Ayesha Rahman' },
   })),

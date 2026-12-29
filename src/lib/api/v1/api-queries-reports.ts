@@ -8,7 +8,7 @@ import { REPORTS, REPORT_CATEGORIES, REPORT_RANGE_PRESETS, REPORT_STOCK_STATUS_O
 import { parseFilters } from '@/features/reports/server';
 import { defaultReportRange } from '@/lib/dates';
 import { INTERNAL_STATUS_LABELS } from '@/features/orders/shared';
-import { requireApiPermission, requireAnyApiPermission } from '@/lib/api/http';
+import { requireAnyApiPermission } from '@/lib/api/http';
 import { REPORT_FAMILY_KEYS } from '@/lib/permissions';
 import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { canViewCosts, scopedStoreContext, text } from './api-query-shared';

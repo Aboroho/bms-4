@@ -15,7 +15,7 @@ import {
   orderCommunicationHistory,
 } from '@/features/communications/application/queries/communication-history';
 import { listCommunicationAccounts } from '@/features/communications/application/queries/meta-settings';
-import { createMetaGraphClient, type MetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
+import { type MetaGraphClient } from '@/features/communications/infrastructure/meta-graph';
 import { resolveConversationInboxLink } from '@/features/communications/infrastructure/inbox-resolver';
 import { ConflictError, ForbiddenError, ValidationError } from '@/lib/errors';
 import { nextDocumentNumberStandalone } from '@/lib/documents';

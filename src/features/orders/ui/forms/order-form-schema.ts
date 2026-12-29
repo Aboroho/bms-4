@@ -2,7 +2,6 @@ import { z } from 'zod';
 import type { OrderDraftLine } from '@/features/orders/ui/components/order-line-table';
 import type { StoreDeliveryConfig } from '@/features/store-delivery/shared';
 import type { CustomerMatch } from '@/features/customers/server';
-import { can } from '@/lib/auth/authorize';
 import type { OrderChannel } from '@/features/orders/domain/channels';
 
 /**

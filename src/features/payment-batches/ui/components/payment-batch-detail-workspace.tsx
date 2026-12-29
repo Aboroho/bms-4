@@ -25,7 +25,6 @@ import {
 import type { PaymentBatchOrderCandidate } from '@/features/payment-batches/ui/components/payment-batches-workspace';
 import { formatDateTime } from '@/lib/dates';
 import { formatMoney } from '@/lib/money';
-import { can } from '@/lib/auth/authorize';
 
 type CourierView = {
   codDue: string | null;

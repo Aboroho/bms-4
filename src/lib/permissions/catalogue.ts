@@ -285,7 +285,7 @@ export const REPORT_FAMILY_KEYS: PermissionKey[] = [
 const reportFamilyRequirements = (): PermissionRequirement[] =>
   REPORT_FAMILY_KEYS.map((key) => ({ key, scope: 'SAME_STORE' as const }));
 
-const ecommerceManagement = (key: PermissionKey): PermissionDependency => allOf(global('ecommerce.view'));
+const ecommerceManagement = (): PermissionDependency => allOf(global('ecommerce.view'));
 
 /**
  * The catalogue. Order matters only for how the role editor groups rows.
@@ -400,13 +400,13 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'activity.view', label: 'View activity history', description: 'Open the activity screen. Store-owned rows are still filtered by store authorization.', group: 'Administration', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL_ENTITY_WITH_STORE_DATA' },
 
   { key: 'ecommerce.view', label: 'View ecommerce sites', description: 'Browse ecommerce sites and the API documentation.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
-  { key: 'ecommerce.playground', label: 'Use the API playground', description: 'Run site-bound ecommerce API test requests.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement('ecommerce.playground') },
-  { key: 'ecommerce.manage', label: 'Manage storefronts', description: 'Create sites and change storefront configuration.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement('ecommerce.manage') },
-  { key: 'ecommerce.keys.manage', label: 'Manage API credentials', description: 'Create and revoke ecommerce API credentials.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement('ecommerce.keys.manage') },
-  { key: 'ecommerce.tracking.view', label: 'View tracking logs', description: 'Read ecommerce tracking delivery logs.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: ecommerceManagement('ecommerce.tracking.view') },
-  { key: 'ecommerce.tracking.retry', label: 'Retry tracking deliveries', description: 'Re-queue failed ecommerce tracking deliveries.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement('ecommerce.tracking.retry') },
-  { key: 'ecommerce.analytics.view', label: 'View ecommerce analytics', description: 'Read site-scoped ecommerce order and visitor analytics.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: ecommerceManagement('ecommerce.analytics.view') },
-  { key: 'ecommerce.attribution.correct', label: 'Correct site attribution', description: 'Re-attribute an ecommerce order to another site with an audit reason.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement('ecommerce.attribution.correct') },
+  { key: 'ecommerce.playground', label: 'Use the API playground', description: 'Run site-bound ecommerce API test requests.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement() },
+  { key: 'ecommerce.manage', label: 'Manage storefronts', description: 'Create sites and change storefront configuration.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement() },
+  { key: 'ecommerce.keys.manage', label: 'Manage API credentials', description: 'Create and revoke ecommerce API credentials.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement() },
+  { key: 'ecommerce.tracking.view', label: 'View tracking logs', description: 'Read ecommerce tracking delivery logs.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: ecommerceManagement() },
+  { key: 'ecommerce.tracking.retry', label: 'Retry tracking deliveries', description: 'Re-queue failed ecommerce tracking deliveries.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement() },
+  { key: 'ecommerce.analytics.view', label: 'View ecommerce analytics', description: 'Read site-scoped ecommerce order and visitor analytics.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: ecommerceManagement() },
+  { key: 'ecommerce.attribution.correct', label: 'Correct site attribution', description: 'Re-attribute an ecommerce order to another site with an audit reason.', group: 'Ecommerce', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: ecommerceManagement() },
 
   // ============================================================= STORE
   { key: 'orders.view', label: 'View orders', description: 'Read orders in the store.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },

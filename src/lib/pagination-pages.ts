@@ -1,5 +1,4 @@
-
-import { can } from '@/lib/auth/authorize';/**
+/**
  * Page numbers to render: first, last, and a window around the current page.
  *
  * A shop's order list is often sixty pages deep. "Previous / Next" plus a jump

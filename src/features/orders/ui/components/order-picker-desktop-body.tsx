@@ -11,7 +11,6 @@ import {
   AttributeValueOption,
   PickerProductImage,
   PickerSelectedLine,
-  effectiveProductImage,
   pickerPreviewImage,
   reachableValuesFor,
 } from './order-picker-shared';
@@ -20,7 +19,6 @@ import { cn } from '@/lib/utils';
 import type { OrderProductPickerApi } from '@/features/orders/ui/hooks/use-order-product-picker';
 
 import { StockHint, StockScopeNote } from './order-picker-stock-hint';
-import { can } from '@/lib/auth/authorize';
 
 export function OrderPickerDesktopBody({ api }: { api: OrderProductPickerApi }) {
   const {

@@ -179,7 +179,6 @@ export async function createUserContext(
   const globalRows = await Promise.all(globalDirect.map(upsertPermission));
   const storeRows = await Promise.all(storeDirect.map(upsertPermission));
   const storeChoices = expandGrants(storeDirect, 'STORE', choices).usedChoices;
-  const globalChoices = expandGrants(globalDirect, 'GLOBAL', choices).usedChoices;
 
   let globalRoleId: string | null = null;
   if (globalKeys.size > 0) {

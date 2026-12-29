@@ -1,6 +1,5 @@
 import 'server-only';
 
-import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError, VersionConflictError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';

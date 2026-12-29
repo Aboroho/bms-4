@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge';
 import { EmployeeDialog } from '@/features/admin/ui/components//employee-dialog';
 import { listEmployees, listUsers } from '@/features/admin/server';
 import { formatDate } from '@/lib/dates';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Employees' };
 

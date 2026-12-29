@@ -1,6 +1,5 @@
 import type { CourierStatus, OrderStatus } from '@prisma/client';
 import type { PermissionKey } from '@/lib/permissions';
-import { can } from '@/lib/auth/authorize';
 import { DomainError } from '@/lib/errors';
 
 // The data lives in a client-safe module so menus and pickers can share it;

@@ -11,7 +11,7 @@ import { filterInputClass } from '@/components/shared/filters-bar';
 import { listReturns } from '@/features/returns/server';
 import { formatDateTime } from '@/lib/dates';
 import { cn } from '@/lib/utils';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Returns & exchanges' };
 

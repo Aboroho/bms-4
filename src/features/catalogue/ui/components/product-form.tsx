@@ -359,8 +359,51 @@ export function ProductForm({
    * stored draft and never regenerated here, so reloading, typing or a failed
    * save can never change the slug suffix or the base SKU suffix.
    */
+  // Latest draft-state snapshot for the autosave effect below. That effect
+  // intentionally triggers on serialized content keys rather than these
+  // values' identities (so unrelated re-renders never reset its debounce),
+  // and reads the current values from this ref instead.
+  const draftStateRef = React.useRef({
+    form,
+    images,
+    specifications,
+    tags,
+    attributeIds,
+    attributePriorities,
+    attributeImages,
+    categoryAttributeValues,
+    sizeGuideOverride,
+    variants,
+  });
+  React.useEffect(() => {
+    draftStateRef.current = {
+      form,
+      images,
+      specifications,
+      tags,
+      attributeIds,
+      attributePriorities,
+      attributeImages,
+      categoryAttributeValues,
+      sizeGuideOverride,
+      variants,
+    };
+  });
+
   React.useEffect(() => {
     if (!draftEnabled || !draft) return;
+    const {
+      form,
+      images,
+      specifications,
+      tags,
+      attributeIds,
+      attributePriorities,
+      attributeImages,
+      categoryAttributeValues,
+      sizeGuideOverride,
+      variants,
+    } = draftStateRef.current;
     const handle = setTimeout(() => {
       const values = form.getValues();
       const updated: ProductDraft = {

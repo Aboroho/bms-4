@@ -29,7 +29,6 @@ import {
 } from '@/features/courier/application/queries/courier-order-tracking';
 import { z } from 'zod';
 import { storeAction } from '@/lib/action-guard';
-import { can } from '@/lib/auth/authorize';
 
 const refreshOrder = (orderId: string) => {
   revalidatePath('/orders');

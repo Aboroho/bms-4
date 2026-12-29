@@ -1,7 +1,6 @@
 'use client';
 
 import type { NormalInvoiceSettings } from '@/features/pos/schemas/printing-settings.schema';
-import { can } from '@/lib/auth/authorize';
 import {
   ALIGN_OPTIONS,
   ColorControl,

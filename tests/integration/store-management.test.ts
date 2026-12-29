@@ -3,12 +3,12 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { balanceOf, createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
-import { getAvailability, reconcileInventory } from '@/features/inventory/server';
+import { reconcileInventory } from '@/features/inventory/server';
 import { createTransfer, reverseTransfer } from '@/features/inventory/server';
 import { createOrder } from '@/features/orders/server';
 import { createPurchase } from '@/features/purchases/server';
 import { createRack } from '@/features/inventory/server';
-import { createRole, createUser, listStores } from '@/features/admin/server';
+import { listStores } from '@/features/admin/server';
 import {
   createStoreRecord,
   getStorePurgePreview,

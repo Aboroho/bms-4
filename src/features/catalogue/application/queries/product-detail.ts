@@ -5,10 +5,8 @@ import { PRODUCT_ATTRIBUTE_IMAGE_ORDER, PRODUCT_ATTRIBUTE_IMAGE_SELECT } from '@
 import { NotFoundError } from '@/lib/errors';
 import { DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
 
-import type { PermissionSet } from '@/lib/permissions';
 import { redactCosts, requiresCostVisibility } from '../../domain/policies/cost-visibility.policy';
 import type { PermissionSubject } from '@/lib/auth/authorize';
-import type { SessionUser } from '@/lib/auth/session';
 
 export type ProductDetail = Prisma.ProductGetPayload<{ select: typeof productSelect }>;
 

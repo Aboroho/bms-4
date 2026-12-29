@@ -9,7 +9,6 @@ import type { z } from 'zod';
 import type { setAttributeImagePrioritySchema } from '@/features/catalogue/schemas/catalogue.schema';
 import { syncStockItemProjections } from '../pricing-sync';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
-import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**

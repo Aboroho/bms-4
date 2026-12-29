@@ -5,7 +5,6 @@ import { cache } from 'react';
 import { redirect } from 'next/navigation';
 import { auth } from '@/lib/auth';
 import {
-  GLOBAL_PERMISSION_KEYS,
   STORE_PERMISSION_KEYS,
   effectiveRolePermissions,
   isKnownPermission,
@@ -111,10 +110,6 @@ function directKeysOf(rows: Array<{ permission: { key: string } }>, roleScope: R
     out.push(key);
   }
   return out;
-}
-
-function permissionSetOf(rows: Array<{ permission: { key: string } }>): ReadonlySet<PermissionKey> {
-  return new Set(rows.map((row) => row.permission.key as PermissionKey));
 }
 
 /**

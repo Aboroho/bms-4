@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Printing settings for every printable document.

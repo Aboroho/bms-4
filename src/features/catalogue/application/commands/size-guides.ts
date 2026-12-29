@@ -1,5 +1,4 @@
 import 'server-only';
-import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 import { NotFoundError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';

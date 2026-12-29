@@ -1,6 +1,5 @@
 import type { Prisma } from '@prisma/client';
 import { dec } from '@/lib/money';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Product and variant pricing policy.

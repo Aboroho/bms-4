@@ -13,7 +13,7 @@ import { applyLineTransitions } from '@/features/orders/server';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { ReceiveExchangeGoodsInput } from '@/features/returns/schemas/returns.schema';
 import { requireExchangePermissionsIn } from '../workflows/create-exchange';
-import { canInStore, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
+import { hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**

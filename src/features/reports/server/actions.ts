@@ -5,7 +5,6 @@ import { z } from 'zod';
 import { enqueueExport, processQueue, parseFilters } from '@/features/reports/application/export-jobs';
 import { defaultReportRange } from '@/lib/dates';
 import { storeAction } from '@/lib/action-guard';
-import { can } from '@/lib/auth/authorize';
 
 const queueExportSchema = z.object({
   slug: z.string().min(1),

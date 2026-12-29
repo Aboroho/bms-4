@@ -3,7 +3,7 @@ import 'server-only';
 import { DomainError, ForbiddenError, type ActionResult } from '@/lib/errors';
 
 import type { PermissionKey } from '@/lib/permissions';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { can } from '@/lib/auth/authorize';
 import { getApiSessionUser } from '@/lib/auth/session';
 import { type SessionUser } from '@/lib/auth/session';
 
