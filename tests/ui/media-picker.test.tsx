@@ -80,6 +80,42 @@ describe('MediaPickerDialog', () => {
     expect(screen.getByRole('button', { name: 'Use image' })).toBeDisabled();
   });
 
+  it('navigates into folders and stays there (no snap-back to root)', async () => {
+    const folder = {
+      id: 'f1', name: 'Shoes', parentId: null, path: 'Shoes', deletedAt: null,
+      createdAt: stamp, updatedAt: stamp,
+    };
+    actions.listMediaFolderAction.mockImplementation(async (input: { folderId?: string | null }) => {
+      if (input.folderId === 'f1') {
+        return {
+          ok: true,
+          data: {
+            mode: 'folder', folder,
+            breadcrumbs: [{ id: null, name: 'All files' }, { id: 'f1', name: 'Shoes' }],
+            folders: [], assets: [asset('a9', 'inside.png')],
+          },
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          mode: 'folder', folder: null,
+          breadcrumbs: [{ id: null, name: 'All files' }],
+          folders: [folder], assets: [asset('a1', 'one.png')],
+        },
+      };
+    });
+    const onSelect = vi.fn();
+    render(<MediaPickerDialog open multiple={false} onOpenChange={vi.fn()} onSelect={onSelect} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Shoes' }));
+    fireEvent.click(await screen.findByRole('option', { name: /inside\.png/ }));
+    // Still inside the folder after selecting (breadcrumb keeps it).
+    expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('Shoes');
+    fireEvent.click(screen.getByRole('button', { name: 'Use image' }));
+    await waitFor(() => expect(onSelect).toHaveBeenCalledWith(['/media/inside.png']));
+    expect(actions.listMediaFolderAction).toHaveBeenCalledWith(expect.objectContaining({ folderId: 'f1' }));
+  });
+
   it('hides upload controls when the user cannot write to the library', async () => {
     render(<MediaPickerDialog open multiple={false} onOpenChange={vi.fn()} onSelect={vi.fn()} />);
     await screen.findByRole('option', { name: /one\.png/ });

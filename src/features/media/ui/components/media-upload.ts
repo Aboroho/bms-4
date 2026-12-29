@@ -26,12 +26,21 @@ export function uploadMediaFiles(
   files: File[],
   folderId: string | null,
   onProgress?: (percent: number) => void,
+  signal?: AbortSignal,
 ): Promise<Array<{ filename: string; ok: boolean; asset?: MediaAssetDto; error?: string }>> {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     const body = new FormData();
     for (const file of files) body.append('file', file);
     if (folderId) body.append('folderId', folderId);
+    const onAbort = () => xhr.abort();
+    if (signal) {
+      if (signal.aborted) {
+        resolve(files.map((f) => ({ filename: f.name, ok: false, error: 'Upload cancelled.' })));
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(Math.round((event.loaded / event.total) * 100));
     };
@@ -49,7 +58,16 @@ export function uploadMediaFiles(
         resolve(files.map((f) => ({ filename: f.name, ok: false, error: message })));
       }
     };
-    xhr.onerror = () => resolve(files.map((f) => ({ filename: f.name, ok: false, error: 'Network error — check the connection and retry.' })));
+    xhr.onerror = () =>
+      resolve(
+        files.map((f) => ({
+          filename: f.name,
+          ok: false,
+          error: signal?.aborted ? 'Upload cancelled.' : 'Network error — check the connection and retry.',
+        })),
+      );
+    xhr.onabort = () => resolve(files.map((f) => ({ filename: f.name, ok: false, error: 'Upload cancelled.' })));
+    xhr.onloadend = () => signal?.removeEventListener('abort', onAbort);
     xhr.open('POST', '/api/media/upload');
     xhr.send(body);
   });

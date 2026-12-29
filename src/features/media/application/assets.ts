@@ -24,7 +24,7 @@ import {
 } from '../domain/keys';
 import type { MediaContext } from './context';
 import { assertFolderLive, assertNoFolderNamed, folderById, folderPath, siblingTakenNames } from './folders';
-import { labelReferences } from './references';
+import { labelReferences, rewriteOwnerReferencesForRenames } from './references';
 import { fetchMediaUrl } from '../infrastructure/safe-fetch';
 
 type Tx = Prisma.TransactionClient;
@@ -273,6 +273,14 @@ export async function renameMediaAsset(
         create: { legacyKey: plan.asset.storageKey, assetId: plan.asset.id },
         update: { assetId: plan.asset.id },
       });
+      // Owner records must point at the new canonical URL, not merely keep
+      // resolving through the alias (same transaction — a failure here
+      // rolls the rename back and the physical move is compensated).
+      await rewriteOwnerReferencesForRenames(
+        tx,
+        [{ assetId: plan.asset.id, oldKey: plan.asset.storageKey, newKey: plan.newKey }],
+        context.urlConfig,
+      );
       await recordActivity(tx, user, {
         module: 'media', action: 'RENAMED', entityType: 'MediaAsset', entityId: plan.asset.id, entityRef: plan.newKey,
         afterData: { from: plan.asset.storageKey },
@@ -377,6 +385,13 @@ export async function moveMediaAssets(
           afterData: { from: asset.storageKey },
         });
       }
+      await rewriteOwnerReferencesForRenames(
+        tx,
+        plan
+          .filter((step) => step.toKey !== step.asset.storageKey)
+          .map((step) => ({ assetId: step.asset.id, oldKey: step.asset.storageKey, newKey: step.toKey })),
+        context.urlConfig,
+      );
       return results;
     });
   } catch (error) {

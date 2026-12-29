@@ -13,6 +13,7 @@ export const listMediaSchema = z.object({
   query: z.string().trim().max(200).optional(),
   kind: z.enum(['all', 'images', 'documents', 'media']).optional(),
   sort: z.enum(['name', 'size', 'date', 'type']).optional(),
+  sortDir: z.enum(['asc', 'desc']).optional(),
   trashed: z.boolean().optional(),
 });
 

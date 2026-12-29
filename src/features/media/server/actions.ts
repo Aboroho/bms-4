@@ -68,7 +68,7 @@ export const listMediaFolderAction = globalAction(
       const result = await searchMedia(context, input.query, input.kind ?? 'all');
       return { mode: 'search' as const, folders: result.folders, assets: result.assets };
     }
-    const listing = await listMediaFolder(context, input.folderId, { kind: input.kind, sort: input.sort });
+    const listing = await listMediaFolder(context, input.folderId, { kind: input.kind, sort: input.sort, sortDir: input.sortDir });
     return { mode: 'folder' as const, ...listing };
   },
 );

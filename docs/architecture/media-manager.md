@@ -24,7 +24,7 @@ PostgreSQL, the filesystem, or S3.
 | `application/` | `context` (cached context: provider + URL config + settings), `assets`, `folders`, `library` (DTOs/listing), `references` (authoritative `MediaReference` sync), `register` (backfill), `migrate` (provider switch + recycle purge), `settings-service`, `serving` (canonical/legacy delivery). |
 | `schemas/` | Zod contracts for every action and the settings object. |
 | `server/` | `actions.ts` (`globalAction` wrappers, permission per operation) and `index.ts` — the feature's public surface. Other features and routes import services from `@/features/media/server`; the architecture checker (`scripts/check-architecture.mjs`) enforces this. |
-| `ui/components/` | `MediaManager` (desktop three-pane + mobile touch layout), `MediaPickerDialog` (shared picker), `MediaViewer`, `media-upload.ts` (XHR helper with progress), `media-settings-form.tsx`. |
+| `ui/components/` | `MediaManager` (desktop three-pane + mobile touch layout), `MediaPickerDialog` (shared picker), `MediaViewer`, `media-upload.ts` (XHR helper with progress), `media-settings-form.tsx`. `media-explorer.tsx` holds the shared explorer blocks both surfaces use (`useMediaListing` hook, breadcrumbs/thumbnails/view-toggle, stored view preference); `media-actions.tsx` defines the manager's item actions centrally (preview/rename/cut/copy/paste/move/copy-to/copy-url/download/delete), permission-gated through injected deps. The picker deliberately exposes no management actions. |
 
 ## Storage providers
 
@@ -111,9 +111,16 @@ Storage is not transactional, so services compensate:
   extension, text plausibility) → write object → insert row; on row failure
   the object is deleted. Duplicate names auto-suffix.
 - **Rename/move (asset or folder subtree):** physical move first, then DB
-  rewrite + alias rows; on DB failure the physical move is reversed.
-- **Copy:** new object + new `MediaAsset`, zero references; folders copy
-  recursively (name gains `(copy)`); asset name clashes are refused.
+  rewrite + alias rows; on DB failure the physical move is reversed. Inside
+  the same transaction, owner references (`references.ts`
+  `rewriteOwnerReferencesForRenames`) are rewritten to the new canonical URL
+  across every boundary-safe URL pattern (canonical, legacy, unencoded,
+  absolute), so stored entity values point at the new location immediately;
+  aliases remain as the safety net for anything missed (e.g. exports).
+- **Copy:** new object + new `MediaAsset`, zero references (originals and
+  their references untouched); folders copy recursively (name gains
+  `(copy)`); asset name clashes auto-suffix (`-2`, `-3`, …) instead of
+  refusing, so copying into the source folder is safe.
 - **Folder move into itself/a descendant** and sibling name conflicts are
   refused before anything moves.
 - **Delete:** soft-delete only (“trash”). Trashing or permanently deleting a
