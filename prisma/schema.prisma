@@ -3693,14 +3693,18 @@ model IntegrationProviderCredential {
   updatedAt            DateTime @updatedAt @db.Timestamptz(3)
 }
 
-/// One connected external account. `encryptedCredentials` holds the OAuth
-/// token bundle (access/refresh tokens + expiry) encrypted at rest; several
-/// accounts per provider — and the same account under different scopes — are
-/// supported. Duplicate ACTIVE connections for the same provider + external
-/// account + scope are prevented by partial unique indexes in the migration.
+/// One connected external account for ONE provider service (e.g. Google
+/// Drive `storage` or Google Sheets `spreadsheet` — connecting Drive never
+/// implies Sheets). `encryptedCredentials` holds that service's OAuth token
+/// bundle (access/refresh tokens + expiry) encrypted at rest; several
+/// accounts per provider+service — and the same account under different
+/// scopes — are supported. Duplicate ACTIVE connections for the same
+/// provider + service + external account + scope are prevented by partial
+/// unique indexes in the migration.
 model IntegrationConnection {
   id                   String                      @id @default(cuid())
   provider             String                      @db.VarChar(60)
+  serviceId            String                      @db.VarChar(60)
   externalAccountId    String                      @db.VarChar(191)
   displayName          String                      @db.VarChar(200)
   scopeType            IntegrationScopeType
@@ -3718,6 +3722,7 @@ model IntegrationConnection {
   updatedAt            DateTime                    @updatedAt @db.Timestamptz(3)
 
   @@index([provider, scopeType])
+  @@index([provider, serviceId])
   @@index([storeId, provider])
   @@index([connectionStatus])
 }
@@ -3728,6 +3733,7 @@ model IntegrationConnection {
 model IntegrationOAuthState {
   id           String               @id @default(cuid())
   provider     String               @db.VarChar(60)
+  serviceId    String               @db.VarChar(60)
   userId       String
   scopeType    IntegrationScopeType
   storeId      String?

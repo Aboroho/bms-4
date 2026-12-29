@@ -14,6 +14,8 @@ import { encryptConnectionBundle, type ConnectionTokenBundle } from './credentia
 
 export type ConnectionKey = {
   provider: string;
+  /** The one service this connection authorizes (Drive ≠ Sheets). */
+  serviceId: string;
   externalAccountId: string;
   scopeType: IntegrationScope;
   storeId: string | null;
@@ -30,6 +32,7 @@ export async function findConnectionByKey(
   return tx.integrationConnection.findFirst({
     where: {
       provider: key.provider,
+      serviceId: key.serviceId,
       externalAccountId: key.externalAccountId,
       scopeType: key.scopeType,
       storeId: key.storeId,
@@ -45,8 +48,9 @@ export type UpsertConnectionInput = ConnectionKey & {
 
 /**
  * Records a successful OAuth connection, reactivating the existing row for
- * the same provider + external account + scope when one exists (including a
- * previously disconnected one) instead of duplicating it.
+ * the same provider + service + external account + scope when one exists
+ * (including a previously disconnected one) instead of duplicating it. The
+ * same account's connection for a different service is a different row.
  */
 export async function upsertConnectionFromTokens(tx: Tx, input: UpsertConnectionInput): Promise<IntegrationConnection> {
   assertScopeStoreInvariant(input.scopeType, input.storeId);
@@ -71,6 +75,7 @@ export async function upsertConnectionFromTokens(tx: Tx, input: UpsertConnection
   return tx.integrationConnection.create({
     data: {
       provider: input.provider,
+      serviceId: input.serviceId,
       externalAccountId: input.externalAccountId,
       displayName: input.displayName,
       scopeType: input.scopeType,

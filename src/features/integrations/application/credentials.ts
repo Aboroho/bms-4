@@ -3,7 +3,10 @@ import { recordPermissionDenied } from '@/lib/activity';
 import type { SessionUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { IntegrationNotConfiguredError } from '../domain/errors';
-import type { CredentialFieldDefinition } from '../domain/provider-definition';
+import type {
+  CredentialFieldDefinition,
+  OAuthConfigurationView,
+} from '../domain/provider-definition';
 import {
   decryptPlatformBundle,
   encryptPlatformBundle,
@@ -30,11 +33,14 @@ export type ProviderCredentialView = {
   provider: string;
   providerName: string;
   description: string;
+  logoPath: string;
   configured: boolean;
   fields: ProviderCredentialFieldView[];
   updatedAt: string | null;
   /** Set when stored values exist but cannot be decrypted (key mismatch). */
   unreadable: boolean;
+  /** OAuth operator diagnostics (e.g. Google redirect URI), when the provider defines them. */
+  oauthConfig?: OAuthConfigurationView | null;
 };
 
 export function assertSuperAdmin(user: SessionUser): void {
@@ -80,10 +86,12 @@ function toView(
     provider: providerId,
     providerName: definition?.name ?? providerId,
     description: definition?.description ?? '',
+    logoPath: definition?.logoPath ?? '',
     configured: requiredSatisfied && !unreadable,
     fields,
     updatedAt: updatedAt ? updatedAt.toISOString() : null,
     unreadable,
+    oauthConfig: registration?.oauthConfigurationView?.() ?? null,
   };
 }
 

@@ -12,30 +12,31 @@ export const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
 export const GOOGLE_USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo';
 
 /**
- * Least-privilege scopes: identity (openid/email/profile) plus `drive.file`
- * (only files created/opened by this app — existing files must be granted
- * through Google Picker) and the Sheets API.
+ * Per-service least-privilege scopes. Each Google service (Drive, Sheets) is
+ * connected independently, so authorization requests only that service's API
+ * scope on top of the identity scopes — never both APIs at once, and never
+ * the unrestricted `drive` scope (`drive.file` covers only files this app
+ * creates/opens; broader files are granted through Google Picker).
  */
-export const GOOGLE_SCOPES = [
-  'openid',
-  'email',
-  'profile',
+export const GOOGLE_IDENTITY_SCOPES = ['openid', 'email', 'profile'] as const;
+
+export const GOOGLE_STORAGE_SCOPES = [
+  ...GOOGLE_IDENTITY_SCOPES,
   'https://www.googleapis.com/auth/drive.file',
+] as const;
+
+export const GOOGLE_SPREADSHEET_SCOPES = [
+  ...GOOGLE_IDENTITY_SCOPES,
   'https://www.googleapis.com/auth/spreadsheets',
 ] as const;
 
 export const GOOGLE_OAUTH_CALLBACK_PATH = '/api/integrations/google/callback';
 
-/** Canonical callback URL from the deployment's public base URL (never the Host header). */
-export function googleRedirectUri(): string | null {
-  const base = (process.env.PUBLIC_BASE_URL?.trim() || process.env.BETTER_AUTH_URL?.trim() || '').replace(/\/+$/, '');
-  if (!base) return null;
-  return `${base}${GOOGLE_OAUTH_CALLBACK_PATH}`;
-}
-
 export function buildGoogleAuthorizeUrl(input: {
   clientId: string;
   redirectUri: string;
+  /** Scopes for the ONE service being connected (identity + that service). */
+  scopes: readonly string[];
   state: string;
   /** Force a fresh consent screen so Google returns a refresh token. */
   promptConsent?: boolean;
@@ -44,7 +45,7 @@ export function buildGoogleAuthorizeUrl(input: {
   url.searchParams.set('client_id', input.clientId);
   url.searchParams.set('redirect_uri', input.redirectUri);
   url.searchParams.set('response_type', 'code');
-  url.searchParams.set('scope', GOOGLE_SCOPES.join(' '));
+  url.searchParams.set('scope', input.scopes.join(' '));
   url.searchParams.set('access_type', 'offline');
   url.searchParams.set('include_granted_scopes', 'false');
   if (input.promptConsent !== false) url.searchParams.set('prompt', 'consent');
@@ -168,4 +169,43 @@ export async function fetchGoogleIdentity(http: GoogleHttpClient, accessToken: s
     email: typeof parsed.email === 'string' ? parsed.email : null,
     displayName: typeof parsed.name === 'string' && parsed.name ? parsed.name : (typeof parsed.email === 'string' ? parsed.email : 'Google account'),
   };
+}
+
+const DRIVE_FILES_URL = 'https://www.googleapis.com/drive/v3/files';
+const SHEETS_BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
+
+/**
+ * Service-aware authorization probe for "test connection". A successful
+ * identity lookup proves only authentication, not that THIS service was
+ * granted — so Drive connections list files under the `drive.file` grant and
+ * Sheets connections call the Sheets API. The Sheets probe reads a
+ * deliberately nonexistent spreadsheet id: Google answers 404 when the
+ * caller is authorized (no side effects, nothing created), while 401/403
+ * mean the Sheets grant is missing or revoked.
+ */
+export async function testGoogleServiceAccess(
+  http: GoogleHttpClient,
+  accessToken: string,
+  serviceId: 'storage' | 'spreadsheet',
+): Promise<void> {
+  const isDrive = serviceId === 'storage';
+  const response = await http.request({
+    method: 'GET',
+    url: isDrive
+      ? `${DRIVE_FILES_URL}?pageSize=1&fields=files(id,name)`
+      : `${SHEETS_BASE_URL}/bms-connection-probe`,
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  const authorized = response.status >= 200 && response.status < 300;
+  const sheetsNotFound = !isDrive && response.status === 404;
+  if (authorized || sheetsNotFound) return;
+  const { message, code } = googleErrorDetails(response.bodyText);
+  const clean = message?.replace(/\s+/g, ' ').trim().slice(0, 200);
+  throw new IntegrationProviderError(
+    clean ?? (isDrive
+      ? 'Google Drive access is not authorized for this connection.'
+      : 'Google Sheets access is not authorized for this connection.'),
+    response.status,
+    code,
+  );
 }

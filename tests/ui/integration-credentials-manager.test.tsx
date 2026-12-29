@@ -37,6 +37,15 @@ function googleView(overrides: Partial<ProviderCredentialView> = {}): ProviderCr
     provider: 'google',
     providerName: 'Google',
     description: 'Google Drive and Sheets',
+    logoPath: '/integrations/providers/google.svg',
+    oauthConfig: {
+      title: 'Google OAuth configuration',
+      redirectUri: 'https://bms.example.com/api/integrations/google/callback',
+      source: 'PUBLIC_BASE_URL',
+      valid: true,
+      problems: [],
+      instructions: ['Add the redirect URI above under Authorized redirect URIs.'],
+    },
     configured: true,
     updatedAt: stamp,
     unreadable: false,
@@ -127,5 +136,42 @@ describe('IntegrationCredentialsManager', () => {
   it('warns when stored values are unreadable', () => {
     render(<IntegrationCredentialsManager views={[googleView({ unreadable: true, configured: false })]} />);
     expect(screen.getByText(/cannot be decrypted with the server/i)).toBeTruthy();
+  });
+
+  it('shows the exact OAuth redirect URI with its source and a copy button', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+    render(<IntegrationCredentialsManager views={[googleView()]} />);
+    expect(screen.getByText('Google OAuth configuration')).toBeTruthy();
+    expect(screen.getByText('https://bms.example.com/api/integrations/google/callback')).toBeTruthy();
+    expect(screen.getByText(/from PUBLIC_BASE_URL/i)).toBeTruthy();
+    expect(screen.getAllByAltText('Google logo').length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole('button', { name: /copy/i }));
+    await waitFor(() =>
+      expect(writeText).toHaveBeenCalledWith('https://bms.example.com/api/integrations/google/callback'),
+    );
+  });
+
+  it('shows blocking problems (naming the variable to fix) when OAuth is misconfigured', () => {
+    render(
+      <IntegrationCredentialsManager
+        views={[
+          googleView({
+            oauthConfig: {
+              title: 'Google OAuth configuration',
+              redirectUri: null,
+              source: null,
+              valid: false,
+              problems: ['PUBLIC_BASE_URL is not set. Set PUBLIC_BASE_URL in the deployment environment (Dokploy).'],
+              instructions: [],
+            },
+          }),
+        ]}
+      />,
+    );
+    expect(screen.getByText(/OAuth cannot start until this is fixed/i)).toBeTruthy();
+    expect(screen.getByText(/PUBLIC_BASE_URL is not set/i)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /copy/i })).toBeNull();
   });
 });

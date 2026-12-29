@@ -54,18 +54,30 @@ boundary; errors are normalized `IntegrationProviderError`s.
   (e.g. `{clientId, clientSecret, apiKey}`) encrypted as a whole, so adding a
   credential field never needs a migration. `isConfigured` mirrors "all
   required fields are present".
-- `IntegrationConnection` — one connected account. `provider` +
-  `externalAccountId` (the provider's stable subject id, e.g. Google `sub`)
-  + scope decide identity: a partial unique index on
-  `(provider, externalAccountId)` for BUSINESS rows and
-  `(provider, externalAccountId, storeId)` for STORE rows — both
-  `WHERE disconnectedAt IS NULL` — makes duplicate *active* connections for
-  the same account+scope impossible at the database level; the application
-  layer upserts, so reconnecting reactivates the same row.
+- `IntegrationConnection` — one connected account for **one provider
+  service**. `provider` + `serviceId` (`storage` = Google Drive,
+  `spreadsheet` = Google Sheets) + `externalAccountId` (the provider's
+  stable subject id, e.g. Google `sub`) + scope decide identity: a partial
+  unique index on `(provider, serviceId, externalAccountId)` for BUSINESS
+  rows and `(provider, serviceId, externalAccountId, storeId)` for STORE
+  rows — both `WHERE disconnectedAt IS NULL` — makes duplicate *active*
+  connections for the same account+service+scope impossible at the database
+  level; the application layer upserts, so reconnecting reactivates the same
+  row. The same external account may therefore hold an independent Drive
+  connection and an independent Sheets connection (each with its own scope
+  and token bundle). Connecting or disconnecting one service never touches
+  the other.
 - `IntegrationOAuthState` — persistent one-time OAuth state: only the
-  SHA-256 hash of the random state token is stored (plus user, intended
-  scope/store/connection, expiry). Rows are consumed atomically
+  SHA-256 hash of the random state token is stored (plus provider,
+  `serviceId`, user, intended scope/store/connection, expiry). The callback
+  recovers the service from this row — never from client input — so a
+  tampered state cannot switch services. Rows are consumed atomically
   (`updateMany` on `consumedAt IS NULL`).
+
+Platform credentials (`IntegrationProviderCredential`) stay **provider-level**:
+one Google OAuth client (Client ID/Secret, plus the optional Picker API key)
+is shared by the Drive and Sheets connections. Services never get their own
+OAuth clients.
 
 Scope invariant (enforced in the schema CHECK constraint *and* in
 `domain/scope-policy.ts`):
@@ -122,29 +134,86 @@ OAuth 2.0 authorization-code flow; credential fields `clientId` (text,
 required), `clientSecret` (secret, required), `apiKey` (secret, optional —
 for Picker use); services `storage` (Drive) and `spreadsheet` (Sheets).
 
+### Service-specific connections
+
+Drive (`storage`) and Sheets (`spreadsheet`) are **separately connectable**
+services under one provider. Each connection authorizes exactly one service
+with only that service's scopes, stores its own connection row and token
+bundle, and is managed (test / reauthorize / disconnect) independently.
+Resolution is exact: `getStorageService()` accepts only `serviceId=storage`
+connections and `getSpreadsheetService()` only `serviceId=spreadsheet`;
+`listAvailableConnections()` returns active connections for the exact
+requested service only. Reauthorization retains the connection's
+provider/service/account/scope — a Drive connection can never silently
+become a Sheets connection. Platform credentials remain provider-level and
+shared (see Data model).
+
 OAuth specifics:
 
-- Scopes are least-privilege: `openid email profile`,
-  `https://www.googleapis.com/auth/drive.file` (only files this app
-  creates/opens — full files need the Picker + `contentView` grant, out of
-  scope for v1), and `.../auth/spreadsheets`. No unrestricted `drive`.
+- Per-service least-privilege scopes — identity scopes plus exactly one API
+  scope, never both APIs in one authorization:
+  - Drive: `openid email profile https://www.googleapis.com/auth/drive.file`
+    (only files this app creates/opens — broader files need the Picker +
+    `contentView` grant, out of scope for v1; **no unrestricted `drive`**).
+  - Sheets: `openid email profile https://www.googleapis.com/auth/spreadsheets`.
 - `access_type=offline` + `prompt=consent` so a refresh token is issued and
   reauthorization is explicit; `include_granted_scopes=false`.
-- The redirect URI is `{PUBLIC_BASE_URL || BETTER_AUTH_URL}/api/integrations/google/callback`
-  — never derived from the request Host header. Register exactly that URI
-  in the Google Cloud OAuth client.
+- **Redirect URI (exact match matters):** Google rejects the code exchange
+  unless the `redirect_uri` sent to the token endpoint is byte-identical to
+  the one sent in the authorization URL and to the one registered in Google
+  Cloud Console. One resolver (`resolveGoogleOAuthConfig` in
+  `src/integrations/providers/google/oauth-config.ts`) computes it for both
+  steps and for the admin diagnostics view: prefer `PUBLIC_BASE_URL`, fall
+  back to `BETTER_AUTH_URL`, normalize trailing slashes, require `https://`
+  in production, and reject credentials/query/fragments/paths. The URI is
+  never derived from the request Host header (proxies and internal Dokploy
+  hostnames make that unreliable). The callback path is the single constant
+  `GOOGLE_OAUTH_CALLBACK_PATH = '/api/integrations/google/callback'`.
+- "Test connection" is service-aware: it calls the Drive API for Drive
+  connections and the Sheets API for Sheets connections (an identity lookup
+  alone proves only authentication, not the service grant).
+
+### Google Cloud setup (end to end)
+
+1. In Google Cloud Console, create/select a project and enable the **Google
+   Drive API** and the **Google Sheets API**.
+2. Under APIs & Services → Credentials, create an OAuth 2.0 Client ID of
+   type **Web application**.
+3. In Dokploy, set `PUBLIC_BASE_URL` to this deployment's public origin
+   (scheme + host only — e.g. `https://bms.example.com`, no path, no trailing
+   slash needed) and restart so the app picks it up.
+4. Open **Admin → Integration Credentials** in BMS. The Google card's
+   "Google OAuth configuration" section shows the exact redirect URI (and
+   which variable supplied it) computed from the live environment. Copy it
+   and add it under **Authorized redirect URIs** for the OAuth client — it
+   must match exactly, including scheme and path:
+   `https://<your-domain>/api/integrations/google/callback`.
+5. Save the Client ID/Secret (and optional API key) on the same card — one
+   credential set serves both services.
+6. Go to **Integrations** and connect Google Drive and Google Sheets
+   separately (each asks for its own consent). Verify with "Test" per
+   connection.
+
+Troubleshooting `redirect_uri_mismatch`: the origin in `PUBLIC_BASE_URL`
+differs from the domain registered in Google Cloud (or vice versa), `http://`
+is used in production, or a stale value is still registered. The diagnostics
+section names the variable to fix; configuration problems block OAuth with
+that message instead of a silent mismatch.
 - Begin: the server action stores a hashed one-time state row and sets an
   httpOnly `bms_integration_oauth_state` cookie whose value is the raw
   state; the browser is redirected to Google's consent screen with
   `prompt=select_account consent` semantics (account chooser).
 - Callback: the route verifies cookie == query state, loads the state row
   by hash, checks expiry/user/provider, consumes it, re-checks the
-  caller's manage permission for the intended scope, exchanges the code
+  caller's manage permission for the intended scope, recovers `serviceId`
+  from the state row (never from the client), exchanges the code
   server-side, fetches the OIDC identity, and upserts the connection by
-  `(provider, externalAccountId, scope[, storeId])`. The refresh token from
-  the exchange is preserved whenever Google omits a new one. Failures audit
-  a sanitized event, create no connection, and redirect to `/integrations`
-  with a friendly `integrationError` — tokens/codes never reach the browser.
+  `(provider, serviceId, externalAccountId, scope[, storeId])`. On
+  reauthorization the state's service is verified against the target
+  connection's service. The refresh token from the exchange is preserved
+  whenever Google omits a new one. Failures audit a sanitized event (with
+  `serviceId`), create no connection, and redirect to `/integrations` with
+  a friendly `integrationError` — tokens/codes never reach the browser.
 
 Token lifecycle (`application/token-service.ts`): resolution refreshes when
 the stored expiry is within a 60s skew, persists the new bundle first, and
@@ -162,29 +231,44 @@ trash** (`trashed: true`), never permanent deletion; moves patch
 `StorageService` (list/get metadata/create folder/upload/download/move/
 rename/trash) and `SpreadsheetService` (create/list worksheets/read range/
 write range/append/clear/export all sheets). Resolution
-(`application/service-resolution.ts`) is explicit about choice: callers pass
-a `connectionId` (validated for provider support, ACTIVE status, scope
-usability in the target store, and `use` permission) or list
-`listAvailableConnections(user, {service, storeId})` and pick. Nothing
+(`application/service-resolution.ts`) is exact-service and explicit about
+choice: `getStorageService()` accepts only connections whose `serviceId` is
+`storage` and `getSpreadsheetService()` only `spreadsheet` (a cross-service
+`connectionId` is rejected); callers pass a `connectionId` (validated for
+provider support, exact service, ACTIVE status, scope usability in the
+target store, and `use` permission) or list
+`listAvailableConnections(user, {service, storeId})` — which returns only
+active connections for the exact requested service — and pick. Nothing
 auto-picks an arbitrary connection.
 
 ## Adding a provider
 
 1. Add `src/integrations/providers/<id>/` with a `ProviderDefinition`
    (credential fields + services), an injected-HTTP client, and adapters
-   implementing the domain contracts. No Prisma change: credential bundles
-   are opaque encrypted JSON.
+   implementing the domain contracts. Declare each service with a stable
+   `id`, name, description, `logoPath`, and (for OAuth providers) its own
+   `oauthScopes` — services are connected independently and each
+   authorization requests only that service's scopes. Ship the brand
+   artwork as local static SVGs under
+   `public/integrations/{providers,services}/` and reference them by path;
+   logo paths come only from these source-controlled definitions. No Prisma
+   change: credential bundles are opaque encrypted JSON and `serviceId` is
+   already stored on connections/states.
 2. Register it in `infrastructure/provider-registry.ts` (`REGISTRATIONS`)
    with its service factories and, for OAuth, `ProviderOAuthHandlers`
-   (authorize URL, code exchange, identity, refresh, test) plus a callback
-   route under `src/app/api/integrations/<id>/callback/`.
+   (service-aware authorize URL, code exchange, identity, refresh, test)
+   plus a callback route under `src/app/api/integrations/<id>/callback/`.
+   An optional `oauthConfigurationView` surfaces operator diagnostics (e.g.
+   the exact redirect URI) on the credentials page; compute it from the
+   same resolver the OAuth flow uses — never reconstruct it in the UI.
 3. The UI, permissions, audit, encryption, and resolution layers are
-   generic and need no changes.
+   generic and need no changes. Never load executable provider code from
+   the database — the registry stays source-controlled.
 
 ## Audit
 
 Lifecycle events are recorded via `recordActivity` with safe metadata only
-(provider, scope, store, status, error codes — never values):
+(provider, `serviceId`, scope, store, status, error codes — never values):
 `PROVIDER_CREDENTIALS_SAVED/CLEARED/TESTED`, `CONNECTION_STARTED/CONNECTED/
 REAUTHORIZED/TESTED/TEST_FAILED/DISCONNECTED/TOKEN_REFRESH_FAILED`, plus
 permission denials. OAuth failures audit without creating a connection.
@@ -195,8 +279,15 @@ permission denials. OAuth failures audit without creating a connection.
   and `PUBLIC_BASE_URL` (or `BETTER_AUTH_URL`) for the OAuth redirect URI.
   Compose/Docker forward the key; the Dockerfile build uses a dummy value.
 - Migrations: `20261230000000_integrations` adds the three tables, the
-  scope CHECK constraint, and the partial unique indexes. The baseline
-  migration and existing courier/Meta schema are unchanged.
+  scope CHECK constraint, and the partial unique indexes.
+  `20261230010000_integration_service_connections` (forward-only) adds
+  `serviceId` to connections and OAuth states and replaces the partial
+  unique indexes with service-aware ones. Existing rows/credentials are
+  preserved: legacy connections are assigned deterministically to a single
+  service from their recorded grant (Sheets-only grants → `spreadsheet`,
+  everything else → `storage`) — no second connection is fabricated, so the
+  other service still needs its own authorization. The baseline migration
+  and existing courier/Meta schema are unchanged.
 - Coverage: `tests/unit/integration-*.test.ts` (crypto, registry/scope
   policy, Google adapters with scripted HTTP), `tests/integration/integrations.test.ts`
   (platform credentials, OAuth state machine, scope isolation, refresh/

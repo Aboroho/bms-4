@@ -14,3 +14,4 @@ export type {
   ProviderConfigurationTest,
 } from './application/credentials';
 export type { IntegrationScope, IntegrationServiceId } from './domain/types';
+export type { OAuthConfigurationView } from './domain/provider-definition';

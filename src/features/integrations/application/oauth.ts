@@ -9,8 +9,8 @@ import type { SessionUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { IntegrationDomainError, IntegrationScopeError } from '../domain/errors';
 import { assertScopeStoreInvariant } from '../domain/scope-policy';
-import type { IntegrationScope } from '../domain/types';
-import { getProviderRegistration } from '../infrastructure/provider-registry';
+import type { IntegrationScope, IntegrationServiceId } from '../domain/types';
+import { getProviderRegistration, providerSupportsService } from '../infrastructure/provider-registry';
 import { decryptConnectionBundle, type ConnectionTokenBundle } from './credential-bundles';
 import { loadPlatformCredentialBundle } from './credentials';
 import { findConnectionByKey, loadConnection, upsertConnectionFromTokens } from './connection-store';
@@ -49,9 +49,15 @@ function assertManageForScope(user: SessionUser, scopeType: IntegrationScope, st
 export type BeginConnectInput = {
   /** Required unless `connectionId` identifies an existing connection. */
   provider?: string;
+  /**
+   * The ONE service being connected (e.g. Google Drive `storage`) — required
+   * unless `connectionId` identifies an existing connection, whose service
+   * is retained on reauthorization and can never change.
+   */
+  serviceId?: IntegrationServiceId;
   scopeType: IntegrationScope;
   storeId?: string | null;
-  /** When set (reauthorize), provider/scope/store come from this connection record. */
+  /** When set (reauthorize), provider/service/scope/store come from this connection record. */
   connectionId?: string | null;
 };
 
@@ -67,11 +73,18 @@ export async function beginProviderConnect(user: SessionUser, input: BeginConnec
   let storeId: string | null = input.storeId ?? null;
   const connectionId: string | null = input.connectionId ?? null;
   let providerId = input.provider ?? '';
+  let serviceId: string = input.serviceId ?? '';
 
   if (connectionId) {
     const connection = await loadConnection(prisma, connectionId);
     if (!connection) throw new ValidationError('Connection not found.');
     providerId = connection.provider;
+    // Reauthorization retains the connection's original service — it can
+    // never silently turn a Drive connection into a Sheets one (or back).
+    serviceId = connection.serviceId;
+    if (input.serviceId && input.serviceId !== serviceId) {
+      throw new ValidationError('Reauthorization keeps the connection\'s original service. Connect that service separately instead.');
+    }
     scopeType = connection.scopeType;
     storeId = connection.storeId;
     assertManageForScope(user, scopeType, storeId);
@@ -94,13 +107,26 @@ export async function beginProviderConnect(user: SessionUser, input: BeginConnec
   if (!registration.oauth) {
     throw new IntegrationDomainError(`Provider "${providerId}" does not connect accounts via OAuth.`, 'INTEGRATION_PROVIDER');
   }
+  if (!serviceId) {
+    throw new ValidationError('Choose the service to connect (each service is authorized separately).');
+  }
+  if (!providerSupportsService(providerId, serviceId as IntegrationServiceId)) {
+    throw new ValidationError(`Provider "${providerId}" does not offer the "${serviceId}" service.`);
+  }
 
   const platform = await loadPlatformCredentialBundle(providerId);
   const rawState = randomBytes(32).toString('base64url');
-  const authorizeUrl = registration.oauth.buildAuthorizeUrl({ platformCredentials: platform, state: rawState });
+  const authorizeUrl = registration.oauth.buildAuthorizeUrl({
+    platformCredentials: platform,
+    serviceId: serviceId as IntegrationServiceId,
+    state: rawState,
+  });
   if (!authorizeUrl) {
+    const problems = registration.oauthConfigurationView?.()?.problems ?? [];
     throw new IntegrationDomainError(
-      'The provider is configured, but BMS has no public base URL to build the OAuth callback. Set PUBLIC_BASE_URL (or BETTER_AUTH_URL) and restart the app.',
+      problems.length > 0
+        ? problems.join(' ')
+        : 'The provider is configured, but BMS has no valid public base URL to build the OAuth callback. Set PUBLIC_BASE_URL and restart the app.',
       'INTEGRATION_NOT_CONFIGURED',
     );
   }
@@ -114,6 +140,7 @@ export async function beginProviderConnect(user: SessionUser, input: BeginConnec
     await tx.integrationOAuthState.create({
       data: {
         provider: providerId,
+        serviceId,
         userId: user.id,
         scopeType,
         storeId,
@@ -145,6 +172,7 @@ export type CompleteOAuthInput = {
 export type CompleteOAuthResult = {
   connectionId: string;
   provider: string;
+  serviceId: string;
   scopeType: IntegrationScope;
   storeId: string | null;
   reauthorized: boolean;
@@ -188,12 +216,24 @@ export async function completeProviderOAuth(user: SessionUser, input: CompleteOA
   // permissions may have been revoked while the user was away at the provider.
   assertManageForScope(user, stateRow.scopeType, stateRow.storeId);
 
+  // The service comes from the persisted state row — never from the client.
+  const serviceId = stateRow.serviceId as IntegrationServiceId;
+  if (!providerSupportsService(input.provider, serviceId)) {
+    throw new IntegrationDomainError(`Provider "${input.provider}" does not offer the "${serviceId}" service.`, 'INTEGRATION_PROVIDER');
+  }
+  if (stateRow.connectionId) {
+    const original = await loadConnection(prisma, stateRow.connectionId);
+    if (!original || original.provider !== input.provider || original.serviceId !== serviceId) {
+      throw new IntegrationScopeError('The connection attempt could not be verified. Start the connection again.');
+    }
+  }
+
   const platform = await loadPlatformCredentialBundle(input.provider);
   const http = input.http ?? fetchGoogleHttp;
   let tokens: Awaited<ReturnType<typeof registration.oauth.exchangeCode>>;
   let identity: Awaited<ReturnType<typeof registration.oauth.fetchIdentity>>;
   try {
-    tokens = await registration.oauth.exchangeCode(http, { code: input.code, platformCredentials: platform });
+    tokens = await registration.oauth.exchangeCode(http, { code: input.code, platformCredentials: platform, serviceId });
     identity = await registration.oauth.fetchIdentity(http, tokens.accessToken);
   } catch (error) {
     // Failed exchange/identity: audit with a sanitized message, create no
@@ -205,6 +245,7 @@ export async function completeProviderOAuth(user: SessionUser, input: CompleteOA
         entityType: 'IntegrationConnection',
         entityId: stateRow.connectionId,
         provider: input.provider,
+        serviceId,
         connectionId: stateRow.connectionId,
         scopeType: stateRow.scopeType,
         storeId: stateRow.storeId,
@@ -218,6 +259,7 @@ export async function completeProviderOAuth(user: SessionUser, input: CompleteOA
 
   const key = {
     provider: input.provider,
+    serviceId,
     externalAccountId: identity.externalAccountId,
     scopeType: stateRow.scopeType,
     storeId: stateRow.storeId,
@@ -255,6 +297,7 @@ export async function completeProviderOAuth(user: SessionUser, input: CompleteOA
       entityType: 'IntegrationConnection',
       entityId: connection.id,
       provider: input.provider,
+      serviceId,
       connectionId: connection.id,
       scopeType: stateRow.scopeType,
       storeId: stateRow.storeId,
@@ -267,6 +310,7 @@ export async function completeProviderOAuth(user: SessionUser, input: CompleteOA
   return {
     connectionId: saved.id,
     provider: input.provider,
+    serviceId,
     scopeType: stateRow.scopeType,
     storeId: stateRow.storeId,
     reauthorized: Boolean(existing),

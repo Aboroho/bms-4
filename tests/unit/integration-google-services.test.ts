@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { IntegrationProviderError } from '@/features/integrations/domain/errors';
 import {
+  GOOGLE_SPREADSHEET_SCOPES,
+  GOOGLE_STORAGE_SCOPES,
   GoogleApiClient,
   buildGoogleAuthorizeUrl,
   createGoogleDriveService,
@@ -9,6 +11,7 @@ import {
   exchangeGoogleCode,
   fetchGoogleIdentity,
   refreshGoogleAccessToken,
+  testGoogleServiceAccess,
   type GoogleHttpClient,
   type GoogleHttpRequest,
   type GoogleHttpResponse,
@@ -43,26 +46,52 @@ describe('Google OAuth protocol', () => {
     const url = new URL(buildGoogleAuthorizeUrl({
       clientId: 'client-123',
       redirectUri: 'https://bms.example.com/api/integrations/google/callback',
+      scopes: GOOGLE_STORAGE_SCOPES,
       state: 'raw-state-value',
     }));
     expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
     expect(url.searchParams.get('client_id')).toBe('client-123');
+    expect(url.searchParams.get('redirect_uri')).toBe('https://bms.example.com/api/integrations/google/callback');
     expect(url.searchParams.get('state')).toBe('raw-state-value');
     expect(url.searchParams.get('access_type')).toBe('offline');
     expect(url.searchParams.get('prompt')).toBe('consent');
     const scopes = (url.searchParams.get('scope') ?? '').split(' ');
-    expect(scopes).toContain('openid');
+    expect(scopes).toEqual(expect.arrayContaining(['openid', 'email', 'profile']));
     expect(scopes).toContain('https://www.googleapis.com/auth/drive.file');
-    // Least privilege: only the allowlisted scopes are requested — in
-    // particular no unrestricted `auth/drive` scope.
-    const allowed = new Set([
-      'openid',
-      'email',
-      'profile',
-      'https://www.googleapis.com/auth/drive.file',
-      'https://www.googleapis.com/auth/spreadsheets',
-    ]);
-    expect(scopes.every((scope) => allowed.has(scope))).toBe(true);
+    // Service-specific authorization: Drive connections never request the
+    // Sheets scope (and vice versa below); no unrestricted `auth/drive`.
+    expect(scopes).not.toContain('https://www.googleapis.com/auth/spreadsheets');
+    expect(scopes).not.toContain('https://www.googleapis.com/auth/drive');
+  });
+
+  it('requests only the Sheets API scope for spreadsheet connections', () => {
+    const url = new URL(buildGoogleAuthorizeUrl({
+      clientId: 'client-123',
+      redirectUri: 'https://bms.example.com/api/integrations/google/callback',
+      scopes: GOOGLE_SPREADSHEET_SCOPES,
+      state: 'raw-state-value',
+    }));
+    const scopes = (url.searchParams.get('scope') ?? '').split(' ');
+    expect(scopes).toContain('https://www.googleapis.com/auth/spreadsheets');
+    expect(scopes).not.toContain('https://www.googleapis.com/auth/drive.file');
+    expect(scopes).toContain('openid');
+  });
+
+  it('probes Drive with the Drive API and Sheets with the Sheets API', async () => {
+    const drive = fakeHttp(() => jsonResponse(200, { files: [] }));
+    await expect(testGoogleServiceAccess(drive.http, 'at', 'storage')).resolves.toBeUndefined();
+    expect(drive.requests[0]!.url).toContain('drive/v3/files');
+
+    // Sheets probe: Google answers 404 for the deliberately nonexistent id
+    // when the Sheets grant is present — authorized, no side effects.
+    const sheets = fakeHttp(() => jsonResponse(404, { error: { message: 'Requested entity was not found.' } }));
+    await expect(testGoogleServiceAccess(sheets.http, 'at', 'spreadsheet')).resolves.toBeUndefined();
+    expect(sheets.requests[0]!.url).toContain('sheets.googleapis.com/v4/spreadsheets/bms-connection-probe');
+
+    // A missing grant (401/403) must fail the test for that service.
+    const denied = fakeHttp(() => jsonResponse(403, { error: { message: 'insufficientPermissions' } }));
+    await expect(testGoogleServiceAccess(denied.http, 'at', 'spreadsheet')).rejects.toThrow('insufficientPermissions');
+    await expect(testGoogleServiceAccess(denied.http, 'at', 'storage')).rejects.toThrow('insufficientPermissions');
   });
 
   it('exchanges a code and parses the token bundle', async () => {

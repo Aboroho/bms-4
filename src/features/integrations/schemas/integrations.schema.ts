@@ -3,12 +3,20 @@ import { z } from 'zod';
 /** Provider id as registered in the provider registry (validated again server-side). */
 export const providerIdSchema = z.string().trim().min(1).max(60);
 
+/**
+ * Service id being connected (e.g. `storage` for Google Drive). Shape only —
+ * the command validates it against the provider's registered services.
+ */
+export const serviceIdSchema = z.string().trim().min(1).max(60);
+
 export const beginBusinessConnectSchema = z.object({
   provider: providerIdSchema,
+  serviceId: serviceIdSchema,
 });
 
 export const beginStoreConnectSchema = z.object({
   provider: providerIdSchema,
+  serviceId: serviceIdSchema,
   storeId: z.string().trim().min(1),
 });
 
