@@ -1,0 +1,50 @@
+/**
+ * Public server interface of the integrations feature. Consuming features
+ * import ONLY this barrel (plus `domain` types) — never provider adapters,
+ * credential utilities, or the application layer directly.
+ */
+
+export {
+  listAvailableConnections,
+  getStorageService,
+  getSpreadsheetService,
+  type AvailableConnection,
+  type ListAvailableInput,
+} from './application/service-resolution';
+export type {
+  StorageService,
+  StorageFile,
+  StorageListRequest,
+  StorageListResult,
+  StorageUploadRequest,
+  StorageDownloadResult,
+  SpreadsheetService,
+  SpreadsheetInfo,
+  WorksheetInfo,
+  SpreadsheetRangeResult,
+  SpreadsheetExport,
+  CellValue,
+  CellRow,
+} from './domain/service-contracts';
+export type { IntegrationScope, IntegrationServiceId } from './domain/types';
+
+/**
+ * Page-level queries for the integrations UI itself. Kept on this barrel so
+ * App Router pages import a single approved entry point; consuming features
+ * should restrict themselves to the resolution API above.
+ */
+export {
+  listProviderCredentialViews,
+  type ProviderCredentialFieldView,
+  type ProviderCredentialView,
+  type ProviderConfigurationTest,
+} from './application/credentials';
+export {
+  listProviderCatalog,
+  listVisibleConnections,
+  listManageableStores,
+  type ConnectionView,
+  type ProviderCatalogEntry,
+  type ManageableStoreOption,
+} from './application/connections';
+export { INTEGRATION_OAUTH_STATE_COOKIE, completeProviderOAuth } from './application/oauth';

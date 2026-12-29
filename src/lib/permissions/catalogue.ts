@@ -116,6 +116,10 @@ export type PermissionKey =
   | 'media.restore'
   | 'media.permanent_delete'
   | 'media.settings.manage'
+  // Integrations — business-scoped connections (GLOBAL)
+  | 'integrations.business.view'
+  | 'integrations.business.manage'
+  | 'integrations.business.use'
   | 'stores.operation.override'
   | 'activity.view'
   // Ecommerce
@@ -216,6 +220,10 @@ export type PermissionKey =
   | 'communications.history.view'
   | 'communications.identity.manage'
   | 'communications.send'
+  // Integrations — store-scoped connections (STORE)
+  | 'integrations.store.view'
+  | 'integrations.store.manage'
+  | 'integrations.store.use'
   // Store settings
   | 'store.settings.view'
   | 'store.settings.manage'
@@ -385,6 +393,9 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'media.restore', label: 'Restore media', description: 'Restore files and folders from the recycle bin.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
   { key: 'media.permanent_delete', label: 'Permanently delete media', description: 'Permanently delete trashed files and empty the recycle bin. Referenced files can never be permanently deleted.', group: 'Media', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
   { key: 'media.settings.manage', label: 'Manage media settings', description: 'Configure the storage backend, upload restrictions and recycle-bin policy. Storage credentials come from the environment and are never stored here.', group: 'Media', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'integrations.business.view', label: 'View business integrations', description: 'See business-scoped connected accounts (available to every store) on the Integrations page.', group: 'Integrations', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
+  { key: 'integrations.business.manage', label: 'Manage business integrations', description: 'Connect, reauthorize, test and disconnect business-scoped external accounts.', group: 'Integrations', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('integrations.business.view')) },
+  { key: 'integrations.business.use', label: 'Use business integrations', description: 'Permit features to operate through business-scoped connected accounts. Checked per consuming feature alongside its own permissions.', group: 'Integrations', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('integrations.business.view')) },
 
   { key: 'activity.view', label: 'View activity history', description: 'Open the activity screen. Store-owned rows are still filtered by store authorization.', group: 'Administration', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL_ENTITY_WITH_STORE_DATA' },
 
@@ -501,6 +512,9 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'communications.history.view', label: 'View communication history', description: 'Read captured Messenger/Instagram/WhatsApp conversation history and use the conversations inbox, for the stores this permission is granted in.', group: 'Communications', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ASSIGNED_STORES' },
   { key: 'communications.identity.manage', label: 'Link communication identities', description: 'Link or unlink Messenger/Instagram/WhatsApp identities to customer records, in the stores this permission is granted in.', group: 'Communications', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('communications.history.view')) },
   { key: 'communications.send', label: 'Send conversation messages', description: 'Reply to customers from the in-app conversation chat through the connected Messenger, Instagram and WhatsApp accounts of the stores this permission is granted in. Checked separately from viewing history.', group: 'Communications', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('communications.history.view')) },
+  { key: 'integrations.store.view', label: 'View store integrations', description: "See this store's connected external accounts on the Integrations page.", group: 'Integrations', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ASSIGNED_STORES' },
+  { key: 'integrations.store.manage', label: 'Manage store integrations', description: 'Connect, reauthorize, test and disconnect external accounts scoped to this store.', group: 'Integrations', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('integrations.store.view')) },
+  { key: 'integrations.store.use', label: 'Use store integrations', description: 'Permit features to operate through this store\u2019s connected accounts. Checked per consuming feature alongside its own permissions.', group: 'Integrations', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('integrations.store.view')) },
   { key: 'printing.settings.manage', label: 'Manage printing settings', description: "Change the store's invoice, label and report document configuration.", group: 'Printing', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE', dependencies: allOf(same('printing.settings.view')) },
   { key: 'price_tags.print', label: 'Print price tags', description: 'Print catalogue price tags.', group: 'Printing', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
 

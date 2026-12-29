@@ -15,6 +15,13 @@ export type NavItem = {
    * active store alone does not decide availability.
    */
   aggregateRead?: boolean;
+  /**
+   * Super-Administrator-only entry (platform integration credentials).
+   * Hidden for everyone else regardless of permissions — a Global
+   * Administrator must never even see the link. The page and its actions
+   * re-enforce the restriction server-side.
+   */
+  superAdminOnly?: boolean;
 };
 
 export type NavGroup = {
@@ -105,6 +112,8 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Meta Messaging', href: '/settings/meta', icon: 'MessageCircle', permission: 'meta.settings.view' },
       { label: 'Printing Settings', href: '/settings/printing', icon: 'Printer', permission: 'printing.settings.view' },
       { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'business.settings.view' },
+      { label: 'Integrations', href: '/integrations', icon: 'PlugZap', permission: ['integrations.business.view', 'integrations.store.view'], aggregateRead: true },
+      { label: 'Integration Credentials', href: '/admin/integration-credentials', icon: 'KeyRound', permission: 'integrations.business.view', superAdminOnly: true },
       { label: 'Media Library', href: '/media', icon: 'Images', permission: 'media.read' },
       { label: 'Media Settings', href: '/settings/media', icon: 'FolderOpen', permission: 'media.settings.manage' },
       { label: 'Activity', href: '/activity', icon: 'History', permission: 'activity.view' },
@@ -137,6 +146,10 @@ export function visibleGroups(
   };
   return NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) => has(item) && (!item.requiresOrderStore || canCreateOrders)),
+    // `isAdministrator` is the caller's Super Administrator flag: ordinary
+    // administrators (Global Role) never see superAdminOnly entries.
+    items: group.items.filter(
+      (item) => (!item.superAdminOnly || isAdministrator) && has(item) && (!item.requiresOrderStore || canCreateOrders),
+    ),
   })).filter((group) => group.items.length > 0);
 }
