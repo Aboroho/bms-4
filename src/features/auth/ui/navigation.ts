@@ -112,6 +112,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Meta Messaging', href: '/settings/meta', icon: 'MessageCircle', permission: 'meta.settings.view' },
       { label: 'Printing Settings', href: '/settings/printing', icon: 'Printer', permission: 'printing.settings.view' },
       { label: 'General Settings', href: '/settings/general', icon: 'Settings', permission: 'business.settings.view' },
+      { label: 'Approvals', href: '/approvals', icon: 'ClipboardCheck', permission: 'approvals.view' },
       { label: 'Integrations', href: '/integrations', icon: 'PlugZap', permission: ['integrations.business.view', 'integrations.store.view'], aggregateRead: true },
       { label: 'Integration Credentials', href: '/admin/integration-credentials', icon: 'KeyRound', permission: 'integrations.business.view', superAdminOnly: true },
       { label: 'Media Library', href: '/media', icon: 'Images', permission: 'media.read' },

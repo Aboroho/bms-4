@@ -1,0 +1,354 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PrismaClient } from '@prisma/client';
+
+import { createTestClient } from './setup';
+import { createCategory, createUserContext, resetDatabase, unique } from '../helpers/factories';
+import { createProduct, updateProductContent } from '@/features/catalogue/server';
+import {
+  applyApprovalRequest,
+  approveApprovalItem,
+  approveApprovalRequest,
+  cancelApprovalRequest,
+  createApprovalRequest,
+  getApprovalRequest,
+  rejectApprovalItem,
+  rejectApprovalRequest,
+} from '@/features/approvals/server';
+import { ApprovalExpiredError } from '@/features/approvals/domain/errors';
+import { ForbiddenError, ValidationError } from '@/lib/errors';
+import type { SessionUser } from '@/lib/auth/session';
+import type { CreateProductInput } from '@/features/catalogue/shared';
+
+/**
+ * Approval engine, end to end against the real handlers and the real
+ * catalogue commands (nothing in the engine is mocked):
+ *
+ * agent proposal -> pending request -> human decision -> execution through
+ * the normal BMS command -> audit events. Pins the invariants the feature
+ * promises: no mutation before approval, immutable hash-bound proposals,
+ * four-eyes, expiry, version conflicts never overwriting newer data,
+ * permission re-checks at execution, idempotent replay, and partial
+ * batch decisions.
+ */
+
+vi.mock('next/cache', async (importOriginal) => {
+  const original = await importOriginal<typeof import('next/cache')>();
+  return { ...original, revalidatePath: () => undefined, revalidateTag: () => undefined };
+});
+
+let prisma: PrismaClient;
+let admin: SessionUser;
+let requester: SessionUser;
+let approver: SessionUser;
+let approverNoContent: SessionUser;
+let outsider: SessionUser;
+
+beforeAll(() => {
+  prisma = createTestClient();
+});
+
+afterAll(async () => {
+  await prisma.$disconnect();
+});
+
+beforeEach(async () => {
+  await resetDatabase(prisma);
+  admin = await createUserContext(prisma, { isSuperAdmin: true });
+  requester = await createUserContext(prisma, {
+    globalPermissions: ['products.view', 'products.content.edit', 'products.media.manage', 'approvals.view'],
+  });
+  approver = await createUserContext(prisma, {
+    globalPermissions: ['products.view', 'products.content.edit', 'products.media.manage', 'approvals.view', 'approvals.approve'],
+  });
+  approverNoContent = await createUserContext(prisma, {
+    globalPermissions: ['products.view', 'approvals.view', 'approvals.approve'],
+  });
+  outsider = await createUserContext(prisma, { globalPermissions: ['products.view'] });
+});
+
+function productInput(categoryId: string, overrides: Partial<CreateProductInput> = {}): CreateProductInput {
+  return {
+    title: unique('Product'),
+    baseSku: unique('SKU').toUpperCase(),
+    productType: 'REGULAR',
+    brandId: null,
+    description: 'Original description',
+    sellingPrice: '1000.00',
+    discountPrice: null,
+    lowStockThreshold: null,
+    isFeatured: false,
+    primaryImage: null,
+    images: [],
+    seoTitle: null,
+    seoDescription: null,
+    attributeIds: [],
+    variants: [],
+    categoryId,
+    ...overrides,
+  } as CreateProductInput;
+}
+
+async function createTestProduct(overrides: Partial<CreateProductInput> = {}) {
+  const category = await createCategory(prisma);
+  const { id } = await createProduct(admin, productInput(category.id, overrides));
+  return id;
+}
+
+function proposeContent(productId: string, title: string, extra: Record<string, unknown> = {}) {
+  return createApprovalRequest(requester, {
+    actionType: 'product.update_content',
+    source: 'AGENT',
+    items: [{ productId, title, ...extra }],
+  });
+}
+
+async function productTitle(productId: string) {
+  const row = await prisma.product.findUniqueOrThrow({ where: { id: productId }, select: { title: true, version: true } });
+  return row;
+}
+
+async function eventTypes(reference: string) {
+  const request = await prisma.approvalRequest.findFirstOrThrow({ where: { reference }, select: { id: true } });
+  const events = await prisma.approvalEvent.findMany({ where: { requestId: request.id }, orderBy: { createdAt: 'asc' } });
+  return events.map((e) => e.type);
+}
+
+describe('proposal creation', () => {
+  it('creates a pending, hash-bound proposal without mutating the product', async () => {
+    const productId = await createTestProduct({ title: 'Before Title' });
+    const before = await productTitle(productId);
+
+    const view = await proposeContent(productId, 'After Title');
+
+    expect(view.reference).toMatch(/^APR-/);
+    expect(view.status).toBe('PENDING');
+    expect(view.items).toHaveLength(1);
+    expect(view.items[0]?.status).toBe('PENDING');
+    const preview = view.items[0]?.preview as { changes?: Array<{ field: string; from: unknown; to: unknown }> };
+    expect(preview.changes).toEqual([{ field: 'title', from: 'Before Title', to: 'After Title' }]);
+
+    const after = await productTitle(productId);
+    expect(after.title).toBe('Before Title');
+    expect(after.version).toBe(before.version);
+
+    const stored = await prisma.approvalItem.findFirstOrThrow({ where: { targetEntityId: productId } });
+    expect(stored.proposalHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(stored.expectedFingerprint).toBeTruthy();
+    expect(await eventTypes(view.reference)).toContain('REQUEST_CREATED');
+  });
+
+  it('rejects unknown action types, unauthorized fields, and empty proposals', async () => {
+    const productId = await createTestProduct();
+
+    await expect(
+      createApprovalRequest(requester, {
+        actionType: 'product.delete_everything',
+        source: 'AGENT',
+        items: [{ productId }],
+      }),
+    ).rejects.toThrow(/no approval handler is registered/i);
+
+    await expect(proposeContent(productId, 'New Title', { sellingPrice: '1.00' })).rejects.toThrow(ValidationError);
+    await expect(proposeContent(productId, 'New Title', { baseSku: 'HACKED' })).rejects.toThrow(ValidationError);
+    await expect(
+      createApprovalRequest(requester, {
+        actionType: 'product.update_content',
+        source: 'AGENT',
+        items: [{ productId }],
+      }),
+    ).rejects.toThrow(/does not change any field/i);
+
+    expect(await prisma.approvalRequest.count()).toBe(0);
+  });
+
+  it('refuses proposals from actors without the handler permission', async () => {
+    const productId = await createTestProduct();
+    await expect(
+      createApprovalRequest(outsider, {
+        actionType: 'product.update_content',
+        source: 'AGENT',
+        items: [{ productId, title: 'Nope Title' }],
+      }),
+    ).rejects.toThrow(ForbiddenError);
+  });
+
+  it('replays idempotency keys for the same actor and refuses cross-actor reuse', async () => {
+    const productId = await createTestProduct();
+    const input = {
+      actionType: 'product.update_content',
+      source: 'AGENT' as const,
+      items: [{ productId, title: 'Idempotent Title' }],
+      idempotencyKey: unique('idem'),
+    };
+
+    const first = await createApprovalRequest(requester, input);
+    const replay = await createApprovalRequest(requester, input);
+    expect(replay.reference).toBe(first.reference);
+    expect(await prisma.approvalRequest.count()).toBe(1);
+
+    await expect(
+      createApprovalRequest(approver, { ...input, items: [{ productId, title: 'Other Title' }] }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_ERROR' });
+  });
+});
+
+describe('decisions and execution', () => {
+  it('approves and applies through the catalogue command, then replays safely', async () => {
+    const productId = await createTestProduct({ title: 'Old Title' });
+    const view = await proposeContent(productId, 'New Title');
+
+    await approveApprovalRequest(approver, { reference: view.reference });
+    expect((await productTitle(productId)).title).toBe('Old Title');
+
+    const applied = await applyApprovalRequest(approver, { reference: view.reference });
+    expect(applied.requestStatus).toBe('APPLIED');
+    expect(applied.outcomes[0]?.status).toBe('APPLIED');
+
+    const after = await productTitle(productId);
+    expect(after.title).toBe('New Title');
+
+    const types = await eventTypes(view.reference);
+    expect(types).toContain('ITEM_APPROVED');
+    expect(types).toContain('APPLICATION_SUCCEEDED');
+
+    const replayed = await applyApprovalRequest(approver, { reference: view.reference });
+    expect(replayed.outcomes[0]?.status).toBe('APPLIED');
+    expect((await productTitle(productId)).version).toBe(after.version);
+  });
+
+  it('enforces four-eyes on both decide and apply', async () => {
+    const productId = await createTestProduct();
+    const view = await createApprovalRequest(approver, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: [{ productId, title: 'Self Approved' }],
+    });
+
+    await expect(approveApprovalRequest(approver, { reference: view.reference })).rejects.toThrow(ForbiddenError);
+    await expect(applyApprovalRequest(approver, { reference: view.reference })).rejects.toThrow(ForbiddenError);
+    expect((await productTitle(productId)).title).not.toBe('Self Approved');
+  });
+
+  it('never overwrites newer data when the product changed after proposal', async () => {
+    const productId = await createTestProduct({ title: 'Version One' });
+    const view = await proposeContent(productId, 'Stale Proposal');
+
+    await updateProductContent(admin, { productId, title: 'Version Two' });
+    await approveApprovalRequest(approver, { reference: view.reference });
+    const applied = await applyApprovalRequest(approver, { reference: view.reference });
+
+    expect(applied.outcomes[0]?.status).toBe('CONFLICTED');
+    expect(applied.outcomes[0]?.failureCode).toBeTruthy();
+    expect((await productTitle(productId)).title).toBe('Version Two');
+    expect(await eventTypes(view.reference)).toContain('VERSION_CONFLICT');
+  });
+
+  it('re-checks permissions at execution time', async () => {
+    const productId = await createTestProduct({ title: 'Guarded Title' });
+    const view = await proposeContent(productId, 'Should Not Apply');
+
+    await approveApprovalRequest(approver, { reference: view.reference });
+    await expect(applyApprovalRequest(approverNoContent, { reference: view.reference })).rejects.toThrow(ForbiddenError);
+
+    expect((await productTitle(productId)).title).toBe('Guarded Title');
+    expect(await eventTypes(view.reference)).toContain('PERMISSION_DENIED');
+  });
+
+  it('supports partial batch decisions', async () => {
+    const category = await createCategory(prisma);
+    const first = await createProduct(admin, productInput(category.id, { title: unique('First') }));
+    const second = await createProduct(admin, productInput(category.id, { title: unique('Second') }));
+
+    const view = await createApprovalRequest(requester, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: [
+        { productId: first.id, title: 'First Updated' },
+        { productId: second.id, title: 'Second Updated' },
+      ],
+    });
+    expect(view.items).toHaveLength(2);
+
+    const [itemA, itemB] = view.items;
+    await approveApprovalItem(approver, { reference: view.reference, itemId: itemA!.id });
+    const partial = await getApprovalRequest(approver, view.reference);
+    expect(partial.status).toBe('PARTIALLY_APPROVED');
+
+    await rejectApprovalItem(approver, { reference: view.reference, itemId: itemB!.id, reason: 'Not this one' });
+
+    const applied = await applyApprovalRequest(approver, { reference: view.reference });
+    expect(applied.outcomes).toHaveLength(1);
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: first.id }, select: { title: true } })).title).toBe('First Updated');
+    expect((await prisma.product.findUniqueOrThrow({ where: { id: second.id }, select: { title: true } })).title).not.toBe('Second Updated');
+  });
+
+  it('rejects a whole request including approved-but-unapplied items', async () => {
+    const productId = await createTestProduct({ title: 'Reject Me' });
+    const view = await proposeContent(productId, 'Rejected Title');
+    await approveApprovalRequest(approver, { reference: view.reference });
+
+    const rejected = await rejectApprovalRequest(approver, { reference: view.reference, reason: 'Wrong copy' });
+    expect(rejected.status).toBe('REJECTED');
+
+    await expect(applyApprovalRequest(approver, { reference: view.reference })).rejects.toThrow();
+    expect((await productTitle(productId)).title).toBe('Reject Me');
+  });
+
+  it('lets the requester cancel, and nobody else cancel at random', async () => {
+    const productId = await createTestProduct();
+    const view = await proposeContent(productId, 'Cancellable Title');
+
+    await expect(cancelApprovalRequest(outsider, { reference: view.reference })).rejects.toThrow(ForbiddenError);
+    const cancelled = await cancelApprovalRequest(requester, { reference: view.reference, reason: 'Changed my mind' });
+    expect(cancelled.status).toBe('CANCELLED');
+    expect(await eventTypes(view.reference)).toContain('REQUEST_CANCELLED');
+  });
+
+  it('expires stale proposals and refuses late decisions', async () => {
+    const productId = await createTestProduct();
+    const view = await createApprovalRequest(requester, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: [{ productId, title: 'Expiring Title' }],
+      ttlMs: 5 * 60_000,
+    });
+
+    await prisma.approvalRequest.update({
+      where: { reference: view.reference },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+
+    await expect(approveApprovalRequest(approver, { reference: view.reference })).rejects.toThrow(ApprovalExpiredError);
+    const fresh = await getApprovalRequest(approver, view.reference);
+    expect(fresh.status).toBe('EXPIRED');
+    expect((await productTitle(productId)).title).not.toBe('Expiring Title');
+  });
+
+  it('applies exactly once under concurrent execution attempts', async () => {
+    const productId = await createTestProduct({ title: 'Race Title' });
+    const view = await proposeContent(productId, 'Race Winner');
+    await approveApprovalRequest(approver, { reference: view.reference });
+
+    const attempt = () =>
+      applyApprovalRequest(approver, { reference: view.reference }).then(
+        (r) => ({ ok: true as const, r }),
+        (e: unknown) => ({ ok: false as const, e }),
+      );
+    const results = await Promise.all([attempt(), attempt()]);
+    expect(results.some((r) => r.ok)).toBe(true);
+
+    const after = await productTitle(productId);
+    expect(after.title).toBe('Race Winner');
+    const appliedEvents = (await eventTypes(view.reference)).filter((t) => t === 'APPLICATION_SUCCEEDED');
+    expect(appliedEvents).toHaveLength(1);
+  });
+
+  it('scopes visibility: requester and approvals.view holders only', async () => {
+    const productId = await createTestProduct();
+    const view = await proposeContent(productId, 'Visible Title');
+
+    await expect(getApprovalRequest(outsider, view.reference)).rejects.toThrow(ForbiddenError);
+    expect((await getApprovalRequest(requester, view.reference)).reference).toBe(view.reference);
+    expect((await getApprovalRequest(approver, view.reference)).reference).toBe(view.reference);
+  });
+});

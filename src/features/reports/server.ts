@@ -11,6 +11,7 @@ export * from './application/queries/reports/financials';
 export * from './application/queries/reports/inventory';
 export * from './application/queries/reports/payments';
 export * from './application/queries/reports/purchases';
+export * from './application/queries/reports/regional-demand';
 export * from './application/queries/reports/report-scopes';
 export * from './application/queries/reports/returns';
 export * from './application/queries/reports/sales';

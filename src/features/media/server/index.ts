@@ -6,7 +6,7 @@ export { saveMediaSettings, verifyMediaStorage } from '../application/settings-s
 export { registerExistingMediaFiles } from '../application/register';
 export { rebuildAllMediaReferences } from '../application/references';
 
-export { uploadAssetBuffer } from '../application/assets';
+export { uploadAssetBuffer, importAssetFromUrl } from '../application/assets';
 export {
   removeReferencesForSource,
   syncBannerReferences,
