@@ -3,7 +3,13 @@ import 'server-only';
 import type { Prisma, PrismaClient } from '@prisma/client';
 
 import { prisma } from '@/lib/db';
-import { storageKeyFromUrl, type MediaUrlConfig } from '../domain/keys';
+import {
+  LEGACY_UPLOADS_PREFIX,
+  effectiveMediaBase,
+  mediaUrlForKey,
+  storageKeyFromUrl,
+  type MediaUrlConfig,
+} from '../domain/keys';
 import type { MediaContext } from './context';
 
 export type ReferenceEntry = { fieldName: string; url: string | null | undefined };
@@ -216,6 +222,259 @@ export async function rebuildAllMediaReferences(context: MediaContext, client: P
   });
   const references = await client.mediaReference.count();
   return { sources, references };
+}
+
+export type MediaRenamePair = { assetId: string; oldKey: string; newKey: string };
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Every stored form a library URL for `key` can take in owner records:
+ * the canonical URL (path-only or absolute, per configuration), the legacy
+ * `/api/uploads/` form, and the unencoded canonical path. Owner fields are
+ * rewritten to the NEW canonical URL regardless of the form they held.
+ */
+function urlFormsForKey(key: string, urlConfig: MediaUrlConfig): string[] {
+  const encoded = key.split('/').map((segment) => encodeURIComponent(segment)).join('/');
+  const forms = new Set<string>([
+    mediaUrlForKey(key, urlConfig),
+    `${LEGACY_UPLOADS_PREFIX}${encoded}`,
+    `${effectiveMediaBase(urlConfig)}/${key}`,
+  ]);
+  const base = effectiveMediaBase(urlConfig);
+  if (/^https?:\/\//i.test(base)) {
+    try {
+      forms.add(`${new URL(base).origin}${LEGACY_UPLOADS_PREFIX}${encoded}`);
+    } catch {
+      /* malformed configured base — the forms above still apply */
+    }
+  }
+  return [...forms];
+}
+
+type UrlReplacement = { from: string; to: string; pattern: RegExp };
+
+/**
+ * Boundary-safe matchers: a stored URL is replaced only when it is not part
+ * of a longer URL/path (so `/media/photo.png` never corrupts
+ * `/media/photo.png.bak`), longest forms first.
+ */
+function buildReplacements(pairs: Array<{ from: string; to: string }>): UrlReplacement[] {
+  const deduped = new Map<string, string>();
+  for (const pair of pairs) {
+    if (pair.from && pair.from !== pair.to) deduped.set(pair.from, pair.to);
+  }
+  return [...deduped.entries()]
+    .sort((a, b) => b[0].length - a[0].length)
+    .map(([from, to]) => ({
+      from,
+      to,
+      pattern: new RegExp(`(?<![A-Za-z0-9._~%\\-/])${escapeRegExp(from)}(?![A-Za-z0-9._~%\\-/])`, 'g'),
+    }));
+}
+
+function applyReplacements(text: string, replacements: UrlReplacement[]): string {
+  let out = text;
+  for (const replacement of replacements) out = out.replace(replacement.pattern, replacement.to);
+  return out;
+}
+
+function replaceUrlsDeep(value: unknown, replacements: UrlReplacement[]): unknown {
+  if (typeof value === 'string') return applyReplacements(value, replacements);
+  if (Array.isArray(value)) return value.map((item) => replaceUrlsDeep(item, replacements));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, replaceUrlsDeep(item, replacements)]),
+    );
+  }
+  return value;
+}
+
+/**
+ * Rewrites owner records after assets change storage key (rename/move, or a
+ * folder rename/move covering many descendants). Aliases keep OLD urls
+ * resolving, but they are not a substitute for rewriting: every owner field
+ * that held an old URL — product primary/social/gallery/description HTML,
+ * variant and attribute-value images, banner desktop/mobile, site logo,
+ * general-settings branding, POS print JSON, user profile images and the
+ * denormalized stock-item copies — is updated to the NEW canonical URL, and
+ * the affected `MediaReference` rows are rebuilt from the rewritten fields
+ * by the same `sync*` functions normal writes use.
+ *
+ * Runs inside the caller's transaction, AFTER the asset rows/aliases are
+ * updated, so a failure rolls the whole rename back (the caller compensates
+ * the physical move). Owners are discovered from the reference rows, which
+ * every entity write maintains; replacement is boundary-safe substring
+ * replacement over the owner's URL-bearing fields (deep for JSON settings).
+ * Order-line image snapshots are deliberately NOT rewritten: they are
+ * historical records and keep resolving through aliases.
+ */
+export async function rewriteOwnerReferencesForRenames(
+  tx: Tx,
+  renames: MediaRenamePair[],
+  urlConfig: MediaUrlConfig,
+): Promise<void> {
+  const effective = renames.filter((r) => r.oldKey !== r.newKey);
+  if (effective.length === 0) return;
+
+  const pairs: Array<{ from: string; to: string }> = [];
+  for (const rename of effective) {
+    const newUrl = mediaUrlForKey(rename.newKey, urlConfig);
+    const aliases = await tx.mediaAlias.findMany({
+      where: { assetId: rename.assetId },
+      select: { legacyKey: true },
+    });
+    const oldKeys = new Set([rename.oldKey, ...aliases.map((a) => a.legacyKey)]);
+    for (const key of oldKeys) {
+      for (const form of urlFormsForKey(key, urlConfig)) pairs.push({ from: form, to: newUrl });
+    }
+  }
+  const replacements = buildReplacements(pairs);
+  if (replacements.length === 0) return;
+  const replace = (value: string | null | undefined): string | null | undefined =>
+    typeof value === 'string' ? applyReplacements(value, replacements) : value;
+
+  const refs = await tx.mediaReference.findMany({
+    where: { assetId: { in: effective.map((r) => r.assetId) } },
+    select: { sourceType: true, sourceId: true },
+  });
+  const byType = new Map<string, Set<string>>();
+  for (const ref of refs) {
+    const set = byType.get(ref.sourceType) ?? new Set<string>();
+    set.add(ref.sourceId);
+    byType.set(ref.sourceType, set);
+  }
+
+  const productIds = new Set<string>();
+  const bannerIds: string[] = [];
+  const siteIds: string[] = [];
+
+  for (const productId of byType.get('Product') ?? []) {
+    productIds.add(productId);
+    const product = await tx.product.findUnique({
+      where: { id: productId },
+      select: { primaryImage: true, socialImage: true, descriptionHtml: true, shortDescriptionHtml: true },
+    });
+    if (product) {
+      const data = {
+        primaryImage: replace(product.primaryImage),
+        socialImage: replace(product.socialImage),
+        descriptionHtml: replace(product.descriptionHtml),
+        shortDescriptionHtml: replace(product.shortDescriptionHtml),
+      };
+      if (
+        data.primaryImage !== product.primaryImage ||
+        data.socialImage !== product.socialImage ||
+        data.descriptionHtml !== product.descriptionHtml ||
+        data.shortDescriptionHtml !== product.shortDescriptionHtml
+      ) {
+        await tx.product.update({ where: { id: productId }, data });
+      }
+    }
+    const gallery = await tx.productImage.findMany({ where: { productId }, select: { id: true, url: true } });
+    for (const image of gallery) {
+      const next = replace(image.url);
+      if (next !== image.url) await tx.productImage.update({ where: { id: image.id }, data: { url: next as string } });
+    }
+  }
+
+  for (const variantId of byType.get('ProductVariant') ?? []) {
+    const variant = await tx.productVariant.findUnique({
+      where: { id: variantId },
+      select: { productId: true, imageUrl: true },
+    });
+    if (!variant) continue;
+    const next = replace(variant.imageUrl);
+    if (next !== variant.imageUrl) {
+      await tx.productVariant.update({ where: { id: variantId }, data: { imageUrl: next } });
+    }
+    productIds.add(variant.productId);
+  }
+
+  for (const valueId of byType.get('ProductAttributeValue') ?? []) {
+    const row = await tx.productAttributeValue.findUnique({
+      where: { id: valueId },
+      select: { imageUrl: true, productAttribute: { select: { productId: true } } },
+    });
+    if (!row) continue;
+    const next = replace(row.imageUrl);
+    if (next !== row.imageUrl) {
+      await tx.productAttributeValue.update({ where: { id: valueId }, data: { imageUrl: next } });
+    }
+    productIds.add(row.productAttribute.productId);
+  }
+
+  for (const bannerId of byType.get('EcommerceBanner') ?? []) {
+    bannerIds.push(bannerId);
+    const banner = await tx.ecommerceBanner.findUnique({
+      where: { id: bannerId },
+      select: { imageUrl: true, mobileImageUrl: true },
+    });
+    if (banner) {
+      const imageUrl = replace(banner.imageUrl) as string;
+      const mobileImageUrl = replace(banner.mobileImageUrl);
+      if (imageUrl !== banner.imageUrl || mobileImageUrl !== banner.mobileImageUrl) {
+        await tx.ecommerceBanner.update({ where: { id: bannerId }, data: { imageUrl, mobileImageUrl } });
+      }
+    }
+  }
+
+  for (const siteId of byType.get('EcommerceSite') ?? []) {
+    siteIds.push(siteId);
+    const site = await tx.ecommerceSite.findUnique({ where: { id: siteId }, select: { logoUrl: true } });
+    if (site) {
+      const logoUrl = replace(site.logoUrl);
+      if (logoUrl !== site.logoUrl) await tx.ecommerceSite.update({ where: { id: siteId }, data: { logoUrl } });
+    }
+  }
+
+  for (const userId of byType.get('User') ?? []) {
+    const user = await tx.user.findUnique({ where: { id: userId }, select: { image: true } });
+    if (!user) continue;
+    const image = replace(user.image);
+    if (image !== user.image) {
+      await tx.user.update({ where: { id: userId }, data: { image } });
+      await replaceReferences(tx, 'User', userId, [{ fieldName: 'image', url: image }], urlConfig);
+    }
+  }
+
+  // JSON settings documents: rewrite every string anywhere in the document
+  // (branding fields, nested print-template URLs), not just known fields.
+  const rewriteSettingJson = async (key: string): Promise<boolean> => {
+    const row = await tx.appSetting.findUnique({ where: { key }, select: { value: true } });
+    if (!row) return false;
+    const next = replaceUrlsDeep(row.value, replacements);
+    if (JSON.stringify(next) === JSON.stringify(row.value)) return false;
+    await tx.appSetting.update({ where: { key }, data: { value: next as Prisma.InputJsonValue } });
+    return true;
+  };
+  let touchGeneral = false;
+  let touchPrint = false;
+  if (byType.has('GeneralSettings')) touchGeneral = await rewriteSettingJson('general');
+  if (byType.has('PrintDocumentSetting')) touchPrint = await rewriteSettingJson(PRINTING_SETTINGS_SETTING_KEY);
+
+  // Denormalized stock-item image copies (copied from variant images on
+  // variant sync) track the same exact URL strings. Gated on reference rows
+  // existing: variant images are always reference-tracked, so a stock copy
+  // can only exist alongside rows for the same asset.
+  if (refs.length > 0) {
+    for (const replacement of replacements) {
+      await tx.stockItem.updateMany({
+        where: { imageUrl: replacement.from },
+        data: { imageUrl: replacement.to },
+      });
+    }
+  }
+
+  // Rebuild reference rows from the rewritten fields — the same syncs every
+  // normal entity write runs, so rows and fields can never drift apart.
+  for (const productId of productIds) await syncProductReferences(tx, productId, urlConfig);
+  for (const bannerId of bannerIds) await syncBannerReferences(tx, bannerId, urlConfig);
+  for (const siteId of siteIds) await syncSiteReferences(tx, siteId, urlConfig);
+  if (touchGeneral) await syncGeneralSettingsReferences(tx, urlConfig);
+  if (touchPrint) await syncPrintSettingReferences(tx, urlConfig);
 }
 
 export type MediaReferenceLabel = {

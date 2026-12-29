@@ -38,6 +38,7 @@ import { getMediaAssetDetail, listMediaFolder, listRecycleBin, searchMedia } fro
 import { registerExistingMediaFiles } from '@/features/media/application/register';
 import { migrateMediaProvider } from '@/features/media/application/migrate';
 import { mediaUrlForKey } from '@/features/media/domain/keys';
+import { rebuildAllMediaReferences } from '@/features/media/application/references';
 
 const PNG_BYTES = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhqbHAAAAAElFTkSuQmCC',
@@ -632,5 +633,196 @@ describe('media manager correctness — rename, collisions, recycle bin', () => 
     expect(folderHits.folders).toHaveLength(0);
     const assetHits = await searchMedia(ctx, 'treasure');
     expect(assetHits.assets).toHaveLength(0);
+  });
+});
+
+describe('rename/move — owner reference rewriting', () => {
+  async function productMedia(productId: string) {
+    return prisma.product.findUnique({
+      where: { id: productId },
+      select: { primaryImage: true, descriptionHtml: true, images: { select: { url: true } } },
+    });
+  }
+
+  it('rename rewrites product primary + gallery URLs and reference rows to the new canonical URL', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'photo.png');
+    const oldUrl = mediaUrlForKey(asset.storageKey, ctx.urlConfig);
+    const productId = await makeProductWithImage(oldUrl);
+
+    await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'renamed.png' });
+
+    const newUrl = '/media/renamed.png';
+    const product = await productMedia(productId);
+    expect(product?.primaryImage).toBe(newUrl);
+    expect(product?.images.map((i) => i.url)).toEqual([newUrl]);
+    const rows = await prisma.mediaReference.findMany({ where: { assetId: asset.id } });
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.url === newUrl)).toBe(true);
+    // The old URL keeps working through the alias, and the new URL serves.
+    expect((await resolveAssetForKey(asset.storageKey))?.asset.id).toBe(asset.id);
+    expect((await resolveAssetForKey('photo.png'))?.canonical).toBe(false);
+    expect(existsSync(path.join(tmpRoot, 'renamed.png'))).toBe(true);
+    expect(existsSync(path.join(tmpRoot, 'photo.png'))).toBe(false);
+  });
+
+  it('move into a folder rewrites owner URLs to the folder path', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'photo.png');
+    const productId = await makeProductWithImage(mediaUrlForKey(asset.storageKey, ctx.urlConfig));
+    const folder = await createMediaFolder(admin, ctx, { name: 'newhome', parentId: null });
+
+    await moveMediaAssets(admin, ctx, { assetIds: [asset.id], folderId: folder.id });
+
+    expect((await productMedia(productId))?.primaryImage).toBe('/media/newhome/photo.png');
+    const rows = await prisma.mediaReference.findMany({ where: { assetId: asset.id } });
+    expect(rows.every((r) => r.url === '/media/newhome/photo.png')).toBe(true);
+  });
+
+  it('folder rename rewrites URLs of referenced descendants', async () => {
+    const ctx = localContext();
+    const folder = await createMediaFolder(admin, ctx, { name: 'season', parentId: null });
+    const asset = await uploadPng(ctx, 'look.png', folder.id);
+    const productId = await makeProductWithImage(mediaUrlForKey(asset.storageKey, ctx.urlConfig));
+
+    await renameMediaFolder(admin, ctx, { folderId: folder.id, name: 'season2' });
+
+    expect((await productMedia(productId))?.primaryImage).toBe('/media/season2/look.png');
+    const rows = await prisma.mediaReference.findMany({ where: { assetId: asset.id } });
+    expect(rows.every((r) => r.url === '/media/season2/look.png')).toBe(true);
+    expect((await resolveAssetForKey('season/look.png'))?.asset.id).toBe(asset.id);
+  });
+
+  it('repeated renames keep owner URLs current and every alias resolving', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'one.png');
+    const productId = await makeProductWithImage(mediaUrlForKey(asset.storageKey, ctx.urlConfig));
+
+    await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'two.png' });
+    await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'three.png' });
+
+    expect((await productMedia(productId))?.primaryImage).toBe('/media/three.png');
+    expect((await resolveAssetForKey('one.png'))?.asset.id).toBe(asset.id);
+    expect((await resolveAssetForKey('two.png'))?.asset.id).toBe(asset.id);
+    expect((await resolveAssetForKey('three.png'))?.canonical).toBe(true);
+  });
+
+  it('legacy /api/uploads owner URLs normalize to the new canonical URL on rename', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'old.png');
+    const productId = await makeProductWithImage('/api/uploads/old.png');
+    // Reference rows exist (resolved through the legacy form) before rename.
+    expect(await prisma.mediaReference.count({ where: { assetId: asset.id } })).toBeGreaterThan(0);
+
+    await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'fresh.png' });
+
+    const product = await productMedia(productId);
+    expect(product?.primaryImage).toBe('/media/fresh.png');
+    expect(product?.images.map((i) => i.url)).toEqual(['/media/fresh.png']);
+  });
+
+  it('description HTML image URLs are rewritten', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'inline.png');
+    const url = mediaUrlForKey(asset.storageKey, ctx.urlConfig);
+    const category = await createCategory(prisma);
+    const { id: productId } = await createProduct(admin, {
+      title: 'HTML shoe',
+      baseSku: unique('HTML').toUpperCase(),
+      productType: 'REGULAR',
+      categoryId: category.id,
+      brandId: null,
+      description: null,
+      descriptionContent: {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Look:' }] },
+          { type: 'paragraph', content: [{ type: 'image', attrs: { src: url, alt: 'shoe' } }] },
+        ],
+      },
+      sellingPrice: '1000.00',
+      discountPrice: null,
+      lowStockThreshold: null,
+      isFeatured: false,
+      primaryImage: null,
+      images: [],
+      seoTitle: null,
+      seoDescription: null,
+      attributeIds: [],
+      variants: [],
+    });
+
+    await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'inline-new.png' });
+
+    const product = await productMedia(productId);
+    expect(product?.descriptionHtml).toContain('/media/inline-new.png');
+    expect(product?.descriptionHtml).not.toContain(url);
+    const rows = await prisma.mediaReference.findMany({ where: { assetId: asset.id } });
+    expect(rows.some((r) => r.fieldName === 'descriptionHtml' && r.url === '/media/inline-new.png')).toBe(true);
+  });
+
+  it('copy creates an independent asset and never retargets owner references', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'orig.png');
+    const productId = await makeProductWithImage(mediaUrlForKey(asset.storageKey, ctx.urlConfig));
+
+    const [copy] = await copyMediaAssets(admin, ctx, { assetIds: [asset.id], folderId: null });
+
+    expect(copy.id).not.toBe(asset.id);
+    expect((await productMedia(productId))?.primaryImage).toBe('/media/orig.png');
+    expect(await prisma.mediaReference.count({ where: { assetId: copy.id } })).toBe(0);
+    expect(await prisma.mediaReference.count({ where: { assetId: asset.id } })).toBe(2);
+  });
+
+  it('failed rename (collision) leaves owner fields, rows and files untouched', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'keep.png');
+    await uploadPng(ctx, 'taken.png');
+    const productId = await makeProductWithImage(mediaUrlForKey(asset.storageKey, ctx.urlConfig));
+
+    await expect(renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'taken.png' })).rejects.toThrow(/already exists/i);
+
+    expect((await productMedia(productId))?.primaryImage).toBe('/media/keep.png');
+    expect((await prisma.mediaAsset.findUnique({ where: { id: asset.id } }))?.storageKey).toBe('keep.png');
+    expect(existsSync(path.join(tmpRoot, 'keep.png'))).toBe(true);
+    expect(existsSync(path.join(tmpRoot, 'taken.png'))).toBe(true);
+  });
+
+  it('banner, site logo, user image and settings JSON owners are rewritten', async () => {
+    const ctx = localContext();
+    const asset = await uploadPng(ctx, 'brand.png');
+    const url = mediaUrlForKey(asset.storageKey, ctx.urlConfig);
+
+    const site = await prisma.ecommerceSite.create({ data: { name: 'Shop', slug: unique('site').toLowerCase(), logoUrl: url } });
+    const banner = await prisma.ecommerceBanner.create({
+      data: { siteId: site.id, imageUrl: url, mobileImageUrl: url, altText: 'Hero' },
+    });
+    await prisma.user.update({ where: { id: admin.id }, data: { image: url } });
+    await prisma.appSetting.upsert({
+      where: { key: 'general' },
+      update: { value: { logoUrl: url, dashboardIconUrl: url } },
+      create: { key: 'general', value: { logoUrl: url, dashboardIconUrl: url } },
+    });
+    await prisma.appSetting.upsert({
+      where: { key: 'pos.printing_settings' },
+      update: { value: { document: { headerImage: url } } },
+      create: { key: 'pos.printing_settings', value: { document: { headerImage: url } } },
+    });
+    await rebuildAllMediaReferences(ctx);
+    expect(await prisma.mediaReference.count({ where: { assetId: asset.id } })).toBeGreaterThanOrEqual(6);
+
+    await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'brand-new.png' });
+
+    const newUrl = '/media/brand-new.png';
+    expect((await prisma.ecommerceBanner.findUnique({ where: { id: banner.id } }))?.imageUrl).toBe(newUrl);
+    expect((await prisma.ecommerceBanner.findUnique({ where: { id: banner.id } }))?.mobileImageUrl).toBe(newUrl);
+    expect((await prisma.ecommerceSite.findUnique({ where: { id: site.id } }))?.logoUrl).toBe(newUrl);
+    expect((await prisma.user.findUnique({ where: { id: admin.id } }))?.image).toBe(newUrl);
+    const general = await prisma.appSetting.findUnique({ where: { key: 'general' } });
+    expect(general?.value).toMatchObject({ logoUrl: newUrl, dashboardIconUrl: newUrl });
+    const print = await prisma.appSetting.findUnique({ where: { key: 'pos.printing_settings' } });
+    expect(print?.value).toMatchObject({ document: { headerImage: newUrl } });
+    const rows = await prisma.mediaReference.findMany({ where: { assetId: asset.id } });
+    expect(rows.every((r) => r.url === newUrl)).toBe(true);
   });
 });

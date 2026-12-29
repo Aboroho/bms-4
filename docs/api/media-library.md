@@ -116,7 +116,7 @@ log). Inputs below are the action inputs; outputs are the `data` payload.
 
 | Action | Input | Output |
 |---|---|---|
-| `listMediaFolderAction` | `{ folderId?, kind?: all\|images\|documents\|media, sort?: name\|size\|date\|type, query? }` | `{ mode: 'folder', folder, breadcrumbs, folders, assets }` or `{ mode: 'search', folders, assets }` when `query` is set |
+| `listMediaFolderAction` | `{ folderId?, kind?: all\|images\|documents\|media, sort?: name\|size\|date\|type, sortDir?: asc\|desc, query? }` | `{ mode: 'folder', folder, breadcrumbs, folders, assets }` or `{ mode: 'search', folders, assets }` when `query` is set. Without `sortDir`, legacy defaults apply (name/type ascending, size/date descending) |
 | `listMediaTreeAction` | `{}` | `{ folders }` (visible folder tree, trashed chains hidden) |
 | `getMediaAssetAction` | `{ assetId }` | `{ asset, references: [{ label, detail }], folderPath }` |
 | `listRecycleBinAction` | `{}` | `{ entries: [{ kind, id, name, originalPath, deletedAt, sizeBytes, referenceCount }] }` |

@@ -4,17 +4,12 @@ import * as React from 'react';
 import { toast } from 'sonner';
 import {
   Check,
-  ChevronRight,
-  FileText,
   Folder as FolderIcon,
-  Image as ImageIcon,
   Link2,
   Loader2,
-  Music,
   RefreshCw,
   Search,
   UploadCloud,
-  Video,
   X,
 } from 'lucide-react';
 
@@ -25,13 +20,22 @@ import { cn } from '@/lib/utils';
 import {
   getMediaCapabilitiesAction,
   importMediaFromUrlAction,
-  listMediaFolderAction,
 } from '../../server/actions';
-import type { MediaAssetDto, MediaFolderDto } from '../../application/context';
+import type { MediaAssetDto } from '../../application/context';
+import {
+  MediaAssetThumb,
+  MediaBreadcrumbs,
+  MediaViewToggle,
+  readStoredMediaView,
+  storeMediaView,
+  useMediaListing,
+  type MediaKindKey,
+  type MediaViewMode,
+} from './media-explorer';
 import { formatSize } from './media-viewer';
 import { uploadMediaFiles, type UploadProgressItem } from './media-upload';
 
-export type MediaPickerKind = 'all' | 'images' | 'documents' | 'media';
+export type MediaPickerKind = MediaKindKey;
 
 type Capabilities = {
   canWrite: boolean;
@@ -42,10 +46,16 @@ type Capabilities = {
 
 /**
  * The central media picker. Replaces every ad-hoc upload control: browse
- * the shared library by folder or search, select existing files, upload new
- * ones (media.write), or import an external URL into the library (server-
- * side SSRF-guarded). Selection returns canonical media URLs; asset URLs
- * are the same strings the database already stores.
+ * the shared library by folder or search, select existing files, upload
+ * new ones (media.write), or import an external URL into the library
+ * (server-side SSRF-guarded). Selection returns canonical media URLs; asset
+ * URLs are the same strings the database already stores.
+ *
+ * Built on the same explorer blocks as the media manager (`useMediaListing`,
+ * `MediaBreadcrumbs`, `MediaAssetThumb`, `MediaViewToggle`) but deliberately
+ * exposes NO management actions — no rename/move/copy/trash is reachable
+ * from a selection surface; the server re-checks `media.write` for uploads
+ * regardless of what this shell renders.
  */
 export function MediaPickerDialog({
   open,
@@ -62,49 +72,55 @@ export function MediaPickerDialog({
   title?: string;
   onSelect: (urls: string[]) => void;
 }) {
-  const [loading, setLoading] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const [folders, setFolders] = React.useState<MediaFolderDto[]>([]);
-  const [assets, setAssets] = React.useState<MediaAssetDto[]>([]);
   const [currentFolderId, setCurrentFolderId] = React.useState<string | null>(null);
-  const [breadcrumbs, setBreadcrumbs] = React.useState<Array<{ id: string | null; name: string }>>([{ id: null, name: 'All files' }]);
   const [query, setQuery] = React.useState('');
+  const [appliedQuery, setAppliedQuery] = React.useState('');
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [capabilities, setCapabilities] = React.useState<Capabilities | null>(null);
   const [uploads, setUploads] = React.useState<UploadProgressItem[]>([]);
   const [importUrl, setImportUrl] = React.useState('');
   const [importing, setImporting] = React.useState(false);
+  const [view, setView] = React.useState<MediaViewMode>('grid');
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const uploadFilesRef = React.useRef(new Map<string, File>());
 
-  const load = React.useCallback(async (folderId: string | null, search: string) => {
-    setLoading(true);
-    setError(null);
-    const result = await listMediaFolderAction({
-      folderId,
-      kind,
-      query: search.trim() || undefined,
-      sort: 'name',
-    });
-    setLoading(false);
-    if (!result.ok) {
-      setError(result.error);
-      setFolders([]);
-      setAssets([]);
-      return;
-    }
-    setFolders(result.data.folders);
-    setAssets(result.data.assets);
-    if (result.data.mode === 'folder') {
-      setBreadcrumbs(result.data.breadcrumbs);
-    }
-  }, [kind]);
+  const { folders, assets, breadcrumbs, loading, error: listingError, reload } = useMediaListing({
+    folderId: currentFolderId,
+    kind,
+    sort: 'name',
+    query: appliedQuery,
+    recycle: false,
+  });
+
+  const shownError = error ?? listingError;
 
   React.useEffect(() => {
-    if (!open) return;
+    const stored = readStoredMediaView();
+    if (stored) setView(stored);
+  }, []);
+
+  const changeView = (next: MediaViewMode) => {
+    setView(next);
+    storeMediaView(next);
+  };
+
+  // Reset browsing state only on the closed→open transition. NOT on
+  // `reload` identity: the hook recreates it whenever folderId/query
+  // change, so depending on it would snap the picker back to the root
+  // folder the moment the user navigates into a folder.
+  const wasOpenRef = React.useRef(false);
+  React.useEffect(() => {
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
     setSelected(new Set());
     setQuery('');
+    setAppliedQuery('');
+    setError(null);
     setCurrentFolderId(null);
-    void load(null, '');
+    uploadFilesRef.current.clear();
+    setUploads([]);
     void getMediaCapabilitiesAction({}).then((res) => {
       if (res.ok) {
         setCapabilities({
@@ -115,7 +131,7 @@ export function MediaPickerDialog({
         });
       }
     });
-  }, [open, load]);
+  }, [open]);
 
   const toggleSelect = (asset: MediaAssetDto) => {
     setSelected((prev) => {
@@ -139,37 +155,66 @@ export function MediaPickerDialog({
     onOpenChange(false);
   };
 
-  const handleFiles = async (files: FileList | null) => {
+  const applyUploadResults = (results: Array<{ filename: string; ok: boolean; asset?: MediaAssetDto; error?: string }>, keys: string[]) => {
+    setUploads((prev) => {
+      const used = new Set<number>();
+      return prev.map((u) => {
+        if (u.status !== 'uploading' || !keys.includes(u.key)) return u;
+        const idx = results.findIndex((r, i) => !used.has(i) && r.filename === u.filename);
+        if (idx < 0) return u;
+        used.add(idx);
+        const match = results[idx];
+        return match.ok && match.asset
+          ? { ...u, status: 'done' as const, progress: 100, asset: match.asset }
+          : { ...u, status: 'error' as const, error: match.error ?? 'Upload failed.' };
+      });
+    });
+  };
+
+  const handleFiles = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return;
-    const items: UploadProgressItem[] = Array.from(files).map((file, i) => ({
-      key: `${Date.now()}-${i}`,
-      filename: file.name,
-      progress: 0,
-      status: 'uploading',
-    }));
+    const stamp = Date.now();
+    const list = Array.from(files as ArrayLike<File>);
+    const items: UploadProgressItem[] = list.map((file, i) => {
+      const key = `${stamp}-${i}`;
+      uploadFilesRef.current.set(key, file);
+      return { key, filename: file.name, progress: 0, status: 'uploading' as const };
+    });
     setUploads((prev) => [...prev, ...items]);
-    const results = await uploadMediaFiles(Array.from(files), currentFolderId, (percent) => {
+    const results = await uploadMediaFiles(list, currentFolderId, (percent) => {
       setUploads((prev) => prev.map((u) => (u.status === 'uploading' ? { ...u, progress: percent } : u)));
     });
-    setUploads((prev) =>
-      prev.map((u) => {
-        const match = results.find((r) => r.filename === u.filename && u.status === 'uploading');
-        if (!match) return u;
-        return match.ok
-          ? { ...u, status: 'done' as const, progress: 100, asset: match.asset }
-          : { ...u, status: 'error' as const, error: match.error };
-      }),
-    );
+    applyUploadResults(results, items.map((i) => i.key));
     const failures = results.filter((r) => !r.ok);
     if (failures.length) toast.error(`${failures.length} upload${failures.length === 1 ? '' : 's'} failed — see details below.`);
     else toast.success('Upload complete.');
-    void load(currentFolderId, query);
+    void reload();
   };
 
   const retryUpload = async (item: UploadProgressItem) => {
-    void item;
-    toast.info('Pick the file again to retry the upload.');
-    fileInputRef.current?.click();
+    const file = uploadFilesRef.current.get(item.key);
+    if (!file) {
+      toast.info('Pick the file again to retry the upload.');
+      fileInputRef.current?.click();
+      return;
+    }
+    setUploads((prev) => prev.map((u) => (u.key === item.key ? { ...u, status: 'uploading' as const, progress: 0, error: undefined } : u)));
+    const results = await uploadMediaFiles([file], currentFolderId, (percent) => {
+      setUploads((prev) => prev.map((u) => (u.key === item.key && u.status === 'uploading' ? { ...u, progress: percent } : u)));
+    });
+    applyUploadResults(results, [item.key]);
+    const [result] = results;
+    if (result?.ok) {
+      toast.success('Upload complete.');
+      void reload();
+    } else if (result) {
+      toast.error(result.error ?? 'Upload failed.');
+    }
+  };
+
+  const dismissUpload = (key: string) => {
+    uploadFilesRef.current.delete(key);
+    setUploads((prev) => prev.filter((u) => u.key !== key));
   };
 
   const handleImport = async () => {
@@ -184,17 +229,20 @@ export function MediaPickerDialog({
     }
     setImportUrl('');
     toast.success('Imported into the media library.');
-    void load(currentFolderId, query);
+    void reload();
   };
 
   const navigate = (folderId: string | null) => {
     setCurrentFolderId(folderId);
     setSelected(new Set());
     setQuery('');
-    void load(folderId, '');
+    setAppliedQuery('');
   };
 
+  const applySearch = () => setAppliedQuery(query.trim());
+
   const acceptAttr = kind === 'images' ? 'image/*' : undefined;
+  const searching = appliedQuery.length > 0;
 
   return (
     <FullScreenDialog
@@ -215,16 +263,17 @@ export function MediaPickerDialog({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void load(currentFolderId, query);
+                if (e.key === 'Enter') applySearch();
               }}
               placeholder="Search the library…"
-              className="pl-8"
+              className="h-11 pl-8 lg:h-9"
               aria-label="Search media library"
             />
           </div>
-          <Button type="button" variant="outline" size="sm" onClick={() => void load(currentFolderId, query)} disabled={loading}>
+          <Button type="button" variant="outline" size="sm" className="h-11 lg:h-9" onClick={applySearch} disabled={loading}>
             <RefreshCw className={cn('size-4', loading && 'animate-spin')} /> Search
           </Button>
+          <MediaViewToggle view={view} onChange={changeView} touchTargets />
           {capabilities?.canWrite ? (
             <>
               <input
@@ -240,58 +289,64 @@ export function MediaPickerDialog({
                   e.currentTarget.value = '';
                 }}
               />
-              <Button type="button" size="sm" onClick={() => fileInputRef.current?.click()}>
+              <Button type="button" size="sm" className="h-11 lg:h-9" onClick={() => fileInputRef.current?.click()}>
                 <UploadCloud className="size-4" /> Upload
               </Button>
             </>
           ) : null}
         </div>
 
-        <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1 px-4 pt-3 text-sm md:px-6">
-          {breadcrumbs.map((crumb, index) => (
-            <span key={`${crumb.id ?? 'root'}-${index}`} className="flex items-center gap-1">
-              {index > 0 ? <ChevronRight className="size-3.5 text-muted-foreground" /> : null}
-              <button
-                type="button"
-                className={cn('rounded px-1 py-0.5 font-medium hover:bg-accent', index === breadcrumbs.length - 1 && 'text-foreground', index < breadcrumbs.length - 1 && 'text-muted-foreground')}
-                onClick={() => navigate(crumb.id)}
-              >
-                {crumb.name}
-              </button>
-            </span>
-          ))}
-        </nav>
+        <div className="px-4 pt-3 md:px-6">
+          <MediaBreadcrumbs breadcrumbs={breadcrumbs} onNavigate={navigate} />
+        </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 md:px-6">
-          {error ? (
-            <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">{error}</div>
+          {shownError ? (
+            <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">{shownError}</div>
           ) : loading ? (
             <div className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
               <Loader2 className="size-4 animate-spin" /> Loading the library…
             </div>
           ) : (
             <>
-              {folders.length > 0 && !query.trim() ? (
-                <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
-                  {folders.map((folder) => (
-                    <button
-                      key={folder.id}
-                      type="button"
-                      onClick={() => navigate(folder.id)}
-                      className="flex items-center gap-2 rounded-lg border p-3 text-left transition-colors hover:bg-accent"
-                    >
-                      <FolderIcon className="size-5 shrink-0 text-amber-500" />
-                      <span className="min-w-0 truncate text-sm font-medium">{folder.name}</span>
-                    </button>
-                  ))}
-                </div>
+              {folders.length > 0 && !searching ? (
+                view === 'grid' ? (
+                  <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                    {folders.map((folder) => (
+                      <button
+                        key={folder.id}
+                        type="button"
+                        onClick={() => navigate(folder.id)}
+                        className="flex min-h-11 items-center gap-2 rounded-lg border p-3 text-left transition-colors hover:bg-accent"
+                      >
+                        <FolderIcon className="size-5 shrink-0 text-amber-500" />
+                        <span className="min-w-0 truncate text-sm font-medium">{folder.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <ul className="mb-4 divide-y rounded-lg border" aria-label="Folders">
+                    {folders.map((folder) => (
+                      <li key={folder.id}>
+                        <button
+                          type="button"
+                          onClick={() => navigate(folder.id)}
+                          className="flex min-h-11 w-full items-center gap-2 px-3 py-2 text-left transition-colors hover:bg-accent"
+                        >
+                          <FolderIcon className="size-5 shrink-0 text-amber-500" />
+                          <span className="min-w-0 truncate text-sm font-medium">{folder.name}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )
               ) : null}
 
               {assets.length === 0 && folders.length === 0 ? (
                 <div className="py-10 text-center text-sm text-muted-foreground">
-                  {query.trim() ? `No files match “${query.trim()}”.` : 'This folder is empty. Upload a file to get started.'}
+                  {searching ? `No files match “${appliedQuery.trim()}”.` : 'This folder is empty. Upload a file to get started.'}
                 </div>
-              ) : (
+              ) : view === 'grid' ? (
                 <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4" role="listbox" aria-label="Media files" aria-multiselectable={multiple}>
                   {assets.map((asset) => {
                     const isSelected = selected.has(asset.id);
@@ -307,15 +362,8 @@ export function MediaPickerDialog({
                             isSelected && 'border-primary ring-1 ring-primary',
                           )}
                         >
-                          <span className="relative block aspect-[4/3] overflow-hidden rounded bg-muted/40">
-                            {asset.mimeType.startsWith('image/') ? (
-                              // eslint-disable-next-line @next/next/no-img-element
-                              <img src={asset.url} alt={asset.altText ?? asset.filename} className="size-full object-cover" loading="lazy" />
-                            ) : (
-                              <span className="flex size-full items-center justify-center">
-                                <KindIcon asset={asset} />
-                              </span>
-                            )}
+                          <span className="relative block">
+                            <MediaAssetThumb asset={asset} iconClassName="size-8" />
                             {isSelected ? (
                               <span className="absolute top-1.5 right-1.5 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
                                 <Check className="size-3.5" />
@@ -332,12 +380,48 @@ export function MediaPickerDialog({
                     );
                   })}
                 </ul>
+              ) : (
+                <ul className="divide-y rounded-lg border" role="listbox" aria-label="Media files" aria-multiselectable={multiple}>
+                  {assets.map((asset) => {
+                    const isSelected = selected.has(asset.id);
+                    return (
+                      <li key={asset.id}>
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={isSelected}
+                          onClick={() => toggleSelect(asset)}
+                          className={cn(
+                            'flex min-h-11 w-full items-center gap-3 px-2 py-2 text-left transition-colors hover:bg-accent',
+                            isSelected && 'bg-primary/5 ring-1 ring-primary ring-inset',
+                          )}
+                        >
+                          <span className="block w-16 shrink-0">
+                            <MediaAssetThumb asset={asset} iconClassName="size-6" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-sm font-medium">{asset.filename}</span>
+                            <span className="block text-xs text-muted-foreground">
+                              {formatSize(asset.sizeBytes)}
+                              {asset.referenceCount > 0 ? ` · used by ${asset.referenceCount}` : ''}
+                            </span>
+                          </span>
+                          {isSelected ? (
+                            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                              <Check className="size-3.5" />
+                            </span>
+                          ) : null}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
 
               {uploads.length > 0 ? (
                 <div className="mt-4 space-y-2" aria-label="Upload progress">
                   {uploads.map((item) => (
-                    <div key={item.key} className="flex items-center gap-3 rounded-lg border p-2 text-sm">
+                    <div key={item.key} className="flex min-h-11 items-center gap-3 rounded-lg border p-2 text-sm">
                       <span className="min-w-0 flex-1 truncate">{item.filename}</span>
                       {item.status === 'uploading' ? (
                         <>
@@ -361,7 +445,7 @@ export function MediaPickerDialog({
                         variant="ghost"
                         size="icon-sm"
                         aria-label={`Dismiss ${item.filename}`}
-                        onClick={() => setUploads((prev) => prev.filter((u) => u.key !== item.key))}
+                        onClick={() => dismissUpload(item.key)}
                       >
                         <X className="size-4" />
                       </Button>
@@ -380,10 +464,11 @@ export function MediaPickerDialog({
                       onChange={(e) => setImportUrl(e.target.value)}
                       placeholder="https://example.com/photo.jpg"
                       inputMode="url"
+                      className="h-11 lg:h-9"
                     />
                     <p className="text-xs text-muted-foreground">The file is downloaded into the library after safety checks — external links are not stored directly.</p>
                   </div>
-                  <Button type="button" variant="outline" size="sm" onClick={() => void handleImport()} disabled={importing || !importUrl.trim()}>
+                  <Button type="button" variant="outline" size="sm" className="h-11 lg:h-9" onClick={() => void handleImport()} disabled={importing || !importUrl.trim()}>
                     {importing ? <Loader2 className="size-4 animate-spin" /> : <Link2 className="size-4" />} Import
                   </Button>
                 </div>
@@ -396,21 +481,19 @@ export function MediaPickerDialog({
           <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground" aria-live="polite">
             {selectedAssets.length > 0 ? `${selectedAssets.length} selected` : multiple ? 'Nothing selected' : 'Select a file'}
           </span>
-          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+          {selectedAssets.length > 0 ? (
+            <Button type="button" variant="ghost" size="sm" className="h-11 lg:h-9" onClick={() => setSelected(new Set())}>
+              Clear
+            </Button>
+          ) : null}
+          <Button type="button" variant="ghost" size="sm" className="h-11 lg:h-9" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="button" size="sm" onClick={confirm} disabled={selectedAssets.length === 0}>
+          <Button type="button" size="sm" className="h-11 lg:h-9" onClick={confirm} disabled={selectedAssets.length === 0}>
             Use {multiple ? `${selectedAssets.length} file${selectedAssets.length === 1 ? '' : 's'}` : 'image'}
           </Button>
         </div>
       </div>
     </FullScreenDialog>
   );
-}
-
-function KindIcon({ asset }: { asset: MediaAssetDto }) {
-  if (asset.mimeType.startsWith('video/')) return <Video className="size-8 text-muted-foreground" />;
-  if (asset.mimeType.startsWith('audio/')) return <Music className="size-8 text-muted-foreground" />;
-  if (asset.mimeType.startsWith('image/')) return <ImageIcon className="size-8 text-muted-foreground" />;
-  return <FileText className="size-8 text-muted-foreground" />;
 }

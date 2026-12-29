@@ -11,9 +11,10 @@ import {
   normalizeStorageKey,
   sanitizeFolderName,
   splitStorageKey,
+  type MediaUrlConfig,
 } from '../domain/keys';
 import type { MediaContext } from './context';
-import { labelReferences } from './references';
+import { labelReferences, rewriteOwnerReferencesForRenames, type MediaRenamePair } from './references';
 
 type Tx = Prisma.TransactionClient;
 
@@ -162,6 +163,7 @@ async function rewriteSubtreePaths(
   newPath: string,
   newParentId: string | null,
   user: SessionUser,
+  urlConfig: MediaUrlConfig,
 ): Promise<MediaFolder> {
   const oldPath = folder.path;
   const descendants = await descendantFolders(tx, folder);
@@ -177,6 +179,7 @@ async function rewriteSubtreePaths(
   for (const descendant of descendants) {
     await tx.mediaFolder.update({ where: { id: descendant.id }, data: { path: remap(descendant.path) } });
   }
+  const renames: MediaRenamePair[] = [];
   for (const asset of assets) {
     const newKey = remap(asset.storageKey);
     await tx.mediaAlias.upsert({
@@ -185,7 +188,12 @@ async function rewriteSubtreePaths(
       update: { assetId: asset.id },
     });
     await tx.mediaAsset.update({ where: { id: asset.id }, data: { storageKey: newKey, updatedById: user.id } });
+    renames.push({ assetId: asset.id, oldKey: asset.storageKey, newKey });
   }
+  // Every referenced descendant's owner records move to the new URLs too,
+  // in the same transaction (the caller compensates the prefix move on
+  // failure). Folder ids stay stable — only paths/keys change.
+  await rewriteOwnerReferencesForRenames(tx, renames, urlConfig);
   const updated = await tx.mediaFolder.findUnique({ where: { id: folder.id } });
   return updated ?? folder;
 }
@@ -217,7 +225,7 @@ export async function renameMediaFolder(
     return await withTransaction(async (tx) => {
       const current = await folderById(tx, input.folderId);
       if (!current) throw new NotFoundError('Media folder');
-      const updated = await rewriteSubtreePaths(tx, current, plan.newPath, current.parentId, user);
+      const updated = await rewriteSubtreePaths(tx, current, plan.newPath, current.parentId, user, context.urlConfig);
       await recordActivity(tx, user, {
         module: 'media', action: 'FOLDER_RENAMED', entityType: 'MediaFolder', entityId: current.id, entityRef: plan.newPath,
         afterData: { from: plan.folder.path },
@@ -261,7 +269,7 @@ export async function moveMediaFolder(
     return await withTransaction(async (tx) => {
       const current = await folderById(tx, input.folderId);
       if (!current) throw new NotFoundError('Media folder');
-      const updated = await rewriteSubtreePaths(tx, current, plan.newPath, input.parentId, user);
+      const updated = await rewriteSubtreePaths(tx, current, plan.newPath, input.parentId, user, context.urlConfig);
       await recordActivity(tx, user, {
         module: 'media', action: 'FOLDER_MOVED', entityType: 'MediaFolder', entityId: current.id, entityRef: plan.newPath,
         afterData: { from: plan.folder.path },

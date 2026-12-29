@@ -85,7 +85,7 @@ export type FolderListing = {
 export async function listMediaFolder(
   context: MediaContext,
   folderId: string | null,
-  options: { kind?: MediaKindFilter; sort?: 'name' | 'size' | 'date' | 'type' } = {},
+  options: { kind?: MediaKindFilter; sort?: 'name' | 'size' | 'date' | 'type'; sortDir?: 'asc' | 'desc' } = {},
 ): Promise<FolderListing> {
   const folder = await visibleFolderOrThrow(folderId);
   const breadcrumbs: Array<{ id: string | null; name: string }> = [{ id: null, name: 'All files' }];
@@ -105,13 +105,14 @@ export async function listMediaFolder(
     orderBy: { name: 'asc' },
   });
   const sort = options.sort ?? 'name';
+  const dir = (legacyDefault: 'asc' | 'desc'): 'asc' | 'desc' => options.sortDir ?? legacyDefault;
   const assets = await prisma.mediaAsset.findMany({
     where: { folderId, deletedAt: null, ...kindWhere(options.kind ?? 'all') },
     orderBy:
-      sort === 'size' ? [{ sizeBytes: 'desc' }, { filename: 'asc' }]
-      : sort === 'date' ? [{ createdAt: 'desc' }]
-      : sort === 'type' ? [{ mimeType: 'asc' }, { filename: 'asc' }]
-      : [{ filename: 'asc' }],
+      sort === 'size' ? [{ sizeBytes: dir('desc') }, { filename: dir('asc') }]
+      : sort === 'date' ? [{ createdAt: dir('desc') }]
+      : sort === 'type' ? [{ mimeType: dir('asc') }, { filename: dir('asc') }]
+      : [{ filename: dir('asc') }],
     take: 500,
   });
   const counts = await referenceCounts(assets.map((a) => a.id));
