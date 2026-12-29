@@ -4,7 +4,6 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import type { SessionUser } from '@/lib/auth/session';
-import { ALL_PERMISSION_KEYS, type PermissionKey } from '@/lib/permissions';
 import { inboxConversations } from '@/features/communications/application/queries/conversations';
 import { getRequestProfileSnapshot, profileOperation } from '@/lib/db-query-profiler';
 

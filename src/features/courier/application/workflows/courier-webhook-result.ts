@@ -1,5 +1,4 @@
 import type { WebhookAuthentication } from '@prisma/client';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Result contract shared by the webhook entry point, the stored-event processor

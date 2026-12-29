@@ -10,7 +10,6 @@ import type { BulkVariantUpdateInput } from '@/features/catalogue/schemas/catalo
 import { canEditCosts } from '../../domain/policies/cost-visibility.policy';
 import { syncStockItemProjections } from '../pricing-sync';
 import { bumpProductVersion } from './quick-edit';
-import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 
 /**

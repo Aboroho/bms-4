@@ -22,7 +22,6 @@ import {
 } from '@/features/courier/server/actions';
 import { formatMoney } from '@/lib/money';
 import { formatDateTime } from '@/lib/dates';
-import { can } from '@/lib/auth/authorize';
 import { ServiceAlertNote } from './service-alert-note';
 
 /**
@@ -37,7 +36,6 @@ import { ServiceAlertNote } from './service-alert-note';
  */
 export function CourierPanel({
   orderId,
-  orderCode,
   orderConfirmed,
   courierStatus,
   status,

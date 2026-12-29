@@ -1,7 +1,6 @@
 import { canonicalDistrict, DISTRICTS } from '@/lib/geo/bd-locations';
 import { dec, type DecimalValue } from '@/lib/money';
 import { DomainError } from '@/lib/errors';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Delivery-charge policy owned by a physical store.

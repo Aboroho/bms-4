@@ -180,6 +180,8 @@ async function addLineRaw(
 ): Promise<string> {
   const template = await prisma.orderLine.findUniqueOrThrow({ where: { id: templateLineId } });
   const { id: _templateId, updatedAt: _updatedAt, attributesSnapshot, metadata, ...templateData } = template;
+  void _templateId;
+  void _updatedAt;
   const created = await prisma.orderLine.create({
     data: {
       ...templateData,

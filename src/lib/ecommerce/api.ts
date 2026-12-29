@@ -16,7 +16,6 @@ import { completeEcommerceBkashCallback, getEcommerceBkashPaymentStatus, listEco
 import { completeEcommerceSslcommerzCallback, getEcommerceSslcommerzPaymentStatus, handleEcommerceSslcommerzIpn, startEcommerceSslcommerzCheckout } from '@/features/ecommerce/server';
 import { confirmEcommercePasswordReset, requestEcommercePasswordReset, submitEcommerceReview, listEcommerceProductReviews, getEcommerceWishlist, addEcommerceWishlistItem, removeEcommerceWishlistItem, mergeEcommerceGuestWishlist, listEcommerceActiveBanners, listEcommercePublishedPages, getEcommercePublishedPage } from '@/features/ecommerce/server';
 import { recordRuntimeOperation } from '@/lib/db-query-profiler';
-import { can } from '@/lib/auth/authorize';
 
 const MAX_JSON_BYTES = 1_048_576;
 const PROFILED_API_SECTIONS = new Set([

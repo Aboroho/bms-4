@@ -5,7 +5,7 @@ import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { getAvailability, getAvailabilityForStores } from '@/features/inventory/server';
 
 import { getCachedOrderIdByCode, getOrderDetailAggregate, loadOrderActivityLogs } from '@/features/orders/infrastructure/cache/order-cache';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { hasStoreAccess } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 export type StockShortage = {

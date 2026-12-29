@@ -13,7 +13,7 @@ import { SupplierDialog } from '@/features/suppliers/ui/components//supplier-dia
 import { SupplierRowActions } from '@/features/suppliers/ui/components//supplier-actions';
 import { listSuppliers } from '@/features/suppliers/server';
 import { formatPhone } from '@/lib/validation/phone';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { requirePermission } from '@/lib/auth/authorize';
 import { canAny } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Suppliers' };

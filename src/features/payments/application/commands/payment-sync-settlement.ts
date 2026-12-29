@@ -13,7 +13,6 @@ import { findPaymentBySnapshotId, recomputePaymentTotals, refreshCourierPaymentM
 import type { UnmatchedPaymentReference } from '../queries/payment-reconciliation';
 import { preferredPaymentId, toPaymentStatus } from './payment-sync-normalize';
 import { matchConsignments, apiPaymentLevelCollectedTotal, apiPaymentLevelChargeTotal, validatePaymentSnapshot, type PaymentLevelFigure, type PaymentLevelSource } from './payment-sync-snapshot';
-import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 function toUnmatchedPaymentReference(consignment: CourierPaymentConsignment, reason: string): UnmatchedPaymentReference {
   // Unmatched consignments have no local order, so their COD charge is derived

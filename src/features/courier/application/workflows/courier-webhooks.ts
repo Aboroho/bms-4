@@ -2,7 +2,7 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { DomainError, ForbiddenError, NotFoundError } from '@/lib/errors';
+import { DomainError, NotFoundError } from '@/lib/errors';
 import { getProvider, hasCourierCapability, providerCredentials } from '@/integrations/courier';
 import { parseCourierWebhook, sanitizeCourierWebhookEvent, verifyCourierWebhook } from '@/integrations/courier/service';
 import type { CourierCredentials, CourierWebhookEvent } from '@/integrations/courier/types';

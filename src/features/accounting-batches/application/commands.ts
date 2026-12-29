@@ -294,7 +294,7 @@ export async function reopenAccountingBatch(user: SessionUser, raw: unknown): Pr
     if (!canInStore(user, before.storeId, 'accounting_batches.revert')) throw new ForbiddenError('You need the "accounting_batches.revert" permission in that store for this action.');
     if (before.accountingStatus !== 'ACCOUNTED') throw new ConflictError('Only a closed batch can be reopened.');
     if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
-    const sources = await lockSources(tx, before.id);
+    await lockSources(tx, before.id);
 
     const current = await tx.accountingBatch.findUnique({
       where: { id: before.id },
@@ -369,7 +369,7 @@ export async function deleteAccountingBatch(user: SessionUser, raw: unknown): Pr
     if (!canInStore(user, before.storeId, 'accounting_batches.delete')) throw new ForbiddenError('You need the "accounting_batches.delete" permission in that store for this action.');
     if (before.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('Accounted batches cannot be deleted.');
     if (!(await lockAccountingBatchRow(tx, before.id))) throw new NotFoundError('Accounting batch');
-    const sources = await lockSources(tx, before.id);
+    await lockSources(tx, before.id);
 
     const current = await tx.accountingBatch.findUnique({
       where: { id: before.id },

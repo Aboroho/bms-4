@@ -9,7 +9,6 @@ import { getMediaContext } from '@/features/media/server';
 import { syncGeneralSettingsReferences } from '@/features/media/server';
 
 import { slugify } from '@/features/settings/schemas/settings.schema';
-import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 
 export async function createCategory(user: SessionUser, input: { name: string; parentId: string | null; isActive: boolean }) {

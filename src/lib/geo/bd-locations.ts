@@ -1,5 +1,4 @@
 import data from './bd-locations.json';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Bangladesh administrative reference data: 8 divisions, 64 districts and 494

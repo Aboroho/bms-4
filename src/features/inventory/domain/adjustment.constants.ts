@@ -1,5 +1,4 @@
 import type { AdjustmentReasonKind, InventoryBucket } from '@prisma/client';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Adjustment vocabulary shared by the server service and the client form.

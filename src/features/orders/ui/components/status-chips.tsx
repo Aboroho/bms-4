@@ -2,7 +2,6 @@ import Link from 'next/link';
 import type { OrderStatus } from '@prisma/client';
 import { cn } from '@/lib/utils';
 import { STATUS_ORDER, STATUS_TONE_CLASSES, statusTone } from '@/features/orders/domain/policies/order-status.policy';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Status filter as small coloured chips.

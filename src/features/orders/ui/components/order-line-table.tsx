@@ -15,7 +15,6 @@ import type { PickerProduct } from '@/features/orders/application/queries/picker
 import { reachableValueIds } from '@/features/catalogue/domain/variant-selection';
 import { sellableSelectionInputFor } from '@/features/orders/ui/components/order-picker-shared';
 import { COMPACT_ICON_ACTION_CLASS } from '@/features/inventory/ui/components/inventory-indicators';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Compact quantity controls for the order line editor.

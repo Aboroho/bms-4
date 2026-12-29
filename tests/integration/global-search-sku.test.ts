@@ -30,7 +30,6 @@ import { getRequestProfileSnapshot, profileOperation } from '@/lib/db-query-prof
  */
 
 let prisma: PrismaClient;
-let admin: SessionUser;
 let storeA: { id: string; name: string };
 let storeB: { id: string; name: string };
 let categoryId: string;
@@ -88,10 +87,10 @@ beforeEach(async () => {
   storeA = { id: a.id, name: a.name };
   storeB = { id: b.id, name: b.name };
   categoryId = (await createCategory(prisma)).id;
-  admin = (await createUserContext(prisma, {
+  await createUserContext(prisma, {
     isSuperAdmin: true,
     storeIds: [storeA.id, storeB.id],
-  })) as unknown as SessionUser;
+  });
 });
 
 describe('exact SKU global search', () => {

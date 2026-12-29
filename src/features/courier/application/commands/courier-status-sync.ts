@@ -16,7 +16,6 @@ import { toCourierStatus } from '@/integrations/courier/status-map';
 import { consignmentBookingInvoice, jsonInput, requireCourierPermission } from './book-consignment';
 import { hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Pulls the latest status from the courier and applies it. Returns what happened so

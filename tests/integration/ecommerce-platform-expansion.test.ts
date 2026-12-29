@@ -559,7 +559,7 @@ describe('SSLCommerz end-to-end (§10)', () => {
 
     const fetchCalls: string[] = [];
     let validationPayload: Record<string, unknown> = { status: 'VALID', tran_id: '', val_id: 'VAL-1', amount: '0', currency: 'BDT' };
-    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes('sslcommerz.com')) {
         fetchCalls.push(url);

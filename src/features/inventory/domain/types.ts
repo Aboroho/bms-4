@@ -1,5 +1,4 @@
 import type { InventoryBucket, InventoryMovementType } from '@prisma/client';
-import { can } from '@/lib/auth/authorize';
 
 export type BucketName = InventoryBucket;
 export type MovementTypeName = InventoryMovementType;

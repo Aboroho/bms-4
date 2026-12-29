@@ -1,7 +1,6 @@
 import 'server-only';
 
 import { prisma } from '@/lib/db';
-import { can } from '@/lib/auth/authorize';
 import {
   DEFAULT_PRINTING_SETTINGS,
   LEGACY_INVOICE_SETTINGS_KEY,

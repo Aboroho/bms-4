@@ -1,5 +1,5 @@
 import 'server-only';
-import { DomainError, ForbiddenError } from '@/lib/errors';
+import { DomainError } from '@/lib/errors';
 import { hasCourierCapability } from '@/integrations/courier';
 import { createCourierPickup as createCourierPickupAdapter, createCourierReturn as createCourierReturnAdapter } from '@/integrations/courier/service';
 

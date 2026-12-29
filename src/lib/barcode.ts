@@ -2,7 +2,6 @@ import 'server-only';
 
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { isUniqueConstraintError } from '@/lib/db-utils';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Internal EAN-13 barcode generation for product variants.

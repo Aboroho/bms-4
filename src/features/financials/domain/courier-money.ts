@@ -1,5 +1,4 @@
 import { dec, money, ROUND_HALF_UP, type Decimal, type DecimalValue } from '@/lib/money';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Courier-payment money domain.

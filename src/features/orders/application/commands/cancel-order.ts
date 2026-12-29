@@ -3,7 +3,7 @@ import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { dec, sum } from '@/lib/money';
-import { can, hasStoreAccess } from '@/lib/auth/authorize';
+import { hasStoreAccess } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 

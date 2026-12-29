@@ -102,7 +102,7 @@ export default async function StoresAdminPage({
     {
       key: 'status',
       header: 'Status',
-      cell: (row) => (
+      cell: () => (
         view === 'active' ? <Badge variant="success">Active</Badge>
         : view === 'inactive' ? <Badge variant="muted">Inactive</Badge>
         : <Badge variant="destructive">Deleted</Badge>

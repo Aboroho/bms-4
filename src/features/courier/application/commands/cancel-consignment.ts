@@ -11,7 +11,6 @@ import { cancelWithCourier } from '@/integrations/courier/service';
 import { loadBookingOrder, requireCourierPermission } from './book-consignment';
 import { hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
-import { can } from '@/lib/auth/authorize';
 
 // A normal Ready-to-Dispatch cancellation closes the internal work item even
 // if the courier cannot cancel its parcel. Courier cancellation is attempted

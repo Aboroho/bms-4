@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { MAX_IMAGES_PER_PRODUCT, MAX_SKU_LENGTH, MAX_TITLE_LENGTH, MAX_VARIANTS_PER_PRODUCT } from '@/features/catalogue/domain/constants';
 import { sizeGuideChartSchema, sizeGuideInputSchema } from '@/features/catalogue/domain/size-guide';
 import { idSchema, optionalMoney, optionalText, requiredMoney } from '@/lib/validation/primitives';
-import { can } from '@/lib/auth/authorize';
 
 const skuSchema = z
   .string()

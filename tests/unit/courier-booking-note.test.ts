@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { courierBookingNoteWithSkus, descriptionForOrder } from '@/features/courier/application/commands/book-consignment';
+import { courierBookingNoteWithSkus } from '@/features/courier/application/commands/book-consignment';
 
 describe('courierBookingNoteWithSkus', () => {
   it('brackets every SKU once per unit, preserving line order, before the existing note', () => {

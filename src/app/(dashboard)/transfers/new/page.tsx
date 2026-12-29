@@ -6,7 +6,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { Button } from '@/components/ui/button';
 import { ArrowLeftRight } from 'lucide-react';
 import { TransferForm } from '@/features/inventory/ui/components//transfer-form';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { requirePermission } from '@/lib/auth/authorize';
 import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'New transfer' };

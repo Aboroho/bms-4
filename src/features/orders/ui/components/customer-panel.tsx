@@ -16,7 +16,6 @@ import { formatPhone, isValidPhone, normalizePhone } from '@/lib/validation/phon
 import { formatRelative } from '@/lib/dates';
 import { findDistrict } from '@/lib/geo/bd-locations';
 import { cn } from '@/lib/utils';
-import { can } from '@/lib/auth/authorize';
 
 type CustomerErrors = {
   customerName?: string;

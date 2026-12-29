@@ -13,7 +13,6 @@ import type { CourierProvider, CourierWebhookEvent } from '@/integrations/courie
 import { recordWebhookCourierDeliveryCharge } from '@/features/financials/server';
 import { eventMetadata, webhookTimestamp } from '../commands/courier-status-sync';
 import { consignmentBookingInvoice } from '../commands/book-consignment';
-import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 import {
   isRetryableWebhookResult,

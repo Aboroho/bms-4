@@ -19,7 +19,6 @@ import { readPrintingSettings } from './queries';
 import { withTransaction } from '@/lib/db-utils';
 import { getMediaContext } from '@/features/media/server';
 import { syncPrintSettingReferences } from '@/features/media/server';
-import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 
 type SaveInput = z.infer<typeof savePrintDocumentSettingsSchema>;

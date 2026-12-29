@@ -202,7 +202,6 @@ export function RichTextEditor({ value, onChange, legacyDescription, textLimit, 
     const text = editor.getText();
     setTextLength(text.length);
     onTextChangeRef.current?.(text);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor]);
 
   const overLimit = textLimit !== undefined && textLength > textLimit;

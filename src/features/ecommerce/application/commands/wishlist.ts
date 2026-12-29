@@ -3,7 +3,7 @@ import 'server-only';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/db';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
-import { NotFoundError, ValidationError } from '@/lib/errors';
+import { NotFoundError } from '@/lib/errors';
 import { ApiRequestError } from '@/lib/api/http';
 import { sha256, type EcommerceApiContext } from '@/features/ecommerce/infrastructure/credentials';
 import { enforceEcommerceRateLimit, ECOMMERCE_RATE_LIMITS } from '@/features/ecommerce/infrastructure/rate-limit';

@@ -1,7 +1,7 @@
 import 'server-only';
 import type { CourierAccount, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { DomainError, ForbiddenError, ValidationError } from '@/lib/errors';
+import { DomainError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { getProvider, hasCourierCapability, providerCredentials } from '@/integrations/courier';
 import { testCourierConnection as testCourierConnectionAdapter } from '@/integrations/courier/service';

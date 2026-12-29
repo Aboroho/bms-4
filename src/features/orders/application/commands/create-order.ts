@@ -22,7 +22,7 @@ import type { CreateOrderInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
 import { resolveOrderDeliveryCharge } from '@/features/orders/application/order-delivery';
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
-import { can, canInStore } from '@/lib/auth/authorize';
+import { canInStore } from '@/lib/auth/authorize';
 import { ORDER_CHANNEL_LABELS, ORDER_CHANNEL_PERMISSIONS } from '@/features/orders/domain/channels';
 import { type SessionUser } from '@/lib/auth/session';
 

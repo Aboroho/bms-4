@@ -11,7 +11,6 @@ import { MAX_VARIANT_COMBINATIONS, DEFAULT_VARIANT_LABEL } from '@/features/cata
 
 import { useVariantMatrix } from '@/features/catalogue/ui/hooks/use-variant-matrix';
 import type { AttributeOption, VariantRow } from '@/features/catalogue/ui/hooks/use-variant-matrix';
-import { can } from '@/lib/auth/authorize';
 export type { AttributeOption, VariantRow } from '@/features/catalogue/ui/hooks/use-variant-matrix';
 
 /** The concise explanation shown wherever a protected variant's removal is blocked. */

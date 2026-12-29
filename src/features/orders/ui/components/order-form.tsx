@@ -23,7 +23,6 @@ import { nextBusinessDateInput } from '@/features/orders/domain/hold-until';
 import type { FormValues } from '@/features/orders/ui/forms/order-form-schema';
 import { useOrderForm } from '@/features/orders/ui/hooks/use-order-form';
 import type { OrderFormProps } from '@/features/orders/ui/forms/order-form-schema';
-import { can } from '@/lib/auth/authorize';
 
 export type { ExchangeContext, OrderFormInitial } from '@/features/orders/ui/forms/order-form-schema';
 

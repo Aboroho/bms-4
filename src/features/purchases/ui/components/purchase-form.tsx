@@ -31,7 +31,6 @@ import { formatMoney, sum } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { useLocalDraft } from '@/lib/use-local-draft';
 import { generateIdempotencyKey } from '@/lib/utils';
-import { can } from '@/lib/auth/authorize';
 
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),

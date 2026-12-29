@@ -3,7 +3,6 @@ import 'server-only';
 import { ConflictError } from '@/lib/errors';
 import { prisma, type Tx } from '@/lib/db';
 import { isUniqueConstraintError } from '@/lib/db-utils';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Idempotency keys protect against double submissions (double clicks, retries,

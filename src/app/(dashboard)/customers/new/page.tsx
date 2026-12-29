@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 
 import { PageHeader } from '@/components/shared/page-header';
 import { CustomerForm } from '@/features/customers/ui/components//customer-form';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'New customer' };
 

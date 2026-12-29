@@ -8,7 +8,7 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: v
 type ManualInput = { pageId: string; accessToken: string; displayName?: string; connectInstagram?: boolean };
 type WhatsAppTestInput = { accountId: string; recipientPhone: string; templateName: string; templateLanguage?: string };
 
-const manualAction = vi.fn(async (_input: ManualInput) => ({
+const manualAction = vi.fn<(input: ManualInput) => Promise<{ ok: true; data: { accountId: string; displayName: string; webhookStatus: 'ok'; webhookLastError: null; instagramAccountId: null; instagramConnected: boolean } }>>(async () => ({
   ok: true as const,
   data: {
     accountId: 'acc-1',
@@ -19,14 +19,12 @@ const manualAction = vi.fn(async (_input: ManualInput) => ({
     instagramConnected: false,
   },
 }));
-const whatsappTestAction = vi.fn(async (_input: WhatsAppTestInput) => ({
+const whatsappTestAction = vi.fn<(input: WhatsAppTestInput) => Promise<{ ok: true; data: { messageId: string; detail: string } }>>(async () => ({
   ok: true as const,
   data: { messageId: 'wamid.test1', detail: 'Meta accepted the test template. Acceptance is NOT proof of delivery.' },
 }));
-const removeAction = vi.fn(
-  async (_input: { accountId: string }): Promise<{ ok: true; data: undefined } | { ok: false; error: string }> => ({ ok: true, data: undefined }),
-);
-const updateAction = vi.fn(async (_input: { accountId: string; metaBusinessId?: string | null }) => ({ ok: true as const, data: undefined }));
+const removeAction = vi.fn<(input: { accountId: string }) => Promise<{ ok: true; data: undefined } | { ok: false; error: string }>>(async () => ({ ok: true, data: undefined }));
+const updateAction = vi.fn<(input: { accountId: string; metaBusinessId?: string | null }) => Promise<{ ok: true; data: undefined }>>(async () => ({ ok: true as const, data: undefined }));
 
 vi.mock('@/features/communications/server/actions', () => ({
   connectMetaPageManuallyAction: (input: ManualInput) => manualAction(input),

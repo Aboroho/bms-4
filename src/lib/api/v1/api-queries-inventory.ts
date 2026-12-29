@@ -10,7 +10,6 @@ import { getTransferDetail, listTransfers, transferAvailability } from '@/featur
 import { requireApiPermission } from '@/lib/api/http';
 import { ForbiddenError } from '@/lib/errors';
 import { TRANSFER_STATUSES, canViewCosts, enumText, listParam, pageParams, requiredText, scopedStoreContext, text } from './api-query-shared';
-import { can } from '@/lib/auth/authorize';
 import { assignedStoreIds } from '@/lib/auth/session';
 import { requireActiveStore, requireStoreAccess } from '@/lib/auth/session';
 import { type SessionUser } from '@/lib/auth/session';

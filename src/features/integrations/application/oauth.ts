@@ -65,7 +65,7 @@ export type BeginConnectResult = {
 export async function beginProviderConnect(user: SessionUser, input: BeginConnectInput): Promise<BeginConnectResult> {
   let scopeType = input.scopeType;
   let storeId: string | null = input.storeId ?? null;
-  let connectionId: string | null = input.connectionId ?? null;
+  const connectionId: string | null = input.connectionId ?? null;
   let providerId = input.provider ?? '';
 
   if (connectionId) {

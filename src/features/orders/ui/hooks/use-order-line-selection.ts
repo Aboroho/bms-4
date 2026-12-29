@@ -8,7 +8,7 @@ import { orderPickerStockScopesAction, orderProductDetailAction } from '@/featur
 import type { HydratedCartPickerItem, PickerProduct, PickerStockScope } from '@/features/orders/application/queries/picker';
 import { resolveSelectionAfterChange } from '@/features/catalogue/domain/variant-selection';
 import { sellableSelectionInputFor } from '@/features/orders/ui/components/order-picker-shared';
-import { mergeCartIntoLines, type CartImportIssue, type CartImportRequest, type CartImportResult } from '@/features/orders/ui/forms/cart-import';
+import { mergeCartIntoLines, type CartImportRequest, type CartImportResult } from '@/features/orders/ui/forms/cart-import';
 
 type LineHookDeps = {
   initialLines: OrderDraftLine[];

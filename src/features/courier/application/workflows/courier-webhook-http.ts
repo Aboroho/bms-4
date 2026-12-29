@@ -9,7 +9,6 @@ import {
   createCourierWebhookRequest,
 } from './courier-webhook-requests';
 import { processCourierWebhook } from './courier-webhooks';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * HTTP reception for courier webhooks.

@@ -16,7 +16,7 @@ import { lockAccountingBatchRow, lockOrderRow, recalculateOrderFinancials } from
 import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { CreateReturnInput, RecordRefundInput } from '@/features/returns/schemas/returns.schema';
-import { can, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
+import { hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /** Route external order-line changes through the return audit and store rules. */

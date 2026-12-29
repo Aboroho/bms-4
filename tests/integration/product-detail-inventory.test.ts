@@ -11,8 +11,7 @@ import {
   getStockVisibilityPage,
 } from '@/features/stock/server';
 import { getProductOverviewData } from '@/features/catalogue/application/queries/product-overview';
-import { loadUser, type SessionUser } from '@/lib/auth/session';
-import { ALL_PERMISSION_KEYS, permissionScope, type PermissionKey } from '@/lib/permissions';
+import type { SessionUser } from '@/lib/auth/session';
 
 /**
  * The Inventory tab's read model, and the promises it makes.
@@ -79,64 +78,6 @@ async function makeVariantProduct(title: string, variantCount = 2): Promise<{ id
   );
   const items = await prisma.stockItem.findMany({ where: { productId: id }, select: { id: true }, orderBy: { sku: 'asc' } });
   return { id, stockItemIds: items.map((item) => item.id) };
-}
-
-function isGlobalKey(key: string): boolean {
-  return ALL_PERMISSION_KEYS.includes(key as PermissionKey) && permissionScope(key as PermissionKey) === 'GLOBAL';
-}
-
-/**
- * A user whose per-store roles derive the two Stock scopes separately:
- * `orderStores` hold order creation (and therefore stock visibility too, since
- * that dependency is enforced at every boundary), while `stockViewStores` hold
- * stock visibility alone. This is how `order (visible)` gets two different
- * numbers.
- */
-async function scopedUser(orderStores: string[], stockViewStores: string[]): Promise<SessionUser> {
-  /*
-   * `orders.create` declares allOf(products.lookup, customers.lookup,
-   * inventory.stock.view), and the two Global prerequisites are checked against
-   * the user's Global Role at authorization time — so the Global Role here must
-   * hold them or the order-creation scope resolves empty.
-   */
-  const permissionRows = async (keys: string[]) => {
-    const rows = await Promise.all(
-      keys.map((key) =>
-        prisma.permission.upsert({
-          where: { key },
-          update: {},
-          create: { key, label: key, group: 'Test', scope: isGlobalKey(key) ? 'GLOBAL' : 'STORE', riskLevel: 'STANDARD' },
-        }),
-      ),
-    );
-    return rows.map((row) => ({ permissionId: row.id }));
-  };
-  const globalRole = await prisma.role.create({
-    data: { name: unique('GlobalRole'), scope: 'GLOBAL', rolePermissions: { create: await permissionRows(['products.view', 'products.lookup', 'customers.lookup']) } },
-  });
-  const orderRole = await prisma.role.create({
-    data: { name: unique('OrderRole'), scope: 'STORE', rolePermissions: { create: await permissionRows(['orders.create', 'orders.view', 'inventory.stock.view']) } },
-  });
-  const stockRole = await prisma.role.create({
-    data: { name: unique('StockRole'), scope: 'STORE', rolePermissions: { create: await permissionRows(['inventory.stock.view']) } },
-  });
-  const rows = [
-    ...orderStores.map((storeId) => ({ storeId, roleId: orderRole.id })),
-    ...stockViewStores.filter((storeId) => !orderStores.includes(storeId)).map((storeId) => ({ storeId, roleId: stockRole.id })),
-  ];
-  const user = await prisma.user.create({
-    data: {
-      name: 'Scoped User',
-      email: `${unique('scoped')}@example.test`,
-      username: unique('scoped'),
-      globalRoleId: globalRole.id,
-      storeRoleAssignments: { create: rows },
-    },
-    select: { id: true },
-  });
-  const loaded = await loadUser(user.id);
-  if (!loaded) throw new Error('test user missing');
-  return { ...loaded, activeStoreId: loaded.storeRoles[0]?.storeId ?? null };
 }
 
 beforeAll(async () => {

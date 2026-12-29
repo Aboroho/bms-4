@@ -6,7 +6,6 @@ import { createProduct } from '@/features/catalogue/server';
 import { hydrateOrderCartItems } from '@/features/orders/application/queries/picker';
 import { pickerStockScopes } from '@/features/orders/application/queries/picker';
 import { createOrder } from '@/features/orders/server';
-import { createRole } from '@/features/admin/application/commands';
 import { loadUser, type SessionUser } from '@/lib/auth/session';
 import { ALL_PERMISSION_KEYS, permissionScope, type PermissionKey } from '@/lib/permissions';
 

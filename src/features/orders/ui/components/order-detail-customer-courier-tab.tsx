@@ -14,10 +14,8 @@ import { formatPhone } from '@/lib/validation/phone';
 import { Row } from './order-detail-tab-row';
 import { OrderCourierTracking } from '@/features/courier/ui/components/order-courier-tracking';
 import { ServiceAlertNote, serviceAlertFromMetadata } from '@/features/courier/ui/components/service-alert-note';
-import { can } from '@/lib/auth/authorize';
 
 export function OrderDetailCustomerCourierTab({
-  user,
   order,
   canManageCourier,
   requiresEditReason,

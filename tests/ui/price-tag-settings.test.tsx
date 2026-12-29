@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { DEFAULT_PRINTING_SETTINGS } from '@/features/pos/shared';
 import { PriceTagSettingsWorkspace } from '@/features/pos/ui/components/printing/price-tag-settings-workspace';
 
-const savePrintSettingsAction = vi.fn(async (_input: unknown) => ({ ok: true, data: { settings: {} } }));
+const savePrintSettingsAction = vi.fn<(input: unknown) => Promise<{ ok: true; data: { settings: Record<string, never> } }>>(async () => ({ ok: true, data: { settings: {} } }));
 vi.mock('@/features/pos/server/actions', () => ({
   savePrintSettingsAction: (input: unknown) => savePrintSettingsAction(input as never),
   resetPrintSettingsAction: vi.fn(async () => ({ ok: true, data: { settings: {} } })),

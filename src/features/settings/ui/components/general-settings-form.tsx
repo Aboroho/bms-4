@@ -17,7 +17,6 @@ import { ImagePicker } from '@/components/shared/image-picker';
 import { BrandMark } from '@/components/layout/brand-mark';
 import { SidebarNav } from '@/components/layout/sidebar';
 import { resolveBranding } from '@/lib/branding';
-import { can } from '@/lib/auth/authorize';
 
 /**
  * Business identity and formatting defaults. BDT and the Asia/Dhaka timezone are

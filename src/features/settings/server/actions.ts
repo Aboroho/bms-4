@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { globalAction } from '@/lib/action-guard';
-import { can, requireAnyPermission } from '@/lib/auth/authorize';
+import { requireAnyPermission } from '@/lib/auth/authorize';
 
 import {
   attributeImageSupportSchema,

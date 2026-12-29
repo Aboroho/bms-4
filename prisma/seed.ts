@@ -39,8 +39,6 @@ const prisma = new PrismaClient({
 
 const DEC = (v: string | number) => v.toString();
 
-const templateIds = new Map<string, string>();
-
 async function main() {
   const { applyMovements } = await import('../src/features/inventory/application/movement.service');
   console.log('• permissions');
