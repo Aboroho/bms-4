@@ -116,9 +116,9 @@ log). Inputs below are the action inputs; outputs are the `data` payload.
 
 | Action | Input | Output |
 |---|---|---|
-| `listMediaFolderAction` | `{ folderId?, kind?: all\|images\|documents\|media, sort?: name\|size\|date\|type, sortDir?: asc\|desc, query? }` | `{ mode: 'folder', folder, breadcrumbs, folders, assets }` or `{ mode: 'search', folders, assets }` when `query` is set. Without `sortDir`, legacy defaults apply (name/type ascending, size/date descending) |
+| `listMediaFolderAction` | `{ folderId?, kind?: all\|images\|documents\|media, sort?: name\|size\|date\|type, sortDir?: asc\|desc, query?, recent? }` | `{ mode: 'folder', folder, breadcrumbs, folders, assets }` or `{ mode: 'search', folders, assets }` when `query` is set. With `recent: true` (and no query) it returns the newest live assets across all folders (`listRecentMedia`, newest `updatedAt` first, limit 60) instead of a folder listing. Without `sortDir`, legacy defaults apply (name/type ascending, size/date descending) |
 | `listMediaTreeAction` | `{}` | `{ folders }` (visible folder tree, trashed chains hidden) |
-| `getMediaAssetAction` | `{ assetId }` | `{ asset, references: [{ label, detail }], folderPath }` |
+| `getMediaAssetAction` | `{ assetId }` | `{ asset, references: [{ label, detail, href }], folderPath }` — `href` deep-links the owning record where one exists (product, variant, and attribute-value references resolve to their product page); `null` otherwise |
 | `listRecycleBinAction` | `{}` | `{ entries: [{ kind, id, name, originalPath, deletedAt, sizeBytes, referenceCount }] }` |
 | `getMediaCapabilitiesAction` | `{}` | capability flags for the current user plus configured limits/base URL |
 

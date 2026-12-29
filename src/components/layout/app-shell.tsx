@@ -215,9 +215,14 @@ export function AppShell({
           />
           <main
             id="main-content"
-            className="min-w-0 flex-1 px-4 pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))] pt-4 sm:px-6 sm:pt-7 md:pb-8"
+            className="flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))] pt-4 sm:px-6 sm:pt-7 md:pb-8"
           >
-            <div className="mx-auto w-full max-w-[1400px]">{children}</div>
+            {/* Bounded-height chain: the wrapper propagates <main>'s height
+                (flex-1 + min-h-0) so a page can opt into a fixed workspace
+                with internal scrolling (media manager) via flex-1 min-h-0.
+                Ordinary pages are unaffected: their content height still
+                grows the column and scrolls the document as before. */}
+            <div className="mx-auto flex min-h-0 w-full max-w-[1400px] flex-1 flex-col">{children}</div>
           </main>
         </div>
       </div>

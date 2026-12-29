@@ -28,6 +28,7 @@ import {
   getMediaAssetDetail,
   listMediaFolder,
   listMediaFolderTree,
+  listRecentMedia,
   listRecycleBin,
   searchMedia,
   toAssetDto,
@@ -66,6 +67,10 @@ export const listMediaFolderAction = globalAction(
     const context = await getMediaContext();
     if (input.query) {
       const result = await searchMedia(context, input.query, input.kind ?? 'all');
+      return { mode: 'search' as const, folders: result.folders, assets: result.assets };
+    }
+    if (input.recent) {
+      const result = await listRecentMedia(context, input.kind ?? 'all');
       return { mode: 'search' as const, folders: result.folders, assets: result.assets };
     }
     const listing = await listMediaFolder(context, input.folderId, { kind: input.kind, sort: input.sort, sortDir: input.sortDir });

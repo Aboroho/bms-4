@@ -296,6 +296,19 @@ html[data-keyboard-open] .mobile-bottom-nav {
 /* Ready Parcel parcel-to-parcel slide (250ms, directional). The global
    reduced-motion reset above collapses these to ~0ms when the user prefers
    reduced motion, so positions change instantly without movement. */
+/* Media explorer item entry: a whisper of fade/rise when a card mounts
+   (folder change, upload landing). Background refreshes keep stable keys,
+   so mounted items do not replay. The global reduced-motion reset above
+   collapses this to ~0ms for reduced-motion users. */
+@keyframes media-item-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.media-item-in {
+  animation: media-item-in 140ms ease-out both;
+}
+
 @keyframes ready-parcel-slide-next {
   from { opacity: 0; transform: translate3d(2.5rem, 0, 0); }
   to { opacity: 1; transform: translate3d(0, 0, 0); }

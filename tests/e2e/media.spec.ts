@@ -188,12 +188,26 @@ async function createFolderViaUi(page: import('@playwright/test').Page, name: st
 }
 
 async function uploadViaUi(page: import('@playwright/test').Page, filename: string) {
-  await page.locator('input[type="file"]').first().setInputFiles({
-    name: filename,
-    mimeType: 'image/png',
-    buffer: PNG_1X1,
-  });
-  await expect(page.getByRole('button', { name: `Select ${filename}` })).toBeVisible({ timeout: 15_000 });
+  // Go through the real Upload button + file chooser instead of
+  // setInputFiles: setting files on the hidden input right after goto()
+  // can beat hydration — React's root change listener is not attached
+  // yet, the change event is lost, and no upload ever starts (observed
+  // as zero /api/media/upload requests). A click only opens the chooser
+  // once hydrated, so retry the click until it does.
+  let started = false;
+  for (let attempt = 0; attempt < 5 && !started; attempt++) {
+    const chooserPromise = page.waitForEvent('filechooser', { timeout: 4_000 }).catch(() => null);
+    await page.getByRole('button', { name: 'Upload files' }).click();
+    const chooser = await chooserPromise;
+    if (!chooser) continue; // click landed pre-hydration; retry
+    await chooser.setFiles({
+      name: filename,
+      mimeType: 'image/png',
+      buffer: PNG_1X1,
+    });
+    started = true; // upload is in flight — never re-fire it (duplicates)
+  }
+  await expect(page.getByRole('button', { name: `Select ${filename}` })).toBeVisible({ timeout: 30_000 });
 }
 
 test.describe('media manager interactions', () => {
@@ -449,6 +463,234 @@ test.describe('media manager interactions', () => {
     await page.reload();
     await expect(page.getByRole('button', { name: 'List view' })).toHaveAttribute('aria-pressed', 'true', { timeout: 15_000 });
 
+    const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    expect(wide).toBe(false);
+  });
+
+  // --- Explorer UX refinement regressions ------------------------------------
+
+  test('rename from the context menu keeps the editor open and focused (file and folder)', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const filename = `ctx-${stamp}.png`;
+    const folderName = `ctxfold-${stamp}`;
+    await page.goto('/media');
+    await createFolderViaUi(page, folderName);
+    await uploadViaUi(page, filename);
+
+    // File: right-click → Rename. The editor must survive the menu close
+    // (Radix focus restoration used to blur-commit it instantly).
+    await page.getByRole('button', { name: `Select ${filename}` }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const input = page.getByLabel('New name');
+    await expect(input).toBeVisible({ timeout: 5_000 });
+    await expect(input).toBeFocused();
+    await page.waitForTimeout(600);
+    await expect(input).toBeVisible();
+    await expect(input).toBeFocused();
+    await page.keyboard.type(`ctxrenamed-${stamp}`);
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: `Select ctxrenamed-${stamp}.png` })).toBeVisible({ timeout: 15_000 });
+
+    // Folder equivalent.
+    await page.getByRole('button', { name: `Open folder ${folderName}` }).click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Rename' }).click();
+    const folderInput = page.getByLabel('New name');
+    await expect(folderInput).toBeVisible({ timeout: 5_000 });
+    await expect(folderInput).toBeFocused();
+    await page.keyboard.type(`ctxfoldrenamed-${stamp}`);
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('button', { name: `Open folder ctxfoldrenamed-${stamp}` })).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('context-menu selection rule, background menu, and blank-click deselect', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const fileA = `sel-a-${stamp}.png`;
+    const fileB = `sel-b-${stamp}.png`;
+    await page.goto('/media');
+    await uploadViaUi(page, fileA);
+    await uploadViaUi(page, fileB);
+    const cardA = page.getByRole('button', { name: `Select ${fileA}` });
+    const cardB = page.getByRole('button', { name: `Select ${fileB}` });
+    const bar = page.getByRole('toolbar', { name: 'Selected items' });
+    const section = page.getByRole('region', { name: 'Library items' });
+
+    // Right-clicking an unselected item selects ONLY it.
+    await cardA.click();
+    await expect(bar).toContainText('1 selected');
+    await cardB.click({ button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'Preview' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(cardB).toHaveAttribute('aria-pressed', 'true');
+    await expect(cardA).toHaveAttribute('aria-pressed', 'false');
+    await expect(bar).toContainText('1 selected');
+
+    // Right-clicking a member of a multi-selection preserves it.
+    await cardA.click({ modifiers: ['Control'] });
+    await expect(bar).toContainText('2 selected');
+    await cardA.click({ button: 'right' });
+    await page.keyboard.press('Escape');
+    await expect(bar).toContainText('2 selected');
+
+    // A plain click on blank browser space clears the selection. Point:
+    // middle-right empty grid space — top-right hits the toolbar strip and
+    // bottom-right sits under the selection bar, both of which must NOT
+    // clear by design.
+    const box = await section.boundingBox();
+    expect(box).toBeTruthy();
+    await page.mouse.click(box!.x + box!.width - 14, box!.y + box!.height * 0.45);
+    await expect(bar).toHaveCount(0);
+
+    // Right-clicking blank space opens the background menu.
+    await page.mouse.click(box!.x + box!.width - 14, box!.y + box!.height * 0.45, { button: 'right' });
+    await expect(page.getByRole('menuitem', { name: 'New folder' })).toBeVisible();
+    await expect(page.getByRole('menuitem', { name: 'Refresh' })).toBeVisible();
+    await page.getByRole('menuitem', { name: 'Refresh' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Refresh' })).toHaveCount(0);
+  });
+
+  test('marquee drag-selects intersecting items in grid and list views', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    await page.goto('/media');
+    await uploadViaUi(page, `mq-${stamp}-1.png`);
+    await uploadViaUi(page, `mq-${stamp}-2.png`);
+    const section = page.getByRole('region', { name: 'Library items' });
+    const bar = page.getByRole('toolbar', { name: 'Selected items' });
+
+    const dragAcross = async (first: number, last: number) => {
+      const items = section.locator('[data-media-item]');
+      const a = await items.nth(first).boundingBox();
+      const b = await items.nth(last).boundingBox();
+      expect(a && b).toBeTruthy();
+      await page.mouse.move(a!.x - 6, a!.y - 6);
+      await page.mouse.down();
+      await page.mouse.move(b!.x + b!.width + 4, b!.y + b!.height - 5, { steps: 12 });
+      await page.mouse.up();
+    };
+
+    await dragAcross(0, 1);
+    await expect(bar).toContainText('2 selected');
+
+    await page.keyboard.press('Escape');
+    await expect(bar).toHaveCount(0);
+    await page.getByRole('button', { name: 'List view' }).click();
+    await dragAcross(0, 2);
+    await expect(bar).toContainText('3 selected');
+  });
+
+  test('one outer workspace boundary; sidebar and inspector collapse independently and persist', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const parentName = `treeparent-${stamp}`;
+    const childName = `treechild-${stamp}`;
+    await page.goto('/media');
+    await createFolderViaUi(page, parentName);
+    await page.getByRole('button', { name: `Open folder ${parentName}` }).dblclick();
+    await createFolderViaUi(page, childName);
+    await page.getByRole('navigation', { name: 'Breadcrumb' }).getByRole('button', { name: 'All files' }).click();
+
+    const workspace = page.locator('[data-media-workspace]');
+    await expect(workspace).toBeVisible();
+    const wsBox = await workspace.boundingBox();
+    const treeBox = await page.locator('aside[aria-label="Folders"]').boundingBox();
+    const sectionBox = await page.getByRole('region', { name: 'Library items' }).boundingBox();
+    const detailsBox = await page.locator('aside[aria-label="Item details"]').boundingBox();
+    expect(wsBox && treeBox && sectionBox && detailsBox).toBeTruthy();
+    // All three panes live inside the one outer boundary.
+    expect(treeBox!.x).toBeGreaterThanOrEqual(wsBox!.x - 1);
+    expect(treeBox!.x).toBeLessThan(sectionBox!.x);
+    expect(sectionBox!.x + sectionBox!.width).toBeLessThanOrEqual(detailsBox!.x + 1);
+    expect(detailsBox!.x + detailsBox!.width).toBeLessThanOrEqual(wsBox!.x + wsBox!.width + 1);
+
+    // Tree branch collapse is independent of navigation.
+    await expect(page.getByRole('button', { name: childName, exact: true }).first()).toBeVisible();
+    await page.getByRole('button', { name: `Collapse ${parentName}` }).click();
+    await expect(page.getByRole('button', { name: childName, exact: true }).first()).toBeHidden();
+    await page.getByRole('button', { name: `Expand ${parentName}` }).click();
+    await expect(page.getByRole('button', { name: childName, exact: true }).first()).toBeVisible();
+
+    // Sidebar collapse: browser reclaims the width, preference persists.
+    const widthBefore = (await page.getByRole('region', { name: 'Library items' }).boundingBox())!.width;
+    await page.getByRole('button', { name: 'Toggle folders panel' }).click();
+    await expect(page.locator('aside[aria-label="Folders"]')).toHaveCount(0);
+    const widthAfter = (await page.getByRole('region', { name: 'Library items' }).boundingBox())!.width;
+    expect(widthAfter).toBeGreaterThan(widthBefore + 100);
+    await page.reload();
+    await expect(page.locator('aside[aria-label="Folders"]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Toggle folders panel' }).click();
+
+    // Inspector collapses independently and persists too.
+    await page.getByRole('button', { name: 'Toggle details panel' }).click();
+    await expect(page.locator('aside[aria-label="Item details"]')).toHaveCount(0);
+    await page.reload();
+    await expect(page.locator('aside[aria-label="Item details"]')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Toggle details panel' }).click();
+    await expect(page.locator('aside[aria-label="Item details"]')).toBeVisible();
+  });
+
+  test('recent files view lists the newest uploads', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'desktop', 'Desktop project only.');
+    const stamp = Date.now();
+    const filename = `recent-${stamp}.png`;
+    await page.goto('/media');
+    await uploadViaUi(page, filename);
+    await page.getByRole('button', { name: 'Recent files', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Recent files' })).toBeVisible();
+    await expect(page.getByRole('button', { name: `Select ${filename}` })).toBeVisible({ timeout: 15_000 });
+  });
+
+  test('mobile: folder drawer navigates; details open in a sheet and close on Back', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile', 'Mobile project only.');
+    const stamp = Date.now();
+    const folderName = `mdrawer-${stamp}`;
+    const filename = `mdetail-${stamp}.png`;
+    await page.goto('/media');
+    await createFolderViaUi(page, folderName);
+    await uploadViaUi(page, filename);
+
+    // Folder drawer: open from the current-folder control, pick the folder.
+    // Retry the tap while aria-expanded is false: a tap can land on a node
+    // replaced by the upload-completion re-render and be lost.
+    const browseBtn = page.getByRole('button', { name: /Browse folders/ });
+    const drawer = page.getByRole('dialog').last();
+    await expect.poll(async () => {
+      if (await drawer.isVisible().catch(() => false)) return true;
+      if ((await browseBtn.getAttribute('aria-expanded').catch(() => null)) !== 'true') {
+        await browseBtn.tap().catch(() => undefined);
+      }
+      return false;
+    }, { timeout: 15_000 }).toBe(true);
+    await drawer.getByRole('button', { name: folderName, exact: true }).tap();
+    await expect.poll(() => page.url()).toContain(`folder=`);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.goBack();
+    await expect(page.getByRole('button', { name: `Select ${filename}` })).toBeVisible({ timeout: 15_000 });
+
+    // Details via the touch actions sheet.
+    await page.getByRole('button', { name: `Actions for ${filename}` }).tap();
+    await page.getByRole('button', { name: 'Details' }).tap();
+    await expect(page.getByText('Filename')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText(filename).first()).toBeVisible();
+    await page.goBack();
+    await expect(page.getByText('Filename')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: `Select ${filename}` })).toBeVisible();
+  });
+
+  test('mobile: workspace fills the content region without document overflow', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile', 'Mobile project only.');
+    await page.goto('/media');
+    const workspace = page.locator('[data-media-workspace]');
+    await expect(workspace).toBeVisible();
+    const wsBox = await workspace.boundingBox();
+    const mainBox = await page.locator('#main-content').boundingBox();
+    expect(wsBox && mainBox).toBeTruthy();
+    // Edge-to-edge inside <main>: nearly the full main width.
+    expect(wsBox!.width).toBeGreaterThan(mainBox!.width - 40);
+    expect(wsBox!.x).toBeLessThanOrEqual(mainBox!.x + 2);
+    // Virtually all remaining viewport height (topbar + bottom nav aside).
+    expect(wsBox!.height).toBeGreaterThan(page.viewportSize()!.height * 0.55);
     const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
     expect(wide).toBe(false);
   });

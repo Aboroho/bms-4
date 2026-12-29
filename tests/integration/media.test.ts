@@ -34,7 +34,7 @@ import {
   renameMediaFolder,
   trashMediaFolder,
 } from '@/features/media/application/folders';
-import { getMediaAssetDetail, listMediaFolder, listRecycleBin, searchMedia } from '@/features/media/application/library';
+import { getMediaAssetDetail, listMediaFolder, listRecentMedia, listRecycleBin, searchMedia } from '@/features/media/application/library';
 import { registerExistingMediaFiles } from '@/features/media/application/register';
 import { migrateMediaProvider } from '@/features/media/application/migrate';
 import { mediaUrlForKey } from '@/features/media/domain/keys';
@@ -245,6 +245,21 @@ describe('media library — local provider', () => {
     const listing = await listMediaFolder(ctx, shoes.id);
     expect(listing.assets.map((a) => a.filename)).toEqual(['shoe.png']);
     expect(listing.breadcrumbs.map((b) => b.name)).toEqual(['All files', 'products', 'shoes']);
+  });
+
+  it('lists recent files newest-first across folders, excluding trashed chains', async () => {
+    const ctx = localContext();
+    const folder = await createMediaFolder(admin, ctx, { name: 'recent-zone', parentId: null });
+    await uploadPng(ctx, 'recent-old.png', folder.id);
+    await uploadPng(ctx, 'recent-new.png', null);
+    const recent = await listRecentMedia(ctx);
+    const names = recent.assets.map((a) => a.filename);
+    expect(names).toContain('recent-old.png');
+    expect(names.indexOf('recent-new.png')).toBeLessThan(names.indexOf('recent-old.png'));
+    await trashMediaFolder(admin, { folderId: folder.id });
+    const after = await listRecentMedia(ctx);
+    expect(after.assets.map((a) => a.filename)).not.toContain('recent-old.png');
+    expect(after.assets.map((a) => a.filename)).toContain('recent-new.png');
   });
 
   it('dedupes duplicate filenames and validates content', async () => {

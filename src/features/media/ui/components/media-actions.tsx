@@ -5,11 +5,13 @@ import {
   Download,
   Eye,
   Folder as FolderIcon,
+  FolderPlus,
   Link2,
   MoveRight,
   Pencil,
   Scissors,
   Trash2,
+  UploadCloud,
 } from 'lucide-react';
 
 import type { MediaAssetDto, MediaFolderDto } from '../../application/context';
@@ -33,6 +35,9 @@ export type MediaClipboard = { mode: 'cut' | 'copy'; typedIds: string[] } | null
 export type MediaItemActionDeps = {
   canEdit: boolean;
   canDelete: boolean;
+  canWrite?: boolean;
+  /** Folder currently being browsed (for folder-target paste labelling). */
+  currentFolderId?: string | null;
   clipboard: MediaClipboard;
   onPreview: (asset: MediaAssetDto) => void;
   onOpenFolder: (folder: MediaFolderDto) => void;
@@ -45,6 +50,10 @@ export type MediaItemActionDeps = {
   onCopyUrl: (asset: MediaAssetDto) => void;
   onTrashAsset: (asset: MediaAssetDto) => void;
   onTrashFolder: (folder: MediaFolderDto) => void;
+  /** Optional folder-background actions (tree / folder context menus). */
+  onUploadIntoFolder?: (folder: MediaFolderDto) => void;
+  onNewSubfolder?: (folder: MediaFolderDto) => void;
+  onPasteIntoFolder?: (folderId: string | null) => void;
 };
 
 function editActions(item: MediaItem, deps: MediaItemActionDeps): MenuAction[] {
@@ -84,9 +93,20 @@ export function buildAssetMenuActions(asset: MediaAssetDto, deps: MediaItemActio
 
 export function buildFolderMenuActions(folder: MediaFolderDto, deps: MediaItemActionDeps): MenuAction[] {
   const item = toFolderItem(folder);
+  const folderExtras: MenuAction[] = [];
+  if (deps.canWrite && deps.onUploadIntoFolder) {
+    folderExtras.push({ key: 'upload-into', label: `Upload into “${folder.name}”`, icon: <UploadCloud className="size-4" />, onClick: () => deps.onUploadIntoFolder?.(folder) });
+  }
+  if (deps.canWrite && deps.onNewSubfolder) {
+    folderExtras.push({ key: 'new-subfolder', label: 'New subfolder', icon: <FolderPlus className="size-4" />, onClick: () => deps.onNewSubfolder?.(folder) });
+  }
+  if (deps.canEdit && deps.clipboard && deps.onPasteIntoFolder && deps.currentFolderId !== folder.id) {
+    folderExtras.push({ key: 'paste-into', label: `Paste into “${folder.name}”`, icon: <ClipboardPaste className="size-4" />, onClick: () => deps.onPasteIntoFolder?.(folder.id) });
+  }
   return [
     { key: 'open', label: 'Open', icon: <FolderIcon className="size-4" />, onClick: () => deps.onOpenFolder(folder) },
     ...editActions(item, deps),
+    ...folderExtras,
     ...(deps.canDelete
       ? [
           {

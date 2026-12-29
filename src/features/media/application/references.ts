@@ -484,6 +484,8 @@ export type MediaReferenceLabel = {
   url: string;
   label: string;
   detail: string;
+  /** Dashboard route of the owning record when one exists (product pages). */
+  href: string | null;
 };
 
 const FIELD_LABELS: Record<string, string> = {
@@ -506,7 +508,7 @@ export async function labelReferences(
 ): Promise<MediaReferenceLabel[]> {
   const products = new Map<string, { title: string | null; baseSku: string }>();
   const variants = new Map<string, { label: string; productId: string }>();
-  const attributeValues = new Map<string, { name: string }>();
+  const attributeValues = new Map<string, { name: string; productId: string }>();
   const banners = new Map<string, { title: string | null }>();
   const sites = new Map<string, { name: string }>();
   const printSettings = new Map<string, { documentType: string; storeId: string }>();
@@ -542,7 +544,7 @@ export async function labelReferences(
       select: { id: true, attributeValue: { select: { value: true, attribute: { select: { name: true } } } }, productAttribute: { select: { productId: true } } },
     });
     for (const value of values) {
-      attributeValues.set(value.id, { name: `${value.attributeValue.attribute.name}: ${value.attributeValue.value}` });
+      attributeValues.set(value.id, { name: `${value.attributeValue.attribute.name}: ${value.attributeValue.value}`, productId: value.productAttribute.productId });
       if (!products.has(value.productAttribute.productId)) {
         const product = await prisma.product.findUnique({ where: { id: value.productAttribute.productId }, select: { title: true, baseSku: true } });
         if (product) products.set(value.productAttribute.productId, product);
@@ -575,31 +577,31 @@ export async function labelReferences(
     switch (row.sourceType) {
       case 'Product': {
         const p = products.get(row.sourceId);
-        return { ...row, label: p ? `Product: ${p.title ?? 'Untitled'}` : 'Product', detail: `${field}${p ? ` · ${p.baseSku}` : ''}` };
+        return { ...row, label: p ? `Product: ${p.title ?? 'Untitled'}` : 'Product', detail: `${field}${p ? ` · ${p.baseSku}` : ''}`, href: `/products/${row.sourceId}` };
       }
       case 'ProductVariant': {
         const v = variants.get(row.sourceId);
         const p = v ? products.get(v.productId) : undefined;
-        return { ...row, label: v ? `Variant: ${v.label}` : 'Product variant', detail: `${field}${p ? ` · ${p.title ?? ''}` : ''}` };
+        return { ...row, label: v ? `Variant: ${v.label}` : 'Product variant', detail: `${field}${p ? ` · ${p.title ?? ''}` : ''}`, href: v ? `/products/${v.productId}` : null };
       }
       case 'ProductAttributeValue': {
         const a = attributeValues.get(row.sourceId);
-        return { ...row, label: a ? `Attribute value: ${a.name}` : 'Attribute value', detail: field };
+        return { ...row, label: a ? `Attribute value: ${a.name}` : 'Attribute value', detail: field, href: a ? `/products/${a.productId}` : null };
       }
       case 'EcommerceBanner':
-        return { ...row, label: banners.has(row.sourceId) ? `Banner: ${banners.get(row.sourceId)!.title ?? 'Untitled banner'}` : 'Storefront banner', detail: field };
+        return { ...row, label: banners.has(row.sourceId) ? `Banner: ${banners.get(row.sourceId)!.title ?? 'Untitled banner'}` : 'Storefront banner', detail: field, href: null };
       case 'EcommerceSite':
-        return { ...row, label: sites.has(row.sourceId) ? `Site: ${sites.get(row.sourceId)!.name}` : 'Storefront site', detail: field };
+        return { ...row, label: sites.has(row.sourceId) ? `Site: ${sites.get(row.sourceId)!.name}` : 'Storefront site', detail: field, href: null };
       case 'GeneralSettings':
-        return { ...row, label: 'Business branding', detail: field };
+        return { ...row, label: 'Business branding', detail: field, href: null };
       case 'PrintDocumentSetting':
-        return { ...row, label: 'Print documents', detail: field };
+        return { ...row, label: 'Print documents', detail: field, href: null };
       case 'User': {
         const u = users.get(row.sourceId);
-        return { ...row, label: u ? `User: ${u.name}` : 'User', detail: u ? `${field} · ${u.email}` : field };
+        return { ...row, label: u ? `User: ${u.name}` : 'User', detail: u ? `${field} · ${u.email}` : field, href: null };
       }
       default:
-        return { ...row, label: row.sourceType, detail: field };
+        return { ...row, label: row.sourceType, detail: field, href: null };
     }
   });
 }

@@ -145,6 +145,60 @@ Trashed assets serve only while referenced. The in-app viewer renders
 natively what browsers support (image, PDF, video, audio, escaped text
 preview) and falls back to details + download for Office/unsupported types.
 
+## Explorer UX (manager shell)
+
+The manager (`ui/components/media-manager.tsx`, shared listing/menu
+infrastructure in `media-explorer.tsx` / `media-actions.tsx`) presents the
+library as a desktop-style file explorer inside ONE bordered workspace box
+(`[data-media-workspace]`): collapsible folder tree (left), browser
+(center), inspector (right), with panel visibility and tree expansion
+persisted per user.
+
+- **Height ownership:** the AppShell root is `min-h`-based, so a bare
+  `flex-1 min-h-0` chain sizes to content and the document scrolls instead
+  of the panes. The media page therefore claims a definite height
+  (`src/app/(dashboard)/media/page.tsx`): `--vv-height` (visible viewport)
+  minus the h-16 topbar and `<main>`'s padding, breakpoint-aware. The
+  manager fills it and scrolls each pane independently; ordinary pages are
+  unaffected.
+- **Context menus** (central builders in `media-actions.tsx`): right-click
+  works on grid/list items, tree rows, recycle entries, and blank browser
+  space (background menu: new folder / upload / paste / refresh).
+  Right-clicking an unselected item selects only it; right-clicking a
+  member of a multi-selection preserves the selection. Menus clamp to the
+  viewport and close on outside click, Escape, navigation, or completion.
+- **Rename (§7 regression):** opening rename from a context menu defers the
+  editor mount (2×rAF) and suppresses the menu's focus-restore
+  (`onCloseAutoFocus`), because Radix returning focus to the trigger was
+  blurring the just-mounted input and triggering an unchanged-draft commit
+  that unmounted it. A short mount grace re-focuses if focus is stolen;
+  an unchanged draft cancels without submitting; Enter commits, Escape
+  cancels, errors keep the editor open inline with Save/Cancel.
+- **Selection & marquee:** blank-area click clears; toolbar, selection
+  bar, inspector, dialogs, and rename never clear. Escape clears only when
+  nothing above the explorer consumed it — tracked via an overlay-close
+  timestamp, because Radix closes the menu and React re-renders before the
+  manager's bubble-phase keydown listener runs (state/refs already look
+  bare). Dragging on blank space rubber-band selects intersecting items
+  (grid and list, Ctrl/Cmd adds, plain replaces).
+- **Background refresh:** `useMediaListing` separates initial load
+  (`loading`, full placeholder) from same-parameter refetches
+  (`refreshing`, stale content/selection/scroll preserved, sequence-guarded
+  against stale responses; a rejected request still settles instead of
+  stranding the placeholder). Mutations are optimistic where safe: rename
+  shows the new name while disabling the card, move/trash fade then remove,
+  copy/upload insert once confirmed — all server-confirmed, with the
+  `media-item-in` fade honoring `prefers-reduced-motion`.
+- **Mobile:** edge-to-edge inside the shell content region (topbar and
+  bottom-nav/safe-area clearance respected, no document scroll); folder
+  hierarchy lives in a drawer Sheet whose navigation takes over the
+  drawer's history sentinel (replace + `overlayCloseDisposition`), so
+  Back/Forward stay coherent; details render in a draggable bottom sheet
+  sharing the desktop inspector's content builders.
+- **Recent view & used-by links:** `?view=recent` lists newest assets
+  across folders; reference labels carry an `href` to the owning record
+  (product/variant/attribute-value) rendered as a link in the inspector.
+
 ## Security model
 
 - Every operation is authorized server-side via `globalAction` guards
@@ -183,7 +237,12 @@ volume `bms_uploads:/app/storage`); `.env.example` documents the optional
   controls, recycle flows, error states.
 - E2E (`tests/e2e/media.spec.ts`): folder → upload → alt text → product
   picker → save → reference count → rename alias → remove references →
-  trash → restore → permanent delete, plus the mobile touch layout.
+  trash → restore → permanent delete, plus explorer regression coverage:
+  context-menu rename focus (file + folder), context-menu selection rule,
+  background menu, blank-click deselect, marquee selection (grid + list),
+  single workspace boundary with persisted panel collapse, recent view,
+  and the mobile drawer/details-sheet/Back behavior with no document
+  overflow.
 
 ## Limitations
 

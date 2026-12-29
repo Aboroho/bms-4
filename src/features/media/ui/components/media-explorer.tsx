@@ -66,6 +66,8 @@ export type MediaListingParams = {
   /** Debounced/applied search text; empty means folder browsing. */
   query: string;
   recycle: boolean;
+  /** Recent-files shortcut (ignored while searching or in recycle). */
+  recent?: boolean;
   includeTree?: boolean;
   /**
    * Called when the requested folder no longer exists (deleted/trashed
@@ -81,7 +83,10 @@ export type MediaListing = {
   breadcrumbs: MediaBreadcrumb[];
   tree: MediaFolderDto[];
   recycleEntries: MediaRecycleEntry[];
+  /** True only for the first fetch of a new parameter set (full placeholder). */
   loading: boolean;
+  /** True during a mutation-triggered background refresh (content stays). */
+  refreshing: boolean;
   error: string | null;
   mode: 'folder' | 'search' | 'recycle';
   reload: () => Promise<void>;
@@ -95,41 +100,65 @@ export type MediaListing = {
  * request after mutations (upload, rename, trash, …).
  */
 export function useMediaListing(params: MediaListingParams): MediaListing {
-  const { folderId, kind, sort, sortDir, query, recycle, includeTree = false, onFolderUnavailable } = params;
+  const { folderId, kind, sort, sortDir, query, recycle, recent = false, includeTree = false, onFolderUnavailable } = params;
   const [folders, setFolders] = React.useState<MediaFolderDto[]>([]);
   const [assets, setAssets] = React.useState<MediaAssetDto[]>([]);
   const [breadcrumbs, setBreadcrumbs] = React.useState<MediaBreadcrumb[]>([{ id: null, name: 'All files' }]);
   const [tree, setTree] = React.useState<MediaFolderDto[]>([]);
   const [recycleEntries, setRecycleEntries] = React.useState<MediaRecycleEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
   const seqRef = React.useRef(0);
   const unavailableRef = React.useRef(onFolderUnavailable);
   unavailableRef.current = onFolderUnavailable;
+  // Parameter set that last loaded successfully. A fetch for a NEW set is
+  // an initial load (`loading` → full placeholder); a refetch of the SAME
+  // set after a mutation is a background refresh (`refreshing` → content,
+  // selection and scroll position all preserved).
+  const loadedKeyRef = React.useRef<string | null>(null);
+  const paramsKey = JSON.stringify([folderId, kind, sort, sortDir ?? '', query, recycle, recent, includeTree]);
 
-  const reload = React.useCallback(async () => {
+  const reload = React.useCallback(async (opts?: { initial?: boolean }) => {
     const seq = ++seqRef.current;
-    setLoading(true);
+    const initial = opts?.initial ?? loadedKeyRef.current !== paramsKey;
+    if (initial) setLoading(true);
+    else setRefreshing(true);
     setError(null);
+    const settle = () => {
+      if (seq !== seqRef.current) return;
+      setLoading(false);
+      setRefreshing(false);
+    };
+    try {
     if (recycle) {
       const res = await listRecycleBinAction({});
       if (seq !== seqRef.current) return;
-      setLoading(false);
+      settle();
       if (!res.ok) {
         setError(res.error);
         return;
       }
+      loadedKeyRef.current = paramsKey;
       setAssets([]);
       setFolders([]);
       setRecycleEntries(res.data.entries);
       return;
     }
+    const effectiveRecent = recent && !query;
     const [listing, treeRes] = await Promise.all([
-      listMediaFolderAction({ folderId, kind, sort, sortDir, query: query || undefined }),
+      listMediaFolderAction({
+        folderId: effectiveRecent ? null : folderId,
+        kind,
+        sort,
+        sortDir,
+        query: query || undefined,
+        recent: effectiveRecent || undefined,
+      }),
       includeTree ? listMediaTreeAction({}) : Promise.resolve(null),
     ]);
     if (seq !== seqRef.current) return;
-    setLoading(false);
+    settle();
     if (!listing.ok) {
       if (folderId && unavailableRef.current) {
         unavailableRef.current();
@@ -140,14 +169,25 @@ export function useMediaListing(params: MediaListingParams): MediaListing {
       setAssets([]);
       return;
     }
+    loadedKeyRef.current = paramsKey;
     setFolders(listing.data.folders);
     setAssets(listing.data.assets);
     if (listing.data.mode === 'folder') setBreadcrumbs(listing.data.breadcrumbs);
     if (treeRes?.ok) setTree(treeRes.data.folders);
-  }, [folderId, kind, sort, sortDir, query, recycle, includeTree]);
+    } catch (err) {
+      // A rejected request (aborted by a navigation, network drop) must
+      // still settle: without this, `loading` stays true forever and the
+      // surface is stranded on its placeholder. Stale failures stay
+      // silent — a newer fetch owns the state.
+      if (seq === seqRef.current) {
+        settle();
+        setError(err instanceof Error ? err.message : 'Failed to load the media library.');
+      }
+    }
+  }, [folderId, kind, sort, sortDir, query, recycle, recent, includeTree, paramsKey]);
 
   React.useEffect(() => {
-    void reload();
+    void reload({ initial: true });
   }, [reload]);
 
   return {
@@ -157,8 +197,9 @@ export function useMediaListing(params: MediaListingParams): MediaListing {
     tree,
     recycleEntries,
     loading,
+    refreshing,
     error,
-    mode: recycle ? 'recycle' : query ? 'search' : 'folder',
+    mode: recycle ? 'recycle' : query ? 'search' : recent ? 'search' : 'folder',
     reload,
   };
 }

@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Download, FileWarning, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, FileWarning, X } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 import { ResponsiveDialog } from '@/components/shared/responsive-dialog';
@@ -17,9 +17,17 @@ import type { MediaAssetDto } from '../../application/context';
 export function MediaViewer({
   asset,
   onClose,
+  onPrev,
+  onNext,
+  positionLabel,
 }: {
   asset: MediaAssetDto | null;
   onClose: () => void;
+  /** Step to the previous/next file in the current listing, when offered. */
+  onPrev?: () => void;
+  onNext?: () => void;
+  /** e.g. "3 of 12" — the stepping position within the current listing. */
+  positionLabel?: string;
 }) {
   const [text, setText] = React.useState<string | null>(null);
   const [textError, setTextError] = React.useState(false);
@@ -64,6 +72,17 @@ export function MediaViewer({
           <Button type="button" variant="ghost" size="sm" onClick={onClose}>
             <X className="size-4" /> Close
           </Button>
+          {onPrev || onNext ? (
+            <span className="ml-2 flex items-center gap-1">
+              <Button type="button" variant="outline" size="icon-sm" onClick={onPrev} disabled={!onPrev} aria-label="Previous file">
+                <ChevronLeft className="size-4" />
+              </Button>
+              {positionLabel ? <span className="min-w-14 text-center text-xs text-muted-foreground">{positionLabel}</span> : null}
+              <Button type="button" variant="outline" size="icon-sm" onClick={onNext} disabled={!onNext} aria-label="Next file">
+                <ChevronRight className="size-4" />
+              </Button>
+            </span>
+          ) : null}
           <a href={asset.url} download={asset.filename} className="ml-auto">
             <Button type="button" size="sm" variant="outline">
               <Download className="size-4" /> Download
