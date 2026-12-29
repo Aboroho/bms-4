@@ -1,6 +1,8 @@
--- Generic approval engine plus short-lived agent identity assertion nonces.
+-- Generic approval engine for agent-proposed changes.
 -- Forward-only additive change. The approval tables are independent of all
 -- business tables, so existing production data is preserved untouched.
+-- (Corrected before first deployment: the unused assertion-nonce table was
+-- removed, and agent authentication is a single dedicated service API key.)
 
 -- CreateEnum
 CREATE TYPE "ApprovalRequestStatus" AS ENUM ('PENDING', 'PARTIALLY_APPROVED', 'APPROVED', 'REJECTED', 'EXPIRED', 'APPLYING', 'APPLIED', 'PARTIALLY_APPLIED', 'FAILED', 'CANCELLED');
@@ -73,15 +75,6 @@ CREATE TABLE "ApprovalEvent" (
     CONSTRAINT "ApprovalEvent_pkey" PRIMARY KEY ("id")
 );
 
--- CreateTable
-CREATE TABLE "AgentAssertionNonce" (
-    "jti" VARCHAR(80) NOT NULL,
-    "expiresAt" TIMESTAMPTZ(3) NOT NULL,
-    "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-
-    CONSTRAINT "AgentAssertionNonce_pkey" PRIMARY KEY ("jti")
-);
-
 -- CreateIndex
 CREATE UNIQUE INDEX "ApprovalRequest_reference_key" ON "ApprovalRequest"("reference");
 CREATE UNIQUE INDEX "ApprovalRequest_idempotencyKey_key" ON "ApprovalRequest"("idempotencyKey");
@@ -94,7 +87,6 @@ CREATE INDEX "ApprovalItem_status_idx" ON "ApprovalItem"("status");
 CREATE INDEX "ApprovalEvent_requestId_createdAt_idx" ON "ApprovalEvent"("requestId", "createdAt");
 CREATE INDEX "ApprovalEvent_itemId_idx" ON "ApprovalEvent"("itemId");
 CREATE INDEX "ApprovalEvent_type_createdAt_idx" ON "ApprovalEvent"("type", "createdAt");
-CREATE INDEX "AgentAssertionNonce_expiresAt_idx" ON "AgentAssertionNonce"("expiresAt");
 
 -- AddForeignKey
 ALTER TABLE "ApprovalItem" ADD CONSTRAINT "ApprovalItem_requestId_fkey" FOREIGN KEY ("requestId") REFERENCES "ApprovalRequest"("id") ON DELETE CASCADE ON UPDATE CASCADE;

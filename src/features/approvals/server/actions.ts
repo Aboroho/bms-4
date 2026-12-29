@@ -7,12 +7,14 @@ import { globalAction } from '@/lib/action-guard';
 import { applyApprovalRequest, applyApprovedItem } from '../application/apply';
 import {
   approveApprovalItem,
+  approveApprovalItems,
   approveApprovalRequest,
   cancelApprovalRequest,
   rejectApprovalItem,
+  rejectApprovalItems,
   rejectApprovalRequest,
 } from '../application/decide';
-import { approvalItemDecisionSchema, approvalDecisionSchema, approvalReferenceSchema } from '../schemas/approvals.schema';
+import { approvalBulkDecisionSchema, approvalItemDecisionSchema, approvalDecisionSchema, approvalReferenceSchema } from '../schemas/approvals.schema';
 
 const MODULE = 'Approvals';
 
@@ -109,5 +111,34 @@ export const applyApprovalRequestAction = globalAction(
     const result = await applyApprovalRequest(user, { reference: input, correlationId: await correlationId() });
     revalidatePath(`/approvals/${input}`);
     return result;
+  },
+);
+
+/** Approve an explicit selection of pending items together (bulk UI). */
+export const approveSelectedItemsAction = globalAction(
+  { permissions: ['approvals.approve'], schema: approvalBulkDecisionSchema, module: MODULE, action: 'approve_selected', entityType: 'ApprovalRequest' },
+  async ({ user, input }) => {
+    const report = await approveApprovalItems(user, {
+      reference: input.reference,
+      itemIds: input.itemIds,
+      correlationId: await correlationId(),
+    });
+    revalidatePath(`/approvals/${input.reference}`);
+    return { reference: report.reference, decidedItemIds: report.decidedItemIds, skipped: report.skipped };
+  },
+);
+
+/** Reject an explicit selection of pending items together (bulk UI). */
+export const rejectSelectedItemsAction = globalAction(
+  { permissions: ['approvals.approve'], schema: approvalBulkDecisionSchema, module: MODULE, action: 'reject_selected', entityType: 'ApprovalRequest' },
+  async ({ user, input }) => {
+    const report = await rejectApprovalItems(user, {
+      reference: input.reference,
+      itemIds: input.itemIds,
+      reason: input.reason ?? null,
+      correlationId: await correlationId(),
+    });
+    revalidatePath(`/approvals/${input.reference}`);
+    return { reference: report.reference, decidedItemIds: report.decidedItemIds, skipped: report.skipped };
   },
 );

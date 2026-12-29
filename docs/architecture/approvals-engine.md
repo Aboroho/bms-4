@@ -55,8 +55,13 @@ four tables, indexes, foreign keys; no existing tables touched):
   `ITEM_APPROVED/REJECTED`, `BATCH_APPROVED/REJECTED`, `REQUEST_EXPIRED`,
   `REQUEST_CANCELLED`, `APPLICATION_STARTED/SUCCEEDED/FAILED`,
   `VERSION_CONFLICT`, `PERMISSION_DENIED`).
-- **`AgentAssertionNonce`** — single-use `jti` store for MCP identity
-  assertions (see the MCP doc).
+> The migration initially also contained an `AgentAssertionNonce` table for
+> signed Telegram identity assertions. The corrected single-admin agent
+> model (see the MCP doc) authenticates one service API key and performs no
+> Telegram identity verification in BMS, so that table was removed from the
+> schema and from the not-yet-deployed migration before first deployment.
+> Agent-created requests record `requestedById = "bms-agent"` with label
+> "BMS Agent (MCP)" — a synthetic audit identity, not a BMS user account.
 
 ## Lifecycle and state transitions
 
@@ -101,7 +106,9 @@ reject also covers approved-but-not-yet-applied items.
    permissions, checked against the *current* actor at apply time. Revoked
    permissions block execution and record a `PERMISSION_DENIED` event.
    Admin/super-admin bypasses inside BMS permission checks do **not** widen
-   the MCP agent's capabilities (see the MCP doc).
+   the MCP agent's capabilities (see the MCP doc): the MCP service key has
+   no decision tool at all, and agent proposals are decided by
+   authenticated administrators in this UI under normal BMS permissions.
 7. **Atomic one-time execution.** Applying claims the item with an atomic
    `APPROVED → APPLYING` update; exactly one concurrent caller wins. The
    handler runs outside the claim transaction (no external I/O inside
@@ -115,7 +122,14 @@ reject also covers approved-but-not-yet-applied items.
 9. **Idempotent creation.** An idempotency key scoped to the requesting
    actor replays the original request; reuse by a different actor is
    rejected.
-10. **Full audit.** Every transition writes an `ApprovalEvent` in the same
+10. **Bulk decisions.** Administrators may select multiple pending items
+    and approve/reject exactly that selection (`approveApprovalItems` /
+    `rejectApprovalItems`): eligible pending items are decided together
+    under the same guards; ineligible selected items are reported as
+    skipped with reasons; unselected items are never touched. The review
+    UI shows the selection count and each item's product identity before
+    confirming. Each item keeps its own status and execution result.
+11. **Full audit.** Every transition writes an `ApprovalEvent` in the same
     transaction as the state change; history is queryable per request
     (`getApprovalHistory`) and shown on the review page.
 
@@ -167,7 +181,11 @@ design and are out of scope for agent proposals.
 
 ## Operating notes
 
-- Queue and review UI: `/approvals` (nav: Administration → Approvals).
+- Queue and review UI: `/approvals` (nav: Administration → Approvals),
+  with per-item previews (current vs proposed, primary/gallery before
+  after, source/licence metadata and warnings), individual and bulk
+  (multi-select) approve/reject, approve-all/reject-all per request, and
+  per-item execution.
 - Batch creation is bounded (50 items per request); there is no giant
   all-or-nothing transaction — each item applies independently with its own
   outcome.

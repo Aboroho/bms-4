@@ -10,11 +10,14 @@ import {
 /**
  * BMS MCP endpoint (Streamable HTTP, stateless, JSON responses).
  *
- * Thin transport adapter only: authentication (service credential + optional
- * gateway-signed human assertion), per-actor rate limiting, then a fresh
- * MCP server per request whose tools close over the verified actor and call
- * BMS application services. No business logic lives here, no session state
- * is kept between requests, and pending approvals live in PostgreSQL.
+ * Thin transport adapter only: service-key authentication (single-admin
+ * agent model — no human identity assertions, no BMS agent user), central
+ * capability enforcement inside the server factory, per-actor rate
+ * limiting, then a fresh MCP server per request whose tools close over the
+ * authenticated context and call BMS application services. No business
+ * logic lives here, no session state is kept between requests, and pending
+ * approvals live in PostgreSQL. Approval decisions are made by
+ * administrators in the BMS approval interface, never through MCP.
  *
  * Endpoint: POST /api/mcp (GET/DELETE are answered by the transport).
  */

@@ -189,6 +189,7 @@ export async function getProductPurchaseHistory(productId: string) {
             completedAt: true,
             vendorName: true,
             storeId: true,
+            receipts: { select: { receivedAt: true }, orderBy: { receivedAt: 'asc' }, take: 1 },
           },
         },
       },
@@ -209,6 +210,8 @@ export async function getProductPurchaseHistory(productId: string) {
       lastCompletedAt: string | null;
       vendors: string[];
       purchaseDates: string[];
+      receiptLeadDays: number[];
+      lastReceiptAt: string | null;
     }
   >();
   for (const line of lines) {
@@ -221,6 +224,8 @@ export async function getProductPurchaseHistory(productId: string) {
       lastCompletedAt: null,
       vendors: [],
       purchaseDates: [],
+      receiptLeadDays: [],
+      lastReceiptAt: null,
     };
     entry.outstandingQuantity += line.orderedQuantity - line.receivedQuantity - line.lostQuantity;
     entry.totalOrdered += line.orderedQuantity;
@@ -232,6 +237,13 @@ export async function getProductPurchaseHistory(productId: string) {
     if (completedAt && (!entry.lastCompletedAt || completedAt > entry.lastCompletedAt)) {
       entry.lastCompletedAt = completedAt;
     }
+    const firstReceiptAt = line.purchase.receipts[0]?.receivedAt ?? null;
+    if (firstReceiptAt) {
+      const leadDays = Math.round((firstReceiptAt.getTime() - line.purchase.purchaseDate.getTime()) / 86_400_000);
+      if (leadDays >= 0) entry.receiptLeadDays.push(leadDays);
+      const receiptIso = firstReceiptAt.toISOString();
+      if (!entry.lastReceiptAt || receiptIso > entry.lastReceiptAt) entry.lastReceiptAt = receiptIso;
+    }
     if (line.purchase.vendorName && !entry.vendors.includes(line.purchase.vendorName)) {
       entry.vendors.push(line.purchase.vendorName);
     }
@@ -240,5 +252,6 @@ export async function getProductPurchaseHistory(productId: string) {
   return [...byStockItem.values()].map((entry) => ({
     ...entry,
     purchaseDates: entry.purchaseDates.slice(0, 20),
+    receiptLeadDays: entry.receiptLeadDays.slice(0, 50),
   }));
 }

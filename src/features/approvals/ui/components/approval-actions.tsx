@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 import type { ActionResult } from '@/lib/errors';
 import type { ApprovalRequestView } from '../../shared';
 import {
@@ -13,6 +14,8 @@ import {
   applyApprovalRequestAction,
   approveApprovalItemAction,
   approveApprovalRequestAction,
+  approveSelectedItemsAction,
+  rejectSelectedItemsAction,
   cancelApprovalRequestAction,
   rejectApprovalItemAction,
   rejectApprovalRequestAction,
@@ -23,6 +26,8 @@ type Pending =
   | { kind: 'reject-item'; itemId: string }
   | { kind: 'apply-item'; itemId: string }
   | 'approve-request'
+  | 'approve-selected'
+  | 'reject-selected'
   | 'reject-request'
   | 'apply-request'
   | 'cancel-request'
@@ -43,6 +48,21 @@ export function ApprovalActions({ view }: { view: ApprovalRequestView }) {
   const router = useRouter();
   const [busy, setBusy] = React.useState(false);
   const [pending, setPending] = React.useState<Pending>(null);
+  const [selected, setSelected] = React.useState<ReadonlySet<string>>(new Set());
+
+  const toggleSelected = (itemId: string, checked: boolean) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(itemId);
+      else next.delete(itemId);
+      return next;
+    });
+  };
+  const selectAllPending = () => {
+    setSelected(new Set(view.items.filter((i) => i.status === 'PENDING').map((i) => i.id)));
+  };
+  const selectedItems = view.items.filter((i) => selected.has(i.id));
+  const selectedPending = selectedItems.filter((i) => i.status === 'PENDING');
 
   const run = async (call: () => Promise<ActionResult<unknown>>, successMessage: string) => {
     setBusy(true);
@@ -85,9 +105,46 @@ export function ApprovalActions({ view }: { view: ApprovalRequestView }) {
         ) : null}
       </div>
 
+      {(can('APPROVE') || can('REJECT')) && view.items.some((i) => i.status === 'PENDING') ? (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed p-3">
+          <span className="text-sm text-muted-foreground">
+            {selectedPending.length} of {view.itemCounts.pending} pending selected
+          </span>
+          <Button size="sm" variant="outline" disabled={busy} onClick={selectAllPending}>
+            Select all pending
+          </Button>
+          {selectedPending.length > 0 ? (
+            <>
+              {can('APPROVE') ? (
+                <Button size="sm" disabled={busy} onClick={() => setPending('approve-selected')}>
+                  Approve selected ({selectedPending.length})
+                </Button>
+              ) : null}
+              {can('REJECT') ? (
+                <Button size="sm" variant="destructive" disabled={busy} onClick={() => setPending('reject-selected')}>
+                  Reject selected ({selectedPending.length})
+                </Button>
+              ) : null}
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setSelected(new Set())}>
+                Clear selection
+              </Button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
       <div className="space-y-3">
         {view.items.map((item) => (
-          <div key={item.id} className="flex flex-wrap items-center gap-2 rounded-md border p-3">
+          <div key={item.id} className={cn('flex flex-wrap items-center gap-2 rounded-md border p-3', selected.has(item.id) && 'border-primary ring-1 ring-primary')}>
+            {item.status === 'PENDING' && (can('APPROVE') || can('REJECT')) ? (
+              <input
+                type="checkbox"
+                aria-label={`Select ${item.title ?? item.actionType} for bulk decision`}
+                checked={selected.has(item.id)}
+                onChange={(event) => toggleSelected(item.id, event.target.checked)}
+                className="size-4 shrink-0"
+              />
+            ) : null}
             <div className="min-w-0 flex-1">
               <p className="truncate text-sm font-medium">{item.title ?? item.actionType}</p>
               <p className="text-xs text-muted-foreground">
@@ -114,6 +171,46 @@ export function ApprovalActions({ view }: { view: ApprovalRequestView }) {
         ))}
       </div>
 
+      <ConfirmDialog
+        open={pending === 'approve-selected'}
+        onOpenChange={(open) => !open && setPending(null)}
+        title={`Approve ${selectedPending.length} selected item${selectedPending.length === 1 ? '' : 's'}?`}
+        description={
+          <span>
+            This approves exactly these items — nothing else:
+            <span className="mt-1 block font-medium">{selectedPending.map((i) => i.title ?? i.actionType).join('; ')}</span>
+          </span>
+        }
+        confirmLabel={`Approve ${selectedPending.length} selected`}
+        loading={busy}
+        onConfirm={() =>
+          void run(
+            () => approveSelectedItemsAction({ reference: view.reference, itemIds: selectedPending.map((i) => i.id) }),
+            'Selected items approved.',
+          ).then(() => setSelected(new Set()))
+        }
+      />
+      <ConfirmDialog
+        open={pending === 'reject-selected'}
+        onOpenChange={(open) => !open && setPending(null)}
+        title={`Reject ${selectedPending.length} selected item${selectedPending.length === 1 ? '' : 's'}?`}
+        description={
+          <span>
+            This rejects exactly these items — nothing else:
+            <span className="mt-1 block font-medium">{selectedPending.map((i) => i.title ?? i.actionType).join('; ')}</span>
+          </span>
+        }
+        confirmLabel={`Reject ${selectedPending.length} selected`}
+        tone="destructive"
+        requireReason
+        loading={busy}
+        onConfirm={(reason) =>
+          void run(
+            () => rejectSelectedItemsAction({ reference: view.reference, itemIds: selectedPending.map((i) => i.id), reason }),
+            'Selected items rejected.',
+          ).then(() => setSelected(new Set()))
+        }
+      />
       <ConfirmDialog
         open={pending === 'approve-request'}
         onOpenChange={(open) => !open && setPending(null)}

@@ -178,6 +178,8 @@ describe('media proposals', () => {
     await expect(proposeMedia(productId, { images: [{ url: 'javascript:alert(1)' }] })).rejects.toThrow(ValidationError);
     await expect(proposeMedia(productId, { images: [{ url: 'ftp://example.test/x.jpg' }] })).rejects.toThrow(ValidationError);
     await expect(proposeMedia(productId, { images: [{ url: 'data:image/png;base64,AAAA' }] })).rejects.toThrow(ValidationError);
+    await expect(proposeMedia(productId, { images: [{ url: '//evil.example/x.jpg' }] })).rejects.toThrow(ValidationError);
+    await expect(proposeMedia(productId, { primaryImage: '//evil.example/x.jpg' })).rejects.toThrow(ValidationError);
     await expect(proposeMedia(productId, { deleteFolderId: 'folder-1' })).rejects.toThrow(ValidationError);
     await expect(proposeMedia(productId, { images: [{ url: '/media/a.jpg', deleteAssetId: 'x' }] })).rejects.toThrow(ValidationError);
     await expect(

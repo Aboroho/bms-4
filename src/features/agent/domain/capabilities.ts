@@ -1,32 +1,78 @@
 /**
- * MCP capability model.
+ * MCP capability model (single-admin agent).
  *
- * A tool call is authorized only when ALL of these hold:
- *  1. The caller presented a valid BMS agent service credential.
- *  2. The tool's capability is enabled below (the agent's explicit,
- *     code-reviewed capability ceiling — an admin/super-admin bypass on the
- *     underlying user never widens it).
- *  3. The effective BMS actor (agent service user, or the assertion-verified
- *     human) holds the underlying BMS permission, checked again inside the
- *     application services and business commands themselves.
- *  4. Decision/execution tools additionally require a verified human
- *     identity assertion — the agent service identity alone can propose and
- *     read, never approve its own proposals.
+ * The BMS MCP endpoint authenticates ONE dedicated service API key. There
+ * is no per-user identity, no Telegram identity, and no BMS agent user
+ * account: the Telegram gateway controls who may reach the bot, and BMS
+ * authenticates the integration itself.
+ *
+ * Authorization is layered and every layer is enforced in the runtime path
+ * (tool descriptions are documentation, never authorization):
+ *
+ *  1. Service credential — `Authorization: Bearer <key>` (previous key also
+ *     accepted during rotation), constant-time compared in auth.ts.
+ *  2. Capability ceiling — the map below. `wrap()` in the MCP server checks
+ *     the calling tool's capability BEFORE the tool body runs; a capability
+ *     not listed here does not exist.
+ *  3. Tool-level BMS permissions — the synthetic agent actor carries only
+ *     the read/propose permissions its queries need (see auth.ts). Product
+ *     changes still require human approval via the BMS approval interface;
+ *     the service key can never approve or execute its own proposals.
  */
 
 export const MCP_CAPABILITIES = [
+  // All-store reads
+  'orders.read',
   'products.read',
+  'customers.read',
+  'purchases.read',
+  'inventory.read',
+  'sales.read',
+  'approvals.read',
+  // Proposals (approval-store writes only — never direct product mutation)
   'products.propose_content',
   'products.propose_media',
+  // Media-library operations (no approval workflow; no deletion capability)
   'media.search',
-  'approvals.read',
-  'approvals.decide_human',
-  'sales.read',
-  'inventory.read',
-  'purchases.read',
+  'media.folder_create',
+  'media.upload',
+  'media.move',
 ] as const;
 
 export type McpCapability = (typeof MCP_CAPABILITIES)[number];
+
+/**
+ * The single routing table from MCP tool name to its required capability.
+ * `wrap()` in infrastructure/mcp-server.ts consults this map for EVERY tool
+ * call; registering a tool without an entry here is a programming error and
+ * fails loudly at startup.
+ */
+export const TOOL_CAPABILITIES: Record<string, McpCapability> = {
+  search_orders: 'orders.read',
+  get_order: 'orders.read',
+  search_products: 'products.read',
+  get_product: 'products.read',
+  search_customers: 'customers.read',
+  get_customer: 'customers.read',
+  search_purchases: 'purchases.read',
+  get_purchase: 'purchases.read',
+  get_sales_summary: 'sales.read',
+  get_product_sales: 'sales.read',
+  get_regional_product_demand: 'sales.read',
+  get_marketing_recommendations: 'sales.read',
+  get_purchase_recommendations: 'purchases.read',
+  get_stock: 'inventory.read',
+  get_inventory_movements: 'inventory.read',
+  get_rack_location: 'inventory.read',
+  prepare_product_content_update: 'products.propose_content',
+  prepare_product_media_update: 'products.propose_media',
+  search_product_images: 'media.search',
+  create_media_folder: 'media.folder_create',
+  upload_media: 'media.upload',
+  upload_media_from_url: 'media.upload',
+  move_media: 'media.move',
+  get_pending_approval: 'approvals.read',
+} as const;
 
 /** Error codes surfaced in the MCP response envelope (stable contract). */
 export const MCP_ERROR_CODES = {

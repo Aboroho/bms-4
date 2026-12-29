@@ -3881,10 +3881,3 @@ model ApprovalEvent {
 
 /// Single-use identity-assertion nonces issued by the trusted Hermes gateway
 /// and consumed by BMS, giving replay protection across restarts.
-model AgentAssertionNonce {
-  jti       String   @id @db.VarChar(80)
-  expiresAt DateTime @db.Timestamptz(3)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-
-  @@index([expiresAt])
-}

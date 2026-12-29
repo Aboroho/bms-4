@@ -1,14 +1,30 @@
-# BMS MCP server (AI agent integration)
+# BMS MCP server (single-admin AI agent)
 
 BMS exposes a secure [Model Context Protocol](https://modelcontextprotocol.io)
-server inside the existing Next.js app — no new container, database, or
-service. An agent runtime (Hermes, reached via Telegram by an administrator)
-connects to it, reads catalogue/sales/stock information, and *proposes*
-product content/media changes. Proposals become `ApprovalRequest`s in the
-[approval engine](../architecture/approvals-engine.md); only a verified human
-can approve and execute them, through the normal BMS commands.
+server inside the existing Next.js app — no new container, database, service,
+or port. The Hermes agent (reached by the administrator over Telegram)
+connects to it, reads business data across **all stores**, manages media
+library assets within a narrow allowlist, and *proposes* product content /
+media changes. Proposals become `ApprovalRequest`s in the
+[approval engine](../architecture/approvals-engine.md); an authenticated BMS
+administrator approves or rejects them in the BMS approval interface, and
+only then do the existing BMS commands run.
 
 Normative tool contract: [mcp-tools.md](./mcp-tools.md).
+
+## Access model: single administrator, API-key authenticated
+
+- The agent is intended for **one administrator**. Whoever is authorized to
+  access the Telegram bot (controlled entirely by Hermes/Telegram
+  configuration, outside BMS) can use the agent with the same capabilities.
+- **BMS does not identify Telegram users.** There is no Telegram-ID
+  registration or mapping in BMS, no per-user permissions, no signed
+  identity assertions, no assertion nonce store, and no BMS user account
+  for the agent. MCP tool arguments never contain Telegram IDs or BMS user
+  IDs, and nothing in BMS trusts or needs them.
+- BMS authenticates the *integration itself* with one dedicated service API
+  key. The key opens only the explicitly registered tools below — never
+  arbitrary database, SQL, Prisma, filesystem, or shell access.
 
 ## Endpoint and transport
 
@@ -21,141 +37,198 @@ Normative tool contract: [mcp-tools.md](./mcp-tools.md).
 
 The route handler (`src/app/api/mcp/route.ts`) is a thin transport adapter:
 authenticate → rate-limit → build server → handle. All logic lives in
-`src/features/agent/` and delegates to existing feature services through
-their server barrels. MCP tool results use a stable envelope as both text
-content and `structuredContent`:
+`src/features/agent/` and delegates to existing feature application services
+through their server barrels.
+
+Every tool result uses the stable envelope, as both text content and
+`structuredContent`:
 
 ```json
 { "success": true, "data": { "...": "..." }, "request_id": "..." }
 { "success": false, "error": { "code": "FORBIDDEN", "message": "..." }, "request_id": "..." }
 ```
 
-Error codes: `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`, `VALIDATION_ERROR`,
-`APPROVAL_REQUIRED`, `APPROVAL_EXPIRED`, `APPROVAL_ALREADY_USED`,
-`PROPOSAL_CONFLICT`, `RESOURCE_VERSION_CONFLICT`, `RATE_LIMITED`,
-`INTERNAL_ERROR`. Errors never contain stack traces, secrets, or PII;
-unknown failures collapse to `INTERNAL_ERROR`.
+Error codes: `UNAUTHENTICATED`, `FORBIDDEN`, `NOT_FOUND`,
+`VALIDATION_ERROR`, `APPROVAL_REQUIRED`, `APPROVAL_EXPIRED`,
+`APPROVAL_ALREADY_USED`, `PROPOSAL_CONFLICT`,
+`RESOURCE_VERSION_CONFLICT`, `RATE_LIMITED`, `INTERNAL_ERROR`. Errors never
+contain stack traces, secrets, or credentials; unknown failures collapse to
+`INTERNAL_ERROR`.
 
-## Authentication — two independent credentials
-
-### 1. Agent service credential (Hermes → BMS)
+## Authentication
 
 Header `Authorization: Bearer <key>` (or `x-bms-agent-token`), compared in
-constant time (SHA-256 digests) against `BMS_AGENT_API_KEY`.
-`BMS_AGENT_API_KEY_PREVIOUS` is accepted as well during rotation (see
-below). Without a valid key the endpoint answers `401 UNAUTHENTICATED`
-before any tool runs.
+constant time via SHA-256 digests against `BMS_AGENT_API_KEY`.
+`BMS_AGENT_API_KEY_PREVIOUS` is also accepted while a rotation window is
+open. Missing/invalid credentials get `401 UNAUTHENTICATED` before any tool
+runs; if `BMS_AGENT_API_KEY` is entirely unconfigured the endpoint answers
+`503` (disabled). The key is server-side only: never exposed to browsers,
+never returned in tool responses, never logged.
 
-The key identifies the *gateway*, never a human. Requests authenticated
-only this way act as the configured agent service user
-(`BMS_AGENT_USER_ID`) — a real, least-privilege BMS user that can read and
-propose, but holds **no** `approvals.approve` permission and can never
-approve or execute (the tool layer returns `APPROVAL_REQUIRED`, and the
-approval engine independently enforces four-eyes).
+### Key rotation
 
-### 2. Human identity assertion (gateway-signed, optional per request)
+1. Generate a new key; set `BMS_AGENT_API_KEY_PREVIOUS` to the current key
+   and `BMS_AGENT_API_KEY` to the new one; redeploy.
+2. Switch Hermes to the new key; verify a `tools/list` call.
+3. Clear `BMS_AGENT_API_KEY_PREVIOUS`; redeploy.
 
-Telegram identity claims supplied by the model (`sender_id`,
-`telegram_user_id`, `approved_by`, …) are **never trusted** — such arguments
-do not exist on any tool. Instead, the trusted Hermes gateway — the
-component that actually authenticated the Telegram sender and checked the
-administrator allowlist — signs a short-lived assertion:
-
-```
-base64url(JSON claims) + "." + base64url(HMAC-SHA256(BMS_AGENT_ASSERTION_SECRET, payloadPart))
-claims: { iss, aud, sub (Telegram user id), bmsUserId, iat, exp, jti }  (epoch seconds)
-```
-
-Sent as header `x-bms-actor-assertion`. BMS verifies, in order: signature
-(timing-safe), issuer (`BMS_AGENT_ASSERTION_ISSUER`, default
-`hermes-gateway`), audience (`BMS_AGENT_ASSERTION_AUDIENCE`, default
-`bms-mcp`), lifetime ≤ 300 s, time window (60 s clock-skew allowance), and
-single-use `jti` replay protection persisted in `AgentAssertionNonce`
-(survives restarts). The asserted `bmsUserId` must be an active BMS user;
-the effective actor for decision tools is that user, whose permissions are
-re-checked server-side on every decision and execution.
-
-Reference signer: `signActorAssertion` in
-`src/features/agent/application/assertion.ts` (also used by tests) — the
-gateway bridge can implement the same format in any language.
-
-> **Limitation, stated plainly:** if Hermes cannot mint these assertions,
-> BMS cannot verify *which* Telegram user is acting, and does not claim to.
-> In that configuration the agent can read and propose, and humans approve
-> in the BMS admin UI (`/approvals`, normal BMS session login) instead.
-> There is no weaker fallback: decision tools refuse service-only callers.
-
-### Authorization model
-
-A tool call is authorized only when **all** hold:
-
-1. valid service credential (above);
-2. the tool is in the fixed catalogue of 15 tools — there is no generic
-   execute/SQL/DB tool, and unknown tools do not exist;
-3. the tool's capability is enabled in the agent capability ceiling
-   (`src/features/agent/domain/capabilities.ts`) — an admin/super-admin
-   bypass on the underlying user never widens it;
-4. the effective BMS actor (agent service user, or assertion-verified
-   human) holds the underlying BMS permission, re-checked inside the
-   application services and business commands themselves;
-5. decision/execution tools additionally require a verified human
-   assertion (actor kind `HUMAN`).
-
-Explicitly denied to the agent, initial release: price/cost edits and cost
-visibility, product delete/archive/status/SKU/variant/supplier changes,
-inventory adjustments/transfers, order modification, purchase-order
-creation/confirmation, media/folder deletion, user/permission management,
-configuration changes, ad campaign publishing or spending.
-
-## Rate limiting
+### Rate limiting
 
 Per-actor fixed-window limiting (in-memory per instance):
 `BMS_MCP_RATE_LIMIT_PER_MINUTE` (default 120, clamped ≤ 10000). Excess
-requests get `429 RATE_LIMITED`. This is an abuse brake for the single BMS
-instance, not a distributed quota.
+requests get `429 RATE_LIMITED`.
 
-## Environment variables (placeholders only — never commit real values)
+## Authorization: three enforced layers
 
-Add to the deployment environment (Dokploy/secrets), mirroring
-`.env.example`:
+Tool descriptions are documentation, never authorization. Every call is
+checked, in order:
 
-```dotenv
-# MCP agent integration — generate long random values per deployment.
-BMS_AGENT_API_KEY=""
-# Rotation: set PREVIOUS to the outgoing key while clients move over.
-BMS_AGENT_API_KEY_PREVIOUS=""
-# Dedicated least-privilege BMS user the agent acts as (no approvals.approve).
-BMS_AGENT_USER_ID=""
-# HMAC secret shared only with the Hermes gateway bridge.
-BMS_AGENT_ASSERTION_SECRET=""
-BMS_AGENT_ASSERTION_ISSUER="hermes-gateway"
-BMS_AGENT_ASSERTION_AUDIENCE="bms-mcp"
-# Optional abuse brake (default 120/minute/actor).
-BMS_MCP_RATE_LIMIT_PER_MINUTE="120"
-# Approval proposal lifetime is configured separately:
-BMS_APPROVAL_TTL_HOURS="72"
-```
+1. **Service credential** (above).
+2. **Central capability ceiling** — `TOOL_CAPABILITIES` in
+   `src/features/agent/domain/capabilities.ts` maps every tool to exactly
+   one capability; the MCP server's `wrap()` rejects any call whose tool
+   has no enabled capability *before the tool body runs*. Capabilities:
+   `orders.read`, `products.read`, `customers.read`, `purchases.read`,
+   `inventory.read`, `sales.read`, `approvals.read`,
+   `products.propose_content`, `products.propose_media`, `media.search`,
+   `media.folder_create`, `media.upload`, `media.move`.
+3. **BMS service permissions** — tool services run as a synthetic in-memory
+   actor (no database user; deliberately **not** a super-admin) carrying
+   only the read/propose permissions the fixed query set needs. Underlying
+   BMS queries and commands re-check their own rules from there.
 
-## Setting up the agent service user
+The service key can **never** approve or execute its own proposals: there
+is no approval-decision tool on MCP at all. Decisions are made by an
+authenticated administrator through the BMS approval interface
+(`/approvals`, normal BMS session authentication and the
+`approvals.approve` permission), where the engine's four-eyes rule (no
+self-approval by authenticated BMS users), hash binding, version checks,
+and permission re-checks apply unchanged.
 
-Create a dedicated BMS user (e.g. `Hermes Agent`) with only:
+## All-store reads
 
-- `products.view`, `products.content.edit`, `products.media.manage`
-  (proposals re-check these at validation *and* execution),
-- `products.lookup` if read-only search should work without full view,
-- `approvals.view` (to read pending proposal previews),
-- store-scoped read keys as needed: `reports.sales.view`,
-  `reports.purchases.view`, `inventory.stock.view`/`inventory.view` in the
-  relevant stores.
+The agent reads business data across **every store** — orders, products,
+customers, purchases, and inventory — with no restriction from staff store
+assignments or any globally selected store. Implementation rules:
 
-Never grant: `approvals.approve`, any cost permission
-(`products.costs.*`, `inventory.cost.view`), anything destructive. The
-user is a normal BMS user; disable it to cut off agent access immediately
-(credential rotation below also applies).
+- Existing application queries are reused through feature server barrels;
+  there is no generic query tool.
+- Report filters are passed explicitly (all stores by default; an optional
+  `storeId` narrows voluntarily).
+- Inventory visibility resolves against an actor whose store roles cover
+  every active store (built per request from the live store list).
+- Validated filters, bounded pagination, and maximum result sizes on every
+  tool. Ordinary BMS permissions and staff behavior are unchanged.
+
+Reads include pricing and cost information (the agent serves the
+administrator), order financials (collectables, collections, charges), and
+customer contact/delivery details. Authentication secrets are never
+exposed: customer projections contain no password hashes, session tokens,
+or credential material, and no tool returns them.
+
+## Product writes: proposal + approval only
+
+The agent may *prepare* updates to exactly these product fields:
+
+1. title, 2. short description, 3. description (incl. rich content as
+   stored), 4. SEO title/content, 5. SEO description/content, 6. social
+   title/description/image, 7. specifications, 8. tags, 9. primary image,
+   10. image gallery (order + alt text).
+
+Everything else is prohibited and not expressible: selling price, cost,
+SKU/base SKU, variant attributes/structure, category, brand, status,
+supplier, stock policy, inventory quantities. Both prepare tools use
+**strict schemas** — unknown fields are rejected at the MCP boundary, and
+the approval handlers re-validate with their own strict schemas at
+execution, so a malformed proposal cannot slip a forbidden field through.
+
+Workflow: `agent request → validate → prepare proposal → preview → submit
+ApprovalRequest → administrator approval (previewed, individually or in
+bulk) → revalidate (hash, version/fingerprint, permissions) → execute
+existing BMS command (updateProductContent / updateProductMedia) → record
+result`. The approval engine remains the enforcement boundary; see
+[approvals-engine.md](../architecture/approvals-engine.md).
+
+### Preview and bulk approval
+
+Every proposal carries a preview captured at proposal time: product
+title/ID/SKU, changed fields with current vs proposed values, current and
+proposed primary image, gallery before/after (with alt text and source
+metadata), and — for external images — licence warnings. The administrator
+inspects the exact immutable proposal in `/approvals/<reference>` before
+deciding; what executes is byte-identical to what was previewed.
+
+Bulk approval: on the detail page, pending items can be selected with
+checkboxes (the selection count and each product's identity are shown),
+then approved or rejected together; approve-all / reject-all for a request
+also exist. Each item keeps its own status and execution result; items
+that conflict, expire, or fail execution are reported per item and never
+mark neighbours successful. Unselected items are never decided.
+
+## Media library operations
+
+Direct (no approval workflow, because no product record changes), via
+dedicated tools only — no generic media action exists:
+
+| Tool | Operation |
+| --- | --- |
+| `create_media_folder` | Create a folder |
+| `upload_media` | Upload a file (base64) through the existing validated pipeline |
+| `upload_media_from_url` | Import an external http(s) URL through the existing SSRF-safe importer |
+| `move_media` | Move 1–50 assets to another folder |
+
+Explicitly **not** available, by design: delete/trash/permanent-delete
+assets or folders, empty recycle bin, restore, rename, copy, metadata
+edits, settings/provider changes, migration, reference rebuilds, or any
+maintenance/cleanup operation. There is no delete tool in the catalogue.
+Uploads enforce the existing MIME/extension allowlists, content-signature
+verification (extensions alone are never trusted), and size limits, and
+uploading new media never deletes the old media. Changing a product's
+primary image never deletes the previously selected asset.
+
+## Image discovery workflow
+
+1. `search_product_images` returns existing library matches **and**
+   external candidates from a licence-aware provider (Openverse; no
+   Google Images scraping, no deprecated Google APIs). Each candidate
+   carries its URL, source page URL, provider, creator attribution, and
+   the licence the source reports — **always labelled unverified**; BMS
+   never claims commercial-use permission without evidence.
+2. The agent selects candidates and imports them with
+   `upload_media_from_url` (existing SSRF/DNS/redirect/size/signature
+   protections intact).
+3. The agent prepares a media proposal (`prepare_product_media_update`)
+   carrying the source/attribution/licence metadata onto the immutable
+   payload.
+4. An administrator previews (including licence warnings) and approves;
+   execution applies the gallery/primary through `updateProductMedia`.
+   No product reference changes before approval; no media is deleted at
+   any stage.
+
+## Environment variables
+
+Minimal set (see `.env.example`):
+
+| Variable | Purpose |
+| --- | --- |
+| `BMS_AGENT_API_KEY` | Dedicated MCP service credential (required; endpoint disabled when empty) |
+| `BMS_AGENT_API_KEY_PREVIOUS` | Outgoing key accepted during rotation (optional) |
+| `BMS_MCP_RATE_LIMIT_PER_MINUTE` | Per-actor request budget (default 120) |
+| `BMS_APPROVAL_TTL_HOURS` | Approval proposal lifetime in hours (default 72, clamped 1–720) — approval-engine configuration |
+
+There is intentionally no `BMS_AGENT_USER_ID` and no assertion secret:
+the agent has no BMS user account and BMS performs no Telegram identity
+verification.
+
+## Deployment (Dokploy Compose)
+
+`compose.yaml` passes the four variables above into the existing `app`
+service environment. No new service, port, container, network, or database
+is added; PostgreSQL and Redis configuration is untouched. Set the values
+in the deployment environment (Dokploy secrets), redeploy, then point
+Hermes at `https://<bms-origin>/api/mcp`.
 
 ## Hermes configuration (conceptual)
-
-Point the Hermes MCP client at the streaming HTTP endpoint:
 
 ```jsonc
 {
@@ -169,39 +242,20 @@ Point the Hermes MCP client at the streaming HTTP endpoint:
 }
 ```
 
-For human approvals from Telegram, the Hermes *gateway* (not the model)
-must, after authenticating the Telegram sender and checking its admin
-allowlist, mint an assertion for that administrator's BMS user id and
-attach it to the `approve_pending_change` / `reject_pending_change` calls
-as `x-bms-actor-assertion`. Approval prompts in Telegram should show the
-exact reference (`APR-…`) and the preview from `get_pending_approval` —
-never a bare yes/no.
-
-## Key rotation
-
-1. Generate a new `BMS_AGENT_API_KEY`; set `BMS_AGENT_API_KEY_PREVIOUS` to
-   the current key and `BMS_AGENT_API_KEY` to the new one; redeploy/restart.
-2. Switch Hermes to the new key; verify a tools/list call.
-3. Remove `BMS_AGENT_API_KEY_PREVIOUS`; redeploy/restart.
-4. Assertion secret rotation is zero-downtime-hostile by design (assertions
-   live ≤ 300 s): set the new `BMS_AGENT_ASSERTION_SECRET` on both sides in
-   the same change window; in-flight assertions simply expire.
-
-No MCP secret is ever logged, returned in a tool result, or exposed to the
-browser. Service keys are compared via SHA-256 digests with
-`timingSafeEqual`.
+Approval prompts shared with the administrator should include the exact
+reference (`APR-…`) and the preview from `get_pending_approval` — the
+decision itself happens in BMS, never in chat.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
 | `503 INTERNAL_ERROR` "endpoint is disabled" | `BMS_AGENT_API_KEY` unset | Configure env (above) |
-| `503` "agent service user missing" | `BMS_AGENT_USER_ID` unset/not found | Create the service user, set the id |
 | `401 UNAUTHENTICATED` on every call | wrong/rotated key | Check rotation state both sides |
-| `401` only on approve/reject | assertion missing/invalid/expired/replayed | Gateway must mint a fresh assertion per decision; check clock sync (≤300 s lifetime) |
-| `APPROVAL_REQUIRED` | service identity calling a decision tool | Expected without assertion — approve via gateway assertion or `/approvals` UI |
-| `FORBIDDEN` on read tools | service user lacks the underlying BMS permission (or store assignment) | Adjust the service user's roles, not the tool |
+| `FORBIDDEN` from a tool | capability or underlying BMS permission | Adjust deployment config/code — tool descriptions never authorize |
+| `VALIDATION_ERROR` on prepare | unknown/forbidden field, or empty change | Send only allowlisted fields |
 | `RESOURCE_VERSION_CONFLICT` / item `CONFLICTED` | product changed after proposal | Re-propose against current data; never force |
 | `APPROVAL_EXPIRED` | proposal older than `BMS_APPROVAL_TTL_HOURS` | Create a fresh proposal |
 | `429 RATE_LIMITED` | per-minute budget exhausted | Slow down; raise `BMS_MCP_RATE_LIMIT_PER_MINUTE` if legitimate |
-| Tools list empty/connection resets | TLS/proxy or origin allowlist | MCP is plain Streamable HTTP POST; ensure the proxy forwards `/api/mcp` and JSON bodies |
+| External image candidates empty | provider unreachable/rate-limited | Library results still return; retry later |
+| Connection resets | TLS/proxy or origin allowlist | MCP is plain Streamable HTTP POST; ensure the proxy forwards `/api/mcp` with JSON bodies intact |

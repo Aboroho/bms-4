@@ -99,6 +99,9 @@ function GalleryPreview({ preview }: { preview: Record<string, unknown> }) {
                       <AlertTriangle className="size-3" /> imported on approval
                     </span>
                   ) : null}
+                  {external && !image.source ? (
+                    <span className="mt-0.5 block text-xs text-muted-foreground">Licence unverified — no source metadata proposed</span>
+                  ) : null}
                 </figcaption>
               </figure>
             );

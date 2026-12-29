@@ -1,34 +1,101 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
-import { loadUser, type SessionUser } from '@/lib/auth/session';
-import { consumeAssertionNonce, verifyActorAssertion } from './assertion';
+
+import { prisma } from '@/lib/db';
+import type { PermissionKey } from '@/lib/permissions/catalogue';
+import type { SessionUser, StoreRoleAssignment } from '@/lib/auth/session';
 import { McpAuthError } from './errors';
 
 /**
- * MCP request authentication.
+ * MCP authentication — single dedicated service API key.
  *
- * Two independent credentials, never conflated:
- *  1. Service credential (Hermes → BMS): `Authorization: Bearer <key>` or
- *     `x-bms-agent-token`, compared in constant time against
- *     `BMS_AGENT_API_KEY` (plus `BMS_AGENT_API_KEY_PREVIOUS` during rotation).
- *     Compared as SHA-256 digests so length differences leak nothing.
- *  2. Human identity assertion (gateway-signed, see assertion.ts): proves
- *     WHICH administrator is acting. Without it the effective actor is the
- *     configured agent service user (`BMS_AGENT_USER_ID`), which can read
- *     and propose but can never approve/execute (enforced in the tool layer
- *     and again in the approval engine).
+ * The agent serves one administrator; Telegram bot access control lives in
+ * the Hermes/Telegram configuration, outside BMS. BMS therefore does NOT
+ * identify Telegram users, does NOT require signed identity assertions,
+ * and does NOT need a BMS user account for the agent. Every request must
+ * present `Authorization: Bearer <key>` (or `x-bms-agent-token`), compared
+ * in constant time (SHA-256 digests, so length leaks nothing) against
+ * `BMS_AGENT_API_KEY` — plus `BMS_AGENT_API_KEY_PREVIOUS` while a rotation
+ * window is open. Secrets never enter logs or responses.
  *
- * Secrets never enter logs; failures return stable codes only.
+ * Tool services run as a synthetic in-memory actor (`createAgentActor`):
+ * no database user exists for the agent. The actor is deliberately NOT a
+ * super-admin — it carries only the read/propose permissions the agent's
+ * fixed query set needs, and approvals it creates are recorded with
+ * actorType AGENT and approved/executed later by authenticated BMS
+ * administrators through the approval interface.
  */
+
+export const AGENT_ACTOR_ID = 'bms-agent';
+export const AGENT_ACTOR_LABEL = 'BMS Agent (MCP)';
 
 export type McpActorContext = {
   actor: SessionUser;
-  actorKind: 'AGENT_SERVICE' | 'HUMAN';
-  /** Verified Telegram user id when a human assertion was presented. */
-  telegramUserId: string | null;
   correlationId: string;
 };
 
-export const ASSERTION_HEADER = 'x-bms-actor-assertion';
+const AGENT_GLOBAL_PERMISSIONS: PermissionKey[] = [
+  'products.view',
+  'products.lookup',
+  'products.content.edit',
+  'products.media.manage',
+  'costs.view',
+  'approvals.view',
+];
+
+/** Store-scoped read keys the agent actor holds in every store. */
+const AGENT_STORE_PERMISSIONS: PermissionKey[] = [
+  'inventory.stock.view',
+  'inventory.view',
+  'inventory.racks.view',
+  'reports.sales.view',
+  'reports.purchases.view',
+  'reports.inventory.view',
+];
+
+export function createAgentActor(storeRoles: StoreRoleAssignment[] = []): SessionUser {
+  const permissions = new Set<PermissionKey>(AGENT_GLOBAL_PERMISSIONS);
+  return {
+    id: AGENT_ACTOR_ID,
+    name: AGENT_ACTOR_LABEL,
+    email: '',
+    username: 'bms-agent',
+    phone: null,
+    image: null,
+    isSuperAdmin: false,
+    globalRoleId: null,
+    globalRoleName: 'BMS Agent',
+    globalPermissions: permissions,
+    globalDirectPermissions: permissions,
+    storeRoles,
+    activeStoreId: null,
+    mustChangePassword: false,
+    themePreference: null,
+  };
+}
+
+/**
+ * The agent reads across ALL stores. Queries that resolve visibility from
+ * store roles (stock, racks) receive a per-request actor whose roles cover
+ * every active store with read-only inventory/report keys. Built from the
+ * live store list so new stores are covered automatically; ordinary staff
+ * store scoping is untouched.
+ */
+export async function createAllStoreAgentActor(): Promise<SessionUser> {
+  const stores = await prisma.store.findMany({
+    where: { isActive: true },
+    select: { id: true, name: true },
+    orderBy: { name: 'asc' },
+  });
+  const permissions = new Set<PermissionKey>(AGENT_STORE_PERMISSIONS);
+  const storeRoles: StoreRoleAssignment[] = stores.map((store) => ({
+    storeId: store.id,
+    roleId: 'bms-agent',
+    roleName: 'BMS Agent (all stores)',
+    permissions,
+    directPermissions: permissions,
+  }));
+  return createAgentActor(storeRoles);
+}
 
 function digest(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest();
@@ -55,10 +122,10 @@ export function extractServiceToken(headers: Headers): string | null {
   return headers.get('x-bms-agent-token')?.trim() || null;
 }
 
-export async function authenticateMcpRequest(
+export function authenticateMcpRequest(
   headers: Headers,
   env: Record<string, string | undefined> = process.env,
-): Promise<McpActorContext> {
+): McpActorContext {
   const correlationId = headers.get('x-request-id')?.trim().slice(0, 80) || randomUUID();
 
   if (!env.BMS_AGENT_API_KEY?.trim()) {
@@ -67,43 +134,12 @@ export async function authenticateMcpRequest(
   if (!serviceTokenAccepted(extractServiceToken(headers), env)) {
     throw new McpAuthError('UNAUTHENTICATED', 'A valid BMS agent service credential is required.', 401);
   }
-
-  const assertion = headers.get(ASSERTION_HEADER)?.trim();
-  if (assertion) {
-    const secret = env.BMS_AGENT_ASSERTION_SECRET?.trim();
-    if (!secret) {
-      throw new McpAuthError('UNAUTHENTICATED', 'Identity assertions are not enabled on this deployment.', 401);
-    }
-    const claims = verifyActorAssertion(assertion, secret, {
-      issuer: env.BMS_AGENT_ASSERTION_ISSUER?.trim() || undefined,
-      audience: env.BMS_AGENT_ASSERTION_AUDIENCE?.trim() || undefined,
-    });
-    await consumeAssertionNonce(claims);
-    const actor = await loadUser(claims.bmsUserId);
-    if (!actor) {
-      throw new McpAuthError('UNAUTHENTICATED', 'The asserted BMS user does not exist or is inactive.', 401);
-    }
-    return { actor, actorKind: 'HUMAN', telegramUserId: claims.sub, correlationId };
-  }
-
-  const agentUserId = env.BMS_AGENT_USER_ID?.trim();
-  if (!agentUserId) {
-    throw new McpAuthError(
-      'INTERNAL_ERROR',
-      'The MCP endpoint is not configured: BMS_AGENT_USER_ID (agent service user) is missing.',
-      503,
-    );
-  }
-  const actor = await loadUser(agentUserId);
-  if (!actor) {
-    throw new McpAuthError('INTERNAL_ERROR', 'The configured MCP agent service user does not exist or is inactive.', 503);
-  }
-  return { actor, actorKind: 'AGENT_SERVICE', telegramUserId: null, correlationId };
+  return { actor: createAgentActor(), correlationId };
 }
 
 /**
  * Fixed-window rate limiting per actor (in-memory, per instance). The
- * deployment is a single BMS instance; the limit is a abuse brake, not a
+ * deployment is a single BMS instance; the limit is an abuse brake, not a
  * distributed quota. Limit: BMS_MCP_RATE_LIMIT_PER_MINUTE (default 120).
  */
 const buckets = new Map<string, number[]>();

@@ -7,11 +7,13 @@ import { createProduct, updateProductContent } from '@/features/catalogue/server
 import {
   applyApprovalRequest,
   approveApprovalItem,
+  approveApprovalItems,
   approveApprovalRequest,
   cancelApprovalRequest,
   createApprovalRequest,
   getApprovalRequest,
   rejectApprovalItem,
+  rejectApprovalItems,
   rejectApprovalRequest,
 } from '@/features/approvals/server';
 import { ApprovalExpiredError } from '@/features/approvals/domain/errors';
@@ -341,6 +343,73 @@ describe('decisions and execution', () => {
     expect(after.title).toBe('Race Winner');
     const appliedEvents = (await eventTypes(view.reference)).filter((t) => t === 'APPLICATION_SUCCEEDED');
     expect(appliedEvents).toHaveLength(1);
+  });
+
+  it('bulk-approves an explicit selection and leaves unselected items untouched', async () => {
+    const category = await createCategory(prisma);
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const created = await createProduct(admin, productInput(category.id, { title: unique('Bulk') }));
+      ids.push(created.id);
+    }
+    const view = await createApprovalRequest(requester, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: ids.map((id, i) => ({ productId: id, title: `Bulk Updated ${i}` })),
+    });
+    const [a, b, c] = view.items;
+
+    const report = await approveApprovalItems(approver, {
+      reference: view.reference,
+      itemIds: [a!.id, b!.id],
+    });
+    expect(report.decidedItemIds).toEqual([a!.id, b!.id]);
+    expect(report.skipped).toEqual([]);
+
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.status).toBe('PARTIALLY_APPROVED');
+    expect(after.items.find((i) => i.id === a!.id)?.status).toBe('APPROVED');
+    expect(after.items.find((i) => i.id === b!.id)?.status).toBe('APPROVED');
+    expect(after.items.find((i) => i.id === c!.id)?.status).toBe('PENDING');
+
+    // Re-selecting an already-decided item reports it skipped; the still
+    // pending selected item is decided.
+    const second = await approveApprovalItems(approver, {
+      reference: view.reference,
+      itemIds: [a!.id, c!.id],
+    });
+    expect(second.decidedItemIds).toEqual([c!.id]);
+    expect(second.skipped).toEqual([{ itemId: a!.id, reason: expect.stringContaining('no longer pending') }]);
+
+    const applied = await applyApprovalRequest(approver, { reference: view.reference });
+    expect(applied.outcomes.filter((o) => o.status === 'APPLIED')).toHaveLength(3);
+  });
+
+  it('bulk-rejects an explicit selection with a recorded reason', async () => {
+    const category = await createCategory(prisma);
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const created = await createProduct(admin, productInput(category.id, { title: unique('BulkRej') }));
+      ids.push(created.id);
+    }
+    const view = await createApprovalRequest(requester, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: ids.map((id, i) => ({ productId: id, title: `Bulk Reject ${i}` })),
+    });
+    const [a, b] = view.items;
+
+    const report = await rejectApprovalItems(approver, {
+      reference: view.reference,
+      itemIds: [b!.id],
+      reason: 'Second item has wrong copy',
+    });
+    expect(report.decidedItemIds).toEqual([b!.id]);
+
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items.find((i) => i.id === a!.id)?.status).toBe('PENDING');
+    expect(after.items.find((i) => i.id === b!.id)?.status).toBe('REJECTED');
+    expect(await eventTypes(view.reference)).toContain('ITEM_REJECTED');
   });
 
   it('scopes visibility: requester and approvals.view holders only', async () => {

@@ -192,6 +192,7 @@ export async function salesByProduct(filters: ReportFilters, range: ReportRange,
     sku: string;
     variantLabel: string | null;
     units: bigint | number;
+    realisedUnits: bigint | number;
     discounts: Prisma.Decimal | string | number;
     net: Prisma.Decimal | string | number;
   }>>(Prisma.sql`
@@ -199,6 +200,7 @@ export async function salesByProduct(filters: ReportFilters, range: ReportRange,
            MIN(l."sku") AS sku,
            MIN(l."variantLabel") AS "variantLabel",
            COALESCE(SUM(l."quantity"), 0) AS units,
+           COALESCE(SUM(CASE WHEN l."status" IN (${'DELIVERED'}::"OrderLineStatus", ${'EXCHANGED'}::"OrderLineStatus") AND l."quantity" > 0 THEN l."quantity" ELSE 0 END), 0) AS "realisedUnits",
            COALESCE(SUM(l."lineDiscount"), 0) AS discounts,
            COALESCE(SUM(CASE WHEN l."status" IN (${'DELIVERED'}::"OrderLineStatus", ${'EXCHANGED'}::"OrderLineStatus") AND l."quantity" > 0 THEN l."lineTotal" ELSE 0 END), 0) AS net
     FROM "OrderLine" l
@@ -214,11 +216,13 @@ export async function salesByProduct(filters: ReportFilters, range: ReportRange,
     sku: row.sku,
     variant: row.variantLabel,
     units: Number(row.units),
+    realisedUnits: Number(row.realisedUnits ?? 0),
     discounts: toStr(dec(row.discounts)),
     netSales: toStr(dec(row.net)),
   }));
   const net = rows.reduce((total, row) => total.plus(dec(row.net)), dec(0));
   const units = rows.reduce((total, row) => total + Number(row.units), 0);
+  const realisedUnits = rows.reduce((total, row) => total + Number(row.realisedUnits ?? 0), 0);
   const discountTotal = rows.reduce((total, row) => total.plus(dec(row.discounts)), dec(0));
   return {
     definition: reportBySlug(variant ? 'sales-by-variant' : 'sales-by-product')!,
@@ -232,7 +236,7 @@ export async function salesByProduct(filters: ReportFilters, range: ReportRange,
         { key: 'netSales', label: 'Net sales (realised)', numeric: true, money: true },
       ],
       rows: tableRows,
-      totals: { product: 'Total', sku: '', variant: null, units, discounts: toStr(discountTotal), netSales: toStr(net) },
+      totals: { product: 'Total', sku: '', variant: null, units, realisedUnits, discounts: toStr(discountTotal), netSales: toStr(net) },
     },
     headline: [
       { label: 'Net sales (realised)', value: net.toFixed(2) },

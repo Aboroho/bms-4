@@ -130,6 +130,76 @@ export async function approveApprovalRequest(
   return decideItems(actor, { ...input, itemIds: 'ALL_PENDING', verdict: 'APPROVED', batch: true });
 }
 
+export type BulkDecisionReport = {
+  reference: string;
+  decidedItemIds: string[];
+  skipped: Array<{ itemId: string; reason: string }>;
+  view: ApprovalRequestView;
+};
+
+/**
+ * Bulk decision over an explicit selection of items (the admin UI's
+ * multi-select). Partial-batch semantics: eligible PENDING items are
+ * decided together in one transaction per the normal guards (approver
+ * permission, four-eyes, expiry, hash re-verification); items that are no
+ * longer pending — or not on this request — are reported as skipped rather
+ * than silently approved or failing the whole selection. Unselected items
+ * are never touched.
+ */
+async function decideSelectedItems(
+  actor: SessionUser,
+  input: DecisionInput & { itemIds: string[]; verdict: 'APPROVED' | 'REJECTED'; reason?: string | null },
+): Promise<BulkDecisionReport> {
+  const requested = [...new Set(input.itemIds.map((id) => id.trim()).filter(Boolean))];
+  if (requested.length === 0) throw new ValidationError('Select at least one item to decide.');
+  if (requested.length > 50) throw new ValidationError('A bulk decision may cover at most 50 items.');
+
+  const { request, items } = await loadFreshApprovalRequest(input.reference);
+  assertApprover(actor, request.requestedById);
+  assertDecidable(request.status, request.expiresAt);
+
+  const byId = new Map(items.map((item) => [item.id, item]));
+  const eligible: string[] = [];
+  const skipped: Array<{ itemId: string; reason: string }> = [];
+  for (const itemId of requested) {
+    const item = byId.get(itemId);
+    if (!item) skipped.push({ itemId, reason: 'Not part of this request.' });
+    else if (item.status !== 'PENDING') skipped.push({ itemId, reason: `Item is ${item.status}, no longer pending.` });
+    else eligible.push(itemId);
+  }
+  if (eligible.length === 0) {
+    throw new ValidationError(
+      `None of the selected items can be decided: ${skipped.map((s) => s.reason).join(' ')}`,
+    );
+  }
+
+  const view = await decideItems(actor, {
+    reference: input.reference,
+    correlationId: input.correlationId ?? null,
+    itemIds: eligible,
+    verdict: input.verdict,
+    reason: input.reason ?? null,
+    batch: eligible.length > 1,
+  });
+  return { reference: view.reference, decidedItemIds: eligible, skipped, view };
+}
+
+/** Approve an explicit selection of pending items together. */
+export async function approveApprovalItems(
+  actor: SessionUser,
+  input: DecisionInput & { itemIds: string[] },
+): Promise<BulkDecisionReport> {
+  return decideSelectedItems(actor, { ...input, verdict: 'APPROVED' });
+}
+
+/** Reject an explicit selection of pending items together. */
+export async function rejectApprovalItems(
+  actor: SessionUser,
+  input: DecisionInput & { itemIds: string[]; reason?: string | null },
+): Promise<BulkDecisionReport> {
+  return decideSelectedItems(actor, { ...input, verdict: 'REJECTED' });
+}
+
 /** Reject the whole request: pending AND approved-but-unapplied items. */
 export async function rejectApprovalRequest(
   actor: SessionUser,

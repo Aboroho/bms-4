@@ -49,3 +49,11 @@ export const approvalItemDecisionSchema = z.object({
   reason: z.string().trim().max(500).nullish(),
   correlationId: z.string().trim().max(80).nullish(),
 });
+
+/** Explicit multi-item decision input used by the bulk-approval UI. */
+export const approvalBulkDecisionSchema = z.object({
+  reference: approvalReferenceSchema,
+  itemIds: z.array(approvalItemIdSchema).min(1).max(50),
+  reason: z.string().trim().max(500).nullish(),
+  correlationId: z.string().trim().max(80).nullish(),
+});

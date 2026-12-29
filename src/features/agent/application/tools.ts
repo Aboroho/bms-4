@@ -1,39 +1,53 @@
 import { getProductDetail, listProductGrid } from '@/features/catalogue/server';
 import {
-  applyApprovalRequest,
-  applyApprovedItem,
-  approveApprovalItem,
-  approveApprovalRequest,
   createApprovalRequest,
   createApprovalRequestSchema,
   getApprovalRequest,
-  rejectApprovalItem,
-  rejectApprovalRequest,
 } from '@/features/approvals/server';
-import { getVariantRackDetails } from '@/features/inventory/server';
-import { getMediaContext, searchMedia } from '@/features/media/server';
-import { getProductPurchaseHistory } from '@/features/purchases/server';
+import { getCustomer, listCustomers } from '@/features/customers/server';
+import { getVariantRackDetails, listMovements } from '@/features/inventory/server';
+import {
+  createMediaFolder,
+  getMediaContext,
+  importAssetFromUrl,
+  moveMediaAssets,
+  searchMedia,
+  toAssetDto,
+  uploadAssetBuffer,
+} from '@/features/media/server';
+import { getOrderDetail, getOrderDetailByCode, listOrders } from '@/features/orders/server';
+import { getProductPurchaseHistory, getPurchaseDetail, listPurchases } from '@/features/purchases/server';
 import {
   getRegionalProductDemand,
   salesByChannel,
   salesByProduct,
-  scopeReportFilters,
   type ReportFilters,
   type ReportRange,
 } from '@/features/reports/server';
 import { getProductInventoryView } from '@/features/stock/server';
-import { canAny, getStoresWithPermission, requireGlobalPermission } from '@/lib/auth/authorize';
-import type { PermissionKey } from '@/lib/permissions/catalogue';
+import { prisma } from '@/lib/db';
 import { businessDateKey } from '@/lib/dates';
-import { ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { NotFoundError, ValidationError } from '@/lib/errors';
+import { searchExternalProductImages } from '../infrastructure/image-search';
+import { createAllStoreAgentActor, type McpActorContext } from './auth';
 import { McpToolError } from './errors';
-import type { McpActorContext } from './auth';
 
 /**
- * MCP tool services. Every function calls existing BMS application services
- * (through feature server barrels) — no business rule is reimplemented and
- * no business table is mutated here. Read tools additionally strip fields
- * the agent must never see (costs, prices on stock rows, customer PII).
+ * MCP tool services (single-admin agent model).
+ *
+ * Authorization layers, all enforced server-side on every call:
+ *  1. service API key (auth.ts),
+ *  2. the central tool→capability map checked in mcp-server.ts `wrap()`,
+ *  3. the synthetic agent actor's own permissions inside BMS services.
+ *
+ * Reads are ALL-STORE: filters are passed explicitly (never derived from a
+ * staff user's store assignments), and inventory visibility uses an actor
+ * whose roles cover every active store. Writes are limited to (a) approval
+ * proposals for product content/media and (b) the three narrow media
+ * library operations. The agent can never approve or execute proposals —
+ * decisions happen in the BMS approval interface by an authenticated
+ * administrator. No business table is mutated directly here; everything
+ * delegates to existing feature application services.
  */
 
 type RangeInput = { from?: string; to?: string };
@@ -55,54 +69,92 @@ function dateRange(input: RangeInput): ReportRange {
   return { from, to };
 }
 
-function scopedFilters(ctx: McpActorContext, input: { storeId?: string | null; channel?: string | null; categoryId?: string | null }): ReportFilters {
-  return scopeReportFilters(ctx.actor, {
+/** Explicit report filters: all stores unless the caller narrows by store. */
+function allStoreFilters(input: { storeId?: string | null; channel?: string | null; categoryId?: string | null }): ReportFilters {
+  return {
     storeIds: input.storeId ? [input.storeId] : undefined,
     channel: input.channel ?? undefined,
     categoryId: input.categoryId ?? undefined,
-  });
+  };
 }
 
-function requireAnyStorePermission(ctx: McpActorContext, key: PermissionKey): void {
-  if (!ctx.actor.isSuperAdmin && getStoresWithPermission(ctx.actor, key).length === 0) {
-    throw new ForbiddenError(`This actor cannot read this data (requires ${key} in at least one store).`);
+function pageParams(input: { page?: number; pageSize?: number }, defaultSize = 20, maxSize = 50) {
+  return {
+    page: Math.max(1, input.page ?? 1),
+    pageSize: Math.min(Math.max(1, input.pageSize ?? defaultSize), maxSize),
+  };
+}
+
+function iso(value: unknown): string | null {
+  if (value instanceof Date) return value.toISOString();
+  return typeof value === 'string' ? value : null;
+}
+
+function money(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const n = typeof value === 'object' && value !== null && 'toFixed' in value ? Number(value) : Number(value);
+  return Number.isFinite(n) ? n.toFixed(2) : String(value);
+}
+
+/**
+ * Exact SKU resolution — never a fuzzy first hit.
+ * Matches exact base SKU or exact variant SKU (case-insensitive).
+ * Throws NOT_FOUND when nothing matches exactly, and VALIDATION_ERROR
+ * when the SKU belongs to more than one product (ambiguous).
+ */
+export async function resolveExactProductSku(sku: string): Promise<{
+  productId: string;
+  variantId: string | null;
+  matched: 'BASE_SKU' | 'VARIANT_SKU';
+}> {
+  const wanted = sku.trim();
+  if (!wanted) throw new McpToolError('VALIDATION_ERROR', 'A non-empty SKU is required.');
+  const [bases, variants] = await Promise.all([
+    prisma.product.findMany({
+      where: { baseSku: { equals: wanted, mode: 'insensitive' } },
+      select: { id: true },
+    }),
+    prisma.productVariant.findMany({
+      where: { sku: { equals: wanted, mode: 'insensitive' } },
+      select: { id: true, productId: true },
+    }),
+  ]);
+  const productIds = new Set<string>([
+    ...bases.map((b) => b.id),
+    ...variants.map((v) => v.productId),
+  ]);
+  if (productIds.size === 0) {
+    throw new McpToolError('NOT_FOUND', `No product or variant has the exact SKU "${wanted}".`, 404);
   }
-}
-
-function requireHuman(ctx: McpActorContext): void {
-  if (ctx.actorKind !== 'HUMAN') {
+  if (productIds.size > 1) {
     throw new McpToolError(
-      'APPROVAL_REQUIRED',
-      'This tool requires a verified human identity assertion from the Hermes gateway. The agent service identity can propose and read, but never approve or execute its own proposals.',
-      403,
+      'VALIDATION_ERROR',
+      `SKU "${wanted}" is ambiguous: it matches ${productIds.size} different products. Refine the SKU or use a productId.`,
     );
   }
-}
-
-/** Resolve an exact variant/base SKU to a product id via catalogue search. */
-async function resolveProductIdBySku(sku: string): Promise<string | null> {
-  const grid = await listProductGrid({ q: sku, status: 'ACTIVE', page: 1, pageSize: 10 });
-  const exact = grid.rows.find((row) => row.baseSku.toLowerCase() === sku.toLowerCase());
-  return (exact ?? grid.rows[0])?.id ?? null;
+  const productId = [...productIds][0]!;
+  const variant = variants.find((v) => v.productId === productId);
+  return {
+    productId,
+    variantId: variant?.id ?? null,
+    matched: variant ? 'VARIANT_SKU' : 'BASE_SKU',
+  };
 }
 
 // ---------------------------------------------------------------------------
-// Products
+// Products (all-store reads; pricing + cost included for the administrator)
 // ---------------------------------------------------------------------------
 
 export async function searchProducts(
   ctx: McpActorContext,
   input: { query?: string; categoryId?: string; status?: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; page?: number; pageSize?: number },
 ) {
-  if (!canAny(ctx.actor, 'products.view', 'products.lookup')) {
-    throw new ForbiddenError('This actor cannot search products (requires products.view or products.lookup).');
-  }
-  const pageSize = Math.min(Math.max(1, input.pageSize ?? 20), 50);
+  const { page, pageSize } = pageParams(input);
   const grid = await listProductGrid({
     q: input.query?.trim() || undefined,
     status: input.status ?? 'ACTIVE',
     categoryId: input.categoryId || undefined,
-    page: Math.max(1, input.page ?? 1),
+    page,
     pageSize,
   });
   return {
@@ -114,6 +166,8 @@ export async function searchProducts(
       categoryName: row.categoryName,
       brandName: row.brandName,
       primaryImageUrl: row.primaryImage,
+      price: row.price ?? null,
+      priceRange: row.priceRange ?? null,
     })),
     total: grid.total,
     counts: grid.counts,
@@ -121,10 +175,7 @@ export async function searchProducts(
 }
 
 export async function getProduct(ctx: McpActorContext, input: { productId: string }) {
-  requireGlobalPermission(ctx.actor, 'products.view');
   const product = await getProductDetail(input.productId, ctx.actor);
-  // Deliberately excludes prices and every cost field — the agent never
-  // sees commercial terms it does not need.
   return {
     id: product.id,
     title: product.title,
@@ -135,6 +186,8 @@ export async function getProduct(ctx: McpActorContext, input: { productId: strin
     version: product.version,
     category: product.category ? { id: product.category.id, name: product.category.name } : null,
     brand: product.brand,
+    sellingPrice: money(product.sellingPrice),
+    discountPrice: money(product.discountPrice),
     primaryImage: product.primaryImage,
     images: product.images.map((image) => ({ url: image.url, alt: image.alt, position: image.position })),
     shortDescription: product.shortDescription,
@@ -152,13 +205,345 @@ export async function getProduct(ctx: McpActorContext, input: { productId: strin
       label: variant.label,
       isActive: variant.isActive,
       imageUrl: variant.imageUrl,
+      sellingPrice: money(variant.sellingPrice),
+      discountPrice: money(variant.discountPrice),
+      cost: money(variant.stockItem?.currentCost ?? null),
       stockItemId: variant.stockItem?.id ?? null,
+    })),
+    stockItems: product.stockItems.map((item) => ({
+      id: item.id,
+      sku: item.sku,
+      cost: money(item.currentCost),
     })),
   };
 }
 
 // ---------------------------------------------------------------------------
-// Proposals + approvals
+// Orders (all-store reads)
+// ---------------------------------------------------------------------------
+
+const ORDER_STATUSES = [
+  'PENDING', 'CONFIRMED', 'PRE_ORDER', 'ON_HOLD', 'READY_TO_DISPATCH', 'PACKAGED',
+  'DISPATCHED', 'DELIVERED', 'RETURN_PROCESSING', 'EXCHANGE_PROCESSING', 'RETURNED',
+  'EXCHANGED', 'DAMAGED', 'LOST', 'CANCELLED', 'PD_PROCESSING',
+] as const;
+
+type OrderListRowLike = Record<string, unknown> & {
+  id: string;
+  code: string;
+  status: string;
+  channel: string;
+};
+
+function mapOrderListRow(row: OrderListRowLike) {
+  const collections = (row.collections as Array<{ amount: unknown }> | undefined) ?? [];
+  const collected = collections.reduce((acc, c) => acc + Number(c.amount ?? 0), 0);
+  const consignment = row.consignment as { consignmentId?: string; trackingCode?: string; provider?: string } | null | undefined;
+  return {
+    id: row.id,
+    code: row.code,
+    status: row.status,
+    channel: row.channel,
+    storeId: (row.storeId as string | undefined) ?? null,
+    customerName: row.customerName ?? null,
+    customerPhone: row.customerPhone ?? null,
+    customerAltPhone: row.customerAltPhone ?? null,
+    orderDate: iso(row.orderDate),
+    createdAt: iso(row.createdAt),
+    courierStatus: row.courierStatus ?? null,
+    settlementStatus: row.settlementStatus ?? null,
+    collectableAmount: money((row.collectable as { amount?: unknown } | null | undefined)?.amount),
+    collectedAmount: collected.toFixed(2),
+    consignmentId: consignment?.consignmentId ?? null,
+    trackingCode: consignment?.trackingCode ?? null,
+    courierProvider: consignment?.provider ?? null,
+    deliveryDistrict: row.deliveryDistrict ?? null,
+    deliveryUpazila: row.deliveryUpazila ?? null,
+    isExchange: Boolean(row.isExchange),
+  };
+}
+
+export async function searchOrders(
+  ctx: McpActorContext,
+  input: {
+    query?: string;
+    status?: string;
+    storeId?: string;
+    channel?: string;
+    phone?: string;
+    customerName?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    pageSize?: number;
+  },
+) {
+  void ctx;
+  const { page, pageSize } = pageParams(input);
+  const status = input.status && input.status !== 'ALL'
+    ? (ORDER_STATUSES as readonly string[]).includes(input.status) ? input.status : null
+    : null;
+  if (input.status && input.status !== 'ALL' && !status) {
+    throw new ValidationError(`Unknown order status "${input.status}".`);
+  }
+  const result = await listOrders({
+    q: input.query?.trim() || undefined,
+    status: (status as never) ?? undefined,
+    storeId: input.storeId || undefined,
+    channel: input.channel || undefined,
+    phone: input.phone?.trim() || undefined,
+    customerName: input.customerName?.trim() || undefined,
+    from: input.from,
+    to: input.to,
+    page,
+    pageSize,
+  });
+  return {
+    orders: result.rows.map((row) => mapOrderListRow(row as unknown as OrderListRowLike)),
+    total: result.total,
+    page,
+    pageSize,
+  };
+}
+
+export async function getOrder(
+  ctx: McpActorContext,
+  input: { orderId?: string; code?: string },
+) {
+  void ctx;
+  if (!input.orderId && !input.code) {
+    throw new ValidationError('Provide orderId or code.');
+  }
+  const order = input.orderId ? await getOrderDetail(input.orderId) : await getOrderDetailByCode(input.code!);
+  const o = order as unknown as Record<string, unknown>;
+  const lines = ((o.lines as Array<Record<string, unknown>>) ?? []).map((line) => ({
+    id: line.id,
+    sku: line.sku ?? null,
+    productTitle: line.productTitle ?? null,
+    variantLabel: line.variantLabel ?? null,
+    quantity: line.quantity ?? null,
+    listPrice: money(line.listPrice),
+    unitPrice: money(line.unitPrice),
+    productCostSnapshot: money(line.productCostSnapshot),
+    discountType: line.discountType ?? null,
+    discountValue: money(line.discountValue),
+    lineDiscount: money(line.lineDiscount),
+    lineTotal: money(line.lineTotal),
+    status: line.status ?? null,
+    returnedQuantity: line.returnedQuantity ?? null,
+    exchangedQuantity: line.exchangedQuantity ?? null,
+    productId: (line.stockItem as { productId?: string } | null | undefined)?.productId ?? null,
+  }));
+  const consignment = (o.consignment ?? null) as Record<string, unknown> | null;
+  const deliveries = (o.deliveries as Array<Record<string, unknown>> | undefined) ?? [];
+  const firstDelivery = deliveries[0] ?? null;
+  return {
+    id: o.id,
+    code: o.code,
+    status: o.status,
+    channel: o.channel,
+    orderDate: iso(o.orderDate),
+    createdAt: iso(o.createdAt),
+    confirmedAt: iso(o.confirmedAt),
+    dispatchedAt: iso(o.dispatchedAt),
+    deliveredAt: iso(o.deliveredAt),
+    cancelledAt: iso(o.cancelledAt),
+    cancelReason: o.cancelReason ?? null,
+    store: o.store ?? null,
+    customer: o.customer ?? null,
+    customerName: o.customerName ?? null,
+    customerPhone: o.customerPhone ?? null,
+    customerAltPhone: o.customerAltPhone ?? null,
+    deliveryAddress: o.deliveryAddress ?? null,
+    deliveryDistrict: o.deliveryDistrict ?? null,
+    deliveryUpazila: o.deliveryUpazila ?? null,
+    financials: {
+      grossAmount: money(o.grossAmount),
+      lineDiscountTotal: money(o.lineDiscountTotal),
+      orderDiscountAmount: money(o.orderDiscountAmount),
+      deliveryCharge: money(o.deliveryCharge),
+      collectableAmount: money((o.collectable as { amount?: unknown } | null | undefined)?.amount),
+      collections: ((o.collections as Array<Record<string, unknown>>) ?? []).map((c) => ({
+        id: c.id, amount: money(c.amount), source: c.source ?? null,
+        paymentMethod: c.paymentMethod ?? null, externalRef: c.externalRef ?? null, collectedAt: iso(c.collectedAt),
+      })),
+      charges: ((o.charges as Array<Record<string, unknown>>) ?? []).map((c) => ({
+        id: c.id, amount: money(c.amount), chargeType: c.chargeType ?? null, chargedAt: iso(c.chargedAt),
+      })),
+    },
+    courier: {
+      courierStatus: o.courierStatus ?? null,
+      settlementStatus: o.settlementStatus ?? null,
+      consignmentId: consignment?.consignmentId ?? firstDelivery?.consignmentId ?? null,
+      trackingCode: consignment?.trackingCode ?? firstDelivery?.trackingCode ?? null,
+      provider: consignment?.provider ?? firstDelivery?.provider ?? null,
+      deliveries: deliveries.map((d) => ({
+        id: d.id, consignmentId: d.consignmentId ?? null, trackingCode: d.trackingCode ?? null,
+        provider: d.provider ?? null, status: d.status ?? null, createdAt: iso(d.createdAt),
+      })),
+    },
+    lines,
+    statusHistory: ((o.statusHistory as Array<Record<string, unknown>>) ?? []).map((h) => ({
+      fromStatus: h.fromStatus ?? null, toStatus: h.toStatus ?? null, scope: h.scope ?? null,
+      quantity: h.quantity ?? null, reason: h.reason ?? null, actorName: h.actorName ?? null, createdAt: iso(h.createdAt),
+    })),
+    returns: o.returns ?? null,
+    refunds: o.refunds ?? null,
+    isExchange: Boolean(o.isExchange),
+    originalOrderId: o.originalOrderId ?? null,
+    labels: o.labels ?? null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Customers (all-store reads; no authentication/security fields exist here)
+// ---------------------------------------------------------------------------
+
+export async function searchCustomers(
+  ctx: McpActorContext,
+  input: { query?: string; status?: 'ALL' | 'ACTIVE' | 'INACTIVE' | 'ARCHIVED'; page?: number; pageSize?: number },
+) {
+  void ctx;
+  const { page, pageSize } = pageParams(input);
+  const result = await listCustomers({
+    q: input.query?.trim() || undefined,
+    status: input.status ?? 'ALL',
+    page,
+    pageSize,
+  }) as unknown as { rows?: Array<Record<string, unknown>>; total?: number; customers?: Array<Record<string, unknown>> };
+  const rows = result.rows ?? result.customers ?? [];
+  return {
+    customers: rows.map((row) => ({
+      id: row.id,
+      code: row.code ?? null,
+      name: row.name ?? null,
+      primaryPhone: row.primaryPhone ?? null,
+      altPhone: row.altPhone ?? null,
+      status: row.status ?? null,
+      orderCount: row.orderCount ?? null,
+      lastOrderAt: iso(row.lastOrderAt),
+      totalPurchaseValue: money(row.totalPurchaseValue ?? row.revenue ?? row.totalSpent),
+    })),
+    total: result.total ?? rows.length,
+    page,
+    pageSize,
+  };
+}
+
+export async function getCustomerTool(ctx: McpActorContext, input: { customerId: string }) {
+  void ctx;
+  const customer = await getCustomer(input.customerId);
+  const recent = customer.primaryPhone
+    ? await listOrders({ phone: customer.primaryPhone, page: 1, pageSize: 10 }).catch(() => null)
+    : null;
+  return {
+    id: customer.id,
+    code: customer.code,
+    name: customer.name,
+    primaryPhone: customer.primaryPhone,
+    altPhone: customer.altPhone,
+    status: customer.status,
+    email: customer.email,
+    notes: customer.notes,
+    orderCount: customer.orderCount,
+    lastOrderAt: iso(customer.lastOrderAt),
+    defaultAddress: customer.defaultAddress,
+    addresses: customer.addresses,
+    recentOrders: recent ? recent.rows.map((row) => mapOrderListRow(row as unknown as OrderListRowLike)) : [],
+    recentOrdersTotal: recent?.total ?? 0,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Purchases (all-store reads; costs included for the administrator)
+// ---------------------------------------------------------------------------
+
+export async function searchPurchases(
+  ctx: McpActorContext,
+  input: { query?: string; status?: string; storeId?: string; vendorId?: string; page?: number; pageSize?: number },
+) {
+  void ctx;
+  const { page, pageSize } = pageParams(input);
+  const result = await listPurchases({
+    q: input.query?.trim() || undefined,
+    status: (input.status as never) ?? undefined,
+    storeId: input.storeId || undefined,
+    vendorId: input.vendorId || undefined,
+    page,
+    pageSize,
+  }) as unknown as { rows?: Array<Record<string, unknown>>; total?: number; purchases?: Array<Record<string, unknown>> };
+  const rows = result.rows ?? result.purchases ?? [];
+  return {
+    purchases: rows.map((row) => ({
+      id: row.id,
+      code: row.code ?? null,
+      status: row.status ?? null,
+      storeId: row.storeId ?? null,
+      vendorName: row.vendorName ?? null,
+      purchaseDate: iso(row.purchaseDate),
+      totalOrderedQuantity: row.totalOrderedQuantity ?? row.orderedQuantity ?? null,
+      totalReceivedQuantity: row.totalReceivedQuantity ?? row.receivedQuantity ?? null,
+      declaredTotal: money(row.declaredTotal),
+    })),
+    total: result.total ?? rows.length,
+    page,
+    pageSize,
+  };
+}
+
+export async function getPurchase(ctx: McpActorContext, input: { purchaseId: string }) {
+  void ctx;
+  // No user argument: the MCP capability layer already authorized this read,
+  // and the detail query's staff store check must not scope the agent.
+  const purchase = await getPurchaseDetail(input.purchaseId) as unknown as Record<string, unknown>;
+  const lines = ((purchase.lines as Array<Record<string, unknown>>) ?? []).map((line) => ({
+    id: line.id,
+    stockItemId: line.stockItemId ?? null,
+    snapshotTitle: line.snapshotTitle ?? null,
+    snapshotSku: line.snapshotSku ?? null,
+    snapshotVariantLabel: line.snapshotVariantLabel ?? null,
+    orderedQuantity: line.orderedQuantity ?? null,
+    receivedQuantity: line.receivedQuantity ?? null,
+    lostQuantity: line.lostQuantity ?? null,
+    extraReceivedQuantity: line.extraReceivedQuantity ?? null,
+    outstandingQuantity:
+      Number(line.orderedQuantity ?? 0) - Number(line.receivedQuantity ?? 0) - Number(line.lostQuantity ?? 0),
+    unitCost: money(line.unitCost),
+    lineTotal: money(line.lineTotal),
+    productId: (line.stockItem as { productId?: string } | null | undefined)?.productId ?? null,
+  }));
+  return {
+    id: purchase.id,
+    code: purchase.code,
+    status: purchase.status,
+    store: purchase.store ?? null,
+    storeId: purchase.storeId ?? null,
+    purchaseDate: iso(purchase.purchaseDate),
+    vendorName: purchase.vendorName ?? null,
+    vendor: purchase.vendor ?? null,
+    invoiceNo: purchase.invoiceNo ?? null,
+    declaredTotal: money(purchase.declaredTotal),
+    extraCharge: money(purchase.extraCharge),
+    completedAt: iso(purchase.completedAt),
+    lines,
+    receipts: ((purchase.receipts as Array<Record<string, unknown>>) ?? []).map((r) => ({
+      id: r.id,
+      code: r.code ?? null,
+      receivedAt: iso(r.receivedAt),
+      note: r.note ?? null,
+      lines: ((r.lines as Array<Record<string, unknown>>) ?? []).map((l) => ({
+        purchaseLineId: l.purchaseLineId ?? null,
+        quantity: l.quantity ?? null,
+        isExtraReceived: Boolean(l.isExtraReceived),
+        unitCost: money(l.unitCost),
+        snapshotSku: l.snapshotSku ?? null,
+      })),
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Product proposals (approval-store writes only — never direct mutation)
 // ---------------------------------------------------------------------------
 
 async function prepareProposal(
@@ -188,7 +573,7 @@ async function prepareProposal(
       title: item.title,
       preview: item.preview,
     })),
-    note: 'Nothing has been changed yet. An authorized approver must approve this exact proposal before it executes.',
+    note: 'Nothing has been changed yet. An administrator must review the preview and approve this exact proposal in the BMS approval interface before it executes.',
   };
 }
 
@@ -234,17 +619,26 @@ export async function prepareProductMediaUpdate(
   return prepareProposal(ctx, 'product.update_media', { ...input });
 }
 
+// ---------------------------------------------------------------------------
+// Media library (narrow direct operations) + image discovery
+// ---------------------------------------------------------------------------
+
 export async function searchProductImages(
   ctx: McpActorContext,
-  input: { query: string; limit?: number },
+  input: { query: string; limit?: number; externalLimit?: number },
 ) {
-  requireGlobalPermission(ctx.actor, 'products.media.manage');
   const limit = Math.min(Math.max(1, input.limit ?? 20), 50);
+  const externalLimit = Math.min(Math.max(0, input.externalLimit ?? 10), 50);
   const context = await getMediaContext();
-  const result = await searchMedia(context, input.query, 'images');
+  const [library, external] = await Promise.all([
+    searchMedia(context, input.query, 'images').catch(() => null),
+    externalLimit > 0
+      ? searchExternalProductImages(input.query, externalLimit)
+      : Promise.resolve([]),
+  ]);
   return {
-    note: 'Candidates are existing BMS media-library assets only. No external image search is performed, and inclusion here says nothing about commercial usage rights.',
-    images: result.assets.slice(0, limit).map((asset) => ({
+    note: 'libraryImages are existing BMS media assets. externalCandidates come from a licence-aware external provider: licence labels are provider-reported and UNVERIFIED — never treat inclusion as commercial-use permission. Importing an external candidate uses the protected media upload pipeline; the source metadata should be carried into the media proposal.',
+    libraryImages: (library?.assets ?? []).slice(0, limit).map((asset) => ({
       id: asset.id,
       filename: asset.filename,
       url: asset.url,
@@ -252,14 +646,121 @@ export async function searchProductImages(
       mimeType: asset.mimeType,
       sizeBytes: asset.sizeBytes,
     })),
+    externalCandidates: external.map((c) => ({
+      url: c.url,
+      sourcePageUrl: c.sourcePageUrl,
+      provider: c.provider,
+      title: c.title,
+      creator: c.creator,
+      attribution: c.attribution,
+      license: c.license,
+      licenseLabel: c.licenseLabel,
+      licenseVerified: c.licenseVerified,
+      width: c.width,
+      height: c.height,
+    })),
   };
 }
+
+export async function createMediaFolderTool(
+  ctx: McpActorContext,
+  input: { name: string; parentId?: string | null },
+) {
+  const context = await getMediaContext();
+  const folder = await createMediaFolder(ctx.actor, context, {
+    name: input.name,
+    parentId: input.parentId ?? null,
+  });
+  return {
+    id: folder.id,
+    name: folder.name,
+    path: folder.path,
+    parentId: folder.parentId,
+  };
+}
+
+const MAX_UPLOAD_BASE64_CHARS = 40_000_000; // ~30 MB decoded; settings enforce the real limit.
+
+export async function uploadMediaTool(
+  ctx: McpActorContext,
+  input: { filename: string; contentBase64: string; mimeType?: string; folderId?: string | null; altText?: string | null },
+) {
+  if (!input.contentBase64 || input.contentBase64.length > MAX_UPLOAD_BASE64_CHARS) {
+    throw new ValidationError('Uploaded content is empty or too large.');
+  }
+  const body = Buffer.from(input.contentBase64, 'base64');
+  if (body.byteLength === 0) throw new ValidationError('Uploaded content could not be decoded.');
+  const context = await getMediaContext();
+  const asset = await uploadAssetBuffer(ctx.actor, context, {
+    folderId: input.folderId ?? null,
+    filename: input.filename,
+    declaredMimeType: input.mimeType ?? 'application/octet-stream',
+    body,
+    altText: input.altText ?? null,
+  });
+  const dto = toAssetDto(asset, 0, context);
+  return {
+    id: dto.id,
+    filename: dto.filename,
+    url: dto.url,
+    mimeType: dto.mimeType,
+    sizeBytes: dto.sizeBytes,
+    folderId: dto.folderId,
+  };
+}
+
+export async function uploadMediaFromUrlTool(
+  ctx: McpActorContext,
+  input: { url: string; folderId?: string | null; filename?: string },
+) {
+  // Existing SSRF-safe importer: DNS/IP validation, redirect re-validation,
+  // size limits, timeouts, and content-signature checks all stay intact.
+  const context = await getMediaContext();
+  const asset = await importAssetFromUrl(ctx.actor, context, {
+    url: input.url,
+    folderId: input.folderId ?? null,
+    ...(input.filename ? { filename: input.filename } : {}),
+  });
+  const dto = toAssetDto(asset, 0, context);
+  return {
+    id: dto.id,
+    filename: dto.filename,
+    url: dto.url,
+    mimeType: dto.mimeType,
+    sizeBytes: dto.sizeBytes,
+    folderId: dto.folderId,
+    sourceUrl: input.url,
+  };
+}
+
+export async function moveMediaTool(
+  ctx: McpActorContext,
+  input: { assetIds: string[]; folderId?: string | null },
+) {
+  if (input.assetIds.length === 0 || input.assetIds.length > 50) {
+    throw new ValidationError('Move between 1 and 50 assets at a time.');
+  }
+  const context = await getMediaContext();
+  const moved = await moveMediaAssets(ctx.actor, context, {
+    assetIds: input.assetIds,
+    folderId: input.folderId ?? null,
+  });
+  return {
+    moved: moved.map((asset) => {
+      const dto = toAssetDto(asset, 0, context);
+      return { id: dto.id, filename: dto.filename, url: dto.url, folderId: dto.folderId };
+    }),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Approvals (read-only from MCP; decisions happen in the BMS interface)
+// ---------------------------------------------------------------------------
 
 export async function getPendingApproval(ctx: McpActorContext, input: { reference: string }) {
   const view = await getApprovalRequest(ctx.actor, input.reference);
   return {
     reference: view.reference,
-    reference_note: 'Approvals are referenced by this exact code in Telegram — never a generic yes.',
     feature: view.feature,
     actionType: view.actionType,
     source: view.source,
@@ -277,63 +778,24 @@ export async function getPendingApproval(ctx: McpActorContext, input: { referenc
       failureCode: item.failureCode,
       failureReason: item.failureReason,
     })),
+    note: 'Decisions are made by an administrator in the BMS approval interface (/approvals). The MCP service key cannot approve or execute proposals.',
   };
 }
 
-export async function approvePendingChange(
-  ctx: McpActorContext,
-  input: { reference: string; itemId?: string },
-) {
-  requireHuman(ctx);
-  if (input.itemId) {
-    await approveApprovalItem(ctx.actor, { reference: input.reference, itemId: input.itemId, correlationId: ctx.correlationId });
-    const outcome = await applyApprovedItem(ctx.actor, {
-      reference: input.reference,
-      itemId: input.itemId,
-      correlationId: ctx.correlationId,
-    });
-    return { reference: input.reference, outcomes: [outcome] };
-  }
-  await approveApprovalRequest(ctx.actor, { reference: input.reference, correlationId: ctx.correlationId });
-  const applied = await applyApprovalRequest(ctx.actor, { reference: input.reference, correlationId: ctx.correlationId });
-  return { reference: applied.reference, requestStatus: applied.requestStatus, outcomes: applied.outcomes };
-}
-
-export async function rejectPendingChange(
-  ctx: McpActorContext,
-  input: { reference: string; itemId?: string; reason?: string },
-) {
-  requireHuman(ctx);
-  const view = input.itemId
-    ? await rejectApprovalItem(ctx.actor, {
-        reference: input.reference,
-        itemId: input.itemId,
-        reason: input.reason ?? null,
-        correlationId: ctx.correlationId,
-      })
-    : await rejectApprovalRequest(ctx.actor, {
-        reference: input.reference,
-        reason: input.reason ?? null,
-        correlationId: ctx.correlationId,
-      });
-  return { reference: view.reference, status: view.status, itemCounts: view.itemCounts };
-}
-
 // ---------------------------------------------------------------------------
-// Sales / marketing research (read-only)
+// Sales / regional demand / marketing (read-only, all stores)
 // ---------------------------------------------------------------------------
 
 const METHODOLOGY =
-  'Sales semantics follow the BMS sales report: cancelled orders excluded; net sales = realised (DELIVERED/EXCHANGED) line totals; units = summed line quantities on non-cancelled orders.';
+  'Sales semantics follow the BMS sales report: cancelled orders excluded; orderedUnits = summed quantities on non-cancelled orders; realisedUnits/netSales count only DELIVERED/EXCHANGED lines (goods the customer kept).';
 
 export async function getSalesSummary(
   ctx: McpActorContext,
   input: RangeInput & { storeId?: string; channel?: string; categoryId?: string },
 ) {
-  requireAnyStorePermission(ctx, 'reports.sales.view');
+  void ctx;
   const range = dateRange(input);
-  const filters = scopedFilters(ctx, input);
-  const byChannel = await salesByChannel(filters, range);
+  const byChannel = await salesByChannel(allStoreFilters(input), range);
   return {
     range,
     methodology: METHODOLOGY,
@@ -343,24 +805,28 @@ export async function getSalesSummary(
   };
 }
 
+type SalesRow = Record<string, unknown>;
+
+function sumRows(rows: SalesRow[], key: string): number {
+  return rows.reduce((acc, row) => acc + Number(row[key] ?? 0), 0);
+}
+
 export async function getProductSales(
   ctx: McpActorContext,
   input: RangeInput & { productId?: string; variant?: boolean; storeId?: string; channel?: string; limit?: number },
 ) {
-  requireAnyStorePermission(ctx, 'reports.sales.view');
   const range = dateRange(input);
-  const filters = scopedFilters(ctx, input);
+  const filters = allStoreFilters(input);
   const variant = Boolean(input.productId) || Boolean(input.variant);
 
   let skus: Set<string> | null = null;
   if (input.productId) {
-    requireGlobalPermission(ctx.actor, 'products.view');
     const product = await getProductDetail(input.productId, ctx.actor);
     skus = new Set([product.baseSku, ...product.variants.map((v) => v.sku)]);
   }
 
   const current = await salesByProduct(filters, range, variant);
-  let rows = current.table.rows as Array<Record<string, unknown>>;
+  let rows = current.table.rows as SalesRow[];
   if (skus) rows = rows.filter((row) => skus!.has(String(row.sku)));
 
   const days = Math.round((Date.parse(range.to) - Date.parse(range.from)) / 86_400_000) + 1;
@@ -373,20 +839,28 @@ export async function getProductSales(
     { from: prevStart.toISOString().slice(0, 10), to: prevEnd.toISOString().slice(0, 10) },
     variant,
   );
-  let prevRows = previous.table.rows as Array<Record<string, unknown>>;
+  let prevRows = previous.table.rows as SalesRow[];
   if (skus) prevRows = prevRows.filter((row) => skus!.has(String(row.sku)));
-  const sum = (list: Array<Record<string, unknown>>, key: string) =>
-    list.reduce((acc, row) => acc + Number(row[key] ?? 0), 0);
 
   return {
     range,
     methodology: METHODOLOGY,
-    rows: rows.slice(0, Math.min(Math.max(1, input.limit ?? 50), 200)),
+    rows: rows.slice(0, Math.min(Math.max(1, input.limit ?? 50), 200)).map((row) => ({
+      product: row.product,
+      sku: row.sku,
+      variant: row.variant ?? null,
+      orderedUnits: Number(row.units ?? 0),
+      realisedUnits: Number(row.realisedUnits ?? 0),
+      discounts: row.discounts ?? '0',
+      realisedNetSales: String(row.netSales ?? '0'),
+    })),
     comparison: {
-      currentUnits: sum(rows, 'units'),
-      currentNetSales: sum(rows, 'netSales').toFixed(2),
-      previousUnits: sum(prevRows, 'units'),
-      previousNetSales: sum(prevRows, 'netSales').toFixed(2),
+      currentOrderedUnits: sumRows(rows, 'units'),
+      currentRealisedUnits: sumRows(rows, 'realisedUnits'),
+      currentRealisedNetSales: sumRows(rows, 'netSales').toFixed(2),
+      previousOrderedUnits: sumRows(prevRows, 'units'),
+      previousRealisedUnits: sumRows(prevRows, 'realisedUnits'),
+      previousRealisedNetSales: sumRows(prevRows, 'netSales').toFixed(2),
     },
   };
 }
@@ -395,73 +869,87 @@ export async function getRegionalDemand(
   ctx: McpActorContext,
   input: RangeInput & { productId?: string; groupBy?: 'district' | 'upazila'; storeId?: string; channel?: string },
 ) {
-  requireAnyStorePermission(ctx, 'reports.sales.view');
+  void ctx;
   const range = dateRange(input);
-  const filters = scopedFilters(ctx, input);
-  const rows = await getRegionalProductDemand(filters, range, {
+  const rows = await getRegionalProductDemand(allStoreFilters(input), range, {
     productId: input.productId ?? null,
     groupBy: input.groupBy ?? 'district',
   });
   return {
     range,
-    methodology: `${METHODOLOGY} Regions come from the delivery district/upazila snapshot on each order; no customer names, phones, or addresses are exposed.`,
+    methodology: `${METHODOLOGY} Regions come from the delivery district/upazila snapshot on each order; no customer names, phones, or addresses are exposed. Product filter applies to the order lines' stock items.`,
     rows,
   };
 }
+
+const MIN_REALISED_UNITS_FOR_CONFIDENCE = 25;
 
 export async function getMarketingRecommendations(
   ctx: McpActorContext,
   input: RangeInput & { limit?: number },
 ) {
-  requireAnyStorePermission(ctx, 'reports.sales.view');
   const range = dateRange(input);
-  const filters = scopedFilters(ctx, {});
+  const filters = allStoreFilters({});
   const limit = Math.min(Math.max(1, input.limit ?? 5), 10);
 
   const [byVariant, regional] = await Promise.all([
     salesByProduct(filters, range, true),
     getRegionalProductDemand(filters, range, { groupBy: 'district' }),
   ]);
-  const topRows = (byVariant.table.rows as Array<Record<string, unknown>>)
+  const allRows = byVariant.table.rows as SalesRow[];
+  const totalRealisedUnits = sumRows(allRows, 'realisedUnits');
+  const totalRealisedNet = sumRows(allRows, 'netSales');
+  const sufficientSample = totalRealisedUnits >= MIN_REALISED_UNITS_FOR_CONFIDENCE;
+
+  const topRows = allRows
     .filter((row) => Number(row.netSales ?? 0) > 0)
     .slice(0, limit);
 
   const recommendations = [];
   for (const row of topRows) {
     const sku = String(row.sku);
-    const productId = await resolveProductIdBySku(sku);
     let readiness: { hasPrimaryImage: boolean; hasDescription: boolean; availableUnits: number | null } = {
       hasPrimaryImage: false,
       hasDescription: false,
       availableUnits: null,
     };
-    if (productId) {
+    let resolutionNote: string | null = null;
+    try {
+      const resolved = await resolveExactProductSku(sku);
+      const allStoreActor = await createAllStoreAgentActor();
       const [detail, inventory] = await Promise.all([
-        getProductDetail(productId, ctx.actor).catch(() => null),
-        getProductInventoryView(ctx.actor, productId).catch(() => null),
+        getProductDetail(resolved.productId, ctx.actor).catch(() => null),
+        getProductInventoryView(allStoreActor, resolved.productId).catch(() => null),
       ]);
       readiness = {
         hasPrimaryImage: Boolean(detail?.primaryImage),
         hasDescription: Boolean(detail?.description?.trim()),
         availableUnits: inventory?.hasInventoryScope ? inventory.figures.available.visible : null,
       };
+    } catch (error) {
+      resolutionNote = error instanceof Error ? error.message : 'Exact SKU resolution failed; readiness unknown.';
     }
+    const orderedUnits = Number(row.units ?? 0);
+    const realisedUnits = Number(row.realisedUnits ?? 0);
     recommendations.push({
       product: row.product,
       sku,
       variant: row.variant ?? null,
-      unitsSold: Number(row.units ?? 0),
+      orderedUnits,
+      realisedUnits,
       realisedNetSales: String(row.netSales ?? '0'),
+      confidence: !sufficientSample ? 'low — insufficient realised sample in range' : realisedUnits >= 10 ? 'high' : 'medium',
       readiness,
       reasons: [
-        `Top realised seller in ${range.from}..${range.to}`,
+        `Realised seller in ${range.from}..${range.to}: ${realisedUnits} realised units / ${orderedUnits} ordered`,
+        ...(resolutionNote ? [resolutionNote] : []),
         readiness.hasPrimaryImage ? 'Has a primary image' : 'Missing a primary image — fix before promoting',
         readiness.hasDescription ? 'Has product copy' : 'Missing description — prepare content before promoting',
         readiness.availableUnits === null
-          ? 'Stock not visible to this actor'
+          ? 'Stock check unavailable'
           : readiness.availableUnits > 0
-            ? `${readiness.availableUnits} units available in visible stores`
-            : 'No available stock in visible stores — do not promote yet',
+            ? `${readiness.availableUnits} units available across all stores`
+            : 'No available stock in any store — do not promote yet',
       ],
       suggestedAngle: readiness.hasPrimaryImage && readiness.hasDescription && (readiness.availableUnits ?? 0) > 0
         ? 'Sales campaign using the existing primary image and product copy'
@@ -472,18 +960,26 @@ export async function getMarketingRecommendations(
   return {
     range,
     methodology: METHODOLOGY,
+    dataQuality: {
+      totalRealisedUnits,
+      totalRealisedNetSales: totalRealisedNet.toFixed(2),
+      sufficientSample,
+      note: sufficientSample
+        ? 'Realised sample meets the confidence threshold.'
+        : `Only ${totalRealisedUnits} realised units in range (threshold ${MIN_REALISED_UNITS_FOR_CONFIDENCE}) — treat rankings as indicative, not conclusive.`,
+    },
     topRegions: regional.slice(0, 3),
     recommendations,
     limitations: [
       'No advertising platform data is integrated: no ROAS, conversion, or campaign performance claims are made.',
       'Recommendations are advisory only; nothing is published and no budget is spent.',
-      'Stock figures cover only stores this actor may view inventory in.',
+      'Ordered units include undelivered orders; only realised units/net sales reflect kept goods.',
     ],
   };
 }
 
 // ---------------------------------------------------------------------------
-// Purchasing / replenishment (read-only)
+// Purchase recommendations (read-only, transparent formula, measured lead time)
 // ---------------------------------------------------------------------------
 
 function median(values: number[]): number | null {
@@ -503,14 +999,18 @@ export async function getPurchaseRecommendations(
     limit?: number;
   },
 ) {
-  requireAnyStorePermission(ctx, 'reports.purchases.view');
   const windowDays = Math.min(Math.max(1, input.windowDays ?? 30), 180);
   const safetyDays = Math.min(Math.max(0, input.safetyDays ?? 7), 90);
-  const range = dateRange({ to: businessDateKey(new Date()) });
-  const byVariant = await salesByProduct(scopedFilters(ctx, {}), range, true);
-  const allRows = byVariant.table.rows as Array<Record<string, unknown>>;
+  const today = businessDateKey(new Date());
+  const start = new Date(`${today}T00:00:00Z`);
+  start.setUTCDate(start.getUTCDate() - (windowDays - 1));
+  const range = dateRange({ from: start.toISOString().slice(0, 10), to: today });
+
+  const byVariant = await salesByProduct(allStoreFilters({}), range, true);
+  const allRows = byVariant.table.rows as SalesRow[];
 
   const candidates: { productId: string; sku: string; label: string }[] = [];
+  const unresolvedSkus: string[] = [];
   if (input.productId) {
     const product = await getProductDetail(input.productId, ctx.actor);
     candidates.push({ productId: product.id, sku: product.baseSku, label: product.title });
@@ -519,66 +1019,93 @@ export async function getPurchaseRecommendations(
     for (const row of allRows) {
       if (candidates.length >= limit) break;
       if (Number(row.units ?? 0) <= 0) continue;
-      const productId = await resolveProductIdBySku(String(row.sku));
-      if (productId && !candidates.some((c) => c.productId === productId)) {
-        candidates.push({ productId, sku: String(row.sku), label: String(row.product) });
+      try {
+        const resolved = await resolveExactProductSku(String(row.sku));
+        if (!candidates.some((c) => c.productId === resolved.productId)) {
+          candidates.push({ productId: resolved.productId, sku: String(row.sku), label: String(row.product) });
+        }
+      } catch {
+        unresolvedSkus.push(String(row.sku));
       }
     }
   }
 
+  const allStoreActor = await createAllStoreAgentActor();
   const recommendations = [];
   for (const candidate of candidates) {
     const [detail, inventory, history] = await Promise.all([
       getProductDetail(candidate.productId, ctx.actor),
-      getProductInventoryView(ctx.actor, candidate.productId).catch(() => null),
+      getProductInventoryView(allStoreActor, candidate.productId).catch(() => null),
       getProductPurchaseHistory(candidate.productId),
     ]);
     const productSkus = new Set([detail.baseSku, ...detail.variants.map((v) => v.sku)]);
-    const demandUnits = allRows
-      .filter((row) => productSkus.has(String(row.sku)))
-      .reduce((acc, row) => acc + Number(row.units ?? 0), 0);
+    const productRows = allRows.filter((row) => productSkus.has(String(row.sku)));
+    const orderedUnits = productRows.reduce((acc, row) => acc + Number(row.units ?? 0), 0);
+    const realisedUnits = productRows.reduce((acc, row) => acc + Number(row.realisedUnits ?? 0), 0);
+    // Demand pace uses realised (kept-goods) units; ordered-only would
+    // overstate replenishment need. Fall back to ordered when nothing has
+    // realised yet, and say so.
+    const demandBasis = realisedUnits > 0 ? 'realised' : 'ordered (no realised units in window)';
+    const demandUnits = realisedUnits > 0 ? realisedUnits : orderedUnits;
     const dailyDemand = demandUnits / windowDays;
 
-    const dates = [...new Set(history.flatMap((h) => h.purchaseDates))].sort();
-    const gaps: number[] = [];
-    for (let i = 1; i < dates.length; i += 1) {
-      gaps.push(Math.round((Date.parse(dates[i]) - Date.parse(dates[i - 1])) / 86_400_000));
-    }
-    const estimatedLead = median(gaps);
-    const leadTimeDays = input.leadTimeDays ?? (estimatedLead ? Math.min(Math.max(estimatedLead, 3), 90) : 14);
-    const leadSource = input.leadTimeDays ? 'caller-provided' : estimatedLead ? 'estimated from purchase history' : 'default assumption (no replenishment profile exists yet)';
+    // Lead time: caller override, else the MEDIAN ACTUAL purchase-to-first-
+    // receipt time from receipt history. Never estimated from purchase-date
+    // gaps. Falls back to a labelled default with low confidence.
+    const leadSamples = history.flatMap((h) => h.receiptLeadDays);
+    const measuredLead = median(leadSamples);
+    const leadTimeDays = input.leadTimeDays ?? (measuredLead !== null ? Math.min(Math.max(Math.round(measuredLead), 1), 120) : 14);
+    const leadSource = input.leadTimeDays
+      ? 'caller-provided'
+      : measuredLead !== null
+        ? `median actual purchase-to-receipt time (${leadSamples.length} receipts)`
+        : 'default assumption — no receipt history exists yet';
 
     const available = inventory?.hasInventoryScope ? inventory.figures.available.visible : 0;
-    const incoming = inventory?.hasInventoryScope ? inventory.figures.incomingTransit.visible : 0;
+    const incomingTransit = inventory?.hasInventoryScope ? inventory.figures.incomingTransit.visible : 0;
     const outstanding = history.reduce((acc, h) => acc + h.outstandingQuantity, 0);
-    const projected = available + incoming + outstanding;
+    // Projected position WITHOUT double-counting: outstanding purchase
+    // quantities are exactly what the IN_AIR bucket holds, so inAir is
+    // deliberately excluded here; incomingTransit is transfer/returns
+    // pipeline stock and is additive.
+    const projected = available + incomingTransit + outstanding;
     const forecastDemand = dailyDemand * leadTimeDays;
     const safetyStock = dailyDemand * safetyDays;
     const recommendedQuantity = Math.max(0, Math.ceil(forecastDemand + safetyStock - projected));
     const coverageDays = dailyDemand > 0 ? Math.round(projected / dailyDemand) : null;
-    const confidence = dates.length >= 3 && windowDays >= 28 ? 'high' : dates.length >= 1 ? 'medium' : 'low';
+    const confidence =
+      measuredLead !== null && leadSamples.length >= 3 && realisedUnits >= 50
+        ? 'high'
+        : measuredLead !== null || realisedUnits >= 20
+          ? 'medium'
+          : 'low';
 
     recommendations.push({
       productId: candidate.productId,
       product: candidate.label,
       baseSku: detail.baseSku,
-      recentDemandUnits: demandUnits,
+      orderedUnits,
+      realisedUnits,
+      demandBasis,
       dailyDemand: Number(dailyDemand.toFixed(2)),
       availableUnits: inventory?.hasInventoryScope ? available : null,
-      incomingTransitUnits: inventory?.hasInventoryScope ? incoming : null,
+      incomingTransitUnits: inventory?.hasInventoryScope ? incomingTransit : null,
       outstandingPurchaseUnits: outstanding,
       projectedStockPosition: projected,
       estimatedCoverageDays: coverageDays,
       leadTimeDays,
       leadTimeSource: leadSource,
+      leadTimeSamples: leadSamples.length,
       safetyDays,
       suggestedQuantity: recommendedQuantity,
       confidence,
       vendors: [...new Set(history.flatMap((h) => h.vendors))],
       formula: 'max(0, forecast demand during lead time + safety stock − projected stock position)',
+      projectedPositionNote:
+        'Projected = available + incoming transit + outstanding purchase quantities. The IN_AIR bucket is the same outstanding purchase stock seen from the movement side, so it is not added twice.',
       reason:
         recommendedQuantity > 0
-          ? `Demand of ~${dailyDemand.toFixed(1)}/day covers stock in ${coverageDays ?? '?'} days; ordering ${recommendedQuantity} keeps supply through lead time plus safety stock.`
+          ? `Demand of ~${dailyDemand.toFixed(1)}/day (${demandBasis}) covers stock in ${coverageDays ?? '?'} days; ordering ${recommendedQuantity} keeps supply through lead time plus safety stock.`
           : 'Projected stock (on hand + in transit + outstanding purchases) covers forecast demand plus safety stock.',
     });
   }
@@ -587,17 +1114,22 @@ export async function getPurchaseRecommendations(
     range,
     windowDays,
     safetyDays,
+    unresolvedSkus,
     methodology:
-      'Recommendation-only. BMS has no lead-time/MOQ/safety-stock profile fields yet, so lead time is estimated from purchase-date gaps when available and otherwise defaults to a labelled 14-day assumption. Create purchase orders in BMS manually.',
+      'Recommendation-only. Lead time is measured from actual purchase-to-first-receipt history when available (never estimated from purchase-date gaps) and otherwise falls back to a labelled 14-day assumption. Create purchase orders in BMS manually.',
     recommendations,
   };
 }
 
 // ---------------------------------------------------------------------------
-// Stock + racks
+// Inventory (all stores)
 // ---------------------------------------------------------------------------
 
-function visibleBuckets(figures: { available: { visible: number }; booked: { visible: number }; incomingTransit: { visible: number }; outgoingTransit: { visible: number }; damaged: { visible: number }; complete: { visible: number }; lost: { visible: number }; inAir: { visible: number }; lostInAir: { visible: number } }) {
+function visibleBuckets(figures: {
+  available: { visible: number }; booked: { visible: number }; incomingTransit: { visible: number };
+  outgoingTransit: { visible: number }; damaged: { visible: number }; complete: { visible: number };
+  lost: { visible: number }; inAir: { visible: number }; lostInAir: { visible: number };
+}) {
   return {
     available: figures.available.visible,
     booked: figures.booked.visible,
@@ -612,14 +1144,10 @@ function visibleBuckets(figures: { available: { visible: number }; booked: { vis
 }
 
 export async function getStock(ctx: McpActorContext, input: { productId: string }) {
-  // inventory.view is STORE-scoped: the view itself resolves which stores
-  // the actor may read inventory in and reports hasInventoryScope=false
-  // when there are none.
-  const view = await getProductInventoryView(ctx.actor, input.productId);
+  void ctx;
+  const actor = await createAllStoreAgentActor();
+  const view = await getProductInventoryView(actor, input.productId);
   if (!view) throw new NotFoundError('Product');
-  if (!view.hasInventoryScope) {
-    throw new ForbiddenError('This actor has no inventory visibility in any store for this product.');
-  }
   return {
     productId: view.productId,
     title: view.title,
@@ -633,7 +1161,59 @@ export async function getStock(ctx: McpActorContext, input: { productId: string 
       buckets: visibleBuckets(item.figures),
       byStore: item.byStore,
     })),
-    note: 'Figures cover only stores this actor may view inventory in.',
+    note: 'Business-wide figures across all active stores (agent all-store read).',
+  };
+}
+
+export async function getInventoryMovements(
+  ctx: McpActorContext,
+  input: {
+    storeId?: string;
+    stockItemId?: string;
+    bucket?: string;
+    movementType?: string;
+    referenceType?: string;
+    referenceId?: string;
+    query?: string;
+    page?: number;
+    pageSize?: number;
+  },
+) {
+  void ctx;
+  const { page, pageSize } = pageParams(input, 25, 100);
+  const result = await listMovements({
+    storeId: input.storeId || undefined,
+    stockItemId: input.stockItemId || undefined,
+    bucket: input.bucket || undefined,
+    movementType: input.movementType || undefined,
+    referenceType: input.referenceType || undefined,
+    referenceId: input.referenceId || undefined,
+    q: input.query?.trim() || undefined,
+    page,
+    pageSize,
+  });
+  return {
+    movements: result.rows.map((row) => ({
+      id: row.id,
+      createdAt: iso(row.createdAt),
+      sku: row.stockItem?.sku ?? null,
+      title: row.stockItem?.title ?? null,
+      variantLabel: row.stockItem?.variantLabel ?? null,
+      stockItemId: row.stockItem?.id ?? null,
+      quantity: row.quantity,
+      sourceBucket: row.sourceBucket,
+      destinationBucket: row.destinationBucket,
+      movementType: row.movementType,
+      referenceType: row.referenceType,
+      referenceNumber: row.referenceNumber ?? null,
+      reason: row.reason ?? null,
+      sourceStore: row.sourceStore ? { id: row.sourceStore.id, name: row.sourceStore.name } : null,
+      destinationStore: row.destinationStore ? { id: row.destinationStore.id, name: row.destinationStore.name } : null,
+      actorName: row.actorName ?? null,
+    })),
+    total: result.total,
+    page,
+    pageSize,
   };
 }
 
@@ -644,7 +1224,6 @@ export async function getRackLocation(
   let stockItemId = input.stockItemId;
   if (!stockItemId) {
     if (!input.productId) throw new ValidationError('Provide stockItemId, or productId with variantId.');
-    requireGlobalPermission(ctx.actor, 'products.view');
     const product = await getProductDetail(input.productId, ctx.actor);
     const variant = input.variantId
       ? product.variants.find((v) => v.id === input.variantId)
@@ -656,7 +1235,8 @@ export async function getRackLocation(
     }
     stockItemId = variant.stockItem.id;
   }
-  const details = await getVariantRackDetails(ctx.actor, input.storeId, stockItemId);
+  const actor = await createAllStoreAgentActor();
+  const details = await getVariantRackDetails(actor, input.storeId, stockItemId);
   return {
     storeId: input.storeId,
     stockItem: details.stockItem,

@@ -56,6 +56,11 @@ const payloadSchema = z
 
 /** Reject non-http(s) schemes (data:, blob:, javascript:, protocol-relative). */
 function assertSafeImageRef(url: string): void {
+  // Protocol-relative URLs ("//host/path") inherit the page scheme and load
+  // attacker-chosen hosts — never treat them as internal media paths.
+  if (url.startsWith('//')) {
+    throw new ValidationError('Protocol-relative image URLs are not allowed; use an absolute http(s) URL or a media-library path.');
+  }
   if (url.startsWith('/')) return;
   let parsed: URL;
   try {
@@ -150,6 +155,7 @@ export const productMediaHandler: ApprovalHandler = {
     const context = await getMediaContext();
     const imported = new Map<string, string>();
     const resolveUrl = async (url: string, filename?: string): Promise<string> => {
+      assertSafeImageRef(url);
       if (!isExternalUrl(url, context.baseUrl)) return url;
       const cached = imported.get(url);
       if (cached) return cached;
