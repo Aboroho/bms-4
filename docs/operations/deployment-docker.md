@@ -21,8 +21,10 @@ is no separate frontend/backend split and **no backend container**:
   `CACHE_ENABLED=true` and `APP_REDIS_URL` are set; the app boots and serves
   from PostgreSQL with Redis absent (see the cache contract in the root
   `README.md`).
-- **`maintenance`** — a one-shot utility image (the app runtime plus the
-  Prisma CLI/tsx) behind the `maintenance` Compose profile. It is **not**
+- **`maintenance`** — a standalone one-shot utility image (Prisma CLI/tsx,
+  schema/migrations and seed scripts only — building it runs no Next.js
+  production build and it contains no app server) behind the `maintenance`
+  Compose profile. It is **not**
   started by `docker compose up`; run it explicitly for migrations and the
   first-admin seed. Bootstrap secrets (`SEED_*`) exist only here, never in
   the long-running app container. Container startup never runs migrations or

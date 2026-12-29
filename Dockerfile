@@ -78,22 +78,42 @@ EXPOSE 3000
 CMD ["node", "server.js"]
 
 # ---------------------------------------------------------------------------
-# maintenance — production migrations + first-admin seed, without bloating
-# the serving image. Layers the full dependency tree (Prisma CLI, tsx),
-# schema/migrations and scripts onto the runner so the documented commands
-# keep working:
+# maintenance — one-shot production migrations + first-admin seed.
+#
+# Deliberately independent of `deps`/`builder`/`runner`: building this target
+# runs NO Next.js production build and ships no application server — only
+# what the documented commands need:
 #   docker compose --profile maintenance run --rm maintenance npm run db:migrate
 #   docker compose --profile maintenance run --rm maintenance npm run db:seed:prod
-# Bootstrap secrets (SEED_*) exist only in this service's environment.
+# `prisma` and `tsx` are production dependencies, so a production-only
+# install is sufficient; the Prisma Client is generated here from the same
+# schema/migrations. BuildKit builds only the stages a target depends on,
+# so `--target maintenance` never touches the Next.js build. Bootstrap
+# secrets (SEED_*) exist only in this service's Compose environment, never
+# in the image. The default command is a read-only migration-status check;
+# the container exits when it finishes.
 # ---------------------------------------------------------------------------
-FROM runner AS maintenance
-COPY --from=deps --chown=nextjs:nodejs /app/node_modules ./node_modules
-COPY --from=deps --chown=nextjs:nodejs /app/prisma ./prisma
-COPY --from=deps --chown=nextjs:nodejs /app/prisma.config.ts ./prisma.config.ts
-COPY --from=builder --chown=nextjs:nodejs /app/package.json ./package.json
-COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
+FROM node:22-bookworm-slim AS maintenance
+ENV NODE_ENV=production
+WORKDIR /app
+RUN groupadd --system --gid 1001 nodejs \
+    && useradd --system --uid 1001 --gid nodejs nextjs
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm,id=bms-npm-cache,sharing=locked \
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+COPY prisma ./prisma
+COPY prisma.config.ts ./prisma.config.ts
+# scripts/: env loader (prisma.config.ts imports it), the production seed
+# entry point and its permission-seeding helper.
+COPY scripts ./scripts
 # scripts/seed-permissions.ts imports the permission catalogue from src/;
 # that subtree (pure data modules) is the seed's only src dependency.
-COPY --from=builder --chown=nextjs:nodejs /app/src/lib/permissions ./src/lib/permissions
+COPY src/lib/permissions ./src/lib/permissions
+# Generate the Prisma Client (placeholder URL is build-only; prisma.config.ts
+# tolerates it and generation never connects). One ownership pass so the
+# runtime user owns the tree, as in the previous maintenance image.
+RUN DATABASE_URL=postgresql://build:build@127.0.0.1:5432/bms_build?schema=public \
+        npm run db:generate \
+    && chown -R nextjs:nodejs /app
 USER nextjs
-CMD ["node", "server.js"]
+CMD ["npx", "prisma", "migrate", "status"]
