@@ -15,6 +15,8 @@ export const listMediaSchema = z.object({
   sort: z.enum(['name', 'size', 'date', 'type']).optional(),
   sortDir: z.enum(['asc', 'desc']).optional(),
   trashed: z.boolean().optional(),
+  /** Recent-files shortcut: newest first across the whole library. */
+  recent: z.boolean().optional(),
 });
 
 export const createFolderSchema = z.object({

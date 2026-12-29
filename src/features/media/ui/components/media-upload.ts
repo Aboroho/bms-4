@@ -7,6 +7,8 @@ export type UploadProgressItem = {
   status: 'uploading' | 'done' | 'error';
   error?: string;
   asset?: MediaAssetDto;
+  /** Destination folder captured at enqueue time (retry keeps it). */
+  folderId?: string | null;
 };
 
 type UploadResponse = {

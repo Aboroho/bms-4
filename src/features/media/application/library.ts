@@ -142,6 +142,50 @@ export async function listMediaFolderTree(context: MediaContext): Promise<MediaF
   return folders.filter((f) => !chainTrashed(f)).map(toFolderDto);
 }
 
+/**
+ * Loads the folder table once and returns a predicate: true when the
+ * folder (or any ancestor) is live. Assets under a trashed ancestor are
+ * not openable from library-wide surfaces (search, recent).
+ */
+async function liveFolderPredicate(): Promise<(folderId: string | null) => boolean> {
+  const allFolders = await prisma.mediaFolder.findMany({ select: { id: true, parentId: true, deletedAt: true } });
+  const byId = new Map(allFolders.map((f) => [f.id, f]));
+  return (folderId) => {
+    if (!folderId) return true;
+    let current = byId.get(folderId);
+    const seen = new Set<string>();
+    while (current && !seen.has(current.id)) {
+      if (current.deletedAt) return false;
+      seen.add(current.id);
+      current = current.parentId ? byId.get(current.parentId) : undefined;
+    }
+    return true;
+  };
+}
+
+/**
+ * Recently uploaded/modified files across the whole library (the
+ * manager's "Recent" shortcut). Newest first by `updatedAt`; trashed
+ * chains are excluded exactly like search results.
+ */
+export async function listRecentMedia(
+  context: MediaContext,
+  kind: MediaKindFilter = 'all',
+  limit = 60,
+): Promise<{ folders: MediaFolderDto[]; assets: MediaAssetDto[] }> {
+  const assets = await prisma.mediaAsset.findMany({
+    where: { deletedAt: null, ...kindWhere(kind) },
+    orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+    take: limit,
+  });
+  const counts = await referenceCounts(assets.map((a) => a.id));
+  const isLive = await liveFolderPredicate();
+  const visible = assets
+    .filter((a) => isLive(a.folderId))
+    .map((a) => toAssetDto(a, counts.get(a.id) ?? 0, context));
+  return { folders: [], assets: visible };
+}
+
 export async function searchMedia(
   context: MediaContext,
   query: string,
@@ -161,22 +205,11 @@ export async function searchMedia(
   });
   // A live row under a trashed ancestor is not openable from search results;
   // filter the whole chain in one pass over the folder table.
-  const allFolders = await prisma.mediaFolder.findMany({ select: { id: true, parentId: true, deletedAt: true } });
-  const folderByIdMap = new Map(allFolders.map((f) => [f.id, f]));
-  const chainTrashed = (folderId: string | null): boolean => {
-    let current = folderId ? folderByIdMap.get(folderId) : undefined;
-    const seen = new Set<string>();
-    while (current && !seen.has(current.id)) {
-      seen.add(current.id);
-      if (current.deletedAt) return true;
-      current = current.parentId ? folderByIdMap.get(current.parentId) : undefined;
-    }
-    return false;
-  };
+  const isLive = await liveFolderPredicate();
   const counts = await referenceCounts(assets.map((a) => a.id));
   return {
-    folders: folders.filter((f) => !chainTrashed(f.id)).map(toFolderDto),
-    assets: assets.filter((a) => !chainTrashed(a.folderId)).map((a) => toAssetDto(a, counts.get(a.id) ?? 0, context)),
+    folders: folders.filter((f) => isLive(f.id)).map(toFolderDto),
+    assets: assets.filter((a) => isLive(a.folderId)).map((a) => toAssetDto(a, counts.get(a.id) ?? 0, context)),
   };
 }
 
