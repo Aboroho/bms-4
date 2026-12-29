@@ -78,6 +78,7 @@ services:
       ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY: ${ECOMMERCE_CREDENTIALS_ENCRYPTION_KEY:-}
       ECOMMERCE_CRON_SECRET: ${ECOMMERCE_CRON_SECRET:-}
       COURIER_CREDENTIALS_ENCRYPTION_KEY: ${COURIER_CREDENTIALS_ENCRYPTION_KEY:-}
+      INTEGRATION_CREDENTIALS_ENCRYPTION_KEY: ${INTEGRATION_CREDENTIALS_ENCRYPTION_KEY:-}
       # Global Steadfast overrides (database-stored per-store credentials win
       # where configured; these deliberate env overrides remain available).
       STEADFAST_API_KEY: ${STEADFAST_API_KEY:-}

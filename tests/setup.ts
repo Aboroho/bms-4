@@ -5,6 +5,9 @@ config({ path: '.env' });
 
 // Test-only key; production deployments must provide a separately generated key.
 process.env.COURIER_CREDENTIALS_ENCRYPTION_KEY ??= '7c91e54a0d2b638f4a1c9e73b508d62a7f3e91c4b60d825a1e7f439c02b56d8a';
+process.env.INTEGRATION_CREDENTIALS_ENCRYPTION_KEY ??= 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+// OAuth redirect URIs derive from the public base URL; tests need a stable one.
+process.env.PUBLIC_BASE_URL ??= 'https://bms.test.example.com';
 
 // The setup script can safely direct Vitest at an isolated named test database
 // while retaining the credentials and host from .env.test.

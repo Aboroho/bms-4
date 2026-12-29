@@ -10,6 +10,8 @@ import {
   Images,
   History,
   IdCard,
+  KeyRound,
+  PlugZap,
   LayoutDashboard,
   Layers,
   CreditCard,
@@ -67,6 +69,8 @@ const ICONS: Record<string, LucideIcon> = {
   ScanBarcode,
   Store,
   MessageCircle,
+  PlugZap,
+  KeyRound,
 };
 
 export function NavIcon({ name, className }: { name: string; className?: string }) {

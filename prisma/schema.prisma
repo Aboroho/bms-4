@@ -596,6 +596,7 @@ model Store {
   printDocumentSettings   StorePrintDocumentSetting[]
   storeRoleAssignments    UserStoreRole[]
   communicationAccounts   CommunicationAccount[]
+  integrationConnections  IntegrationConnection[]
 
   @@index([deletedAt])
 }
@@ -3656,4 +3657,86 @@ model MediaAlias {
   createdAt DateTime   @default(now()) @db.Timestamptz(3)
 
   @@index([assetId])
+}
+
+// ---------------------------------------------------------------------------
+// Integrations (platform credentials + connected external accounts)
+// ---------------------------------------------------------------------------
+
+/// Whether a connected integration is shared business-wide or pinned to one
+/// store. BUSINESS connections carry no store; STORE connections always do.
+enum IntegrationScopeType {
+  BUSINESS
+  STORE
+}
+
+/// Lifecycle state of one connected external account. DISCONNECTED rows are
+/// kept for audit history; reconnecting the same account reactivates the row.
+enum IntegrationConnectionStatus {
+  ACTIVE
+  ERROR
+  REVOKED
+  DISCONNECTED
+}
+
+/// Platform-level credentials for one integration provider (e.g. the Google
+/// OAuth client). One row per provider, owned by the BMS operator and only
+/// editable by Super Administrators; the payload is AES-256-GCM encrypted
+/// JSON (see the integrations credential crypto utility).
+model IntegrationProviderCredential {
+  id                   String   @id @default(cuid())
+  provider             String   @unique @db.VarChar(60)
+  encryptedCredentials String   @db.Text
+  isConfigured         Boolean  @default(false)
+  updatedById          String?
+  createdAt            DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+}
+
+/// One connected external account. `encryptedCredentials` holds the OAuth
+/// token bundle (access/refresh tokens + expiry) encrypted at rest; several
+/// accounts per provider — and the same account under different scopes — are
+/// supported. Duplicate ACTIVE connections for the same provider + external
+/// account + scope are prevented by partial unique indexes in the migration.
+model IntegrationConnection {
+  id                   String                      @id @default(cuid())
+  provider             String                      @db.VarChar(60)
+  externalAccountId    String                      @db.VarChar(191)
+  displayName          String                      @db.VarChar(200)
+  scopeType            IntegrationScopeType
+  storeId              String?
+  store                Store?                      @relation(fields: [storeId], references: [id], onDelete: Restrict)
+  encryptedCredentials String                      @default("") @db.Text
+  grantedScopes        String                      @default("") @db.VarChar(1000)
+  connectionStatus     IntegrationConnectionStatus @default(ACTIVE)
+  expiresAt            DateTime?                   @db.Timestamptz(3)
+  lastVerifiedAt       DateTime?                   @db.Timestamptz(3)
+  lastError            String?                     @db.VarChar(500)
+  createdById          String?
+  disconnectedAt       DateTime?                   @db.Timestamptz(3)
+  createdAt            DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime                    @updatedAt @db.Timestamptz(3)
+
+  @@index([provider, scopeType])
+  @@index([storeId, provider])
+  @@index([connectionStatus])
+}
+
+/// One-time OAuth handshake state. Only the SHA-256 hash of the state value
+/// is stored; the raw value travels in the authorization URL and an httpOnly
+/// cookie so the callback can prove browser-session continuity (CSRF).
+model IntegrationOAuthState {
+  id           String               @id @default(cuid())
+  provider     String               @db.VarChar(60)
+  userId       String
+  scopeType    IntegrationScopeType
+  storeId      String?
+  stateHash    String               @unique @db.VarChar(64)
+  connectionId String?
+  expiresAt    DateTime             @db.Timestamptz(3)
+  consumedAt   DateTime?            @db.Timestamptz(3)
+  createdAt    DateTime             @default(now()) @db.Timestamptz(3)
+
+  @@index([userId, provider])
+  @@index([expiresAt])
 }

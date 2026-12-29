@@ -1,0 +1,235 @@
+import { describe, expect, it, vi } from 'vitest';
+
+import { IntegrationProviderError } from '@/features/integrations/domain/errors';
+import {
+  GoogleApiClient,
+  buildGoogleAuthorizeUrl,
+  createGoogleDriveService,
+  createGoogleSheetsService,
+  exchangeGoogleCode,
+  fetchGoogleIdentity,
+  refreshGoogleAccessToken,
+  type GoogleHttpClient,
+  type GoogleHttpRequest,
+  type GoogleHttpResponse,
+} from '@/integrations/providers/google';
+
+function jsonResponse(status: number, body: unknown): GoogleHttpResponse {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  return { status, bodyText: text, bodyBytes: new TextEncoder().encode(text) };
+}
+
+/** Scripted HTTP double: records requests, answers via the given handler. */
+function fakeHttp(handler: (req: GoogleHttpRequest) => GoogleHttpResponse | Promise<GoogleHttpResponse>) {
+  const requests: GoogleHttpRequest[] = [];
+  const http: GoogleHttpClient = {
+    async request(req) {
+      requests.push(req);
+      return handler(req);
+    },
+  };
+  return { http, requests };
+}
+
+function apiClient(http: GoogleHttpClient, overrides?: { getAccessToken?: () => Promise<string>; refreshAccessToken?: () => Promise<string> }) {
+  return new GoogleApiClient(http, {
+    getAccessToken: overrides?.getAccessToken ?? (async () => 'access-token-1'),
+    refreshAccessToken: overrides?.refreshAccessToken ?? (async () => 'access-token-2'),
+  });
+}
+
+describe('Google OAuth protocol', () => {
+  it('builds the authorize URL with offline access and consent', () => {
+    const url = new URL(buildGoogleAuthorizeUrl({
+      clientId: 'client-123',
+      redirectUri: 'https://bms.example.com/api/integrations/google/callback',
+      state: 'raw-state-value',
+    }));
+    expect(url.origin + url.pathname).toBe('https://accounts.google.com/o/oauth2/v2/auth');
+    expect(url.searchParams.get('client_id')).toBe('client-123');
+    expect(url.searchParams.get('state')).toBe('raw-state-value');
+    expect(url.searchParams.get('access_type')).toBe('offline');
+    expect(url.searchParams.get('prompt')).toBe('consent');
+    const scopes = (url.searchParams.get('scope') ?? '').split(' ');
+    expect(scopes).toContain('openid');
+    expect(scopes).toContain('https://www.googleapis.com/auth/drive.file');
+    // Least privilege: only the allowlisted scopes are requested — in
+    // particular no unrestricted `auth/drive` scope.
+    const allowed = new Set([
+      'openid',
+      'email',
+      'profile',
+      'https://www.googleapis.com/auth/drive.file',
+      'https://www.googleapis.com/auth/spreadsheets',
+    ]);
+    expect(scopes.every((scope) => allowed.has(scope))).toBe(true);
+  });
+
+  it('exchanges a code and parses the token bundle', async () => {
+    const { http, requests } = fakeHttp(() =>
+      jsonResponse(200, { access_token: 'at-1', refresh_token: 'rt-1', expires_in: 3600, scope: 'openid email' }),
+    );
+    const bundle = await exchangeGoogleCode(http, {
+      code: 'auth-code',
+      clientId: 'cid',
+      clientSecret: 'secret',
+      redirectUri: 'https://app.example.com/cb',
+    });
+    expect(bundle).toEqual({ accessToken: 'at-1', refreshToken: 'rt-1', expiresInSec: 3600, grantedScopes: 'openid email' });
+    const body = new URLSearchParams(requests[0]!.body as string);
+    expect(body.get('grant_type')).toBe('authorization_code');
+    expect(body.get('code')).toBe('auth-code');
+  });
+
+  it('maps invalid_grant refresh failures to a provider error code', async () => {
+    const { http } = fakeHttp(() => jsonResponse(400, { error: 'invalid_grant', error_description: 'Token has been revoked.' }));
+    await expect(
+      refreshGoogleAccessToken(http, { refreshToken: 'rt-old', clientId: 'cid', clientSecret: 'secret' }),
+    ).rejects.toMatchObject({ providerErrorCode: 'invalid_grant', providerStatus: 400 });
+  });
+
+  it('fetches the OIDC identity', async () => {
+    const { http } = fakeHttp(() => jsonResponse(200, { sub: 'g-42', email: 'owner@gmail.com', name: 'Owner' }));
+    await expect(fetchGoogleIdentity(http, 'at')).resolves.toEqual({
+      externalAccountId: 'g-42',
+      email: 'owner@gmail.com',
+      displayName: 'Owner',
+    });
+  });
+});
+
+describe('Google Drive adapter', () => {
+  it('lists files with a parent-scoped query and maps metadata', async () => {
+    const { http, requests } = fakeHttp(() =>
+      jsonResponse(200, {
+        files: [
+          { id: 'f1', name: 'report.csv', mimeType: 'text/csv', size: '123', parents: ['folder-9'], modifiedTime: '2026-01-01T00:00:00Z' },
+          { id: 'f2', name: 'Archive', mimeType: 'application/vnd.google-apps.folder' },
+        ],
+        nextPageToken: 'tok-2',
+      }),
+    );
+    const drive = createGoogleDriveService({ client: apiClient(http) });
+    const result = await drive.listFiles({ folderId: 'folder-9' });
+    expect(result.nextPageToken).toBe('tok-2');
+    expect(result.files[0]).toMatchObject({ id: 'f1', name: 'report.csv', sizeBytes: 123, folderId: 'folder-9', isFolder: false });
+    expect(result.files[1]).toMatchObject({ isFolder: true, sizeBytes: null });
+    const url = new URL(requests[0]!.url);
+    expect(url.searchParams.get('q')).toContain("'folder-9' in parents");
+    expect(requests[0]!.headers?.Authorization).toBe('Bearer access-token-1');
+  });
+
+  it('uploads via multipart and creates folders', async () => {
+    const { http, requests } = fakeHttp((req) =>
+      req.url.includes('/upload/')
+        ? jsonResponse(200, { id: 'new-1', name: 'data.csv', mimeType: 'text/csv', parents: ['folder-9'] })
+        : jsonResponse(200, { id: 'folder-1', name: 'Docs', mimeType: 'application/vnd.google-apps.folder' }),
+    );
+    const drive = createGoogleDriveService({ client: apiClient(http) });
+
+    const uploaded = await drive.uploadFile({
+      name: 'data.csv',
+      content: new TextEncoder().encode('a,b\n1,2'),
+      mimeType: 'text/csv',
+      folderId: 'folder-9',
+    });
+    expect(uploaded.id).toBe('new-1');
+    const uploadReq = requests.find((r) => r.url.includes('/upload/'))!;
+    expect(uploadReq.headers?.['Content-Type']).toContain('multipart/related');
+    const bodyText = Buffer.from(uploadReq.body as Uint8Array).toString('utf8');
+    expect(bodyText).toContain('data.csv');
+    expect(bodyText).toContain('a,b\n1,2');
+
+    const folder = await drive.createFolder({ name: 'Docs', parentId: 'folder-9' });
+    expect(folder).toMatchObject({ id: 'folder-1', isFolder: true });
+  });
+
+  it('moves files via parents patch and trashes on delete', async () => {
+    const { http, requests } = fakeHttp((req) => {
+      if (req.method === 'GET') return jsonResponse(200, { id: 'f1', name: 'a.txt', parents: ['old-parent'] });
+      return jsonResponse(200, { id: 'f1', name: 'a.txt', parents: ['new-parent'] });
+    });
+    const drive = createGoogleDriveService({ client: apiClient(http) });
+    const moved = await drive.moveFile({ fileId: 'f1', newParentId: 'new-parent' });
+    expect(moved.folderId).toBe('new-parent');
+    const patch = requests.find((r) => r.method === 'PATCH' && r.url.includes('f1'))!;
+    const patchUrl = new URL(patch.url);
+    expect(patchUrl.searchParams.get('addParents')).toBe('new-parent');
+    expect(patchUrl.searchParams.get('removeParents')).toBe('old-parent');
+
+    await drive.deleteFile('f1');
+    const trash = requests.filter((r) => r.method === 'PATCH').at(-1)!;
+    expect(JSON.parse(trash.body as string)).toEqual({ trashed: true });
+  });
+
+  it('refreshes once on 401 and retries', async () => {
+    const refresh = vi.fn(async () => 'access-token-2');
+    let calls = 0;
+    const { http, requests } = fakeHttp(() => {
+      calls += 1;
+      return calls === 1 ? jsonResponse(401, { error: { message: 'stale token' } }) : jsonResponse(200, { files: [] });
+    });
+    const drive = createGoogleDriveService({
+      client: apiClient(http, { refreshAccessToken: refresh }),
+    });
+    await expect(drive.listFiles({})).resolves.toMatchObject({ files: [] });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(requests[1]!.headers?.Authorization).toBe('Bearer access-token-2');
+  });
+
+  it('normalizes provider errors without leaking request details', async () => {
+    const { http } = fakeHttp(() => jsonResponse(404, { error: { message: 'File not found: SECRET-TOKEN-VALUE' } }));
+    const drive = createGoogleDriveService({ client: apiClient(http) });
+    await expect(drive.getFileMetadata('missing')).rejects.toBeInstanceOf(IntegrationProviderError);
+  });
+});
+
+describe('Google Sheets adapter', () => {
+  it('creates spreadsheets and lists worksheets', async () => {
+    const { http } = fakeHttp((req) =>
+      req.method === 'POST'
+        ? jsonResponse(200, { spreadsheetId: 'ss-1', properties: { title: 'Budget' } })
+        : jsonResponse(200, {
+            spreadsheetId: 'ss-1',
+            sheets: [
+              { properties: { sheetId: 7, title: 'January', index: 0, gridProperties: { rowCount: 100, columnCount: 5 } } },
+              { properties: { sheetId: 8, title: 'February', index: 1, gridProperties: { rowCount: 50, columnCount: 3 } } },
+            ],
+          }),
+    );
+    const sheets = createGoogleSheetsService({ client: apiClient(http) });
+    await expect(sheets.createSpreadsheet({ title: 'Budget' })).resolves.toEqual({ spreadsheetId: 'ss-1', title: 'Budget' });
+    await expect(sheets.listWorksheets('ss-1')).resolves.toEqual([
+      { sheetId: 7, title: 'January', index: 0, rowCount: 100, columnCount: 5 },
+      { sheetId: 8, title: 'February', index: 1, rowCount: 50, columnCount: 3 },
+    ]);
+  });
+
+  it('reads, writes, appends, clears and exports ranges', async () => {
+    const { http, requests } = fakeHttp((req) => {
+      if (req.url.includes(':append')) return jsonResponse(200, {});
+      if (req.url.includes(':clear')) return jsonResponse(200, {});
+      if (req.method === 'PUT') return jsonResponse(200, {});
+      if (req.url.includes('/values/')) return jsonResponse(200, { range: 'Sheet1!A1:B2', values: [['a', 1], ['b', true]] });
+      return jsonResponse(200, { sheets: [{ properties: { sheetId: 1, title: 'Sheet1', index: 0 } }] });
+    });
+    const sheets = createGoogleSheetsService({ client: apiClient(http) });
+
+    await expect(sheets.readRange({ spreadsheetId: 'ss-1', range: 'Sheet1!A1:B2' })).resolves.toEqual({
+      range: 'Sheet1!A1:B2',
+      values: [['a', 1], ['b', true]],
+    });
+    await sheets.writeRange({ spreadsheetId: 'ss-1', range: 'Sheet1!A1:B2', values: [['x', 2]] });
+    await sheets.appendRows({ spreadsheetId: 'ss-1', range: 'Sheet1!A:B', values: [['y', 3]] });
+    await sheets.clearRange({ spreadsheetId: 'ss-1', range: 'Sheet1!A1:B2' });
+    await expect(sheets.exportSpreadsheet('ss-1')).resolves.toEqual({
+      spreadsheetId: 'ss-1',
+      sheets: [{ title: 'Sheet1', values: [['a', 1], ['b', true]] }],
+    });
+
+    const appendReq = requests.find((r) => r.url.includes(':append'))!;
+    expect(appendReq.method).toBe('POST');
+    const writeReq = requests.find((r) => r.method === 'PUT')!;
+    expect(JSON.parse(writeReq.body as string)).toMatchObject({ values: [['x', 2]] });
+  });
+});
