@@ -40,6 +40,8 @@ function fakeGoogleHttp(options: {
   refreshAccessToken?: string;
   refreshFails?: boolean;
   userinfoFails?: boolean;
+  driveFails?: boolean;
+  sheetsFails?: boolean;
 } = {}) {
   const requests: GoogleHttpRequest[] = [];
   const http: GoogleHttpClient = {
@@ -71,7 +73,14 @@ function fakeGoogleHttp(options: {
         });
       }
       if (req.url.includes('drive/v3/files')) {
+        if (options.driveFails) return json(401, { error: { message: 'bad drive token' } });
         return json(200, { files: [] });
+      }
+      if (req.url.includes('sheets.googleapis.com')) {
+        if (options.sheetsFails) return json(403, { error: { message: 'Sheets API has not been used' } });
+        // The connection probe reads a nonexistent spreadsheet: 404 means
+        // the Sheets grant is present (authorized), per the probe contract.
+        return json(404, { error: { message: 'Requested entity was not found.' } });
       }
       return json(404, { error: { message: 'not found' } });
     },
@@ -89,10 +98,11 @@ async function saveGooglePlatformCredentials() {
 /** Drives a complete begin→callback round-trip with the fake Google HTTP layer. */
 async function connectGoogle(
   user: Awaited<ReturnType<typeof createUserContext>>,
-  input: { scopeType: 'BUSINESS' | 'STORE'; storeId?: string | null; connectionId?: string | null; http: GoogleHttpClient },
+  input: { scopeType: 'BUSINESS' | 'STORE'; serviceId?: 'storage' | 'spreadsheet'; storeId?: string | null; connectionId?: string | null; http: GoogleHttpClient },
 ) {
   const started = await beginProviderConnect(user, {
     provider: 'google',
+    serviceId: input.serviceId ?? 'storage',
     scopeType: input.scopeType,
     storeId: input.storeId ?? null,
     connectionId: input.connectionId ?? null,
@@ -185,10 +195,11 @@ describe('connections and OAuth', () => {
     const { http } = fakeGoogleHttp();
     const result = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', http });
     expect(result.scopeType).toBe('BUSINESS');
+    expect(result.serviceId).toBe('storage');
     expect(result.storeId).toBeNull();
 
     const row = await prisma.integrationConnection.findUnique({ where: { id: result.connectionId } });
-    expect(row).toMatchObject({ provider: 'google', externalAccountId: 'google-account-1', scopeType: 'BUSINESS', storeId: null });
+    expect(row).toMatchObject({ provider: 'google', serviceId: 'storage', externalAccountId: 'google-account-1', scopeType: 'BUSINESS', storeId: null });
     expect(row!.encryptedCredentials).not.toContain(ACCESS_TOKEN);
     expect(row!.connectionStatus).toBe('ACTIVE');
 
@@ -222,7 +233,7 @@ describe('connections and OAuth', () => {
     ).rejects.toBeInstanceOf(IntegrationScopeError);
 
     // Cookie mismatch.
-    const started = await beginProviderConnect(superAdmin, { provider: 'google', scopeType: 'BUSINESS' });
+    const started = await beginProviderConnect(superAdmin, { provider: 'google', serviceId: 'storage', scopeType: 'BUSINESS' });
     await expect(
       completeProviderOAuth(superAdmin, { provider: 'google', stateParam: started.state, cookieState: 'other', code: 'c', http }),
     ).rejects.toBeInstanceOf(IntegrationScopeError);
@@ -235,7 +246,7 @@ describe('connections and OAuth', () => {
 
     // User mismatch + one-time consumption.
     const otherUser = await createUserContext(prisma, { isSuperAdmin: true });
-    const fresh = await beginProviderConnect(superAdmin, { provider: 'google', scopeType: 'BUSINESS' });
+    const fresh = await beginProviderConnect(superAdmin, { provider: 'google', serviceId: 'storage', scopeType: 'BUSINESS' });
     await expect(
       completeProviderOAuth(otherUser, { provider: 'google', stateParam: fresh.state, cookieState: fresh.state, code: 'c', http }),
     ).rejects.toBeInstanceOf(IntegrationScopeError);
@@ -249,7 +260,7 @@ describe('connections and OAuth', () => {
   it('fails closed when platform credentials are not configured', async () => {
     const { http } = fakeGoogleHttp();
     await expect(
-      beginProviderConnect(superAdmin, { provider: 'google', scopeType: 'BUSINESS' }),
+      beginProviderConnect(superAdmin, { provider: 'google', serviceId: 'storage', scopeType: 'BUSINESS' }),
     ).rejects.toBeInstanceOf(IntegrationNotConfiguredError);
     expect(await prisma.integrationOAuthState.count()).toBe(0);
     void http;
@@ -294,7 +305,13 @@ describe('scope isolation and service resolution', () => {
     ).rejects.toBeInstanceOf(IntegrationScopeError);
     const service = await getStorageService(userA, { connectionId: storeConn.connectionId, storeId: storeA.id, http });
     await expect(service.listFiles({})).resolves.toMatchObject({ files: [] });
-    const sheets = await getSpreadsheetService(userA, { connectionId: business.connectionId, storeId: storeB.id, http });
+    // A Drive connection never resolves as Sheets (cross-service rejection);
+    // a dedicated Sheets connection does.
+    await expect(
+      getSpreadsheetService(userA, { connectionId: business.connectionId, storeId: storeB.id, http }),
+    ).rejects.toMatchObject({ code: 'INTEGRATION_SERVICE_MISMATCH' });
+    const sheetsConn = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'spreadsheet', http });
+    const sheets = await getSpreadsheetService(userA, { connectionId: sheetsConn.connectionId, storeId: storeB.id, http });
     expect(typeof sheets.readRange).toBe('function');
   });
 
@@ -311,7 +328,7 @@ describe('scope isolation and service resolution', () => {
       storeIds: [storeA.id],
     });
     await expect(
-      beginProviderConnect(managerA, { provider: 'google', scopeType: 'STORE', storeId: storeB.id }),
+      beginProviderConnect(managerA, { provider: 'google', serviceId: 'storage', scopeType: 'STORE', storeId: storeB.id }),
     ).rejects.toBeInstanceOf(ForbiddenError);
 
     // Viewer without `use` sees nothing usable and cannot resolve services.
@@ -390,7 +407,7 @@ describe('scope isolation and service resolution', () => {
     await saveGooglePlatformCredentials();
     const good = fakeGoogleHttp();
     const connected = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', http: good.http });
-    const bad = fakeGoogleHttp({ userinfoFails: true });
+    const bad = fakeGoogleHttp({ driveFails: true });
     await expect(testConnection(superAdmin, connected.connectionId, bad.http)).rejects.toThrow();
     const row = await prisma.integrationConnection.findUnique({ where: { id: connected.connectionId } });
     expect(row!.connectionStatus).toBe('ERROR');
@@ -418,5 +435,122 @@ describe('scope isolation and service resolution', () => {
     // Views carry no credential material.
     expect(JSON.stringify(storeView)).not.toContain(ACCESS_TOKEN);
     expect(JSON.stringify(storeView)).not.toContain('refresh-token-1');
+  });
+});
+
+describe('service-specific connections', () => {
+  it('keeps Drive and Sheets connections for the same account fully independent', async () => {
+    await saveGooglePlatformCredentials();
+    const { http } = fakeGoogleHttp();
+    const drive = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'storage', http });
+    const sheets = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'spreadsheet', http });
+    expect(drive.connectionId).not.toBe(sheets.connectionId);
+    expect(
+      await prisma.integrationConnection.count({
+        where: { provider: 'google', externalAccountId: 'google-account-1', disconnectedAt: null },
+      }),
+    ).toBe(2);
+
+    const driveRow = await prisma.integrationConnection.findUnique({ where: { id: drive.connectionId } });
+    const sheetsRow = await prisma.integrationConnection.findUnique({ where: { id: sheets.connectionId } });
+    expect(driveRow).toMatchObject({ serviceId: 'storage', connectionStatus: 'ACTIVE' });
+    expect(sheetsRow).toMatchObject({ serviceId: 'spreadsheet', connectionStatus: 'ACTIVE' });
+
+    // Exact-service listing: each service sees only its own connections.
+    const availableDrive = await listAvailableConnections(superAdmin, { service: 'storage', storeId: null });
+    const availableSheets = await listAvailableConnections(superAdmin, { service: 'spreadsheet', storeId: null });
+    expect(availableDrive.map((c) => c.id)).toEqual([drive.connectionId]);
+    expect(availableSheets.map((c) => c.id)).toEqual([sheets.connectionId]);
+    expect(availableSheets[0]).toMatchObject({ serviceId: 'spreadsheet' });
+
+    // Cross-service resolution is rejected in both directions.
+    await expect(
+      getStorageService(superAdmin, { connectionId: sheets.connectionId, storeId: null, http }),
+    ).rejects.toMatchObject({ code: 'INTEGRATION_SERVICE_MISMATCH' });
+    await expect(
+      getSpreadsheetService(superAdmin, { connectionId: drive.connectionId, storeId: null, http }),
+    ).rejects.toMatchObject({ code: 'INTEGRATION_SERVICE_MISMATCH' });
+
+    // Disconnecting Drive leaves Sheets untouched.
+    await disconnectConnection(superAdmin, drive.connectionId);
+    const sheetsAfter = await prisma.integrationConnection.findUnique({ where: { id: sheets.connectionId } });
+    expect(sheetsAfter).toMatchObject({ serviceId: 'spreadsheet', connectionStatus: 'ACTIVE', disconnectedAt: null });
+    expect(await listAvailableConnections(superAdmin, { service: 'spreadsheet', storeId: null })).toHaveLength(1);
+    expect(await listAvailableConnections(superAdmin, { service: 'storage', storeId: null })).toEqual([]);
+  });
+
+  it('reauthorizing a Sheets connection retains its service and scope', async () => {
+    await saveGooglePlatformCredentials();
+    const { http } = fakeGoogleHttp();
+    const sheets = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'spreadsheet', http });
+    const reauthorized = await connectGoogle(superAdmin, {
+      scopeType: 'BUSINESS',
+      serviceId: 'spreadsheet',
+      connectionId: sheets.connectionId,
+      http,
+    });
+    expect(reauthorized.connectionId).toBe(sheets.connectionId);
+    expect(reauthorized.serviceId).toBe('spreadsheet');
+    expect(reauthorized.reauthorized).toBe(true);
+    expect(await prisma.integrationConnection.count()).toBe(1);
+
+    // Rebeginning the same connection as a different service is refused:
+    // a Sheets connection can never be converted into a Drive one.
+    await expect(
+      beginProviderConnect(superAdmin, {
+        provider: 'google',
+        serviceId: 'storage',
+        scopeType: 'BUSINESS',
+        connectionId: sheets.connectionId,
+      }),
+    ).rejects.toThrow();
+  });
+
+  it('tests each connection against its own service API', async () => {
+    await saveGooglePlatformCredentials();
+    const { http } = fakeGoogleHttp();
+    const drive = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'storage', http });
+    const sheets = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'spreadsheet', http });
+
+    const driveProbe = fakeGoogleHttp();
+    await testConnection(superAdmin, drive.connectionId, driveProbe.http);
+    expect(driveProbe.requests.some((r) => r.url.includes('drive/v3/files'))).toBe(true);
+    expect(driveProbe.requests.some((r) => r.url.includes('sheets.googleapis.com'))).toBe(false);
+
+    const sheetsProbe = fakeGoogleHttp();
+    await testConnection(superAdmin, sheets.connectionId, sheetsProbe.http);
+    expect(sheetsProbe.requests.some((r) => r.url.includes('sheets.googleapis.com'))).toBe(true);
+
+    // Identity success alone is insufficient: a Sheets connection whose
+    // Sheets grant is missing fails its test.
+    const denied = fakeGoogleHttp({ sheetsFails: true });
+    await expect(testConnection(superAdmin, sheets.connectionId, denied.http)).rejects.toThrow();
+    const sheetsRow = await prisma.integrationConnection.findUnique({ where: { id: sheets.connectionId } });
+    expect(sheetsRow!.connectionStatus).toBe('ERROR');
+  });
+
+  it('keeps a STORE Sheets connection inside its store', async () => {
+    await saveGooglePlatformCredentials();
+    const storeA = await createStore(prisma);
+    const storeB = await createStore(prisma);
+    const { http } = fakeGoogleHttp();
+    const sheetsStore = await connectGoogle(superAdmin, {
+      scopeType: 'STORE',
+      serviceId: 'spreadsheet',
+      storeId: storeA.id,
+      http,
+    });
+
+    const userA = await createUserContext(prisma, {
+      storePermissions: ['integrations.store.view', 'integrations.store.use'],
+      storeIds: [storeA.id],
+    });
+    expect((await listAvailableConnections(userA, { service: 'spreadsheet', storeId: storeA.id })).map((c) => c.id)).toEqual([
+      sheetsStore.connectionId,
+    ]);
+    expect(await listAvailableConnections(userA, { service: 'spreadsheet', storeId: storeB.id })).toEqual([]);
+    await expect(
+      getSpreadsheetService(userA, { connectionId: sheetsStore.connectionId, storeId: storeB.id, http }),
+    ).rejects.toBeInstanceOf(IntegrationScopeError);
   });
 });

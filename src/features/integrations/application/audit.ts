@@ -13,6 +13,8 @@ export type IntegrationAuditInput = {
   entityType: 'IntegrationConnection' | 'IntegrationProviderCredential';
   entityId?: string | null;
   provider: string;
+  /** The single service the connection authorizes (e.g. Google Drive `storage`). */
+  serviceId?: string | null;
   connectionId?: string | null;
   scopeType?: IntegrationScope | null;
   storeId?: string | null;
@@ -35,6 +37,7 @@ export async function recordIntegrationActivity(
     reason: input.message ?? null,
     metadata: {
       provider: input.provider,
+      serviceId: input.serviceId ?? null,
       connectionId: input.connectionId ?? null,
       scopeType: input.scopeType ?? null,
       operation: input.operation,

@@ -6,7 +6,9 @@
 
 export { GOOGLE_PROVIDER_DEFINITION } from './definition';
 export {
-  GOOGLE_SCOPES,
+  GOOGLE_IDENTITY_SCOPES,
+  GOOGLE_STORAGE_SCOPES,
+  GOOGLE_SPREADSHEET_SCOPES,
   GOOGLE_AUTHORIZE_URL,
   GOOGLE_TOKEN_URL,
   GOOGLE_USERINFO_URL,
@@ -14,11 +16,16 @@ export {
   buildGoogleAuthorizeUrl,
   exchangeGoogleCode,
   fetchGoogleIdentity,
-  googleRedirectUri,
   refreshGoogleAccessToken,
+  testGoogleServiceAccess,
   type GoogleIdentity,
   type GoogleTokenBundle,
 } from './auth';
+export {
+  resolveGoogleOAuthConfig,
+  type GoogleOAuthConfig,
+  type GoogleOAuthConfigSource,
+} from './oauth-config';
 export {
   GoogleApiClient,
   fetchGoogleHttp,

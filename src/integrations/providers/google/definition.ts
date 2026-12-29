@@ -1,15 +1,20 @@
 import type { ProviderDefinition } from '@/features/integrations/domain/provider-definition';
 
+import { GOOGLE_SPREADSHEET_SCOPES, GOOGLE_STORAGE_SCOPES } from './auth';
+
 /**
- * Google provider declaration. One Google connection provides both Google
- * Drive (storage) and Google Sheets (spreadsheet) services. The credential
- * fields below drive the Super Administrator settings form generically —
- * adding a field here is the only change needed to expose it in the UI.
+ * Google provider declaration. Google Drive (`storage`) and Google Sheets
+ * (`spreadsheet`) are independent services: each connection authorizes one
+ * service with only that service's scopes, under the same provider-level
+ * platform credentials. The credential fields below drive the Super
+ * Administrator settings form generically — adding a field here is the only
+ * change needed to expose it in the UI.
  */
 export const GOOGLE_PROVIDER_DEFINITION: ProviderDefinition = {
   id: 'google',
   name: 'Google',
   description: 'Connect a Google account to use Google Drive files and Google Sheets spreadsheets from BMS.',
+  logoPath: '/integrations/providers/google.svg',
   authMethod: 'oauth2',
   credentialFields: [
     {
@@ -40,12 +45,16 @@ export const GOOGLE_PROVIDER_DEFINITION: ProviderDefinition = {
     {
       id: 'storage',
       name: 'Google Drive',
-      description: 'List, upload, download, organize and trash files in the connected account\u2019s Drive.',
+      description: 'Store and retrieve files using the connected Google account.',
+      logoPath: '/integrations/services/google-drive.svg',
+      oauthScopes: GOOGLE_STORAGE_SCOPES,
     },
     {
       id: 'spreadsheet',
       name: 'Google Sheets',
-      description: 'Create spreadsheets and read, write, append and clear cell ranges.',
+      description: 'Create spreadsheets, read data, update cells and append rows.',
+      logoPath: '/integrations/services/google-sheets.svg',
+      oauthScopes: GOOGLE_SPREADSHEET_SCOPES,
     },
   ],
 };

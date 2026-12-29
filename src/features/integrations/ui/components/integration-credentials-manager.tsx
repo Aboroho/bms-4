@@ -9,7 +9,8 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import type { ProviderCredentialView } from '../../shared';
+import { CopyButton } from '@/components/shared/copy-button';
+import type { OAuthConfigurationView, ProviderCredentialView } from '../../shared';
 import {
   clearProviderCredentialsAction,
   saveProviderCredentialsAction,
@@ -22,6 +23,51 @@ import {
  * the server never returns stored values, so a blank secret field means
  * "keep the saved value".
  */
+
+/**
+ * OAuth operator diagnostics (the exact redirect URI to register, its
+ * source and any configuration problems). Server-computed from the same
+ * resolver the OAuth flow uses; only ever rendered on this Super
+ * Administrator page. Contains no credentials or tokens.
+ */
+function OAuthConfigSection({ config }: { config: OAuthConfigurationView }) {
+  return (
+    <div className="mt-4 rounded-lg border border-border bg-muted/40 p-3">
+      <p className="text-sm font-medium">{config.title}</p>
+      {config.valid && config.redirectUri ? (
+        <div className="mt-2 space-y-2">
+          <p className="text-xs text-muted-foreground">
+            Authorized redirect URI (from {config.source ?? 'configuration'}): Google requires an
+            exact match, so copy this URI rather than typing it.
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <code className="min-w-0 flex-1 break-all rounded bg-background px-2 py-1 text-xs">{config.redirectUri}</code>
+            <CopyButton value={config.redirectUri} label="Copy" className="shrink-0" />
+          </div>
+        </div>
+      ) : (
+        <div className="mt-2 space-y-2">
+          <p className="flex items-start gap-1.5 text-sm text-destructive">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <span>OAuth cannot start until this is fixed:</span>
+          </p>
+          <ul className="list-inside list-disc space-y-1 text-sm text-destructive">
+            {config.problems.map((problem) => (
+              <li key={problem}>{problem}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {config.instructions.length > 0 ? (
+        <ol className="mt-3 list-inside list-decimal space-y-1 text-xs text-muted-foreground">
+          {config.instructions.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+      ) : null}
+    </div>
+  );
+}
 
 function ProviderCredentialCard({ view }: { view: ProviderCredentialView }) {
   const router = useRouter();
@@ -85,11 +131,19 @@ function ProviderCredentialCard({ view }: { view: ProviderCredentialView }) {
   return (
     <section aria-labelledby={`creds-${view.provider}`} className="rounded-xl border border-border bg-card p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <h2 id={`creds-${view.provider}`} className="flex items-center gap-2 text-base font-semibold">
-            <KeyRound className="size-4" /> {view.providerName}
-          </h2>
-          <p className="mt-1 text-sm text-muted-foreground">{view.description}</p>
+        <div className="flex min-w-0 items-start gap-3">
+          {view.logoPath ? (
+            <span className="flex size-11 shrink-0 items-center justify-center rounded-lg border border-border bg-background p-1.5">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={view.logoPath} alt={`${view.providerName} logo`} className="size-full object-contain" />
+            </span>
+          ) : null}
+          <div className="min-w-0">
+            <h2 id={`creds-${view.provider}`} className="flex items-center gap-2 text-base font-semibold">
+              <KeyRound className="size-4" /> {view.providerName}
+            </h2>
+            <p className="mt-1 text-sm text-muted-foreground">{view.description}</p>
+          </div>
         </div>
         <Badge variant={view.configured ? 'secondary' : 'outline'}>
           {view.unreadable ? 'Unreadable values' : view.configured ? 'Configured' : 'Not configured'}
@@ -102,6 +156,8 @@ function ProviderCredentialCard({ view }: { view: ProviderCredentialView }) {
           Stored values cannot be decrypted with the server&rsquo;s encryption key. Save the credentials again to replace them.
         </p>
       ) : null}
+
+      {view.oauthConfig ? <OAuthConfigSection config={view.oauthConfig} /> : null}
 
       <div className="mt-4 space-y-4">
         {view.fields.map((field) => {

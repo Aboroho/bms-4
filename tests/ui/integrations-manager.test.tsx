@@ -38,10 +38,11 @@ const google: ProviderCatalogEntry = {
   id: 'google',
   name: 'Google',
   description: 'Google Drive and Sheets',
+  logoPath: '/integrations/providers/google.svg',
   authMethod: 'oauth2',
   services: [
-    { id: 'storage', name: 'Storage', description: 'Drive files' },
-    { id: 'spreadsheet', name: 'Sheets', description: 'Spreadsheets' },
+    { id: 'storage', name: 'Google Drive', description: 'Drive files', logoPath: '/integrations/services/google-drive.svg' },
+    { id: 'spreadsheet', name: 'Google Sheets', description: 'Spreadsheets', logoPath: '/integrations/services/google-sheets.svg' },
   ],
   configured: true,
   supportsOAuth: true,
@@ -52,7 +53,10 @@ function connection(overrides: Partial<ConnectionView> = {}): ConnectionView {
     id: 'conn-1',
     provider: 'google',
     providerName: 'Google',
-    services: [{ id: 'storage', name: 'Storage' }],
+    providerLogoPath: '/integrations/providers/google.svg',
+    serviceId: 'storage',
+    serviceName: 'Google Drive',
+    serviceLogoPath: '/integrations/services/google-drive.svg',
     displayName: 'Owner',
     email: 'owner@gmail.com',
     scopeType: 'BUSINESS',
@@ -150,19 +154,19 @@ describe('IntegrationsManager', () => {
     renderManager({ notice: { kind: 'connected' }, canManageBusiness: false, manageableStores: [] });
     expect(screen.getByText(/connected successfully/i)).toBeTruthy();
     // A view-only user gets no usable connect affordance.
-    const connectButton = screen.getByRole('button', { name: /connect account/i });
+    const connectButton = screen.getByRole('button', { name: /connect google drive/i });
     expect((connectButton as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('starts a BUSINESS connect and redirects to the authorize URL', async () => {
     const { restore } = stubLocationAssign();
     renderManager();
-    fireEvent.click(screen.getByRole('button', { name: /connect account/i }));
+    fireEvent.click(screen.getByRole('button', { name: /connect google drive/i }));
     // Dialog: business scope is the default; the provider defaults to Google.
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/available to every store/i)).toBeTruthy();
     fireEvent.click(within(dialog).getByRole('button', { name: /continue to provider/i }));
-    await waitFor(() => expect(actions.beginBusinessConnectAction).toHaveBeenCalledWith({ provider: 'google' }));
+    await waitFor(() => expect(actions.beginBusinessConnectAction).toHaveBeenCalledWith({ provider: 'google', serviceId: 'storage' }));
     await waitFor(() =>
       expect(window.location.href).toBe('https://accounts.google.com/o/oauth2/v2/auth?state=x'),
     );
@@ -172,12 +176,12 @@ describe('IntegrationsManager', () => {
   it('starts a STORE connect for the selected store only', async () => {
     const { restore } = stubLocationAssign();
     renderManager();
-    fireEvent.click(screen.getByRole('button', { name: /connect account/i }));
+    fireEvent.click(screen.getByRole('button', { name: /connect google drive/i }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByLabelText(/specific store/i));
     fireEvent.click(within(dialog).getByRole('button', { name: /continue to provider/i }));
     await waitFor(() =>
-      expect(actions.beginStoreConnectAction).toHaveBeenCalledWith({ provider: 'google', storeId: 'store-a' }),
+      expect(actions.beginStoreConnectAction).toHaveBeenCalledWith({ provider: 'google', serviceId: 'storage', storeId: 'store-a' }),
     );
     restore();
   });
@@ -195,5 +199,31 @@ describe('IntegrationsManager', () => {
     expect(actions.disconnectIntegrationConnectionAction).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /confirm disconnect/i }));
     await waitFor(() => expect(actions.disconnectIntegrationConnectionAction).toHaveBeenCalled());
+  });
+
+  it('renders per-service cards with brand logos and no implied cross-connection', () => {
+    renderManager();
+    expect(screen.getAllByAltText('Google Drive logo').length).toBeGreaterThan(0);
+    expect(screen.getAllByAltText('Google Sheets logo').length).toBeGreaterThan(0);
+    expect(screen.getAllByAltText('Google logo').length).toBeGreaterThan(0);
+    const driveLogo = screen.getAllByAltText('Google Drive logo')[0] as HTMLImageElement;
+    expect(driveLogo.src).toContain('/integrations/services/google-drive.svg');
+    // Only Drive is connected (default fixture): Sheets must not look connected.
+    expect(screen.getByText('1 connected account')).toBeTruthy();
+    expect(screen.getAllByText('Not connected')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /connect google sheets/i })).toBeTruthy();
+  });
+
+  it('connects Sheets separately from Drive with its own scope dialog', async () => {
+    const { restore } = stubLocationAssign();
+    renderManager({ connections: [] });
+    fireEvent.click(screen.getByRole('button', { name: /connect google sheets/i }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /connect google sheets/i })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: /continue to provider/i }));
+    await waitFor(() =>
+      expect(actions.beginBusinessConnectAction).toHaveBeenCalledWith({ provider: 'google', serviceId: 'spreadsheet' }),
+    );
+    restore();
   });
 });

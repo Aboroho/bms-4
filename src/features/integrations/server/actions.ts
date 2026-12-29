@@ -7,6 +7,7 @@ import { globalAction, storeAction } from '@/lib/action-guard';
 import { getPermittedUser } from '@/lib/auth/session';
 import { toActionResult, ok, ValidationError, type ActionResult } from '@/lib/errors';
 import { INTEGRATION_OAUTH_STATE_COOKIE, beginProviderConnect } from '../application/oauth';
+import type { IntegrationServiceId } from '../domain/types';
 import {
   clearProviderCredentials,
   saveProviderCredentials,
@@ -66,7 +67,12 @@ export const beginBusinessConnectAction = globalAction(
     entityType: 'IntegrationConnection',
   },
   async ({ input, user }) => {
-    const started = await beginProviderConnect(user, { provider: input.provider, scopeType: 'BUSINESS', storeId: null });
+    const started = await beginProviderConnect(user, {
+      provider: input.provider,
+      serviceId: input.serviceId as IntegrationServiceId,
+      scopeType: 'BUSINESS',
+      storeId: null,
+    });
     await setStateCookie(started.state, started.cookieMaxAgeSec);
     return { authorizeUrl: started.authorizeUrl };
   },
@@ -84,6 +90,7 @@ export const beginStoreConnectAction = storeAction(
   async ({ input, user }) => {
     const started = await beginProviderConnect(user, {
       provider: input.provider,
+      serviceId: input.serviceId as IntegrationServiceId,
       scopeType: 'STORE',
       storeId: input.storeId,
     });

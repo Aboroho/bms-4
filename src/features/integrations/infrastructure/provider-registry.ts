@@ -1,7 +1,11 @@
-import type { ProviderDefinition } from '../domain/provider-definition';
+import type {
+  OAuthConfigurationView,
+  ProviderDefinition,
+} from '../domain/provider-definition';
 import type { IntegrationServiceId } from '../domain/types';
 import type { SpreadsheetService, StorageService } from '../domain/service-contracts';
 import {
+  GOOGLE_IDENTITY_SCOPES,
   GOOGLE_PROVIDER_DEFINITION,
   GoogleApiClient,
   buildGoogleAuthorizeUrl,
@@ -9,8 +13,9 @@ import {
   createGoogleSheetsService,
   exchangeGoogleCode,
   fetchGoogleIdentity,
-  googleRedirectUri,
   refreshGoogleAccessToken,
+  resolveGoogleOAuthConfig,
+  testGoogleServiceAccess,
   type GoogleHttpClient,
 } from '@/integrations/providers/google';
 
@@ -21,10 +26,19 @@ import {
  * field bundle (values never leave the server).
  */
 export type ProviderOAuthHandlers = {
-  buildAuthorizeUrl(input: { platformCredentials: Record<string, string>; state: string }): string | null;
+  /**
+   * Builds the authorization URL for ONE service connection. `serviceId` is
+   * decided before OAuth starts (persisted in the state row) and selects the
+   * scopes this authorization requests.
+   */
+  buildAuthorizeUrl(input: {
+    platformCredentials: Record<string, string>;
+    serviceId: IntegrationServiceId;
+    state: string;
+  }): string | null;
   exchangeCode(
     http: GoogleHttpClient,
-    input: { code: string; platformCredentials: Record<string, string> },
+    input: { code: string; platformCredentials: Record<string, string>; serviceId: IntegrationServiceId },
   ): Promise<{ accessToken: string; refreshToken: string | null; expiresInSec: number; grantedScopes: string }>;
   refreshAccessToken(
     http: GoogleHttpClient,
@@ -34,8 +48,8 @@ export type ProviderOAuthHandlers = {
     http: GoogleHttpClient,
     accessToken: string,
   ): Promise<{ externalAccountId: string; email: string | null; displayName: string }>;
-  /** Lightweight liveness probe used by "test connection". */
-  testConnection(http: GoogleHttpClient, accessToken: string): Promise<void>;
+  /** Service-aware probe used by "test connection" (identity alone is not enough). */
+  testConnection(http: GoogleHttpClient, accessToken: string, serviceId: IntegrationServiceId): Promise<void>;
 };
 
 /**
@@ -62,18 +76,37 @@ export type ProviderRegistration = {
   createSpreadsheetService?: (ctx: ProviderServiceContext) => SpreadsheetService;
   /** Present when the provider connects accounts via OAuth 2.0. */
   oauth?: ProviderOAuthHandlers;
+  /**
+   * Optional operator diagnostics for the platform-credentials page (e.g.
+   * the exact Google redirect URI to register), computed from the same
+   * resolver the OAuth flow uses.
+   */
+  oauthConfigurationView?: () => OAuthConfigurationView | null;
 };
 
+function googleScopesForService(serviceId: IntegrationServiceId): readonly string[] {
+  const service = GOOGLE_PROVIDER_DEFINITION.services.find((s) => s.id === serviceId);
+  return service?.oauthScopes ?? GOOGLE_IDENTITY_SCOPES;
+}
+
 const googleOAuth: ProviderOAuthHandlers = {
-  buildAuthorizeUrl({ platformCredentials, state }) {
+  buildAuthorizeUrl({ platformCredentials, serviceId, state }) {
     const clientId = platformCredentials.clientId;
-    const redirectUri = googleRedirectUri();
+    // Single resolver: authorize and exchange can never diverge.
+    const { redirectUri } = resolveGoogleOAuthConfig();
     if (!clientId || !redirectUri) return null;
-    return buildGoogleAuthorizeUrl({ clientId, redirectUri, state });
+    return buildGoogleAuthorizeUrl({
+      clientId,
+      redirectUri,
+      scopes: googleScopesForService(serviceId),
+      state,
+    });
   },
   exchangeCode(http, { code, platformCredentials }) {
-    const redirectUri = googleRedirectUri();
-    if (!redirectUri) return Promise.reject(new Error('No public base URL is configured for the Google OAuth callback.'));
+    const { redirectUri, problems } = resolveGoogleOAuthConfig();
+    if (!redirectUri) {
+      return Promise.reject(new Error(problems[0] ?? 'Google OAuth is not configured.'));
+    }
     return exchangeGoogleCode(http, {
       code,
       clientId: platformCredentials.clientId ?? '',
@@ -91,10 +124,33 @@ const googleOAuth: ProviderOAuthHandlers = {
   fetchIdentity(http, accessToken) {
     return fetchGoogleIdentity(http, accessToken);
   },
-  async testConnection(http, accessToken) {
+  async testConnection(http, accessToken, serviceId) {
+    // Google connections only ever carry `storage`/`spreadsheet` (enforced
+    // when the OAuth state is created); probe that service's API.
+    if (serviceId === 'storage' || serviceId === 'spreadsheet') {
+      await testGoogleServiceAccess(http, accessToken, serviceId);
+      return;
+    }
     await fetchGoogleIdentity(http, accessToken);
   },
 };
+
+function googleOAuthConfigurationView(): OAuthConfigurationView {
+  const config = resolveGoogleOAuthConfig();
+  return {
+    title: 'Google OAuth configuration',
+    redirectUri: config.redirectUri,
+    source: config.source,
+    valid: config.valid,
+    problems: config.problems,
+    instructions: [
+      'In Google Cloud Console, create or select a project and enable the Google Drive API and the Google Sheets API.',
+      'Under APIs & Services → Credentials, create an OAuth 2.0 Client ID of type Web application.',
+      'Add the redirect URI above under Authorized redirect URIs. It must match exactly — copy it rather than typing it.',
+      'Set PUBLIC_BASE_URL in Dokploy to this deployment\'s public HTTPS origin (scheme and host only, no path), then restart so the value takes effect.',
+    ],
+  };
+}
 
 function googleClient(ctx: ProviderServiceContext): GoogleApiClient {
   return new GoogleApiClient(ctx.http, {
@@ -109,6 +165,7 @@ const REGISTRATIONS: ProviderRegistration[] = [
     createStorageService: (ctx) => createGoogleDriveService({ client: googleClient(ctx) }),
     createSpreadsheetService: (ctx) => createGoogleSheetsService({ client: googleClient(ctx) }),
     oauth: googleOAuth,
+    oauthConfigurationView: googleOAuthConfigurationView,
   },
 ];
 

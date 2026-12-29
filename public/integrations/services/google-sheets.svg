@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" role="img" aria-label="Google Sheets">
+  <path fill="#34A853" d="M6 2h7l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/>
+  <path fill="#A9D6B5" d="M13 2l6 6h-6z"/>
+  <rect x="7" y="11" width="10" height="8" fill="#ffffff"/>
+  <rect x="7" y="11" width="10" height="2.7" fill="#E6F4EA"/>
+  <rect x="7" y="13.7" width="10" height="0.7" fill="#34A853"/>
+  <rect x="7" y="16.3" width="10" height="0.7" fill="#34A853"/>
+  <rect x="10.3" y="11" width="0.7" height="8" fill="#34A853"/>
+  <rect x="13.7" y="11" width="0.7" height="8" fill="#34A853"/>
+</svg>

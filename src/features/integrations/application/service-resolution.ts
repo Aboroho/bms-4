@@ -30,6 +30,8 @@ import { fetchGoogleHttp, type GoogleHttpClient } from '@/integrations/providers
 export type AvailableConnection = {
   id: string;
   provider: string;
+  /** The service this connection authorizes — always the requested one here. */
+  serviceId: IntegrationServiceId;
   displayName: string;
   email: string | null;
   scopeType: IntegrationConnection['scopeType'];
@@ -57,6 +59,9 @@ export async function listAvailableConnections(
   });
   const usable: AvailableConnection[] = [];
   for (const row of candidates) {
+    // A connection authorizes exactly one service: Drive connections never
+    // appear in a Sheets listing (or vice versa).
+    if (row.serviceId !== input.service) continue;
     if (!providerSupportsService(row.provider, input.service)) continue;
     if (!isConnectionUsableInStore(
       { scopeType: row.scopeType, storeId: row.storeId, connectionStatus: row.connectionStatus, disconnectedAt: row.disconnectedAt },
@@ -66,6 +71,7 @@ export async function listAvailableConnections(
     usable.push({
       id: row.id,
       provider: row.provider,
+      serviceId: row.serviceId as IntegrationServiceId,
       displayName: row.displayName,
       email: readConnectionEmail(row.encryptedCredentials),
       scopeType: row.scopeType,
@@ -88,6 +94,14 @@ async function resolveUsableConnection(
     throw new IntegrationDomainError(
       `The ${connection.provider} connection does not provide the requested service.`,
       'INTEGRATION_PROVIDER',
+    );
+  }
+  // The connection's own service must match the requested one exactly:
+  // storage resolution accepts only storage connections, never spreadsheet.
+  if (connection.serviceId !== input.service) {
+    throw new IntegrationDomainError(
+      `This connection is for ${connection.serviceId}, not for ${input.service}. Connect the ${input.service} service separately.`,
+      'INTEGRATION_SERVICE_MISMATCH',
     );
   }
   assertCanUseConnection(user, connection, input.storeId);

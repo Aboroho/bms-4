@@ -28,7 +28,11 @@ export type ConnectionView = {
   id: string;
   provider: string;
   providerName: string;
-  services: { id: IntegrationServiceId; name: string }[];
+  providerLogoPath: string;
+  /** The ONE service this connection authorizes (Drive ≠ Sheets). */
+  serviceId: IntegrationServiceId;
+  serviceName: string;
+  serviceLogoPath: string;
   displayName: string;
   email: string | null;
   scopeType: IntegrationScope;
@@ -46,8 +50,9 @@ export type ProviderCatalogEntry = {
   id: string;
   name: string;
   description: string;
+  logoPath: string;
   authMethod: string;
-  services: { id: IntegrationServiceId; name: string; description: string }[];
+  services: { id: IntegrationServiceId; name: string; description: string; logoPath: string }[];
   /** Whether Super Administrator platform credentials are saved. */
   configured: boolean;
   supportsOAuth: boolean;
@@ -60,6 +65,7 @@ export async function listProviderCatalog(): Promise<ProviderCatalogEntry[]> {
       id: definition.id,
       name: definition.name,
       description: definition.description,
+      logoPath: definition.logoPath,
       authMethod: definition.authMethod,
       services: definition.services,
       configured: await isProviderConfigured(definition.id),
@@ -75,11 +81,15 @@ function readEmail(row: IntegrationConnection): string | null {
 
 export function toConnectionView(row: IntegrationConnection, storeName: string | null): ConnectionView {
   const definition = getProviderDefinition(row.provider);
+  const service = definition?.services.find((s) => s.id === row.serviceId);
   return {
     id: row.id,
     provider: row.provider,
     providerName: definition?.name ?? row.provider,
-    services: (definition?.services ?? []).map((s) => ({ id: s.id, name: s.name })),
+    providerLogoPath: definition?.logoPath ?? '',
+    serviceId: row.serviceId as IntegrationServiceId,
+    serviceName: service?.name ?? row.serviceId,
+    serviceLogoPath: service?.logoPath ?? '',
     displayName: row.displayName,
     email: readEmail(row),
     scopeType: row.scopeType,
@@ -163,7 +173,9 @@ export async function testConnection(
   }
   try {
     const accessToken = await ensureFreshAccessToken(connection, http);
-    await registration.oauth.testConnection(http, accessToken);
+    // Service-aware probe: a Drive connection must prove Drive access, a
+    // Sheets connection Sheets access — identity alone proves neither.
+    await registration.oauth.testConnection(http, accessToken, connection.serviceId as IntegrationServiceId);
   } catch (error) {
     const revoked = error instanceof IntegrationProviderError && error.providerErrorCode === 'invalid_grant';
     const message = error instanceof Error ? error.message : 'The connection test failed.';
@@ -176,6 +188,7 @@ export async function testConnection(
         entityType: 'IntegrationConnection',
         entityId: connection.id,
         provider: connection.provider,
+        serviceId: connection.serviceId,
         connectionId: connection.id,
         scopeType: connection.scopeType,
         storeId: connection.storeId,
@@ -194,6 +207,7 @@ export async function testConnection(
       entityType: 'IntegrationConnection',
       entityId: connection.id,
       provider: connection.provider,
+      serviceId: connection.serviceId,
       connectionId: connection.id,
       scopeType: connection.scopeType,
       storeId: connection.storeId,
@@ -215,6 +229,7 @@ export async function disconnectConnection(user: SessionUser, connectionId: stri
       entityType: 'IntegrationConnection',
       entityId: connection.id,
       provider: connection.provider,
+      serviceId: connection.serviceId,
       connectionId: connection.id,
       scopeType: connection.scopeType,
       storeId: connection.storeId,
