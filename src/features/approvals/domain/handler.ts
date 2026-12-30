@@ -28,6 +28,11 @@ export type ValidatedProposal = {
   fingerprint: string | null;
 };
 
+export type ImportedAssetRecord = {
+  assetId: string;
+  url: string;
+};
+
 export type ApprovalItemForExecution = {
   reference: string;
   targetEntityId: string;
@@ -35,6 +40,18 @@ export type ApprovalItemForExecution = {
   snapshot: Record<string, unknown> | null;
   expectedVersion: number | null;
   fingerprint: string | null;
+  /**
+   * Execution-attempt context for crash recovery. `executionToken` fences
+   * this attempt: handlers that perform external side effects (media
+   * imports) record each completed import via `recordImportedAsset`, which
+   * the apply flow persists on the item in a token-conditional write. A
+   * retry after a crash finds them in `importedAssets` and does not repeat
+   * the import. Optional so older/simpler handlers need not care.
+   */
+  itemId?: string;
+  executionToken?: string | null;
+  importedAssets?: Record<string, ImportedAssetRecord>;
+  recordImportedAsset?: (sourceUrl: string, asset: ImportedAssetRecord) => Promise<void>;
 };
 
 export type ApprovalHandler = {
@@ -58,4 +75,14 @@ export type ApprovalHandler = {
    * ApprovalConflictError when the target moved on.
    */
   execute(actor: SessionUser, item: ApprovalItemForExecution): Promise<unknown>;
+  /**
+   * Optional crash-recovery probe: re-verify fingerprint/version WITHOUT
+   * mutating anything, throwing ApprovalConflictError when the target has
+   * moved since the proposal (including movement caused by a crashed
+   * earlier attempt that already applied the change). The recovery flow
+   * only auto-reclaims an interrupted attempt when this passes; handlers
+   * without it are treated as unrecoverable automatically and surface for
+   * administrator intervention instead.
+   */
+  assertStillCurrent?(actor: SessionUser, item: ApprovalItemForExecution): Promise<void>;
 };

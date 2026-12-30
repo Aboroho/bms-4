@@ -1,11 +1,11 @@
 import type { Metadata } from 'next';
-import Link from 'next/link';
 
 import { PageHeader } from '@/components/shared/page-header';
 import { Pagination } from '@/components/shared/pagination';
 import { Button } from '@/components/ui/button';
 import { listPendingApprovals } from '@/features/approvals/server';
-import { requirePermission } from '@/lib/auth/authorize';
+import { ApprovalQueue } from '@/features/approvals/ui/components/approval-queue';
+import { canGlobal, requirePermission } from '@/lib/auth/authorize';
 import { cn } from '@/lib/utils';
 
 export const metadata: Metadata = { title: 'Approvals' };
@@ -89,6 +89,11 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Se
             <option value="">All actions</option>
             <option value="product.update_content">Product content</option>
             <option value="product.update_media">Product media</option>
+            <option value="product.update_classification">Product classification</option>
+            <option value="product.activate">Product activate</option>
+            <option value="product.deactivate">Product deactivate</option>
+            <option value="product.update_stock_policy">Product stock policy</option>
+            <option value="product.update_variant_media">Variant media</option>
           </select>
         </label>
         <Button type="submit" variant="outline">
@@ -96,49 +101,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Se
         </Button>
       </form>
 
-      <div className="overflow-x-auto rounded-lg border">
-        <table className="w-full text-left text-sm">
-          <thead>
-            <tr className="border-b bg-muted/40">
-              <th className="px-4 py-2 font-medium">Reference</th>
-              <th className="px-4 py-2 font-medium">Action</th>
-              <th className="px-4 py-2 font-medium">Source</th>
-              <th className="px-4 py-2 font-medium">Requested by</th>
-              <th className="px-4 py-2 font-medium">Items</th>
-              <th className="px-4 py-2 font-medium">Status</th>
-              <th className="px-4 py-2 font-medium">Expires</th>
-            </tr>
-          </thead>
-          <tbody>
-            {result.rows.map((row) => (
-              <tr key={row.id} className="border-b last:border-0">
-                <td className="px-4 py-2">
-                  <Link href={`/approvals/${row.reference}`} className="font-mono font-medium text-primary hover:underline">
-                    {row.reference}
-                  </Link>
-                </td>
-                <td className="px-4 py-2">{row.actionType}</td>
-                <td className="px-4 py-2">{row.source}</td>
-                <td className="px-4 py-2">{row.requestedByLabel ?? row.requestedById}</td>
-                <td className="px-4 py-2">
-                  {row.itemCounts.total} total · {row.itemCounts.pending} pending · {row.itemCounts.approved} approved · {row.itemCounts.applied} applied
-                </td>
-                <td className="px-4 py-2">
-                  <span className={approvalStatusClass(row.status)}>{row.status}</span>
-                </td>
-                <td className="px-4 py-2 text-muted-foreground">{new Date(row.expiresAt).toLocaleString()}</td>
-              </tr>
-            ))}
-            {result.rows.length === 0 ? (
-              <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-muted-foreground">
-                  No approval requests match.
-                </td>
-              </tr>
-            ) : null}
-          </tbody>
-        </table>
-      </div>
+      <ApprovalQueue rows={result.rows} canRecover={canGlobal(user, 'approvals.approve')} />
 
       <Pagination page={result.page} pageSize={result.pageSize} total={result.total} makeHref={makeHref} />
     </div>

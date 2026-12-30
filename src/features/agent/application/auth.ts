@@ -38,6 +38,9 @@ const AGENT_GLOBAL_PERMISSIONS: PermissionKey[] = [
   'products.lookup',
   'products.content.edit',
   'products.media.manage',
+  'products.stock_policy.manage',
+  'products.archive',
+  'products.restore',
   'costs.view',
   'approvals.view',
 ];
@@ -81,8 +84,12 @@ export function createAgentActor(storeRoles: StoreRoleAssignment[] = []): Sessio
  * store scoping is untouched.
  */
 export async function createAllStoreAgentActor(): Promise<SessionUser> {
+  // ALL stores, including inactive ones: historical inventory/movement
+  // reads must keep working for deactivated stores. This grants read
+  // visibility only (store-scoped read permissions below); ordinary staff
+  // store assignments are unaffected.
   const stores = await prisma.store.findMany({
-    where: { isActive: true },
+    where: { deletedAt: null },
     select: { id: true, name: true },
     orderBy: { name: 'asc' },
   });

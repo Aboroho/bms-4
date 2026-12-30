@@ -415,6 +415,24 @@ export const updateProductContentSchema = z.object({
   socialTitle: optionalText(200).optional(),
   socialDescription: optionalText(400).optional(),
   socialImage: z.string().trim().max(1000).nullish(),
+  /**
+   * Additional product details (weight, dimensions, warranty, size-guide
+   * override). Same shapes and absent-vs-null semantics as the full product
+   * form's details block; applied through the shared details builder so the
+   * focused content editor and the full form can never drift apart.
+   * Category-scoped attribute values are deliberately NOT part of this
+   * schema — they stay on the full-form/category flows only.
+   */
+  weightGrams: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
+  productLengthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  productWidthMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  productHeightMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  capacityMl: z.coerce.number().int().min(0).max(1_000_000).optional().nullable(),
+  strapDropMm: z.coerce.number().int().min(0).max(100_000).optional().nullable(),
+  countryOfOrigin: optionalText(80).optional(),
+  warrantyMonths: z.coerce.number().int().min(0).max(600).optional().nullable(),
+  warrantyDetails: optionalText(500).optional(),
+  sizeGuideOverride: sizeGuideInputSchema.nullable().optional(),
   specifications: z.array(productSpecificationInputSchema).max(30).optional(),
   tags: z.array(productTagInputSchema).max(20).optional(),
   reason: z.string().trim().max(500).optional(),

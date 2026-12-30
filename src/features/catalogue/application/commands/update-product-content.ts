@@ -8,6 +8,7 @@ import type { UpdateProductContentInput } from '@/features/catalogue/schemas/cat
 import { buildRichDescription, buildRichShortDescription, MAX_SHORT_DESCRIPTION_LENGTH } from '@/features/catalogue/domain/rich-content';
 import { Prisma } from '@prisma/client';
 import { replaceSpecifications, replaceTags } from './update-product';
+import { buildProductDetailsData } from './product-details-sync';
 import { bumpProductVersion, loadProductForQuickEdit } from './quick-edit';
 import type { SessionUser } from '@/lib/auth/session';
 
@@ -16,9 +17,48 @@ export async function updateProductContent(user: SessionUser, input: UpdateProdu
   await withTransaction(async (tx) => {
     const product = await loadProductForQuickEdit(tx, input.productId);
 
+    // Additional-details fields share the full form's builder (absent =
+    // untouched, null = cleared). Only the detail keys are picked so the
+    // rich-text/plain handling below stays the single source for those.
+    const detailsData = buildProductDetailsData(
+      {
+        description: input.description,
+        descriptionContent: input.descriptionContent,
+        shortDescription: input.shortDescription,
+        shortDescriptionContent: input.shortDescriptionContent,
+        weightGrams: input.weightGrams,
+        productLengthMm: input.productLengthMm,
+        productWidthMm: input.productWidthMm,
+        productHeightMm: input.productHeightMm,
+        capacityMl: input.capacityMl,
+        strapDropMm: input.strapDropMm,
+        countryOfOrigin: input.countryOfOrigin,
+        warrantyMonths: input.warrantyMonths,
+        warrantyDetails: input.warrantyDetails,
+        sizeGuideOverride: input.sizeGuideOverride,
+      } as unknown as Parameters<typeof buildProductDetailsData>[0],
+      'update',
+    );
+    const detailFields: Record<string, unknown> = {};
+    for (const key of [
+      'weightGrams',
+      'productLengthMm',
+      'productWidthMm',
+      'productHeightMm',
+      'capacityMl',
+      'strapDropMm',
+      'countryOfOrigin',
+      'warrantyMonths',
+      'warrantyDetails',
+      'sizeGuideOverride',
+    ] as const) {
+      if (key in detailsData) detailFields[key] = detailsData[key];
+    }
+
     await tx.product.update({
       where: { id: product.id },
       data: {
+        ...(detailFields as Prisma.ProductUncheckedUpdateInput),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.shortDescription !== undefined ? { shortDescription: input.shortDescription } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),

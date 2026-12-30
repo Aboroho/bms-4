@@ -21,3 +21,7 @@ export { migrateMediaProvider, purgeExpiredRecycleBin } from '../application/mig
 export { serveMediaKey } from '../application/serving';
 export { toAssetDto } from '../application/library';
 export type { MediaAssetDto, MediaFolderDto } from '../application/context';
+// Pure URL/key helpers (domain rules) — used by the approvals media
+// handlers to classify proposed image URLs without string-prefix matching.
+export { effectiveMediaBase, storageKeyFromUrl, isManagedMediaUrl, normalizeStorageKey, DEFAULT_MEDIA_BASE_URL, LEGACY_UPLOADS_PREFIX } from '../domain/keys';
+export type { MediaUrlConfig } from '../domain/keys';

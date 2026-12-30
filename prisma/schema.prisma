@@ -3789,6 +3789,8 @@ enum ApprovalEventType {
   APPLICATION_FAILED
   VERSION_CONFLICT
   PERMISSION_DENIED
+  EXECUTION_RECLAIMED
+  EXECUTION_UNCERTAIN
 }
 
 /// One approval request (a single proposal or a batch of proposals for the
@@ -3849,6 +3851,13 @@ model ApprovalItem {
   failureCode         String?            @db.VarChar(60)
   failureReason       String?            @db.VarChar(500)
   metadata            Json?
+  /// Execution-attempt fencing for crash recovery: only the worker holding
+  /// the current attempt token may finalize this item, and an expired lease
+  /// makes the attempt reclaimable (see the approvals apply flow).
+  executionAttemptToken   String?   @db.VarChar(64)
+  executionStartedAt      DateTime? @db.Timestamptz(3)
+  executionLeaseExpiresAt DateTime? @db.Timestamptz(3)
+  executionAttempts       Int       @default(0)
   events              ApprovalEvent[]
   createdAt           DateTime           @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
@@ -3856,6 +3865,7 @@ model ApprovalItem {
   @@index([requestId])
   @@index([targetEntityType, targetEntityId])
   @@index([status])
+  @@index([status, executionLeaseExpiresAt])
 }
 
 /// Append-only approval audit history. Application code only inserts rows;

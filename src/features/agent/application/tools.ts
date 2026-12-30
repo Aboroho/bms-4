@@ -42,8 +42,9 @@ import { McpToolError } from './errors';
  *
  * Reads are ALL-STORE: filters are passed explicitly (never derived from a
  * staff user's store assignments), and inventory visibility uses an actor
- * whose roles cover every active store. Writes are limited to (a) approval
- * proposals for product content/media and (b) the three narrow media
+ * whose roles cover every store (including inactive ones, for historical
+ * reads). Writes are limited to (a) approval proposals for permitted
+ * product/variant catalogue fields and (b) the narrow media
  * library operations. The agent can never approve or execute proposals —
  * decisions happen in the BMS approval interface by an authenticated
  * administrator. No business table is mutated directly here; everything
@@ -546,17 +547,20 @@ export async function getPurchase(ctx: McpActorContext, input: { purchaseId: str
 // Product proposals (approval-store writes only — never direct mutation)
 // ---------------------------------------------------------------------------
 
-async function prepareProposal(
+async function prepareProposals(
   ctx: McpActorContext,
-  actionType: 'product.update_content' | 'product.update_media',
-  payload: Record<string, unknown>,
+  actionType: string,
+  payloads: Record<string, unknown>[],
 ) {
   const parsed = createApprovalRequestSchema.parse({
     actionType,
     source: 'AGENT',
-    items: [payload],
+    items: payloads,
     correlationId: ctx.correlationId,
   });
+  // The approval engine validates EVERY item through its handler before
+  // persisting anything: one invalid item rejects the whole batch and
+  // leaves no partial request behind.
   const view = await createApprovalRequest(ctx.actor, {
     actionType: parsed.actionType,
     source: 'AGENT',
@@ -573,50 +577,271 @@ async function prepareProposal(
       title: item.title,
       preview: item.preview,
     })),
-    note: 'Nothing has been changed yet. An administrator must review the preview and approve this exact proposal in the BMS approval interface before it executes.',
+    note: 'Nothing has been changed yet. An administrator must review the previews and approve this exact proposal in the BMS approval interface before it executes.',
   };
 }
 
+/** Sensible MCP batch bound (the engine itself allows up to 50 items). */
+const MAX_BATCH_ITEMS = 25;
+
+function assertBatchSize(items: unknown[], label: string): void {
+  if (items.length === 0) {
+    throw new ValidationError(`Provide at least one ${label} to propose.`);
+  }
+  if (items.length > MAX_BATCH_ITEMS) {
+    throw new ValidationError(`A single proposal call may contain at most ${MAX_BATCH_ITEMS} ${label}.`);
+  }
+}
+
+function assertUniqueProductIds(items: Array<{ productId: string }>): void {
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item.productId)) {
+      throw new ValidationError(`Duplicate proposal for product ${item.productId} in the same call; combine the changes into one item.`);
+    }
+    seen.add(item.productId);
+  }
+}
+
+/** Copy only defined fields (absent stays absent — handlers treat it as "not proposed"). */
+function definedFields<T extends Record<string, unknown>>(fields: T): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) out[key] = value;
+  }
+  return out;
+}
+
+/** Fields of a single-item call with the batch envelope stripped out. */
+function singleFields(input: Record<string, unknown>): Record<string, unknown> {
+  const fields = { ...input };
+  delete fields.items;
+  return fields;
+}
+
+export type ProductContentProposalFields = {
+  title?: string;
+  shortDescription?: string | null;
+  description?: string | null;
+  seoTitle?: string | null;
+  seoDescription?: string | null;
+  socialTitle?: string | null;
+  socialDescription?: string | null;
+  socialImage?: string | null;
+  specifications?: { label: string; value: string }[];
+  tags?: { label: string }[];
+  weightGrams?: number | null;
+  productLengthMm?: number | null;
+  productWidthMm?: number | null;
+  productHeightMm?: number | null;
+  capacityMl?: number | null;
+  strapDropMm?: number | null;
+  countryOfOrigin?: string | null;
+  warrantyMonths?: number | null;
+  warrantyDetails?: string | null;
+  sizeGuideOverride?: {
+    title?: string | null;
+    notes?: string | null;
+    chart: { columns: string[]; rows: string[][] };
+  } | null;
+};
+
+export type ProductContentProposalItem = { productId: string } & ProductContentProposalFields;
+
 export async function prepareProductContentUpdate(
   ctx: McpActorContext,
-  input: {
-    productId: string;
-    title?: string;
-    shortDescription?: string | null;
-    description?: string | null;
-    seoTitle?: string | null;
-    seoDescription?: string | null;
-    socialTitle?: string | null;
-    socialDescription?: string | null;
-    socialImage?: string | null;
-    specifications?: { label: string; value: string }[];
-    tags?: { label: string }[];
-  },
+  input: Partial<ProductContentProposalItem> & { items?: ProductContentProposalItem[] },
 ) {
-  const { productId, ...fields } = input;
-  return prepareProposal(ctx, 'product.update_content', { productId, ...fields });
+  const items: ProductContentProposalItem[] =
+    input.items && input.items.length > 0
+      ? input.items
+      : input.productId
+        ? [{ productId: input.productId, ...definedFields(singleFields(input)) }]
+        : [];
+  assertBatchSize(items, 'product items');
+  assertUniqueProductIds(items);
+  const payloads = items.map((item) => {
+    const { productId, ...fields } = item;
+    return { productId, ...definedFields(fields) };
+  });
+  return prepareProposals(ctx, 'product.update_content', payloads);
 }
+
+export type ProductMediaProposalItem = {
+  productId: string;
+  primaryImage?: string | null;
+  images?: {
+    url: string;
+    alt?: string | null;
+    source?: {
+      url?: string;
+      filename?: string;
+      provider?: string;
+      pageUrl?: string;
+      attribution?: string;
+      license?: string;
+    };
+  }[];
+};
 
 export async function prepareProductMediaUpdate(
   ctx: McpActorContext,
-  input: {
-    productId: string;
-    primaryImage?: string | null;
-    images?: {
-      url: string;
-      alt?: string | null;
-      source?: {
-        url?: string;
-        filename?: string;
-        provider?: string;
-        pageUrl?: string;
-        attribution?: string;
-        license?: string;
-      };
-    }[];
-  },
+  input: Partial<ProductMediaProposalItem> & { items?: ProductMediaProposalItem[] },
 ) {
-  return prepareProposal(ctx, 'product.update_media', { ...input });
+  const items: ProductMediaProposalItem[] =
+    input.items && input.items.length > 0
+      ? input.items
+      : input.productId
+        ? [{ productId: input.productId, ...definedFields(singleFields(input)) }]
+        : [];
+  assertBatchSize(items, 'product items');
+  assertUniqueProductIds(items);
+  const payloads = items.map((item) => {
+    const { productId, ...fields } = item;
+    return { productId, ...definedFields(fields as Record<string, unknown>) };
+  });
+  return prepareProposals(ctx, 'product.update_media', payloads);
+}
+
+export type ProductClassificationProposalItem = {
+  productId: string;
+  brandId?: string | null;
+  isFeatured?: boolean;
+};
+
+export async function prepareProductClassificationUpdate(
+  ctx: McpActorContext,
+  input: Partial<ProductClassificationProposalItem> & { items?: ProductClassificationProposalItem[] },
+) {
+  const items: ProductClassificationProposalItem[] =
+    input.items && input.items.length > 0
+      ? input.items
+      : input.productId
+        ? [{ productId: input.productId, ...definedFields(singleFields(input)) }]
+        : [];
+  assertBatchSize(items, 'product items');
+  assertUniqueProductIds(items);
+  const payloads = items.map((item) => {
+    const { productId, ...fields } = item;
+    return { productId, ...definedFields(fields) };
+  });
+  return prepareProposals(ctx, 'product.update_classification', payloads);
+}
+
+export type ProductStatusProposalItem = {
+  productId: string;
+  /** Target editable status: ACTIVE (activate) or INACTIVE (deactivate). */
+  status: 'ACTIVE' | 'INACTIVE';
+};
+
+/**
+ * Status proposals split into the two registered lifecycle actions
+ * (product.activate / product.deactivate), so one call may create up to
+ * two approval requests. Every product is read and validated BEFORE any
+ * request is created — a bad item aborts the whole call.
+ */
+export async function prepareProductStatusUpdate(
+  ctx: McpActorContext,
+  input: Partial<ProductStatusProposalItem> & { items?: ProductStatusProposalItem[] },
+) {
+  const items: ProductStatusProposalItem[] =
+    input.items && input.items.length > 0
+      ? input.items
+      : input.productId && input.status
+        ? [{ productId: input.productId, status: input.status }]
+        : [];
+  assertBatchSize(items, 'product items');
+  assertUniqueProductIds(items);
+
+  const groups = new Map<'product.activate' | 'product.deactivate', Array<{ productId: string }>>();
+  for (const item of items) {
+    const product = await getProductDetail(item.productId, ctx.actor);
+    if (product.status === 'ARCHIVED') {
+      throw new ValidationError(`Product "${product.title}" is archived and cannot be status-proposed.`);
+    }
+    if (product.status === item.status) {
+      throw new ValidationError(`Product "${product.title}" is already ${item.status}; nothing to propose.`);
+    }
+    const actionType = item.status === 'ACTIVE' ? 'product.activate' : 'product.deactivate';
+    const list = groups.get(actionType) ?? [];
+    list.push({ productId: item.productId });
+    groups.set(actionType, list);
+  }
+
+  const requests = [];
+  for (const [actionType, payloads] of groups) {
+    requests.push({ actionType, ...(await prepareProposals(ctx, actionType, payloads)) });
+  }
+  return {
+    requests,
+    note: 'Nothing has been changed yet. Each request must be reviewed and approved in the BMS approval interface before it executes.',
+  };
+}
+
+export type ProductStockPolicyProposalItem = {
+  productId: string;
+  lowStockThreshold?: number | null;
+  variantThresholds?: { variantId: string; lowStockThreshold: number | null }[];
+};
+
+export async function prepareProductStockPolicyUpdate(
+  ctx: McpActorContext,
+  input: Partial<ProductStockPolicyProposalItem> & { items?: ProductStockPolicyProposalItem[] },
+) {
+  const items: ProductStockPolicyProposalItem[] =
+    input.items && input.items.length > 0
+      ? input.items
+      : input.productId
+        ? [{ productId: input.productId, ...definedFields(singleFields(input)) }]
+        : [];
+  assertBatchSize(items, 'product items');
+  assertUniqueProductIds(items);
+  const payloads = items.map((item) => {
+    const { productId, ...fields } = item;
+    return { productId, ...definedFields(fields) };
+  });
+  return prepareProposals(ctx, 'product.update_stock_policy', payloads);
+}
+
+export type ProductVariantMediaProposalItem = {
+  productId: string;
+  variantId: string;
+  imageUrl?: string | null;
+  isActive?: boolean;
+  source?: {
+    url?: string;
+    filename?: string;
+    provider?: string;
+    pageUrl?: string;
+    attribution?: string;
+    license?: string;
+  };
+};
+
+export async function prepareProductVariantMediaUpdate(
+  ctx: McpActorContext,
+  input: Partial<ProductVariantMediaProposalItem> & { items?: ProductVariantMediaProposalItem[] },
+) {
+  const items: ProductVariantMediaProposalItem[] =
+    input.items && input.items.length > 0
+      ? input.items
+      : input.productId && input.variantId
+        ? [{ productId: input.productId, variantId: input.variantId, ...definedFields(singleFields(input)) }]
+        : [];
+  assertBatchSize(items, 'variant items');
+  const seen = new Set<string>();
+  for (const item of items) {
+    const key = `${item.productId}:${item.variantId}`;
+    if (seen.has(key)) {
+      throw new ValidationError(`Duplicate proposal for variant ${item.variantId} in the same call; combine the changes into one item.`);
+    }
+    seen.add(key);
+  }
+  const payloads = items.map((item) => {
+    const { productId, ...fields } = item;
+    return { productId, ...definedFields(fields as Record<string, unknown>) };
+  });
+  return prepareProposals(ctx, 'product.update_variant_media', payloads);
 }
 
 // ---------------------------------------------------------------------------

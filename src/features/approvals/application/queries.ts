@@ -30,6 +30,9 @@ export type ApprovalItemView = {
   failureCode: string | null;
   failureReason: string | null;
   executionResult: unknown;
+  executionAttempts: number;
+  executionStartedAt: string | null;
+  executionLeaseExpiresAt: string | null;
   createdAt: string;
 };
 
@@ -83,6 +86,9 @@ function toItemView(item: ApprovalItem): ApprovalItemView {
     failureCode: item.failureCode,
     failureReason: item.failureReason,
     executionResult: item.executionResult,
+    executionAttempts: item.executionAttempts,
+    executionStartedAt: item.executionStartedAt?.toISOString() ?? null,
+    executionLeaseExpiresAt: item.executionLeaseExpiresAt?.toISOString() ?? null,
     createdAt: item.createdAt.toISOString(),
   };
 }

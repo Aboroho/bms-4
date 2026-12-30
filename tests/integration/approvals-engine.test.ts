@@ -6,12 +6,16 @@ import { createCategory, createUserContext, resetDatabase, unique } from '../hel
 import { createProduct, updateProductContent } from '@/features/catalogue/server';
 import {
   applyApprovalRequest,
+  applyApprovedItem,
   approveApprovalItem,
   approveApprovalItems,
   approveApprovalRequest,
   cancelApprovalRequest,
+  completeItemExecution,
   createApprovalRequest,
+  decideSelectionsAcrossRequests,
   getApprovalRequest,
+  recoverStaleExecutions,
   rejectApprovalItem,
   rejectApprovalItems,
   rejectApprovalRequest,
@@ -126,8 +130,12 @@ describe('proposal creation', () => {
     expect(view.status).toBe('PENDING');
     expect(view.items).toHaveLength(1);
     expect(view.items[0]?.status).toBe('PENDING');
-    const preview = view.items[0]?.preview as { changes?: Array<{ field: string; from: unknown; to: unknown }> };
-    expect(preview.changes).toEqual([{ field: 'title', from: 'Before Title', to: 'After Title' }]);
+    const preview = view.items[0]?.preview as {
+      changes?: Array<{ field: string; label: string; kind: string; from: unknown; to: unknown }>;
+    };
+    expect(preview.changes).toEqual([
+      { field: 'title', label: 'Title', kind: 'changed', from: 'Before Title', to: 'After Title' },
+    ]);
 
     const after = await productTitle(productId);
     expect(after.title).toBe('Before Title');
@@ -419,5 +427,383 @@ describe('decisions and execution', () => {
     await expect(getApprovalRequest(outsider, view.reference)).rejects.toThrow(ForbiddenError);
     expect((await getApprovalRequest(requester, view.reference)).reference).toBe(view.reference);
     expect((await getApprovalRequest(approver, view.reference)).reference).toBe(view.reference);
+  });
+});
+
+describe('complete approval previews', () => {
+  it('stores complete long values (never truncated copies) with change kinds', async () => {
+    const longDescription = 'D'.repeat(5000);
+    const productId = await createTestProduct({ seoTitle: 'Existing SEO', description: 'short' });
+
+    const view = await createApprovalRequest(requester, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: [
+        {
+          productId,
+          description: longDescription,
+          seoTitle: null, // cleared
+          socialTitle: 'New social', // added (currently null)
+          title: (await productTitle(productId)).title, // unchanged value
+        },
+      ],
+    });
+
+    const preview = view.items[0]?.preview as {
+      changes: Array<{ field: string; kind: string; from: unknown; to: unknown }>;
+    };
+    const byField = new Map(preview.changes.map((c) => [c.field, c]));
+
+    const description = byField.get('description');
+    expect(description?.kind).toBe('changed');
+    expect(description?.to).toBe(longDescription);
+    expect(typeof description?.to).toBe('string');
+    expect(description?.to).not.toMatchObject({ truncated: true });
+
+    expect(byField.get('seoTitle')).toMatchObject({ kind: 'cleared', from: 'Existing SEO', to: null });
+    expect(byField.get('socialTitle')).toMatchObject({ kind: 'added', from: null, to: 'New social' });
+    expect(byField.get('title')?.kind).toBe('unchanged');
+
+    // The immutable payload/snapshot agree with the preview exactly.
+    const stored = await prisma.approvalItem.findFirstOrThrow({ where: { targetEntityId: productId } });
+    const payload = stored.proposedPayload as { description?: string };
+    expect(payload.description).toBe(longDescription);
+  });
+
+  it('identifies the product (id, SKU, version) in every preview', async () => {
+    const productId = await createTestProduct({ title: 'Identity Check' });
+    const product = await prisma.product.findUniqueOrThrow({
+      where: { id: productId },
+      select: { baseSku: true, version: true },
+    });
+    const view = await proposeContent(productId, 'Identity Updated');
+    const preview = view.items[0]?.preview as Record<string, unknown>;
+    expect(preview).toMatchObject({
+      productId,
+      productTitle: 'Identity Check',
+      baseSku: product.baseSku,
+      productVersion: product.version,
+    });
+  });
+});
+
+describe('cross-request bulk decisions', () => {
+  async function multiItemRequest(titles: string[]) {
+    const category = await createCategory(prisma);
+    const ids: string[] = [];
+    for (const title of titles) {
+      const created = await createProduct(admin, productInput(category.id, { title: unique(title) }));
+      ids.push(created.id);
+    }
+    const view = await createApprovalRequest(requester, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: ids.map((id, i) => ({ productId: id, title: `Proposed ${titles[i]}` })),
+    });
+    return { view, ids };
+  }
+
+  it('decides explicit selections across requests and reports skips accurately', async () => {
+    const first = await multiItemRequest(['Alpha', 'Beta']);
+    const second = await multiItemRequest(['Gamma']);
+    const [a1, a2] = first.view.items;
+    const [b1] = second.view.items;
+
+    // Approve a1 (first request) and b1 (second); a2 stays unselected.
+    // Also select a bogus item id on the first request.
+    const report = await decideSelectionsAcrossRequests(approver, {
+      verdict: 'APPROVED',
+      selections: [
+        { reference: first.view.reference, itemIds: [a1!.id, 'no-such-item'] },
+        { reference: second.view.reference, itemIds: [b1!.id] },
+      ],
+    });
+    expect(report.decided).toEqual([
+      { reference: first.view.reference, itemId: a1!.id },
+      { reference: second.view.reference, itemId: b1!.id },
+    ]);
+    expect(report.skipped).toEqual([
+      { reference: first.view.reference, itemId: 'no-such-item', reason: 'Not part of this request.' },
+    ]);
+
+    const afterFirst = await getApprovalRequest(approver, first.view.reference);
+    expect(afterFirst.items.find((i) => i.id === a1!.id)?.status).toBe('APPROVED');
+    expect(afterFirst.items.find((i) => i.id === a2!.id)?.status).toBe('PENDING');
+    expect(afterFirst.status).toBe('PARTIALLY_APPROVED');
+
+    // Re-deciding an already-decided item reports it skipped, exactly.
+    const again = await decideSelectionsAcrossRequests(approver, {
+      verdict: 'APPROVED',
+      selections: [{ reference: first.view.reference, itemIds: [a1!.id, a2!.id] }],
+    });
+    expect(again.decided).toEqual([{ reference: first.view.reference, itemId: a2!.id }]);
+    expect(again.skipped).toEqual([
+      { reference: first.view.reference, itemId: a1!.id, reason: 'Item is APPROVED, no longer pending.' },
+    ]);
+  });
+
+  it('skips expired requests and four-eyes-blocked requests item by item', async () => {
+    const expired = await multiItemRequest(['ExpireMe']);
+    await prisma.approvalRequest.update({
+      where: { id: expired.view.id },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    const own = await createApprovalRequest(approver, {
+      actionType: 'product.update_content',
+      source: 'APPLICATION',
+      items: [{ productId: expired.ids[0], title: 'Own Proposal' }],
+    });
+
+    const report = await decideSelectionsAcrossRequests(approver, {
+      verdict: 'REJECTED',
+      reason: 'Not today',
+      selections: [
+        { reference: expired.view.reference, itemIds: expired.view.items.map((i) => i.id) },
+        { reference: own.reference, itemIds: own.items.map((i) => i.id) },
+      ],
+    });
+    expect(report.decided).toEqual([]);
+    expect(report.skipped).toHaveLength(2);
+    expect(report.skipped[0]?.reason).toMatch(/expired/i);
+    expect(report.skipped[1]?.reason).toMatch(/four-eyes/i);
+  });
+
+  it('reports permission failures without deciding anything', async () => {
+    const { view } = await multiItemRequest(['PermCheck']);
+    const report = await decideSelectionsAcrossRequests(outsider, {
+      verdict: 'APPROVED',
+      selections: [{ reference: view.reference, itemIds: view.items.map((i) => i.id) }],
+    });
+    expect(report.decided).toEqual([]);
+    expect(report.skipped[0]?.reason).toMatch(/approvals\.approve/);
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items[0]?.status).toBe('PENDING');
+  });
+
+  it('cross-request rejection records reasons only on items it actually rejected', async () => {
+    const { view } = await multiItemRequest(['RejectA', 'RejectB']);
+    const [a, b] = view.items;
+    const report = await decideSelectionsAcrossRequests(approver, {
+      verdict: 'REJECTED',
+      reason: 'Bad copy',
+      selections: [{ reference: view.reference, itemIds: [b!.id] }],
+    });
+    expect(report.decided).toEqual([{ reference: view.reference, itemId: b!.id }]);
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items.find((i) => i.id === a!.id)?.status).toBe('PENDING');
+    const bRow = after.items.find((i) => i.id === b!.id);
+    expect(bRow?.status).toBe('REJECTED');
+    const types = await eventTypes(view.reference);
+    expect(types.filter((t) => t === 'ITEM_REJECTED')).toHaveLength(1);
+  });
+});
+
+describe('whole-request rejection audit accuracy', () => {
+  it('records ITEM_REJECTED only for items it actually transitioned', async () => {
+    const category = await createCategory(prisma);
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const created = await createProduct(admin, productInput(category.id, { title: unique('AuditRej') }));
+      ids.push(created.id);
+    }
+    const view = await createApprovalRequest(requester, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: ids.map((id, i) => ({ productId: id, title: `Audit Reject ${i}` })),
+    });
+    await approveApprovalItem(approver, { reference: view.reference, itemId: view.items[0]!.id });
+
+    await rejectApprovalRequest(approver, { reference: view.reference, reason: 'Whole thing is off' });
+
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items.every((i) => i.status === 'REJECTED')).toBe(true);
+    const types = await eventTypes(view.reference);
+    // 1 approve + 3 item rejections (incl. the previously approved item) + batches.
+    expect(types.filter((t) => t === 'ITEM_APPROVED')).toHaveLength(1);
+    expect(types.filter((t) => t === 'ITEM_REJECTED')).toHaveLength(3);
+    expect(types.filter((t) => t === 'BATCH_REJECTED')).toHaveLength(1);
+
+    // A second whole-request rejection fails loudly and writes NO new events.
+    const before = types.length;
+    await expect(rejectApprovalRequest(approver, { reference: view.reference })).rejects.toThrow();
+    expect(await eventTypes(view.reference)).toHaveLength(before);
+  });
+
+  it('concurrent whole-request rejections produce exactly one set of events', async () => {
+    const category = await createCategory(prisma);
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i += 1) {
+      const created = await createProduct(admin, productInput(category.id, { title: unique('RaceRej') }));
+      ids.push(created.id);
+    }
+    const view = await createApprovalRequest(requester, {
+      actionType: 'product.update_content',
+      source: 'AGENT',
+      items: ids.map((id, i) => ({ productId: id, title: `Race Reject ${i}` })),
+    });
+
+    const settled = await Promise.allSettled([
+      rejectApprovalRequest(approver, { reference: view.reference }),
+      rejectApprovalRequest(approver, { reference: view.reference }),
+    ]);
+    expect(settled.filter((s) => s.status === 'fulfilled')).toHaveLength(1);
+
+    const types = await eventTypes(view.reference);
+    expect(types.filter((t) => t === 'ITEM_REJECTED')).toHaveLength(2);
+    expect(types.filter((t) => t === 'BATCH_REJECTED')).toHaveLength(1);
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items.every((i) => i.status === 'REJECTED')).toBe(true);
+    expect(after.status).toBe('REJECTED');
+  });
+});
+
+describe('execution recovery', () => {
+  async function approvedItem(title = 'Recovered Title') {
+    const productId = await createTestProduct();
+    const view = await proposeContent(productId, title);
+    await approveApprovalRequest(approver, { reference: view.reference });
+    return { productId, view, itemId: view.items[0]!.id };
+  }
+
+  async function setStuck(itemId: string, overrides: { attempts?: number; leaseInMs?: number; token?: string } = {}) {
+    const leaseInMs = overrides.leaseInMs ?? -1000;
+    await prisma.approvalItem.update({
+      where: { id: itemId },
+      data: {
+        status: 'APPLYING',
+        appliedById: approver.id,
+        executionAttemptToken: overrides.token ?? 'stuck-token',
+        executionAttempts: overrides.attempts ?? 1,
+        executionStartedAt: new Date(Date.now() - 60_000),
+        executionLeaseExpiresAt: new Date(Date.now() + leaseInMs),
+      },
+    });
+  }
+
+  it('reclaims an interrupted attempt with an expired lease and applies cleanly', async () => {
+    const { productId, view, itemId } = await approvedItem();
+    await setStuck(itemId);
+
+    const report = await recoverStaleExecutions(approver, {});
+    expect(report.reclaimedItemIds).toContain(itemId);
+    expect(report.uncertainItemIds).not.toContain(itemId);
+
+    const mid = await getApprovalRequest(approver, view.reference);
+    const midItem = mid.items[0]!;
+    expect(midItem.status).toBe('APPROVED');
+    expect(midItem.executionAttempts).toBe(1);
+
+    const applied = await applyApprovalRequest(approver, { reference: view.reference });
+    expect(applied.outcomes[0]?.status).toBe('APPLIED');
+    expect((await productTitle(productId)).title).toBe('Recovered Title');
+    expect(await eventTypes(view.reference)).toContain('EXECUTION_RECLAIMED');
+  });
+
+  it('auto-reclaims an expired lease when execution is requested again', async () => {
+    const { productId, view, itemId } = await approvedItem('Auto Recovered');
+    await setStuck(itemId);
+
+    const outcome = await applyApprovedItem(approver, { reference: view.reference, itemId });
+    expect(outcome.status).toBe('APPLIED');
+    expect((await productTitle(productId)).title).toBe('Auto Recovered');
+  });
+
+  it('leaves a live-lease attempt alone and refuses concurrent execution', async () => {
+    const { view, itemId } = await approvedItem();
+    await setStuck(itemId, { leaseInMs: 600_000 });
+
+    const report = await recoverStaleExecutions(approver, {});
+    expect(report.reclaimedItemIds).not.toContain(itemId);
+    expect(report.uncertainItemIds).not.toContain(itemId);
+    await expect(applyApprovedItem(approver, { reference: view.reference, itemId })).rejects.toMatchObject({
+      code: 'APPROVAL_ALREADY_USED',
+    });
+  });
+
+  it('fencing: a superseded worker cannot finalize over a newer attempt', async () => {
+    const { productId, view, itemId } = await approvedItem('Fenced Title');
+    await setStuck(itemId, { token: 'old-token' });
+
+    await recoverStaleExecutions(approver, {});
+    const applied = await applyApprovalRequest(approver, { reference: view.reference });
+    expect(applied.outcomes[0]?.status).toBe('APPLIED');
+
+    const eventsBefore = (await eventTypes(view.reference)).length;
+    const stale = await completeItemExecution({
+      itemId,
+      executionToken: 'old-token',
+      status: 'FAILED',
+      failureCode: 'STALE',
+      failureReason: 'old worker woke up',
+      actor: approver,
+    });
+    expect(stale.status).toBe('APPLIED');
+    expect(stale.failureCode).toBeNull();
+    expect((await eventTypes(view.reference)).length).toBe(eventsBefore);
+    expect((await productTitle(productId)).title).toBe('Fenced Title');
+  });
+
+  it('flags EXECUTION_UNCERTAIN when the product changed during the interruption', async () => {
+    const { productId, view, itemId } = await approvedItem('Never Applied');
+    await setStuck(itemId);
+    // Someone edited the product while the worker was "crashed".
+    await prisma.product.update({
+      where: { id: productId },
+      data: { title: 'Someone Else Edited', version: { increment: 1 } },
+    });
+
+    const report = await recoverStaleExecutions(approver, {});
+    expect(report.uncertainItemIds).toContain(itemId);
+    expect(report.reclaimedItemIds).not.toContain(itemId);
+
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items[0]?.status).toBe('FAILED');
+    expect(after.items[0]?.failureCode).toBe('EXECUTION_UNCERTAIN');
+    expect((await productTitle(productId)).title).toBe('Someone Else Edited');
+    expect(await eventTypes(view.reference)).toContain('EXECUTION_UNCERTAIN');
+  });
+
+  it('flags EXECUTION_UNCERTAIN when the attempt budget is exhausted', async () => {
+    const { view, itemId } = await approvedItem();
+    await setStuck(itemId, { attempts: 3 });
+
+    const report = await recoverStaleExecutions(approver, {});
+    expect(report.uncertainItemIds).toContain(itemId);
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items[0]?.failureCode).toBe('EXECUTION_UNCERTAIN');
+  });
+
+  it('flags EXECUTION_UNCERTAIN when the request expired during execution', async () => {
+    const { view, itemId } = await approvedItem();
+    await setStuck(itemId);
+    await prisma.approvalRequest.update({
+      where: { id: view.id },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+
+    const report = await recoverStaleExecutions(approver, {});
+    expect(report.uncertainItemIds).toContain(itemId);
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items[0]?.failureCode).toBe('EXECUTION_UNCERTAIN');
+  });
+
+  it('concurrent duplicate applies execute exactly once', async () => {
+    const { productId, view } = await approvedItem('Applied Once');
+    const settled = await Promise.allSettled([
+      applyApprovalRequest(approver, { reference: view.reference }),
+      applyApprovalRequest(approver, { reference: view.reference }),
+    ]);
+    const after = await getApprovalRequest(approver, view.reference);
+    expect(after.items[0]?.status).toBe('APPLIED');
+    expect((await productTitle(productId)).title).toBe('Applied Once');
+    const types = await eventTypes(view.reference);
+    expect(types.filter((t) => t === 'APPLICATION_SUCCEEDED')).toHaveLength(1);
+    expect(types.filter((t) => t === 'APPLICATION_STARTED')).toHaveLength(1);
+    // At least one caller observed the applied outcome.
+    expect(settled.some((s) => s.status === 'fulfilled')).toBe(true);
+  });
+
+  it('recovery requires approvals.approve', async () => {
+    await expect(recoverStaleExecutions(outsider, {})).rejects.toThrow(ForbiddenError);
   });
 });

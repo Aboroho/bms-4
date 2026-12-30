@@ -84,6 +84,19 @@ export default async function ApprovalDetailPage({ params }: { params: Params })
               {item.decidedAt ? ` · decided ${new Date(item.decidedAt).toLocaleString()}` : ''}
               {item.appliedAt ? ` · applied ${new Date(item.appliedAt).toLocaleString()}` : ''}
             </p>
+            {item.status === 'APPLYING' ? (
+              item.executionLeaseExpiresAt && new Date(item.executionLeaseExpiresAt).getTime() <= Date.now() ? (
+                <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                  Execution attempt {item.executionAttempts} was interrupted and its lease has expired. Applying again
+                  recovers it safely when the product is provably untouched; otherwise it is flagged
+                  EXECUTION_UNCERTAIN for your verification. You can also run recovery from the approvals queue.
+                </p>
+              ) : (
+                <p className="rounded-md bg-sky-50 px-3 py-2 text-sm text-sky-800">
+                  Execution attempt {item.executionAttempts} is in progress.
+                </p>
+              )
+            ) : null}
           </article>
         ))}
       </section>

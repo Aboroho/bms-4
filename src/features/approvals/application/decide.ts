@@ -215,8 +215,14 @@ export async function rejectApprovalRequest(
   }
   const now = new Date();
   await prisma.$transaction(async (tx) => {
+    const rejectedItemIds: string[] = [];
     for (const item of targets) {
-      await tx.approvalItem.updateMany({
+      // Conditional update + row-count check, exactly like decideItems: an
+      // ITEM_REJECTED event is recorded ONLY for rows this transaction
+      // actually transitioned. If another operation decided the item first,
+      // the whole batch aborts (and rolls back) instead of writing audit
+      // events for transitions that never happened.
+      const claimed = await tx.approvalItem.updateMany({
         where: { id: item.id, status: { in: ['PENDING', 'APPROVED'] } },
         data: {
           status: 'REJECTED',
@@ -225,6 +231,10 @@ export async function rejectApprovalRequest(
           ...(input.reason ? { metadata: { rejectionReason: input.reason.slice(0, 500) } } : {}),
         },
       });
+      if (claimed.count === 0) {
+        throw new ApprovalDomainError(`Item ${item.id} changed concurrently. Reload and retry.`, 'APPROVAL_CONFLICT');
+      }
+      rejectedItemIds.push(item.id);
       await recordApprovalEvent(tx, {
         requestId: request.id,
         itemId: item.id,
@@ -241,7 +251,7 @@ export async function rejectApprovalRequest(
       actorType: 'USER',
       actorId: actor.id,
       correlationId: input.correlationId ?? null,
-      metadata: { itemIds: targets.map((t) => t.id) },
+      metadata: { itemIds: rejectedItemIds },
     });
     await recomputeRequestStatus(tx, request, { decidedById: actor.id, at: now });
   });
@@ -289,4 +299,122 @@ export async function cancelApprovalRequest(
 
   const fresh = await loadFreshApprovalRequest(request.id);
   return toRequestView(actor, fresh.request, fresh.items);
+}
+
+export type CrossRequestSelection = {
+  reference: string;
+  itemIds: string[];
+};
+
+export type CrossRequestDecisionReport = {
+  verdict: 'APPROVED' | 'REJECTED';
+  decided: Array<{ reference: string; itemId: string }>;
+  skipped: Array<{ reference: string; itemId: string; reason: string }>;
+};
+
+/**
+ * Cross-request bulk decision for the approval queue: an explicit list of
+ * (reference, itemIds) selections decided under exactly the same rules as
+ * the single-request paths — approvals.approve permission, four-eyes per
+ * request, expiry, hash re-verification, conditional updates, per-item
+ * audit events, and request-status recomputation. Eligibility is
+ * revalidated inside decideItems at decision time; this layer only groups
+ * selections and translates per-request outcomes into an accurate
+ * decided/skipped report. A failure on one request never aborts the
+ * others, and no unselected item is ever touched.
+ */
+export async function decideSelectionsAcrossRequests(
+  actor: SessionUser,
+  input: {
+    selections: CrossRequestSelection[];
+    verdict: 'APPROVED' | 'REJECTED';
+    reason?: string | null;
+    correlationId?: string | null;
+  },
+): Promise<CrossRequestDecisionReport> {
+  if (!Array.isArray(input.selections) || input.selections.length === 0) {
+    throw new ValidationError('Select at least one request with items to decide.');
+  }
+  if (input.selections.length > 20) {
+    throw new ValidationError('A cross-request decision may cover at most 20 requests.');
+  }
+
+  const decided: CrossRequestDecisionReport['decided'] = [];
+  const skipped: CrossRequestDecisionReport['skipped'] = [];
+
+  for (const selection of input.selections) {
+    const reference = selection.reference.trim();
+    const requestedIds = [...new Set((selection.itemIds ?? []).map((id) => id.trim()).filter(Boolean))];
+    if (requestedIds.length === 0) continue;
+    if (requestedIds.length > 50) {
+      for (const itemId of requestedIds) skipped.push({ reference, itemId, reason: 'Selection exceeds the 50-item per-request bound.' });
+      continue;
+    }
+
+    let loaded: Awaited<ReturnType<typeof loadFreshApprovalRequest>>;
+    try {
+      loaded = await loadFreshApprovalRequest(reference);
+    } catch {
+      for (const itemId of requestedIds) skipped.push({ reference, itemId, reason: 'Request not found.' });
+      continue;
+    }
+    const { request, items } = loaded;
+
+    // Request-level guards, reported per item instead of thrown.
+    let requestBlocker: string | null = null;
+    if (!canGlobal(actor, 'approvals.approve')) {
+      requestBlocker = 'Actor lacks the approvals.approve permission.';
+    } else if (actor.id === request.requestedById) {
+      requestBlocker = 'Four-eyes: the requesting actor cannot decide their own proposal.';
+    } else if (request.status === 'EXPIRED' || request.expiresAt <= new Date()) {
+      requestBlocker = 'Request has expired.';
+    } else if (!isOpenRequestStatus(request.status)) {
+      requestBlocker = `Request is ${request.status} and can no longer be decided.`;
+    }
+    if (requestBlocker) {
+      for (const itemId of requestedIds) skipped.push({ reference: request.reference, itemId, reason: requestBlocker });
+      continue;
+    }
+
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const eligible: string[] = [];
+    for (const itemId of requestedIds) {
+      const item = byId.get(itemId);
+      if (!item) {
+        skipped.push({ reference: request.reference, itemId, reason: 'Not part of this request.' });
+      } else if (item.status !== 'PENDING') {
+        skipped.push({ reference: request.reference, itemId, reason: `Item is ${item.status}, no longer pending.` });
+      } else {
+        try {
+          verifyProposalHash(item);
+          eligible.push(itemId);
+        } catch {
+          skipped.push({ reference: request.reference, itemId, reason: 'Proposal integrity check failed.' });
+        }
+      }
+    }
+    if (eligible.length === 0) continue;
+
+    try {
+      await decideItems(actor, {
+        reference: request.reference,
+        correlationId: input.correlationId ?? null,
+        itemIds: eligible,
+        verdict: input.verdict,
+        reason: input.reason ?? null,
+        batch: eligible.length > 1,
+      });
+      for (const itemId of eligible) decided.push({ reference: request.reference, itemId });
+    } catch (error) {
+      const reason =
+        error instanceof ApprovalDomainError && error.code === 'APPROVAL_CONFLICT'
+          ? 'Item changed concurrently; reload and retry.'
+          : error instanceof ForbiddenError
+            ? error.message
+            : 'Decision failed; no items from this request were decided.';
+      for (const itemId of eligible) skipped.push({ reference: request.reference, itemId, reason });
+    }
+  }
+
+  return { verdict: input.verdict, decided, skipped };
 }

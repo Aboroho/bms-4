@@ -32,6 +32,7 @@ export const MCP_CAPABILITIES = [
   // Proposals (approval-store writes only — never direct product mutation)
   'products.propose_content',
   'products.propose_media',
+  'products.propose_catalogue',
   // Media-library operations (no approval workflow; no deletion capability)
   'media.search',
   'media.folder_create',
@@ -66,6 +67,10 @@ export const TOOL_CAPABILITIES: Record<string, McpCapability> = {
   get_rack_location: 'inventory.read',
   prepare_product_content_update: 'products.propose_content',
   prepare_product_media_update: 'products.propose_media',
+  prepare_product_classification_update: 'products.propose_catalogue',
+  prepare_product_status_update: 'products.propose_catalogue',
+  prepare_product_stock_policy_update: 'products.propose_catalogue',
+  prepare_product_variant_media_update: 'products.propose_catalogue',
   search_product_images: 'media.search',
   create_media_folder: 'media.folder_create',
   upload_media: 'media.upload',

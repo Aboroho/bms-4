@@ -4,17 +4,20 @@ import { headers } from 'next/headers';
 import { revalidatePath } from 'next/cache';
 
 import { globalAction } from '@/lib/action-guard';
-import { applyApprovalRequest, applyApprovedItem } from '../application/apply';
+import { applyApprovalRequest, applyApprovedItem, recoverStaleExecutions } from '../application/apply';
 import {
   approveApprovalItem,
   approveApprovalItems,
   approveApprovalRequest,
   cancelApprovalRequest,
+  decideSelectionsAcrossRequests,
   rejectApprovalItem,
   rejectApprovalItems,
   rejectApprovalRequest,
 } from '../application/decide';
-import { approvalBulkDecisionSchema, approvalItemDecisionSchema, approvalDecisionSchema, approvalReferenceSchema } from '../schemas/approvals.schema';
+import { z } from 'zod';
+
+import { approvalBulkDecisionSchema, approvalCrossRequestDecisionSchema, approvalItemDecisionSchema, approvalDecisionSchema, approvalReferenceSchema } from '../schemas/approvals.schema';
 
 const MODULE = 'Approvals';
 
@@ -140,5 +143,57 @@ export const rejectSelectedItemsAction = globalAction(
     });
     revalidatePath(`/approvals/${input.reference}`);
     return { reference: report.reference, decidedItemIds: report.decidedItemIds, skipped: report.skipped };
+  },
+);
+
+/** Cross-request bulk approval from the approval queue (explicit selections only). */
+export const approveSelectionsAction = globalAction(
+  { permissions: ['approvals.approve'], schema: approvalCrossRequestDecisionSchema, module: MODULE, action: 'approve_selections', entityType: 'ApprovalRequest' },
+  async ({ user, input }) => {
+    const report = await decideSelectionsAcrossRequests(user, {
+      selections: input.selections,
+      verdict: 'APPROVED',
+      correlationId: await correlationId(),
+    });
+    revalidatePath('/approvals');
+    for (const selection of input.selections) revalidatePath(`/approvals/${selection.reference}`);
+    return report;
+  },
+);
+
+/** Cross-request bulk rejection from the approval queue (explicit selections only). */
+export const rejectSelectionsAction = globalAction(
+  { permissions: ['approvals.approve'], schema: approvalCrossRequestDecisionSchema, module: MODULE, action: 'reject_selections', entityType: 'ApprovalRequest' },
+  async ({ user, input }) => {
+    const report = await decideSelectionsAcrossRequests(user, {
+      selections: input.selections,
+      verdict: 'REJECTED',
+      reason: input.reason ?? null,
+      correlationId: await correlationId(),
+    });
+    revalidatePath('/approvals');
+    for (const selection of input.selections) revalidatePath(`/approvals/${selection.reference}`);
+    return report;
+  },
+);
+
+/**
+ * Recover items stuck in APPLYING after a crashed execution attempt:
+ * provably-untouched items return to APPROVED; uncertain ones are failed
+ * loudly (EXECUTION_UNCERTAIN) for administrator verification.
+ */
+export const recoverStaleExecutionsAction = globalAction(
+  {
+    permissions: ['approvals.approve'],
+    schema: z.object({ reference: approvalReferenceSchema.optional() }).strict(),
+    module: MODULE,
+    action: 'recover_stale_executions',
+    entityType: 'ApprovalRequest',
+  },
+  async ({ user, input }) => {
+    const report = await recoverStaleExecutions(user, { correlationId: await correlationId() });
+    revalidatePath('/approvals');
+    if (input.reference) revalidatePath(`/approvals/${input.reference}`);
+    return report;
   },
 );

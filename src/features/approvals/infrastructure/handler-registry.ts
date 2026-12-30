@@ -2,6 +2,10 @@ import type { ApprovalHandler } from '../domain/handler';
 import { ApprovalDomainError } from '../domain/errors';
 import { productContentHandler } from './handlers/product-content';
 import { productMediaHandler } from './handlers/product-media';
+import { productClassificationHandler } from './handlers/product-classification';
+import { productActivateHandler, productDeactivateHandler } from './handlers/product-status';
+import { productStockPolicyHandler } from './handlers/product-stock-policy';
+import { productVariantMediaHandler } from './handlers/product-variant-media';
 
 /**
  * Source-controlled handler registry. Executable approval handlers are code
@@ -38,3 +42,8 @@ export function requireApprovalHandler(actionType: string): ApprovalHandler {
 // registerApprovalHandler from their own infrastructure module).
 registerApprovalHandler(productContentHandler);
 registerApprovalHandler(productMediaHandler);
+registerApprovalHandler(productClassificationHandler);
+registerApprovalHandler(productActivateHandler);
+registerApprovalHandler(productDeactivateHandler);
+registerApprovalHandler(productStockPolicyHandler);
+registerApprovalHandler(productVariantMediaHandler);

@@ -8,7 +8,9 @@ import {
   applyApprovalRequest,
   approveApprovalRequest,
   createApprovalRequest,
+  recoverStaleExecutions,
 } from '@/features/approvals/server';
+import { classifyProductMediaUrl } from '@/features/approvals/infrastructure/handlers/media-url';
 import { ValidationError } from '@/lib/errors';
 import type { SessionUser } from '@/lib/auth/session';
 import type { CreateProductInput } from '@/features/catalogue/shared';
@@ -206,3 +208,136 @@ describe('media proposals', () => {
     expect(after.primaryImage).toBe('/media/other.jpg');
   });
 });
+
+describe('media URL classification (parsed origin + path boundaries)', () => {
+  const ABS_BASE = 'https://media.example.com/assets';
+  const PATH_BASE = '/media';
+  const kind = (url: string, base: string) => classifyProductMediaUrl(url, base).kind;
+
+  it('classifies valid configured media URLs and library paths as internal', () => {
+    expect(classifyProductMediaUrl('https://media.example.com/assets/shoes/a.jpg', ABS_BASE)).toEqual({
+      kind: 'internal',
+      storageKey: 'shoes/a.jpg',
+    });
+    expect(classifyProductMediaUrl('/media/a.jpg', PATH_BASE)).toEqual({ kind: 'internal', storageKey: 'a.jpg' });
+    expect(classifyProductMediaUrl('/api/uploads/legacy.jpg', PATH_BASE)).toEqual({ kind: 'internal', storageKey: 'legacy.jpg' });
+    // Root-relative path under an absolute base's path is still a library path.
+    expect(classifyProductMediaUrl('/assets/a.jpg', ABS_BASE)).toEqual({ kind: 'internal', storageKey: 'a.jpg' });
+  });
+
+  it('classifies ordinary external HTTPS URLs as external', () => {
+    expect(kind('https://images.example.test/shoe.jpg', ABS_BASE)).toBe('external');
+    expect(kind('https://images.example.test/shoe.jpg', PATH_BASE)).toBe('external');
+    // Path-only configured base: an absolute URL can never be proven ours,
+    // even when the host looks like a media host.
+    expect(kind('https://media.example.com/media/a.jpg', PATH_BASE)).toBe('external');
+  });
+
+  it('never lets deceptive hosts or ports pass as internal', () => {
+    // Configured hostname as a string prefix of an attacker hostname.
+    expect(kind('https://media.example.com.attacker.example/assets/a.jpg', ABS_BASE)).toBe('external');
+    // Same hostname, different port -> different origin.
+    expect(kind('https://media.example.com:8443/assets/a.jpg', ABS_BASE)).toBe('external');
+    // Same origin, misleading sibling path (no path-boundary match).
+    expect(kind('https://media.example.com/assets-evil/a.jpg', ABS_BASE)).toBe('external');
+    expect(kind('https://media.example.com/assets.evil/a.jpg', ABS_BASE)).toBe('external');
+  });
+
+  it('rejects dangerous or malformed URL shapes', () => {
+    const invalid = [
+      '//media.example.com/assets/a.jpg', // protocol-relative
+      'javascript:alert(1)',
+      'data:image/png;base64,AAAA',
+      'blob:https://example.test/1234',
+      'ftp://example.test/a.jpg',
+      'https://user:pass@media.example.com/assets/a.jpg', // embedded credentials
+      'https://exa mple.com/a.jpg', // whitespace
+      'not a url',
+      'http://[::1',
+      '/images/cat.jpg', // arbitrary root-relative path is not a library path
+      '/media/../secret.jpg', // traversal
+      '/media\\evil.jpg', // backslash trick
+      'relative/path.jpg',
+      '',
+    ];
+    for (const url of invalid) {
+      expect(kind(url, ABS_BASE), url).toBe('invalid');
+      expect(kind(url, PATH_BASE), url).toBe('invalid');
+    }
+  });
+
+  it('rejects credential-bearing and non-library URLs at proposal time', async () => {
+    const productId = await createTestProduct();
+    await expect(proposeMedia(productId, { images: [{ url: 'blob:https://example.test/x' }] })).rejects.toThrow(ValidationError);
+    await expect(proposeMedia(productId, { images: [{ url: 'https://user:pass@example.test/x.jpg' }] })).rejects.toThrow(ValidationError);
+    await expect(proposeMedia(productId, { images: [{ url: 'https://exa mple.com/x.jpg' }] })).rejects.toThrow(ValidationError);
+    await expect(proposeMedia(productId, { images: [{ url: '/images/cat.jpg' }] })).rejects.toThrow(ValidationError);
+    await expect(proposeMedia(productId, { images: [{ url: '/media/../secret.jpg' }] })).rejects.toThrow(ValidationError);
+    expect(await prisma.approvalRequest.count()).toBe(0);
+  });
+
+  it('accepts legacy and canonical library paths at proposal time', async () => {
+    const productId = await createTestProduct();
+    const view = await proposeMedia(productId, {
+      images: [
+        { url: '/media/a.jpg', alt: 'canonical' },
+        { url: '/api/uploads/b.jpg', alt: 'legacy' },
+      ],
+    });
+    expect(view.status).toBe('PENDING');
+    const preview = view.items[0]?.preview as { proposedGallery: Array<{ kind: string }> };
+    expect(preview.proposedGallery.map((g) => g.kind)).toEqual(['internal', 'internal']);
+  });
+});
+
+describe('execution recovery with recorded media imports', () => {
+  it('reuses the recorded import after an interrupted attempt instead of duplicating the asset', async () => {
+    const productId = await createTestProduct();
+    const externalUrl = 'https://images.example.test/shoe.jpg';
+    const view = await proposeMedia(productId, {
+      primaryImage: externalUrl,
+      images: [{ url: externalUrl, alt: 'Front' }],
+    });
+    await approveApprovalRequest(approver, { reference: view.reference });
+    const item = view.items[0]!;
+
+    // Simulate attempt 1: claimed the item, imported the image (recorded on
+    // the item), then the process died before the catalogue update.
+    await prisma.approvalItem.update({
+      where: { id: item.id },
+      data: {
+        status: 'APPLYING',
+        appliedById: approver.id,
+        executionAttemptToken: 'attempt-1-token',
+        executionAttempts: 1,
+        executionStartedAt: new Date(Date.now() - 60_000),
+        executionLeaseExpiresAt: new Date(Date.now() - 1_000),
+        metadata: {
+          importedAssets: {
+            [externalUrl]: { assetId: 'imported-1', url: '/media/imports/remote-1.jpg' },
+          },
+        },
+      },
+    });
+
+    const report = await recoverStaleExecutions(approver, {});
+    expect(report.reclaimedItemIds).toContain(item.id);
+
+    const applied = await applyApprovalRequest(approver, { reference: view.reference });
+    expect(applied.outcomes[0]?.status).toBe('APPLIED');
+    // The retry reused the recorded import: the importer was never called again.
+    expect(importCalls).toHaveLength(0);
+    const product = await prisma.product.findUniqueOrThrow({
+      where: { id: productId },
+      select: { primaryImage: true },
+    });
+    expect(product.primaryImage).toBe('/media/imports/remote-1.jpg');
+    expect(await eventTypesFor(view.reference)).toContain('EXECUTION_RECLAIMED');
+  });
+});
+
+async function eventTypesFor(reference: string) {
+  const request = await prisma.approvalRequest.findFirstOrThrow({ where: { reference }, select: { id: true } });
+  const events = await prisma.approvalEvent.findMany({ where: { requestId: request.id }, orderBy: { createdAt: 'asc' } });
+  return events.map((e) => e.type);
+}

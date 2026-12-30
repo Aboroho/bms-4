@@ -21,8 +21,12 @@ import {
   getSalesSummary,
   getStock,
   moveMediaTool,
+  prepareProductClassificationUpdate,
   prepareProductContentUpdate,
   prepareProductMediaUpdate,
+  prepareProductStatusUpdate,
+  prepareProductStockPolicyUpdate,
+  prepareProductVariantMediaUpdate,
   searchCustomers,
   searchOrders,
   searchProductImages,
@@ -50,6 +54,62 @@ import {
 const optionalText = (max: number) => z.string().trim().max(max).nullish();
 const idString = z.string().trim().min(1).max(60);
 const dateString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+
+const intField = (max: number) => z.number().int().min(0).max(max).nullish();
+
+const sizeGuideShape = z.strictObject({
+  title: optionalText(150),
+  notes: optionalText(500),
+  chart: z.strictObject({
+    columns: z.array(z.string().trim().min(1).max(40)).min(1).max(6),
+    rows: z.array(z.array(z.string().trim().max(40))).min(1).max(40),
+  }),
+});
+
+const contentFields = {
+  title: z.string().trim().min(2).max(150).optional(),
+  shortDescription: optionalText(400),
+  description: optionalText(10_000),
+  seoTitle: optionalText(200),
+  seoDescription: optionalText(400),
+  socialTitle: optionalText(200),
+  socialDescription: optionalText(400),
+  socialImage: optionalText(1000),
+  specifications: z.array(z.strictObject({ label: z.string().trim().min(1).max(80), value: z.string().trim().min(1).max(400) })).max(30).optional(),
+  tags: z.array(z.strictObject({ label: z.string().trim().min(1).max(60) })).max(20).optional(),
+  weightGrams: intField(1_000_000),
+  productLengthMm: intField(100_000),
+  productWidthMm: intField(100_000),
+  productHeightMm: intField(100_000),
+  capacityMl: intField(1_000_000),
+  strapDropMm: intField(100_000),
+  countryOfOrigin: optionalText(80),
+  warrantyMonths: intField(600),
+  warrantyDetails: optionalText(500),
+  sizeGuideOverride: sizeGuideShape.nullable().optional(),
+};
+
+const mediaSourceShape = z
+  .strictObject({
+    url: z.string().trim().url().max(2000).optional(),
+    filename: z.string().trim().min(1).max(300).optional(),
+    provider: z.string().trim().min(1).max(100).optional(),
+    pageUrl: z.string().trim().url().max(2000).optional(),
+    attribution: z.string().trim().max(500).optional(),
+    license: z.string().trim().max(200).optional(),
+  })
+  .optional();
+
+const mediaImageShape = z.strictObject({
+  url: z.string().trim().min(1).max(1000),
+  alt: optionalText(200),
+  source: mediaSourceShape,
+});
+
+const mediaFields = {
+  primaryImage: optionalText(1000),
+  images: z.array(mediaImageShape).max(12).optional(),
+};
 
 export function buildMcpServer(ctx: McpActorContext): McpServer {
   const server = new McpServer({ name: 'bms', version: '1.0.0' });
@@ -227,19 +287,11 @@ export function buildMcpServer(ctx: McpActorContext): McpServer {
     'prepare_product_content_update',
     {
       title: 'Propose product content update',
-      description: 'Create an immutable approval proposal for product content fields ONLY (title, short/description, SEO/social text, specifications, tags). Does NOT change the product. An administrator must approve the returned reference in the BMS approval interface before it executes. Price, cost, SKU, stock, status, category and brand fields are rejected.',
+      description: 'Create ONE immutable approval proposal (optionally multi-product via items[], max 25) for editable content/details fields ONLY: title, short/description, SEO/social text+image, specifications, tags, weight/dimensions/capacity/strap, country of origin, warranty, size-guide override. Does NOT change any product. An administrator must approve the returned reference in the BMS approval interface before execution. Price, cost, SKU, barcode, attributes, category, slug, product type, status, brand, stock and variant fields are rejected.',
       inputSchema: z.strictObject({
-        productId: idString,
-        title: z.string().trim().min(2).max(150).optional(),
-        shortDescription: optionalText(400),
-        description: optionalText(10_000),
-        seoTitle: optionalText(200),
-        seoDescription: optionalText(400),
-        socialTitle: optionalText(200),
-        socialDescription: optionalText(400),
-        socialImage: optionalText(1000),
-        specifications: z.array(z.strictObject({ label: z.string().trim().min(1).max(80), value: z.string().trim().min(1).max(400) })).max(30).optional(),
-        tags: z.array(z.strictObject({ label: z.string().trim().min(1).max(60) })).max(20).optional(),
+        productId: idString.optional(),
+        items: z.array(z.strictObject({ productId: idString, ...contentFields })).min(1).max(25).optional(),
+        ...contentFields,
       }),
       annotations: mutating,
     },
@@ -250,33 +302,122 @@ export function buildMcpServer(ctx: McpActorContext): McpServer {
     'prepare_product_media_update',
     {
       title: 'Propose product media update',
-      description: 'Create an immutable approval proposal for the primary image and/or gallery (max 12 images, alt text, optional source/licence metadata). External image URLs are imported into the media library only after approval. Does NOT change the product yet.',
+      description: 'Create ONE immutable approval proposal (optionally multi-product via items[], max 25) for the primary image and/or gallery (max 12 images per product, ordering = array order, alt text, optional source/licence metadata). External image URLs are imported into the media library only after approval through the SSRF-safe importer. Does NOT change any product yet.',
       inputSchema: z.strictObject({
-        productId: idString,
-        primaryImage: optionalText(1000),
-        images: z
-          .array(
-            z.strictObject({
-              url: z.string().trim().min(1).max(1000),
-              alt: optionalText(200),
-              source: z
-                .strictObject({
-                  url: z.string().trim().url().max(2000).optional(),
-                  filename: z.string().trim().min(1).max(300).optional(),
-                  provider: z.string().trim().min(1).max(100).optional(),
-                  pageUrl: z.string().trim().url().max(2000).optional(),
-                  attribution: z.string().trim().max(500).optional(),
-                  license: z.string().trim().max(200).optional(),
-                })
-                .optional(),
-            }),
-          )
-          .max(12)
-          .optional(),
+        productId: idString.optional(),
+        items: z.array(z.strictObject({ productId: idString, ...mediaFields })).min(1).max(25).optional(),
+        ...mediaFields,
       }),
       annotations: mutating,
     },
     wrap('prepare_product_media_update', (args) => prepareProductMediaUpdate(ctx, args)),
+  );
+
+  server.registerTool(
+    'prepare_product_classification_update',
+    {
+      title: 'Propose product classification update',
+      description: 'Create an approval proposal (single product or items[], max 25) for brand assignment (brandId; null clears) and/or featured flag. Category assignment is FORBIDDEN and rejected. Does NOT change the product.',
+      inputSchema: z.strictObject({
+        productId: idString.optional(),
+        brandId: z.string().trim().min(1).max(191).nullish(),
+        isFeatured: z.boolean().optional(),
+        items: z
+          .array(
+            z.strictObject({
+              productId: idString,
+              brandId: z.string().trim().min(1).max(191).nullish(),
+              isFeatured: z.boolean().optional(),
+            }),
+          )
+          .min(1)
+          .max(25)
+          .optional(),
+      }),
+      annotations: mutating,
+    },
+    wrap('prepare_product_classification_update', (args) => prepareProductClassificationUpdate(ctx, args)),
+  );
+
+  server.registerTool(
+    'prepare_product_status_update',
+    {
+      title: 'Propose product status update',
+      description: 'Create approval proposal(s) to activate (status ACTIVE) or deactivate (status INACTIVE) existing products. Single product or items[] (max 25). Archived products are refused. Does NOT change any product.',
+      inputSchema: z.strictObject({
+        productId: idString.optional(),
+        status: z.enum(['ACTIVE', 'INACTIVE']).optional(),
+        items: z
+          .array(z.strictObject({ productId: idString, status: z.enum(['ACTIVE', 'INACTIVE']) }))
+          .min(1)
+          .max(25)
+          .optional(),
+      }),
+      annotations: mutating,
+    },
+    wrap('prepare_product_status_update', (args) => prepareProductStatusUpdate(ctx, args)),
+  );
+
+  server.registerTool(
+    'prepare_product_stock_policy_update',
+    {
+      title: 'Propose product stock-policy update',
+      description: 'Create an approval proposal (single product or items[], max 25) for low-stock alert thresholds: the product default (lowStockThreshold; null clears to no default) and/or per-variant overrides (variantThresholds). Thresholds only — no quantities, balances, or movements are ever changed. Does NOT change the product.',
+      inputSchema: z.strictObject({
+        productId: idString.optional(),
+        lowStockThreshold: intField(100_000),
+        variantThresholds: z
+          .array(z.strictObject({ variantId: idString, lowStockThreshold: z.number().int().min(0).max(100_000).nullable() }))
+          .max(200)
+          .optional(),
+        items: z
+          .array(
+            z.strictObject({
+              productId: idString,
+              lowStockThreshold: intField(100_000),
+              variantThresholds: z
+                .array(z.strictObject({ variantId: idString, lowStockThreshold: z.number().int().min(0).max(100_000).nullable() }))
+                .max(200)
+                .optional(),
+            }),
+          )
+          .min(1)
+          .max(25)
+          .optional(),
+      }),
+      annotations: mutating,
+    },
+    wrap('prepare_product_stock_policy_update', (args) => prepareProductStockPolicyUpdate(ctx, args)),
+  );
+
+  server.registerTool(
+    'prepare_product_variant_media_update',
+    {
+      title: 'Propose variant media update',
+      description: 'Create an approval proposal for EXISTING variants only: variant image (imageUrl; null clears to inheritance; external URLs import on approval) and/or active state (isActive). Single variant or items[] (max 25; several variants of one product allowed). Variant SKU, barcode, prices, cost and attributes are FORBIDDEN and rejected. Does NOT change any product.',
+      inputSchema: z.strictObject({
+        productId: idString.optional(),
+        variantId: idString.optional(),
+        imageUrl: optionalText(1000),
+        isActive: z.boolean().optional(),
+        source: mediaSourceShape,
+        items: z
+          .array(
+            z.strictObject({
+              productId: idString,
+              variantId: idString,
+              imageUrl: optionalText(1000),
+              isActive: z.boolean().optional(),
+              source: mediaSourceShape,
+            }),
+          )
+          .min(1)
+          .max(25)
+          .optional(),
+      }),
+      annotations: mutating,
+    },
+    wrap('prepare_product_variant_media_update', (args) => prepareProductVariantMediaUpdate(ctx, args)),
   );
 
   // --- Media library -------------------------------------------------------------

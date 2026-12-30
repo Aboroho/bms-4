@@ -57,3 +57,18 @@ export const approvalBulkDecisionSchema = z.object({
   reason: z.string().trim().max(500).nullish(),
   correlationId: z.string().trim().max(80).nullish(),
 });
+
+/** Cross-request bulk decision input used by the approval queue. */
+export const approvalCrossRequestDecisionSchema = z.object({
+  selections: z
+    .array(
+      z.object({
+        reference: approvalReferenceSchema,
+        itemIds: z.array(approvalItemIdSchema).min(1).max(50),
+      }),
+    )
+    .min(1)
+    .max(20),
+  reason: z.string().trim().max(500).nullish(),
+  correlationId: z.string().trim().max(80).nullish(),
+});

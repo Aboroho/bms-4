@@ -7,7 +7,7 @@
 -- CreateEnum
 CREATE TYPE "ApprovalRequestStatus" AS ENUM ('PENDING', 'PARTIALLY_APPROVED', 'APPROVED', 'REJECTED', 'EXPIRED', 'APPLYING', 'APPLIED', 'PARTIALLY_APPLIED', 'FAILED', 'CANCELLED');
 CREATE TYPE "ApprovalItemStatus" AS ENUM ('PENDING', 'APPROVED', 'REJECTED', 'APPLYING', 'APPLIED', 'FAILED', 'CONFLICTED', 'EXPIRED', 'CANCELLED');
-CREATE TYPE "ApprovalEventType" AS ENUM ('REQUEST_CREATED', 'ITEM_APPROVED', 'ITEM_REJECTED', 'BATCH_APPROVED', 'BATCH_REJECTED', 'REQUEST_EXPIRED', 'REQUEST_CANCELLED', 'APPLICATION_STARTED', 'APPLICATION_SUCCEEDED', 'APPLICATION_FAILED', 'VERSION_CONFLICT', 'PERMISSION_DENIED');
+CREATE TYPE "ApprovalEventType" AS ENUM ('REQUEST_CREATED', 'ITEM_APPROVED', 'ITEM_REJECTED', 'BATCH_APPROVED', 'BATCH_REJECTED', 'REQUEST_EXPIRED', 'REQUEST_CANCELLED', 'APPLICATION_STARTED', 'APPLICATION_SUCCEEDED', 'APPLICATION_FAILED', 'VERSION_CONFLICT', 'PERMISSION_DENIED', 'EXECUTION_RECLAIMED', 'EXECUTION_UNCERTAIN');
 
 -- CreateTable
 CREATE TABLE "ApprovalRequest" (
@@ -54,6 +54,10 @@ CREATE TABLE "ApprovalItem" (
     "failureCode" VARCHAR(60),
     "failureReason" VARCHAR(500),
     "metadata" JSONB,
+    "executionAttemptToken" VARCHAR(64),
+    "executionStartedAt" TIMESTAMPTZ(3),
+    "executionLeaseExpiresAt" TIMESTAMPTZ(3),
+    "executionAttempts" INTEGER NOT NULL DEFAULT 0,
     "createdAt" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     "updatedAt" TIMESTAMPTZ(3) NOT NULL,
 
@@ -84,6 +88,7 @@ CREATE INDEX "ApprovalRequest_feature_actionType_idx" ON "ApprovalRequest"("feat
 CREATE INDEX "ApprovalItem_requestId_idx" ON "ApprovalItem"("requestId");
 CREATE INDEX "ApprovalItem_targetEntityType_targetEntityId_idx" ON "ApprovalItem"("targetEntityType", "targetEntityId");
 CREATE INDEX "ApprovalItem_status_idx" ON "ApprovalItem"("status");
+CREATE INDEX "ApprovalItem_status_executionLeaseExpiresAt_idx" ON "ApprovalItem"("status", "executionLeaseExpiresAt");
 CREATE INDEX "ApprovalEvent_requestId_createdAt_idx" ON "ApprovalEvent"("requestId", "createdAt");
 CREATE INDEX "ApprovalEvent_itemId_idx" ON "ApprovalEvent"("itemId");
 CREATE INDEX "ApprovalEvent_type_createdAt_idx" ON "ApprovalEvent"("type", "createdAt");

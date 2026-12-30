@@ -2,7 +2,7 @@
 
 Endpoint: `POST /api/mcp` (see [mcp-server.md](./mcp-server.md) for
 transport, the single service API key, capability enforcement, and the
-response envelope). This document is the full contract for all 24 tools.
+response envelope). This document is the full contract for all 28 tools.
 
 Conventions for every tool:
 
@@ -107,39 +107,108 @@ Conventions for every tool:
 
 ## Product proposals (approval required for execution)
 
+All proposal tools accept either a single form (fields at the top level) or
+a batch form (`items: [...]`, ≤ 25 items per call). A batch creates **one**
+`ApprovalRequest` of a single action type with one item per entry; every
+item is validated before anything is persisted, so one invalid item fails
+the whole call with **no** request created. Duplicate products/variants in
+one batch are rejected. Forbidden groups — pricing, cost, SKU/barcode,
+attributes, category — are rejected explicitly in every form (strict
+schemas at MCP, application, handler, and execution layers); mixed
+payloads fail whole. **The product is not changed by any of these tools.**
+
 ### prepare_product_content_update
 
-- **Purpose:** propose content changes: title, short description,
-  description, SEO title/description, social title/description/image,
-  specifications, tags. Creates an immutable `ApprovalRequest` with a
-  current-vs-proposed preview. **The product is not changed.**
-- **Kind:** proposal-creating. **Capability:** `products.propose_content`.
-- **Input (strict — anything else rejected):** `productId` (required),
-  `title?` (2–150), `shortDescription?` (≤400, nullable), `description?`
-  (≤10 000, nullable), `seoTitle?` (≤200), `seoDescription?` (≤400),
-  `socialTitle?` (≤200), `socialDescription?` (≤400), `socialImage?`
-  (≤1000), `specifications?` (≤30 × `{label ≤80, value ≤400}`), `tags?`
-  (≤20 × `{label ≤60}`). At least one change field required. Price, cost,
-  SKU, category, brand, status, supplier, and stock fields do not exist.
-- **Output data:** `{ reference, status: "PENDING", expiresAt, items: [{ id, targetEntityId, title, preview }], note }`; `preview.changes[]` = `{field, from, to}`.
+- **Purpose:** propose content + product-detail changes: title, short
+  description, description, SEO/social fields, specifications, tags,
+  weight (g), dimensions (mm), capacity (ml), strap drop (mm), country of
+  origin, warranty months/details, size-guide override. Creates an
+  immutable `ApprovalRequest` with a complete current-vs-proposed preview.
+- **Kind:** proposal-creating. **Capability:** `products.propose_catalogue`.
+- **Input (strict — anything else rejected):** `productId` (required,
+  single form), `title?` (2–200), `shortDescription?` (≤400, nullable),
+  `description?` (≤10 000, nullable), `seoTitle?` (≤200), `seoDescription?`
+  (≤400), `socialTitle?` (≤200), `socialDescription?` (≤400),
+  `socialImage?` (≤1000), `specifications?` (≤30 × `{label ≤80, value ≤400}`),
+  `tags?` (≤20 × `{label ≤60}`), detail fields `weightGrams?`,
+  `productLengthMm?`, `productWidthMm?`, `productHeightMm?`, `capacityMl?`,
+  `strapDropMm?`, `countryOfOrigin?`, `warrantyMonths?`, `warrantyDetails?`,
+  `sizeGuideOverride?` (all nullable to clear). At least one change field
+  required. Price, cost, SKU/barcode, category, brand, status, attribute,
+  and variant fields do not exist.
+- **Output data:** `{ reference, status: "PENDING", expiresAt, items: [{ id, targetEntityId, title, preview }], note }`; `preview.changes[]` = `{field, label, kind, from, to}` with **complete, untruncated values** and `kind` ∈ `added | changed | cleared | unchanged`.
 - **Errors:** `VALIDATION_ERROR`, `NOT_FOUND`.
 
 ### prepare_product_media_update
 
 - **Purpose:** propose primary-image and/or gallery changes (≤12 images,
   order = array order, alt text, source metadata). External URLs import
-  into the library only after approval. **The product is not changed.**
-- **Kind:** proposal-creating. **Capability:** `products.propose_media`.
-- **Input (strict):** `productId` (required), `primaryImage?` (≤1000,
-  nullable to clear), `images?` (≤12 × `{ url (required ≤1000), alt?
+  into the library only after approval (idempotently per item/attempt).
+  **The product is not changed.**
+- **Kind:** proposal-creating. **Capability:** `products.propose_catalogue`.
+- **Input (strict):** `productId` (required, single form), `primaryImage?`
+  (≤1000, nullable to clear), `images?` (≤12 × `{ url (required ≤1000), alt?
   (≤200), source? { url?, filename?, provider?, pageUrl?, attribution?,
-  license? } }`). At least one of primary/images required. URLs must be
-  media-library paths or absolute http(s) — protocol-relative (`//host/…`)
-  and other schemes (`data:`, `blob:`, `javascript:`) are rejected.
-  Deletion is not expressible.
+  license? } }`). At least one of primary/images required. URLs are
+  classified by **parsed URL origin + path boundary** against the
+  configured media base (never hostname-prefix matching): absolute http(s)
+  URLs on the library origin under the media path are internal; everything
+  else http(s) is an external import candidate; deceptive suffix hosts,
+  wrong ports, sibling paths (`assets-evil`), embedded credentials,
+  malformed/protocol-relative/non-http(s) URLs are rejected. Deletion is
+  not expressible.
 - **Output data:** proposal envelope as above; `preview` has
   `currentPrimaryImage`, `proposedPrimaryImage`, `currentGallery`,
-  `proposedGallery` (external entries flagged, source metadata preserved).
+  `proposedGallery` (external entries flagged with source/licence data).
+- **Errors:** `VALIDATION_ERROR`, `NOT_FOUND`.
+
+### prepare_product_classification_update
+
+- **Purpose:** propose brand assignment/clearing and the featured flag.
+- **Kind:** proposal-creating. **Capability:** `products.propose_catalogue`.
+- **Input (strict):** `productId` (required, single form), `brandId?`
+  (nullable to clear; must reference an existing brand), `isFeatured?`.
+  Category fields do not exist.
+- **Output data:** proposal envelope; preview shows brand **name**
+  current-vs-proposed so the approver never has to decode ids.
+- **Errors:** `VALIDATION_ERROR`, `NOT_FOUND`.
+
+### prepare_product_status_update
+
+- **Purpose:** propose activation (`ACTIVE`) or deactivation (`INACTIVE`)
+  through the product lifecycle commands. Archive is **not** proposable:
+  archived products are rejected, as are no-op transitions (already in the
+  target status); either aborts the whole call before any request exists.
+- **Kind:** proposal-creating. **Capability:** `products.propose_catalogue`.
+- **Input (strict):** `productId` (required, single form), `status`
+  (`ACTIVE` | `INACTIVE` only — `ARCHIVED` fails schema validation).
+- **Output data:** `{ requests: [{ reference, actionType: <product.activate|product.deactivate>, items }], note }` — at most two requests (one per direction).
+- **Errors:** `VALIDATION_ERROR`, `NOT_FOUND`.
+
+### prepare_product_stock_policy_update
+
+- **Purpose:** propose low-stock threshold changes (product default and/or
+  per-variant overrides).
+- **Kind:** proposal-creating. **Capability:** `products.propose_catalogue`.
+- **Input (strict):** `productId` (required, single form),
+  `lowStockThreshold?` (0–100000, nullable to clear),
+  `variantThresholds?` (× `{ variantId, lowStockThreshold? }`; the variant
+  must belong to the product). Price/cost/inventory fields do not exist.
+- **Output data:** proposal envelope; preview shows product + variant
+  thresholds with variant identity.
+- **Errors:** `VALIDATION_ERROR`, `NOT_FOUND`.
+
+### prepare_product_variant_media_update
+
+- **Purpose:** propose image and/or active-flag changes for existing
+  variants (one batch may cover several variants, incl. across products).
+- **Kind:** proposal-creating. **Capability:** `products.propose_catalogue`.
+- **Input (strict):** `productId` (required, single form in each item),
+  `variantId` (required), `imageUrl?` (≤1000, nullable to clear),
+  `isActive?`. SKU, barcode, prices, cost, label, and attribute fields do
+  not exist and are rejected if sent.
+- **Output data:** proposal envelope; each item preview identifies the
+  variant (SKU shown read-only for identity) with its own fingerprint.
 - **Errors:** `VALIDATION_ERROR`, `NOT_FOUND`.
 
 ## Media library (direct, narrow)
@@ -297,9 +366,9 @@ Semantics (stated in every response): cancelled orders excluded;
 **Product update (approval-bound):**
 
 1. `search_products {query:"shoe"}` → product id.
-2. `prepare_product_content_update {productId, title:"…", seoDescription:"…"}` → `{reference:"APR-…", status:"PENDING", items:[{preview:{changes:[…]}}]}`. Product unchanged.
-3. `get_pending_approval {reference}` shows the administrator exactly what will change.
-4. Administrator reviews `/approvals/<reference>`, selects items, approves (individually or bulk) and executes — existing `updateProductContent` runs after hash/version/permission revalidation. A product edited meantime ends `CONFLICTED`; nothing is overwritten.
+2. `prepare_product_content_update {productId, title:"…", seoDescription:"…"}` → `{reference:"APR-…", status:"PENDING", items:[{preview:{changes:[…]}}]}`. Product unchanged. (Batch form: `items:[{productId, …}, {productId, …}]` → one request with many items; any invalid item fails the whole call.)
+3. `get_pending_approval {reference}` shows the administrator exactly what will change — complete values with per-field `added/changed/cleared/unchanged` kinds.
+4. Administrator reviews `/approvals/<reference>` (or ticks items across requests on `/approvals`), approves and executes — the existing catalogue command runs after hash/version/permission revalidation. A product edited meantime ends `CONFLICTED`; nothing is overwritten. If execution is interrupted, the expired lease is recovered safely (see the approvals-engine doc) — never blind-rerun.
 
 **External image → gallery:**
 

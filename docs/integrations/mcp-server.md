@@ -116,7 +116,9 @@ assignments or any globally selected store. Implementation rules:
 - Report filters are passed explicitly (all stores by default; an optional
   `storeId` narrows voluntarily).
 - Inventory visibility resolves against an actor whose store roles cover
-  every active store (built per request from the live store list).
+  every non-deleted store (built per request from the live store list), so
+  inactive-store historical balances and movements stay readable; ordinary
+  BMS inventory pages keep their own active-store scopes.
 - Validated filters, bounded pagination, and maximum result sizes on every
   tool. Ordinary BMS permissions and staff behavior are unchanged.
 
@@ -128,26 +130,56 @@ or credential material, and no tool returns them.
 
 ## Product writes: proposal + approval only
 
-The agent may *prepare* updates to exactly these product fields:
+The agent may *prepare* updates to every editable product and
+existing-variant catalogue field **except** the following groups, which are
+always rejected explicitly (never stripped, never silently ignored):
 
-1. title, 2. short description, 3. description (incl. rich content as
-   stored), 4. SEO title/content, 5. SEO description/content, 6. social
-   title/description/image, 7. specifications, 8. tags, 9. primary image,
-   10. image gallery (order + alt text).
+- **Pricing** — selling/discount/regular/promo prices, variant prices,
+  price rules.
+- **Cost** — base cost, current cost, variant/stock-item/historical cost.
+- **Identifiers** — base/variant SKU, barcode/EAN/UPC/GTIN.
+- **Attributes** — product attributes, assignments, variant attribute
+  combinations.
+- **Category** — category assignment and hierarchy.
 
-Everything else is prohibited and not expressible: selling price, cost,
-SKU/base SKU, variant attributes/structure, category, brand, status,
-supplier, stock policy, inventory quantities. Both prepare tools use
-**strict schemas** — unknown fields are rejected at the MCP boundary, and
-the approval handlers re-validate with their own strict schemas at
-execution, so a malformed proposal cannot slip a forbidden field through.
+Permitted proposal tools (each creates one `ApprovalRequest` per action
+type, holding one or more items — see *Multi-product proposals* below):
+
+| Tool | Fields |
+| --- | --- |
+| `prepare_product_content_update` | title, short description, description, SEO title/description, social title/description/image, specifications, tags, and additional details (weight, dimensions, capacity, strap drop, country of origin, warranty) |
+| `prepare_product_media_update` | primary image, gallery (with order + alt text) |
+| `prepare_product_classification_update` | brand (assign/clear), featured flag |
+| `prepare_product_status_update` | activate / deactivate (never archive) |
+| `prepare_product_stock_policy_update` | product + variant low-stock thresholds |
+| `prepare_product_variant_media_update` | variant image, variant active flag (never SKU) |
+
+Every prepare tool (and every approval handler) uses **strict schemas** —
+unknown or forbidden keys are rejected at the MCP boundary with a
+validation error, and mixed payloads containing any forbidden field fail
+whole, even inside a batch item or a nested variant input. Execution
+handlers build an explicit allowlisted command input; agent payloads are
+never spread into catalogue commands. There is no product/variant
+create-or-delete tool and no inventory mutation tool.
 
 Workflow: `agent request → validate → prepare proposal → preview → submit
 ApprovalRequest → administrator approval (previewed, individually or in
 bulk) → revalidate (hash, version/fingerprint, permissions) → execute
-existing BMS command (updateProductContent / updateProductMedia) → record
-result`. The approval engine remains the enforcement boundary; see
-[approvals-engine.md](../architecture/approvals-engine.md).
+existing BMS command → record result`. The approval engine remains the
+enforcement boundary; see [approvals-engine.md](../architecture/approvals-engine.md).
+
+### Multi-product proposals
+
+Batch forms accept `items: [...]` (≤ 25 per MCP call; the engine allows
+≤ 50) and create **one** `ApprovalRequest` per action type holding many
+items — each item retains its product/variant id, payload, snapshot,
+preview, expected version/fingerprint, proposal hash, and status (no
+separate batch model). All items are validated before anything is
+persisted: if any item is invalid, the whole call fails and **no** request
+is created. Duplicate products (or variants) inside one batch are
+rejected. Status batches split into at most two requests (activate /
+deactivate) after pre-reading, so already-active/archived products never
+produce no-op approvals.
 
 ### Preview and bulk approval
 
@@ -164,6 +196,14 @@ then approved or rejected together; approve-all / reject-all for a request
 also exist. Each item keeps its own status and execution result; items
 that conflict, expire, or fail execution are reported per item and never
 mark neighbours successful. Unselected items are never decided.
+
+Cross-request bulk decisions: the queue page (`/approvals`) lets an
+approver tick pending items across many requests and approve/reject the
+selection in one action. The server re-validates each request (permission,
+four-eyes, expiry, hash, item status) and reports every selected item as
+**decided** or **skipped** with a specific reason (expired, already
+decided, not part of the request, four-eyes, permission, concurrent
+change). Unselected items are never touched.
 
 ## Media library operations
 
