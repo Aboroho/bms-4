@@ -1,7 +1,7 @@
 export * from './actions';
 export { getMediaContext, type MediaContext } from '../application/context';
 export { resolveAssetForKey, type ResolvedMediaObject } from '../application/assets';
-export { listMediaFolder, listMediaFolderTree, searchMedia, getMediaAssetDetail, listRecycleBin } from '../application/library';
+export { listMediaFolder, listMediaFolderTree, listRecentMedia, searchMedia, getMediaAssetDetail, listRecycleBin } from '../application/library';
 export { saveMediaSettings, verifyMediaStorage } from '../application/settings-service';
 export { registerExistingMediaFiles } from '../application/register';
 export { rebuildAllMediaReferences } from '../application/references';

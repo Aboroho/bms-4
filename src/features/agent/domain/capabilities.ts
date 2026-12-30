@@ -33,7 +33,12 @@ export const MCP_CAPABILITIES = [
   'products.propose_content',
   'products.propose_media',
   'products.propose_catalogue',
-  // Media-library operations (no approval workflow; no deletion capability)
+  // Media-library operations (no approval workflow; no deletion capability).
+  // Browse/inspect serves list/search/folder inspection; view serves the
+  // actual image bytes. Every media tool body ALSO checks the matching
+  // BMS\' media.* permission on the agent actor (server-side, per call).
+  'media.list',
+  'media.view',
   'media.search',
   'media.folder_create',
   'media.upload',
@@ -71,10 +76,17 @@ export const TOOL_CAPABILITIES: Record<string, McpCapability> = {
   prepare_product_status_update: 'products.propose_catalogue',
   prepare_product_stock_policy_update: 'products.propose_catalogue',
   prepare_product_variant_media_update: 'products.propose_catalogue',
+  list_media: 'media.list',
+  search_media: 'media.list',
+  list_media_folders: 'media.list',
+  get_media_folder: 'media.list',
+  get_media: 'media.list',
+  view_media: 'media.view',
   search_product_images: 'media.search',
   create_media_folder: 'media.folder_create',
   upload_media: 'media.upload',
   upload_media_from_url: 'media.upload',
+  upload_media_batch: 'media.upload',
   move_media: 'media.move',
   get_pending_approval: 'approvals.read',
 } as const;

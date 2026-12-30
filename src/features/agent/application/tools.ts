@@ -8,12 +8,19 @@ import { getCustomer, listCustomers } from '@/features/customers/server';
 import { getVariantRackDetails, listMovements } from '@/features/inventory/server';
 import {
   createMediaFolder,
+  getMediaAssetDetail,
   getMediaContext,
   importAssetFromUrl,
+  listMediaFolder,
+  listMediaFolderTree,
+  listRecentMedia,
   moveMediaAssets,
   searchMedia,
   toAssetDto,
   uploadAssetBuffer,
+  type MediaAssetDto,
+  type MediaContext,
+  type MediaFolderDto,
 } from '@/features/media/server';
 import { getOrderDetail, getOrderDetailByCode, listOrders } from '@/features/orders/server';
 import { getProductPurchaseHistory, getPurchaseDetail, listPurchases } from '@/features/purchases/server';
@@ -25,12 +32,15 @@ import {
   type ReportRange,
 } from '@/features/reports/server';
 import { getProductInventoryView } from '@/features/stock/server';
+import { createHash } from 'node:crypto';
+
+import { canGlobal } from '@/lib/auth/authorize';
 import { prisma } from '@/lib/db';
 import { businessDateKey } from '@/lib/dates';
 import { NotFoundError, ValidationError } from '@/lib/errors';
 import { searchExternalProductImages } from '../infrastructure/image-search';
 import { createAllStoreAgentActor, type McpActorContext } from './auth';
-import { McpToolError } from './errors';
+import { McpToolError, toEnvelopeError } from './errors';
 
 /**
  * MCP tool services (single-admin agent model).
@@ -848,10 +858,511 @@ export async function prepareProductVariantMediaUpdate(
 // Media library (narrow direct operations) + image discovery
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Media library (browse / inspect / view / upload / organize)
+//
+// Authorization: every handler re-checks the specific BMS media permission
+// on the agent actor (layer 3) — the capability map in `wrap()` is only the
+// deployment ceiling. Browse/inspect/view need media.read; binary upload
+// needs media.write; folder creation and moves need media.edit. The agent
+// actor can never hold delete/restore/settings permission (see auth.ts),
+// and no response exposes storage keys, credentials, or filesystem paths.
+// All writes go through the existing media application services and the
+// configured storage provider — nothing stores bytes in PostgreSQL and
+// nothing writes to an MCP-only location.
+// ---------------------------------------------------------------------------
+
+type MediaPermissionKey = 'media.read' | 'media.write' | 'media.edit';
+
+function requireMediaPermission(ctx: McpActorContext, key: MediaPermissionKey) {
+  if (!canGlobal(ctx.actor, key)) {
+    throw new McpToolError(
+      'FORBIDDEN',
+      `This operation requires the ${key} permission, which the agent actor does not hold. Ask an administrator to adjust BMS_AGENT_MEDIA_PERMISSIONS.`,
+      403,
+    );
+  }
+}
+
+/**
+ * Returned by view_media when the asset can be served as inline MCP image
+ * content. `wrap()` in mcp-server.ts turns this into an image content block
+ * plus the usual structured envelope (with `data` as the payload).
+ */
+export class MediaViewResult {
+  constructor(
+    readonly imageBase64: string,
+    readonly mimeType: string,
+    readonly data: Record<string, unknown>,
+  ) {}
+}
+
+const PROBE_BYTES = 256 * 1024;
+const VIEW_MAX_BYTES = 4 * 1024 * 1024;
+const MAX_UPLOAD_BASE64_CHARS = 40_000_000; // ~30 MB decoded; settings enforce the real limit.
+
+/** Reads up to `maxBytes` from the start of a stored object; null on failure. */
+async function readObjectBytes(
+  context: MediaContext,
+  storageKey: string,
+  maxBytes: number,
+): Promise<Buffer | null> {
+  try {
+    const read = await context.provider.get(storageKey, { start: 0, end: maxBytes - 1 });
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for await (const chunk of read.body) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as Uint8Array);
+      total += buf.length;
+      if (total > maxBytes) break;
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Best-effort image dimensions from the file's own header bytes (PNG, GIF,
+ * JPEG, WebP, BMP). Returns nulls when the format is not recognized or the
+ * header is truncated — never guesses.
+ */
+function probeImageDimensions(bytes: Buffer): { width: number | null; height: number | null } {
+  const none = { width: null as number | null, height: null as number | null };
+  try {
+    if (
+      bytes.length >= 24 &&
+      bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
+      bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+    ) {
+      return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+    }
+    if (bytes.length >= 10 && bytes.toString('ascii', 0, 4) === 'GIF8') {
+      return { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) };
+    }
+    if (bytes.length >= 26 && bytes.toString('ascii', 0, 2) === 'BM') {
+      const width = bytes.readInt32LE(18);
+      const height = Math.abs(bytes.readInt32LE(22));
+      return width > 0 && height > 0 ? { width, height } : none;
+    }
+    if (
+      bytes.length >= 30 &&
+      bytes.toString('ascii', 0, 4) === 'RIFF' &&
+      bytes.toString('ascii', 8, 12) === 'WEBP'
+    ) {
+      const chunk = bytes.toString('ascii', 12, 16);
+      if (chunk === 'VP8X' && bytes.length >= 30) {
+        return {
+          width: (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16)) + 1,
+          height: (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16)) + 1,
+        };
+      }
+      if (chunk === 'VP8L' && bytes.length >= 25 && bytes[20] === 0x2f) {
+        return {
+          width: (bytes[21] | ((bytes[22] & 0x3f) << 8)) + 1,
+          height: ((bytes[22] >> 6) | (bytes[23] << 2) | ((bytes[24] & 0x0f) << 10)) + 1,
+        };
+      }
+      if (chunk === 'VP8 ' && bytes.length >= 30) {
+        return {
+          width: bytes.readUInt16LE(26) & 0x3fff,
+          height: bytes.readUInt16LE(28) & 0x3fff,
+        };
+      }
+      return none;
+    }
+    if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+      let offset = 2;
+      while (offset + 9 <= bytes.length) {
+        if (bytes[offset] !== 0xff) break;
+        let marker = bytes[offset + 1];
+        while (marker === 0xff && offset + 8 < bytes.length) {
+          offset += 1;
+          marker = bytes[offset + 1];
+        }
+        const isStartOfFrame =
+          marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+        if (isStartOfFrame && offset + 9 <= bytes.length) {
+          return { height: bytes.readUInt16BE(offset + 5), width: bytes.readUInt16BE(offset + 7) };
+        }
+        if (marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+          offset += 2;
+          continue;
+        }
+        const segmentLength = bytes.readUInt16BE(offset + 2);
+        if (segmentLength < 2) break;
+        offset += 2 + segmentLength;
+      }
+      return none;
+    }
+  } catch {
+    return none;
+  }
+  return none;
+}
+
+/**
+ * Public shape of a media asset for MCP clients. The internal storage key
+ * (an object-store/filesystem path) is never included; folderName and
+ * storageProvider are resolved by the callers that have them.
+ */
+function toPublicMediaAsset(
+  asset: MediaAssetDto,
+  extra: {
+    folderName?: string | null;
+    storageProvider?: string | null;
+    width?: number | null;
+    height?: number | null;
+  } = {},
+) {
+  return {
+    id: asset.id,
+    filename: asset.filename,
+    originalFilename: asset.originalFilename,
+    mimeType: asset.mimeType,
+    extension: asset.extension,
+    sizeBytes: asset.sizeBytes,
+    folderId: asset.folderId,
+    folderName: extra.folderName ?? null,
+    altText: asset.altText,
+    url: asset.url,
+    storageProvider: extra.storageProvider ?? null,
+    width: extra.width ?? null,
+    height: extra.height ?? null,
+    referenceCount: asset.referenceCount,
+    createdAt: asset.createdAt,
+    updatedAt: asset.updatedAt,
+  };
+}
+
+function toPublicMediaFolder(
+  folder: MediaFolderDto,
+  extra: { assetCount?: number | null; subfolderCount?: number | null } = {},
+) {
+  return {
+    id: folder.id,
+    name: folder.name,
+    parentId: folder.parentId,
+    path: folder.path,
+    assetCount: extra.assetCount ?? null,
+    subfolderCount: extra.subfolderCount ?? null,
+    createdAt: folder.createdAt,
+    updatedAt: folder.updatedAt,
+  };
+}
+
+/** Resolves folder names / storage providers / image dimensions for one page. */
+async function enrichMediaAssets(context: MediaContext, assets: MediaAssetDto[]) {
+  if (assets.length === 0) return [];
+  const folderIds = [...new Set(assets.map((a) => a.folderId).filter((id): id is string => Boolean(id)))];
+  const [folderRows, providerRows] = await Promise.all([
+    folderIds.length > 0
+      ? prisma.mediaFolder.findMany({ where: { id: { in: folderIds } }, select: { id: true, name: true } })
+      : Promise.resolve([] as Array<{ id: string; name: string }>),
+    prisma.mediaAsset.findMany({
+      where: { id: { in: assets.map((a) => a.id) } },
+      select: { id: true, storageProvider: true, storageKey: true },
+    }),
+  ]);
+  const folderNameById = new Map(folderRows.map((f) => [f.id, f.name]));
+  const providerById = new Map(providerRows.map((r) => [r.id, r.storageProvider]));
+  const keyById = new Map(providerRows.map((r) => [r.id, r.storageKey]));
+  return Promise.all(
+    assets.map(async (asset) => {
+      let width: number | null = null;
+      let height: number | null = null;
+      const storageKey = keyById.get(asset.id);
+      if (storageKey && asset.mimeType.startsWith('image/')) {
+        const head = await readObjectBytes(context, storageKey, PROBE_BYTES);
+        if (head) ({ width, height } = probeImageDimensions(head));
+      }
+      return toPublicMediaAsset(asset, {
+        folderName: asset.folderId ? folderNameById.get(asset.folderId) ?? null : null,
+        storageProvider: providerById.get(asset.id) ?? null,
+        width,
+        height,
+      });
+    }),
+  );
+}
+
+type MediaBrowseInput = {
+  folderId?: string | null;
+  query?: string;
+  mimeType?: string;
+  sort?: 'createdAt' | 'name' | 'sizeBytes' | 'mimeType';
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+};
+
+/**
+ * Shared browse pipeline behind list_media / search_media. Sources are the
+ * existing library services (folder listing, keyword search, recent media);
+ * keyword search is supplemented with original-filename and folder-name
+ * matches so agents can find files by the name they were uploaded with.
+ * Results are filtered, sorted, and paginated here; caps of the underlying
+ * services are reported via `truncated`.
+ */
+async function browseMediaAssets(context: MediaContext, input: MediaBrowseInput) {
+  const pageSize = Math.min(Math.max(1, input.pageSize ?? 25), 100);
+  const page = Math.max(1, input.page ?? 1);
+  let assets: MediaAssetDto[] = [];
+  let folders: MediaFolderDto[] = [];
+  let truncated = false;
+
+  const term = input.query?.trim() ?? '';
+  if (term) {
+    const found = await searchMedia(context, term, 'all');
+    folders = found.folders;
+    const byId = new Map(found.assets.map((a) => [a.id, a]));
+    truncated = found.assets.length >= 200;
+    const [byOriginalName, inMatchingFolders] = await Promise.all([
+      prisma.mediaAsset.findMany({
+        where: { deletedAt: null, originalFilename: { contains: term, mode: 'insensitive' } },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      }),
+      found.folders.length > 0
+        ? prisma.mediaAsset.findMany({
+            where: { deletedAt: null, folderId: { in: found.folders.map((f) => f.id) } },
+            orderBy: { createdAt: 'desc' },
+            take: 200,
+          })
+        : Promise.resolve([]),
+    ]);
+    if (byOriginalName.length >= 200 || inMatchingFolders.length >= 200) truncated = true;
+    const extraRows = [...byOriginalName, ...inMatchingFolders].filter((row) => !byId.has(row.id));
+    if (extraRows.length > 0) {
+      const counts = await prisma.mediaReference.groupBy({
+        by: ['assetId'],
+        where: { assetId: { in: extraRows.map((r) => r.id) } },
+        _count: { _all: true },
+      });
+      const countById = new Map(counts.map((c) => [c.assetId, c._count._all]));
+      for (const row of extraRows) {
+        if (!byId.has(row.id)) byId.set(row.id, toAssetDto(row, countById.get(row.id) ?? 0, context));
+      }
+    }
+    assets = [...byId.values()];
+  } else if (input.folderId !== undefined) {
+    const listing = await listMediaFolder(context, input.folderId ?? null, { sort: 'date', sortDir: 'desc' });
+    assets = listing.assets;
+    folders = listing.folders;
+    truncated = listing.assets.length >= 500;
+  } else {
+    const recent = await listRecentMedia(context, 'all', 1000);
+    assets = recent.assets;
+    truncated = recent.assets.length >= 1000;
+  }
+
+  if (input.folderId !== undefined && term) {
+    const wanted = input.folderId ?? null;
+    assets = assets.filter((a) => a.folderId === wanted);
+  }
+
+  const mimeFilter = input.mimeType?.trim().toLowerCase();
+  if (mimeFilter) {
+    assets = mimeFilter.endsWith('/*')
+      ? assets.filter((a) => a.mimeType.toLowerCase().startsWith(mimeFilter.slice(0, -1)))
+      : assets.filter((a) => a.mimeType.toLowerCase() === mimeFilter);
+  }
+
+  const dir = input.sortDir === 'asc' ? 1 : -1;
+  const sortKey = input.sort ?? 'createdAt';
+  assets.sort((a, b) => {
+    let cmp = 0;
+    if (sortKey === 'name') cmp = a.filename.localeCompare(b.filename);
+    else if (sortKey === 'sizeBytes') cmp = a.sizeBytes - b.sizeBytes;
+    else if (sortKey === 'mimeType') cmp = a.mimeType.localeCompare(b.mimeType) || a.filename.localeCompare(b.filename);
+    else cmp = a.createdAt.localeCompare(b.createdAt);
+    return cmp * dir;
+  });
+
+  const total = assets.length;
+  const pageAssets = assets.slice((page - 1) * pageSize, page * pageSize);
+  return {
+    assets: await enrichMediaAssets(context, pageAssets),
+    folders: folders.map((f) => toPublicMediaFolder(f)),
+    pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+    truncated,
+  };
+}
+
+export async function listMediaTool(ctx: McpActorContext, input: MediaBrowseInput) {
+  requireMediaPermission(ctx, 'media.read');
+  const context = await getMediaContext();
+  return browseMediaAssets(context, input);
+}
+
+export async function searchMediaTool(
+  ctx: McpActorContext,
+  input: MediaBrowseInput & { query: string },
+) {
+  requireMediaPermission(ctx, 'media.read');
+  if (!input.query?.trim()) {
+    throw new ValidationError('Provide a non-empty search query.');
+  }
+  const context = await getMediaContext();
+  return browseMediaAssets(context, input);
+}
+
+export async function listMediaFoldersTool(ctx: McpActorContext) {
+  requireMediaPermission(ctx, 'media.read');
+  const context = await getMediaContext();
+  const flat = await listMediaFolderTree(context);
+  const counts = await prisma.mediaAsset.groupBy({
+    by: ['folderId'],
+    where: { deletedAt: null, folderId: { not: null } },
+    _count: { _all: true },
+  });
+  const assetCountByFolder = new Map(
+    counts.filter((c) => c.folderId).map((c) => [c.folderId as string, c._count._all]),
+  );
+  type FolderNode = ReturnType<typeof toPublicMediaFolder> & { children: FolderNode[] };
+  const nodes = new Map<string, FolderNode>();
+  for (const folder of flat) {
+    nodes.set(folder.id, {
+      ...toPublicMediaFolder(folder, { assetCount: assetCountByFolder.get(folder.id) ?? 0 }),
+      children: [],
+    });
+  }
+  const roots: FolderNode[] = [];
+  for (const folder of flat) {
+    const node = nodes.get(folder.id)!;
+    const parent = folder.parentId ? nodes.get(folder.parentId) : undefined;
+    if (parent) parent.children.push(node);
+    else roots.push(node);
+  }
+  const withSubfolderCounts = (node: FolderNode): FolderNode => ({
+    ...node,
+    subfolderCount: node.children.length,
+    children: node.children.map(withSubfolderCounts),
+  });
+  return { folders: roots.map(withSubfolderCounts), folderCount: flat.length };
+}
+
+export async function getMediaFolderTool(ctx: McpActorContext, input: { folderId: string }) {
+  requireMediaPermission(ctx, 'media.read');
+  const folder = await prisma.mediaFolder.findUnique({ where: { id: input.folderId } });
+  if (!folder || folder.deletedAt) throw new NotFoundError('Media folder');
+
+  const breadcrumbs: Array<{ id: string | null; name: string }> = [{ id: null, name: 'All files' }];
+  const chain: Array<{ id: string; name: string }> = [];
+  let current: { id: string; name: string; parentId: string | null } | null = folder;
+  const seen = new Set<string>();
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id);
+    chain.unshift({ id: current.id, name: current.name });
+    current = current.parentId
+      ? await prisma.mediaFolder.findUnique({ where: { id: current.parentId }, select: { id: true, name: true, parentId: true } })
+      : null;
+  }
+  breadcrumbs.push(...chain);
+
+  const [subfolders, assetCount] = await Promise.all([
+    prisma.mediaFolder.findMany({
+      where: { parentId: folder.id, deletedAt: null },
+      orderBy: { name: 'asc' },
+      take: 200,
+    }),
+    prisma.mediaAsset.count({ where: { folderId: folder.id, deletedAt: null } }),
+  ]);
+  const subCounts = subfolders.length > 0
+    ? await prisma.mediaAsset.groupBy({
+        by: ['folderId'],
+        where: { deletedAt: null, folderId: { in: subfolders.map((f) => f.id) } },
+        _count: { _all: true },
+      })
+    : [];
+  const subCountById = new Map(subCounts.map((c) => [c.folderId as string, c._count._all]));
+
+  const publicFolder = (f: typeof folder) => ({
+    id: f.id,
+    name: f.name,
+    parentId: f.parentId,
+    path: f.path,
+    createdAt: f.createdAt.toISOString(),
+    updatedAt: f.updatedAt.toISOString(),
+  });
+  return {
+    ...publicFolder(folder),
+    assetCount,
+    subfolderCount: subfolders.length,
+    breadcrumbs,
+    subfolders: subfolders.map((f) => ({
+      ...publicFolder(f),
+      assetCount: subCountById.get(f.id) ?? 0,
+    })),
+  };
+}
+
+export async function getMediaTool(ctx: McpActorContext, input: { mediaId: string }) {
+  requireMediaPermission(ctx, 'media.read');
+  const context = await getMediaContext();
+  const detail = await getMediaAssetDetail(context, input.mediaId);
+  if (detail.asset.deletedAt) throw new NotFoundError('Media file');
+  const row = await prisma.mediaAsset.findUnique({
+    where: { id: input.mediaId },
+    select: { storageProvider: true, storageKey: true },
+  });
+  let width: number | null = null;
+  let height: number | null = null;
+  if (row && detail.asset.mimeType.startsWith('image/')) {
+    const head = await readObjectBytes(context, row.storageKey, PROBE_BYTES);
+    if (head) ({ width, height } = probeImageDimensions(head));
+  }
+  return {
+    asset: toPublicMediaAsset(detail.asset, {
+      folderName: detail.folderPath ? detail.folderPath.split('/').pop() ?? null : 'All files',
+      storageProvider: row?.storageProvider ?? null,
+      width,
+      height,
+    }),
+    folderPath: detail.folderPath || null,
+    references: detail.references.slice(0, 50),
+  };
+}
+
+export async function viewMediaTool(ctx: McpActorContext, input: { mediaId: string }) {
+  requireMediaPermission(ctx, 'media.read');
+  const row = await prisma.mediaAsset.findUnique({ where: { id: input.mediaId } });
+  if (!row || row.deletedAt) throw new NotFoundError('Media file');
+  const context = await getMediaContext();
+  const dto = toAssetDto(row, 0, context);
+
+  if (row.mimeType.startsWith('image/') && row.sizeBytes <= VIEW_MAX_BYTES) {
+    const bytes = await readObjectBytes(context, row.storageKey, VIEW_MAX_BYTES);
+    if (bytes && bytes.byteLength === row.sizeBytes) {
+      const { width, height } = probeImageDimensions(bytes);
+      return new MediaViewResult(bytes.toString('base64'), row.mimeType, {
+        asset: toPublicMediaAsset(dto, { storageProvider: row.storageProvider, width, height }),
+        imageContent: { mimeType: row.mimeType, sizeBytes: row.sizeBytes, width, height },
+      });
+    }
+    return {
+      asset: toPublicMediaAsset(dto, { storageProvider: row.storageProvider }),
+      imageContent: null,
+      limitation:
+        'The image bytes could not be read inline from storage. Use the asset URL to view or download the file.',
+    };
+  }
+
+  return {
+    asset: toPublicMediaAsset(dto, { storageProvider: row.storageProvider }),
+    imageContent: null,
+    limitation: row.mimeType.startsWith('image/')
+      ? `This image exceeds the ${VIEW_MAX_BYTES / (1024 * 1024)} MB inline-view limit, so no image content is returned. Use the asset URL to view or download it.`
+      : 'This file is not an image, so no image content is returned. Use the asset URL to view or download it.',
+  };
+}
+
 export async function searchProductImages(
   ctx: McpActorContext,
   input: { query: string; limit?: number; externalLimit?: number },
 ) {
+  requireMediaPermission(ctx, 'media.read');
   const limit = Math.min(Math.max(1, input.limit ?? 20), 50);
   const externalLimit = Math.min(Math.max(0, input.externalLimit ?? 10), 50);
   const context = await getMediaContext();
@@ -866,6 +1377,8 @@ export async function searchProductImages(
     libraryImages: (library?.assets ?? []).slice(0, limit).map((asset) => ({
       id: asset.id,
       filename: asset.filename,
+      originalFilename: asset.originalFilename,
+      folderId: asset.folderId,
       url: asset.url,
       altText: asset.altText,
       mimeType: asset.mimeType,
@@ -891,6 +1404,7 @@ export async function createMediaFolderTool(
   ctx: McpActorContext,
   input: { name: string; parentId?: string | null },
 ) {
+  requireMediaPermission(ctx, 'media.edit');
   const context = await getMediaContext();
   const folder = await createMediaFolder(ctx.actor, context, {
     name: input.name,
@@ -904,33 +1418,121 @@ export async function createMediaFolderTool(
   };
 }
 
-const MAX_UPLOAD_BASE64_CHARS = 40_000_000; // ~30 MB decoded; settings enforce the real limit.
+type UploadMediaFileInput = {
+  filename: string;
+  contentBase64: string;
+  mimeType?: string;
+  altText?: string | null;
+  description?: string | null;
+};
 
-export async function uploadMediaTool(
+/**
+ * Uploads one file's actual bytes through the existing media pipeline
+ * (content-signature validation, allowlists, size limits, configured
+ * storage provider, MediaAsset record with storage cleanup on failure).
+ *
+ * Retry safety: before writing anything, an existing live asset with the
+ * same SHA-256 checksum, original filename, and folder is returned
+ * instead of creating a suffixed duplicate — a retried upload after a
+ * network interruption is therefore idempotent. The same bytes under a
+ * different name or folder remain a legitimate separate file.
+ */
+async function uploadOneMediaFile(
   ctx: McpActorContext,
-  input: { filename: string; contentBase64: string; mimeType?: string; folderId?: string | null; altText?: string | null },
+  context: MediaContext,
+  file: UploadMediaFileInput,
+  folderId: string | null,
 ) {
-  if (!input.contentBase64 || input.contentBase64.length > MAX_UPLOAD_BASE64_CHARS) {
+  if (!file.contentBase64 || file.contentBase64.length > MAX_UPLOAD_BASE64_CHARS) {
     throw new ValidationError('Uploaded content is empty or too large.');
   }
-  const body = Buffer.from(input.contentBase64, 'base64');
+  const body = Buffer.from(file.contentBase64, 'base64');
   if (body.byteLength === 0) throw new ValidationError('Uploaded content could not be decoded.');
-  const context = await getMediaContext();
-  const asset = await uploadAssetBuffer(ctx.actor, context, {
-    folderId: input.folderId ?? null,
-    filename: input.filename,
-    declaredMimeType: input.mimeType ?? 'application/octet-stream',
-    body,
-    altText: input.altText ?? null,
+
+  const checksum = createHash('sha256').update(body).digest('hex');
+  const originalFilename = file.filename.slice(0, 300);
+  const existing = await prisma.mediaAsset.findFirst({
+    where: { checksum, folderId, deletedAt: null, originalFilename },
+    orderBy: { createdAt: 'asc' },
   });
+
+  const altText = file.altText ?? file.description ?? null;
+  const asset = existing ?? await uploadAssetBuffer(ctx.actor, context, {
+    folderId,
+    filename: file.filename,
+    declaredMimeType: file.mimeType ?? 'application/octet-stream',
+    body,
+    altText,
+  });
+
   const dto = toAssetDto(asset, 0, context);
+  const dims = asset.mimeType.startsWith('image/')
+    ? probeImageDimensions(body)
+    : { width: null as number | null, height: null as number | null };
+  const warnings: string[] = [];
+  const declared = file.mimeType?.trim().toLowerCase();
+  if (declared && declared !== 'application/octet-stream' && declared !== asset.mimeType.toLowerCase()) {
+    warnings.push(
+      `Declared MIME type "${file.mimeType}" did not match the file content (detected "${asset.mimeType}"); the file was stored using the detected type.`,
+    );
+  }
   return {
     id: dto.id,
     filename: dto.filename,
-    url: dto.url,
+    originalFilename: dto.originalFilename,
     mimeType: dto.mimeType,
+    extension: dto.extension,
     sizeBytes: dto.sizeBytes,
     folderId: dto.folderId,
+    url: dto.url,
+    storageProvider: asset.storageProvider,
+    checksum,
+    altText: dto.altText,
+    width: dims.width,
+    height: dims.height,
+    deduplicated: Boolean(existing),
+    warnings,
+  };
+}
+
+export async function uploadMediaTool(
+  ctx: McpActorContext,
+  input: UploadMediaFileInput & { folderId?: string | null; idempotencyKey?: string | null },
+) {
+  requireMediaPermission(ctx, 'media.write');
+  const context = await getMediaContext();
+  const result = await uploadOneMediaFile(ctx, context, input, input.folderId ?? null);
+  return input.idempotencyKey ? { ...result, idempotencyKey: input.idempotencyKey } : result;
+}
+
+export async function uploadMediaBatchTool(
+  ctx: McpActorContext,
+  input: { folderId?: string | null; files: UploadMediaFileInput[] },
+) {
+  requireMediaPermission(ctx, 'media.write');
+  if (!input.files || input.files.length === 0 || input.files.length > 10) {
+    throw new ValidationError('Upload between 1 and 10 files per batch call; call again for more files.');
+  }
+  const context = await getMediaContext();
+  const folderId = input.folderId ?? null;
+  const results: Array<
+    | { filename: string; success: true; data: Awaited<ReturnType<typeof uploadOneMediaFile>> }
+    | { filename: string; success: false; error: { code: string; message: string } }
+  > = [];
+  for (const file of input.files) {
+    try {
+      const data = await uploadOneMediaFile(ctx, context, file, folderId);
+      results.push({ filename: file.filename, success: true, data });
+    } catch (error) {
+      const mapped = toEnvelopeError(error);
+      results.push({ filename: file.filename, success: false, error: { code: mapped.code, message: mapped.message } });
+    }
+  }
+  return {
+    folderId,
+    results,
+    succeeded: results.filter((r) => r.success).length,
+    failed: results.filter((r) => !r.success).length,
   };
 }
 
@@ -938,6 +1540,7 @@ export async function uploadMediaFromUrlTool(
   ctx: McpActorContext,
   input: { url: string; folderId?: string | null; filename?: string },
 ) {
+  requireMediaPermission(ctx, 'media.write');
   // Existing SSRF-safe importer: DNS/IP validation, redirect re-validation,
   // size limits, timeouts, and content-signature checks all stay intact.
   const context = await getMediaContext();
@@ -947,13 +1550,25 @@ export async function uploadMediaFromUrlTool(
     ...(input.filename ? { filename: input.filename } : {}),
   });
   const dto = toAssetDto(asset, 0, context);
+  let width: number | null = null;
+  let height: number | null = null;
+  if (asset.mimeType.startsWith('image/')) {
+    const head = await readObjectBytes(context, asset.storageKey, PROBE_BYTES);
+    if (head) ({ width, height } = probeImageDimensions(head));
+  }
   return {
     id: dto.id,
     filename: dto.filename,
+    originalFilename: dto.originalFilename,
     url: dto.url,
     mimeType: dto.mimeType,
+    extension: dto.extension,
     sizeBytes: dto.sizeBytes,
     folderId: dto.folderId,
+    storageProvider: asset.storageProvider,
+    altText: dto.altText,
+    width,
+    height,
     sourceUrl: input.url,
   };
 }
@@ -962,6 +1577,7 @@ export async function moveMediaTool(
   ctx: McpActorContext,
   input: { assetIds: string[]; folderId?: string | null },
 ) {
+  requireMediaPermission(ctx, 'media.edit');
   if (input.assetIds.length === 0 || input.assetIds.length > 50) {
     throw new ValidationError('Move between 1 and 50 assets at a time.');
   }

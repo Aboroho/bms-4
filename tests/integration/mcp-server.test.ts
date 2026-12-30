@@ -199,7 +199,7 @@ describe('MCP authentication (single service key)', () => {
     expect(status).toBe(200);
     const tools = (body.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name).sort();
     expect(tools).toEqual(Object.keys(TOOL_CAPABILITIES).sort());
-    expect(tools).toHaveLength(28);
+    expect(tools).toHaveLength(35);
     for (const forbidden of ['approve_pending_change', 'reject_pending_change']) {
       expect(tools).not.toContain(forbidden);
     }
@@ -1114,3 +1114,352 @@ async function makeVariantProductDirect(variantSkus: string[]) {
   const variants = await prisma.productVariant.findMany({ where: { productId: id }, orderBy: { sku: 'asc' } });
   return { productId: id, variants };
 }
+
+// ---------------------------------------------------------------------------
+// Media browsing / viewing / upload integrity (granular permissions,
+// byte-level upload proof, retry dedupe, batch partial failures).
+// ---------------------------------------------------------------------------
+
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { buildMcpServer } from '@/features/agent/server';
+import { agentMediaPermissionsFromEnv, createAgentActor } from '@/features/agent/application/auth';
+import { getMediaContext } from '@/features/media/server';
+import { prisma as dbPrisma } from '@/lib/db';
+
+const MEDIA_PNG_1X1 = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+  'base64',
+);
+
+/** Minimal PNG header declaring 3x5 — enough for signature sniffing + dimension probing. */
+function sizedPng(width: number, height: number): Buffer {
+  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // truecolor
+  const chunk = (type: string, data: Buffer) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    return Buffer.concat([len, Buffer.from(type, 'ascii'), data, Buffer.alloc(4)]);
+  };
+  return Buffer.concat([signature, chunk('IHDR', ihdr), chunk('IEND', Buffer.alloc(0))]);
+}
+
+type ToolData = Record<string, unknown>;
+
+async function uploadViaMcp(filename: string, bytes: Buffer, extra: Record<string, unknown> = {}) {
+  const res = await callTool('upload_media', {
+    filename,
+    contentBase64: bytes.toString('base64'),
+    ...extra,
+  });
+  return res.envelope?.structuredContent as { success: boolean; data?: ToolData; error?: { code: string; message: string } };
+}
+
+describe('media browsing, inspection and viewing', () => {
+  it('lists, searches, filters, paginates and inspects media without leaking storage keys', async () => {
+    const folderRes = await callTool('create_media_folder', { name: unique('BrowseFolder') });
+    const folderId = (folderRes.envelope?.structuredContent?.data as ToolData).id as string;
+
+    const inFolder = await uploadViaMcp(`${unique('Alpha')}.png`, MEDIA_PNG_1X1, { folderId });
+    expect(inFolder.success).toBe(true);
+    const atRoot = await uploadViaMcp(`${unique('Beta')}.png`, MEDIA_PNG_1X1);
+    expect(atRoot.success).toBe(true);
+    const text = await uploadViaMcp(`${unique('Notes')}.txt`, Buffer.from('hello media library', 'utf8'), {
+      mimeType: 'text/plain',
+    });
+    expect(text.success).toBe(true);
+
+    // Library-wide list with MIME filter: only images.
+    const images = await callTool('list_media', { mimeType: 'image/png', pageSize: 50 });
+    const imagesData = images.envelope?.structuredContent?.data as {
+      assets: ToolData[]; pagination: { total: number };
+    };
+    expect(imagesData.assets.every((a) => a.mimeType === 'image/png')).toBe(true);
+    expect(imagesData.pagination.total).toBeGreaterThanOrEqual(2);
+    expect(JSON.stringify(imagesData)).not.toContain('storageKey');
+
+    // Folder-scoped list returns only that folder's file.
+    const folderList = await callTool('list_media', { folderId, pageSize: 50 });
+    const folderData = folderList.envelope?.structuredContent?.data as { assets: ToolData[] };
+    expect(folderData.assets.map((a) => a.id)).toEqual([inFolder.data!.id]);
+    expect(folderData.assets[0]?.folderName).toBeTruthy();
+
+    // Pagination: page 1 and 2 of size 1 are disjoint and total is stable.
+    const page1 = await callTool('list_media', { mimeType: 'image/png', page: 1, pageSize: 1 });
+    const page2 = await callTool('list_media', { mimeType: 'image/png', page: 2, pageSize: 1 });
+    const p1 = (page1.envelope?.structuredContent?.data as { assets: ToolData[]; pagination: { total: number } });
+    const p2 = (page2.envelope?.structuredContent?.data as { assets: ToolData[]; pagination: { total: number } });
+    expect(p1.pagination.total).toBe(p2.pagination.total);
+    expect(p1.assets).toHaveLength(1);
+    expect(p2.assets).toHaveLength(1);
+    expect(p1.assets[0]?.id).not.toBe(p2.assets[0]?.id);
+
+    // Search by original filename fragment.
+    const alphaName = (inFolder.data!.originalFilename as string).replace('.png', '');
+    const searched = await callTool('search_media', { query: alphaName });
+    const searchedData = searched.envelope?.structuredContent?.data as { assets: ToolData[] };
+    expect(searchedData.assets.some((a) => a.id === inFolder.data!.id)).toBe(true);
+
+    // Folder tree + folder inspection.
+    const tree = await callTool('list_media_folders', {});
+    const treeData = tree.envelope?.structuredContent?.data as { folders: ToolData[]; folderCount: number };
+    expect(treeData.folderCount).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(treeData)).toContain(folderId);
+
+    const inspectedFolder = await callTool('get_media_folder', { folderId });
+    const folderDetail = inspectedFolder.envelope?.structuredContent?.data as ToolData;
+    expect(folderDetail.assetCount).toBe(1);
+
+    // Single-file inspection incl. dimensions; invalid id -> NOT_FOUND.
+    const inspected = await callTool('get_media', { mediaId: inFolder.data!.id });
+    const mediaDetail = inspected.envelope?.structuredContent?.data as { asset: ToolData };
+    expect(mediaDetail.asset.filename).toBe(inFolder.data!.filename);
+    expect(mediaDetail.asset.width).toBe(1);
+    expect(mediaDetail.asset.height).toBe(1);
+    expect(JSON.stringify(mediaDetail)).not.toContain('storageKey');
+
+    const missing = await callTool('get_media', { mediaId: 'does-not-exist' });
+    expect((missing.envelope?.structuredContent as { error?: { code: string } }).error?.code).toBe('NOT_FOUND');
+    const missingFolder = await callTool('get_media_folder', { folderId: 'does-not-exist' });
+    expect((missingFolder.envelope?.structuredContent as { error?: { code: string } }).error?.code).toBe('NOT_FOUND');
+
+    void atRoot;
+  });
+
+  it('view_media returns real image content for images and an explained URL fallback otherwise', async () => {
+    const uploaded = await uploadViaMcp(`${unique('ViewMe')}.png`, MEDIA_PNG_1X1);
+    expect(uploaded.success).toBe(true);
+
+    const viewed = await callTool('view_media', { mediaId: uploaded.data!.id });
+    const result = (viewed.body as { result?: { content?: Array<{ type: string; data?: string; mimeType?: string }> } }).result;
+    const imageBlock = result?.content?.find((c) => c.type === 'image');
+    expect(imageBlock?.mimeType).toBe('image/png');
+    expect(Buffer.from(imageBlock!.data!, 'base64').equals(MEDIA_PNG_1X1)).toBe(true);
+
+    const textUpload = await uploadViaMcp(`${unique('ViewText')}.txt`, Buffer.from('plain text body', 'utf8'), {
+      mimeType: 'text/plain',
+    });
+    expect(textUpload.success).toBe(true);
+    const viewedText = await callTool('view_media', { mediaId: textUpload.data!.id });
+    const textData = viewedText.envelope?.structuredContent?.data as { imageContent: unknown; limitation?: string; asset: ToolData };
+    expect(textData.imageContent).toBeNull();
+    expect(textData.limitation).toContain('not an image');
+    expect(textData.asset.url).toBeTruthy();
+  });
+});
+
+describe('media binary upload integrity', () => {
+  it('stores the exact uploaded bytes through the configured storage provider', async () => {
+    const payload = sizedPng(3, 5);
+    const uploaded = await uploadViaMcp(`${unique('Bytes')}.png`, payload, { mimeType: 'image/png' });
+    expect(uploaded.success).toBe(true);
+    expect(uploaded.data!.width).toBe(3);
+    expect(uploaded.data!.height).toBe(5);
+    expect(uploaded.data!.deduplicated).toBe(false);
+
+    const row = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: uploaded.data!.id as string } });
+    const context = await getMediaContext();
+    const read = await context.provider.get(row.storageKey);
+    const chunks: Buffer[] = [];
+    for await (const chunk of read.body) chunks.push(Buffer.from(chunk as Uint8Array));
+    expect(Buffer.concat(chunks).equals(payload)).toBe(true);
+    expect(row.sizeBytes).toBe(payload.byteLength);
+    expect(row.mimeType).toBe('image/png');
+    expect(row.checksum).toHaveLength(64);
+  });
+
+  it('corrects a wrong declared MIME type from content sniffing and warns', async () => {
+    const uploaded = await uploadViaMcp(`${unique('Mislabelled')}.png`, MEDIA_PNG_1X1, { mimeType: 'image/jpeg' });
+    expect(uploaded.success).toBe(true);
+    expect(uploaded.data!.mimeType).toBe('image/png');
+    expect(uploaded.data!.warnings as string[]).toHaveLength(1);
+  });
+
+  it('is retry-safe: the same file re-uploaded returns the existing asset, not a duplicate', async () => {
+    const name = `${unique('Retry')}.png`;
+    const first = await uploadViaMcp(name, MEDIA_PNG_1X1);
+    const second = await uploadViaMcp(name, MEDIA_PNG_1X1);
+    expect(first.success).toBe(true);
+    expect(second.success).toBe(true);
+    expect(second.data!.id).toBe(first.data!.id);
+    expect(second.data!.deduplicated).toBe(true);
+    expect(await prisma.mediaAsset.count()).toBe(1);
+
+    // Same bytes under a different name remain a legitimate separate file.
+    const third = await uploadViaMcp(`${unique('RetryOther')}.png`, MEDIA_PNG_1X1);
+    expect(third.success).toBe(true);
+    expect(third.data!.id).not.toBe(first.data!.id);
+    expect(await prisma.mediaAsset.count()).toBe(2);
+  });
+
+  it('batch upload reports per-file outcomes and keeps the successes', async () => {
+    const good1 = `${unique('BatchA')}.png`;
+    const good2 = `${unique('BatchB')}.png`;
+    const res = await callTool('upload_media_batch', {
+      files: [
+        { filename: good1, contentBase64: MEDIA_PNG_1X1.toString('base64') },
+        { filename: `${unique('BatchBad')}.png`, contentBase64: Buffer.from('not a png at all........').toString('base64') },
+        { filename: good2, contentBase64: MEDIA_PNG_1X1.toString('base64') },
+      ],
+    });
+    const data = res.envelope?.structuredContent?.data as {
+      succeeded: number; failed: number;
+      results: Array<{ filename: string; success: boolean; error?: { code: string } }>;
+    };
+    expect(data.succeeded).toBe(2);
+    expect(data.failed).toBe(1);
+    expect(data.results[1]?.success).toBe(false);
+    expect(data.results[1]?.error?.code).toBeTruthy();
+    expect(await prisma.mediaAsset.count()).toBe(2);
+  });
+
+  it('cleans up the stored object when the database insert fails (no orphans)', async () => {
+    const marker = unique('OrphanCheck');
+    const context = await getMediaContext();
+    const before = (await context.provider.listPrefix('')).map((e) => e.key);
+
+    const txSpy = vi.spyOn(dbPrisma, '$transaction').mockImplementation(
+      (async (fn: (tx: never) => Promise<unknown>) => fn(dbPrisma as never)) as never,
+    );
+    const createSpy = vi.spyOn(dbPrisma.mediaAsset, 'create').mockRejectedValue(new Error('forced insert failure'));
+    try {
+      const uploaded = await uploadViaMcp(`${marker}.png`, MEDIA_PNG_1X1);
+      expect(uploaded.success).not.toBe(true);
+    } finally {
+      txSpy.mockRestore();
+      createSpy.mockRestore();
+    }
+
+    expect(await prisma.mediaAsset.count()).toBe(0);
+    const after = (await context.provider.listPrefix('')).map((e) => e.key);
+    expect(after.filter((key) => key.includes(marker))).toEqual([]);
+    expect(after).toEqual(expect.arrayContaining(before));
+  });
+
+  it('uploaded media feeds the product-media proposal flow without changing the product', async () => {
+    const uploaded = await uploadViaMcp(`${unique('ProductImg')}.png`, MEDIA_PNG_1X1);
+    expect(uploaded.success).toBe(true);
+    const url = uploaded.data!.url as string;
+
+    const prepared = await callTool('prepare_product_media_update', {
+      productId,
+      images: [{ url, alt: 'Uploaded through MCP media tools' }],
+    });
+    const preparedData = prepared.envelope?.structuredContent?.data as { reference: string };
+    expect(preparedData.reference).toBeTruthy();
+
+    // Upload + proposal alone never modify the product.
+    const product = await prisma.product.findUniqueOrThrow({
+      where: { id: productId },
+      select: { primaryImage: true },
+    });
+    expect(product.primaryImage).toBeNull();
+
+    // Only the human approval path applies it.
+    await approveApprovalRequest(approver, { reference: preparedData.reference });
+    const applied = await applyApprovalRequest(approver, { reference: preparedData.reference });
+    expect(applied.outcomes[0]?.status).toBe('APPLIED');
+    const productAfter = await prisma.product.findUniqueOrThrow({
+      where: { id: productId },
+      select: { primaryImage: true, images: true },
+    });
+    // The proposal carried gallery images; the uploaded file's URL is now
+    // referenced by the product (primaryImage stays untouched because the
+    // proposal only set the gallery).
+    expect(JSON.stringify(productAfter.images)).toContain(uploaded.data!.filename as string);
+    expect(productAfter.primaryImage).toBeNull();
+  });
+});
+
+describe('granular MCP media permissions', () => {
+  it('parses BMS_AGENT_MEDIA_PERMISSIONS conservatively (read helper, never delete-class keys)', () => {
+    expect(agentMediaPermissionsFromEnv({} as unknown as NodeJS.ProcessEnv)).toEqual(['media.read', 'media.write', 'media.edit']);
+    expect(agentMediaPermissionsFromEnv({ BMS_AGENT_MEDIA_PERMISSIONS: 'media.write' } as unknown as NodeJS.ProcessEnv))
+      .toEqual(['media.read', 'media.write']);
+    expect(agentMediaPermissionsFromEnv({ BMS_AGENT_MEDIA_PERMISSIONS: 'media.delete,media.read' } as unknown as NodeJS.ProcessEnv))
+      .toEqual(['media.read']);
+    expect(agentMediaPermissionsFromEnv({ BMS_AGENT_MEDIA_PERMISSIONS: '' } as unknown as NodeJS.ProcessEnv)).toEqual([]);
+    expect(agentMediaPermissionsFromEnv({ BMS_AGENT_MEDIA_PERMISSIONS: 'media.settings.manage,media.permanent_delete' } as unknown as NodeJS.ProcessEnv))
+      .toEqual([]);
+  });
+
+  async function clientWithMediaPermissions(permissions: string[]) {
+    const actor = createAgentActor();
+    const set = new Set(permissions) as typeof actor.globalPermissions;
+    actor.globalPermissions = set;
+    actor.globalDirectPermissions = set;
+    const server = buildMcpServer({ actor, correlationId: 'perm-test' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'perm-test', version: '1.0.0' });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    return client;
+  }
+
+  type ClientResult = { isError?: boolean; structuredContent?: { success: boolean; error?: { code: string } } };
+  const callAs = async (permissions: string[], name: string, args: Record<string, unknown>) => {
+    const client = await clientWithMediaPermissions(permissions);
+    const result = (await client.callTool({ name, arguments: args })) as unknown as ClientResult;
+    await client.close().catch(() => undefined);
+    return result;
+  };
+
+  it('view-only actor can browse but cannot upload, create folders, or move', async () => {
+    const perms = ['media.read'];
+    const listed = await callAs(perms, 'list_media', {});
+    expect(listed.structuredContent?.success).toBe(true);
+
+    const upload = await callAs(perms, 'upload_media', {
+      filename: 'denied.png',
+      contentBase64: MEDIA_PNG_1X1.toString('base64'),
+    });
+    expect(upload.isError).toBe(true);
+    expect(upload.structuredContent?.error?.code).toBe('FORBIDDEN');
+    expect(await prisma.mediaAsset.count()).toBe(0);
+
+    const folder = await callAs(perms, 'create_media_folder', { name: 'DeniedFolder' });
+    expect(folder.structuredContent?.error?.code).toBe('FORBIDDEN');
+
+    const move = await callAs(perms, 'move_media', { assetIds: ['whatever'] });
+    expect(move.structuredContent?.error?.code).toBe('FORBIDDEN');
+  });
+
+  it('upload actor can upload but folder management is not implied', async () => {
+    const perms = ['media.read', 'media.write'];
+    const upload = await callAs(perms, 'upload_media', {
+      filename: `${unique('UpOnly')}.png`,
+      contentBase64: MEDIA_PNG_1X1.toString('base64'),
+    });
+    expect(upload.structuredContent?.success).toBe(true);
+
+    const folder = await callAs(perms, 'create_media_folder', { name: 'NotImplicit' });
+    expect(folder.structuredContent?.error?.code).toBe('FORBIDDEN');
+
+    const move = await callAs(perms, 'move_media', { assetIds: ['whatever'] });
+    expect(move.structuredContent?.error?.code).toBe('FORBIDDEN');
+  });
+
+  it('folder-management actor can create folders and move, but cannot upload', async () => {
+    const perms = ['media.read', 'media.edit'];
+    const folder = await callAs(perms, 'create_media_folder', { name: unique('MgmtFolder') });
+    expect(folder.structuredContent?.success).toBe(true);
+
+    const upload = await callAs(perms, 'upload_media', {
+      filename: 'denied2.png',
+      contentBase64: MEDIA_PNG_1X1.toString('base64'),
+    });
+    expect(upload.structuredContent?.error?.code).toBe('FORBIDDEN');
+    expect(await prisma.mediaAsset.count()).toBe(0);
+  });
+
+  it('actor without media permissions is denied browsing and product-image search', async () => {
+    const listed = await callAs([], 'list_media', {});
+    expect(listed.structuredContent?.error?.code).toBe('FORBIDDEN');
+
+    const searched = await callAs([], 'search_product_images', { query: 'shoe' });
+    expect(searched.structuredContent?.error?.code).toBe('FORBIDDEN');
+  });
+});

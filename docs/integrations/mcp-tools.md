@@ -2,7 +2,7 @@
 
 Endpoint: `POST /api/mcp` (see [mcp-server.md](./mcp-server.md) for
 transport, the single service API key, capability enforcement, and the
-response envelope). This document is the full contract for all 28 tools.
+response envelope). This document is the full contract for all 35 tools.
 
 Conventions for every tool:
 
@@ -213,6 +213,68 @@ payloads fail whole. **The product is not changed by any of these tools.**
 
 ## Media library (direct, narrow)
 
+Media access is granular and enforced server-side on every call (tool
+visibility is never the security mechanism): browsing/inspecting/viewing
+requires `media.read`, binary upload requires `media.write`, and folder
+creation/moves require `media.edit` — the BMS permissions held by the
+agent actor, configured per deployment via `BMS_AGENT_MEDIA_PERMISSIONS`
+(see `.env.example`; unset = all three, empty = none, `media.read` is
+implied by write/edit). Only those three keys can ever be granted this
+way: the agent can never delete, trash, restore, or change media
+settings, and upload permission does **not** imply folder management.
+All uploads go through the existing Media Manager pipeline and the
+configured storage provider (LOCAL/S3) — bytes are never stored in
+PostgreSQL or in an MCP-only location, and responses never expose
+storage keys or filesystem paths. Uploading media never modifies a
+product; product changes still go through the proposal/approval flow.
+
+### list_media
+
+- **Purpose:** browse the media library with pagination.
+- **Kind:** read-only. **Capability:** `media.list`. **Permission:** `media.read`.
+- **Input:** `folderId?` (absent = whole library, most recent first; `null` = root; an id = that folder only), `query?` (filename/original-filename/folder-name search instead), `mimeType?` (exact type or prefix such as `image/*`), `sort?` (`createdAt`/`name`/`sizeBytes`/`mimeType`), `sortDir?`, `page?` (default 1), `pageSize?` (1–100, default 25).
+- **Output data:** `{ assets: [{ id, filename, originalFilename, mimeType, extension, sizeBytes, folderId, folderName, altText, url, storageProvider, width, height, referenceCount, createdAt, updatedAt }], folders: [...], pagination: { page, pageSize, total, totalPages }, truncated }`. Image dimensions are read from the file header when available. `truncated: true` means the underlying service cap was hit — narrow the folder/query.
+- **Errors:** `FORBIDDEN` (no `media.read`), `NOT_FOUND` (unknown `folderId`).
+
+### search_media
+
+- **Purpose:** search the library by filename, original filename, or containing folder name.
+- **Kind:** read-only. **Capability:** `media.list`. **Permission:** `media.read`.
+- **Input:** `query` (required 1–200), `folderId?`, `mimeType?`, `sort?`, `sortDir?`, `page?`, `pageSize?` — same output shape as `list_media`.
+- **Errors:** `FORBIDDEN`, `VALIDATION_ERROR` (empty query).
+
+### list_media_folders
+
+- **Purpose:** the full folder tree for navigation, with per-folder file counts.
+- **Kind:** read-only. **Capability:** `media.list`. **Permission:** `media.read`.
+- **Input:** none.
+- **Output data:** `{ folders: [{ id, name, parentId, path, assetCount, subfolderCount, createdAt, updatedAt, children: [...] }], folderCount }` (nested).
+- **Errors:** `FORBIDDEN`.
+
+### get_media_folder
+
+- **Purpose:** inspect one folder: breadcrumbs, subfolders, file count.
+- **Kind:** read-only. **Capability:** `media.list`. **Permission:** `media.read`.
+- **Input:** `folderId` (required).
+- **Output data:** `{ id, name, parentId, path, assetCount, subfolderCount, breadcrumbs, subfolders: [{ ..., assetCount }] }`.
+- **Errors:** `FORBIDDEN`, `NOT_FOUND`.
+
+### get_media
+
+- **Purpose:** full public metadata for one file, including dimensions and owning-record references.
+- **Kind:** read-only. **Capability:** `media.list`. **Permission:** `media.read`.
+- **Input:** `mediaId` (required).
+- **Output data:** `{ asset: {...same shape as list_media items}, folderPath, references: [{ sourceType, sourceId, fieldName, url, label, detail, href }] }` (references capped at 50).
+- **Errors:** `FORBIDDEN`, `NOT_FOUND` (unknown or trashed file).
+
+### view_media
+
+- **Purpose:** inspect a file's **actual image content**.
+- **Kind:** read-only. **Capability:** `media.view`. **Permission:** `media.read`.
+- **Input:** `mediaId` (required).
+- **Output:** images up to 4 MB are returned as a real MCP `image` content block (base64 + MIME type) alongside the structured envelope `{ asset, imageContent: { mimeType, sizeBytes, width, height } }`. Larger images and non-images return `{ asset, imageContent: null, limitation }` — use `asset.url` to view/download those. Clients whose transport cannot render MCP image content should fall back to the URL (or external download) and say so.
+- **Errors:** `FORBIDDEN`, `NOT_FOUND`.
+
 ### search_product_images
 
 - **Purpose:** find image candidates: existing BMS library assets plus
@@ -227,30 +289,51 @@ payloads fail whole. **The product is not changed by any of these tools.**
 ### create_media_folder
 
 - **Purpose:** create one media-library folder, optionally under a parent.
-- **Kind:** mutating (media library only). **Capability:** `media.folder_create`.
+- **Kind:** mutating (media library only). **Capability:** `media.folder_create`. **Permission:** `media.edit`.
 - **Input (strict):** `name` (required 1–120), `parentId?`.
 - **Output data:** `{ id, name, path, parentId }`.
 - **Errors:** `VALIDATION_ERROR` (invalid name, duplicate sibling, trashed parent).
 
 ### upload_media
 
-- **Purpose:** upload a file into the library through the existing
-  pipeline (extension/MIME allowlists, content-signature verification,
-  size limits from media settings). Never deletes anything.
-- **Kind:** mutating (media library only). **Capability:** `media.upload`.
+- **Purpose:** upload a file's **actual bytes** into the library through
+  the existing pipeline (extension/MIME allowlists, content-signature
+  verification against the real bytes — the declared MIME type is never
+  trusted — and size limits from media settings). The bytes land in the
+  configured storage provider (LOCAL/S3) via the Media Manager upload
+  service; if the database write fails, the stored object is removed, so
+  no orphans are left. Never deletes anything and never modifies a product.
+- **Kind:** mutating (media library only). **Capability:** `media.upload`. **Permission:** `media.write`.
 - **Input (strict):** `filename` (required ≤300), `contentBase64`
-  (required, bounded), `mimeType?` (declared; actual content is sniffed
-  and must agree), `folderId?`, `altText?` (≤200).
-- **Output data:** `{ id, filename, url, mimeType, sizeBytes, folderId }`.
-- **Errors:** `VALIDATION_ERROR` (media validation: type not allowed,
-  content mismatch, too large).
+  (required, bounded — the transport encoding for the real file bytes; a
+  URL is **not** accepted here), `mimeType?` (declared; corrected from
+  content sniffing with a warning when it disagrees), `folderId?`
+  (destination folder; absent/null = root), `altText?` (≤200),
+  `description?` (≤500, stored as alt text when `altText` is absent),
+  `idempotencyKey?` (≤200, echoed back; retries are deduplicated by
+  content — see below).
+- **Retry safety:** uploading the same bytes under the same filename into
+  the same folder returns the existing asset with `deduplicated: true`
+  instead of creating a `name (1).ext` duplicate — safe to retry after a
+  network interruption. The same bytes under a different name/folder are
+  a legitimate separate file.
+- **Output data:** `{ id, filename, originalFilename, mimeType, extension, sizeBytes, folderId, url, storageProvider, checksum, altText, width, height, deduplicated, warnings: [...] }`. Use `id`/`url` in product-media proposals.
+- **Errors:** `FORBIDDEN` (no `media.write`), `VALIDATION_ERROR` (empty/undecodable content, type not allowed, content mismatch, too large, unknown/trashed folder), `INTERNAL_ERROR` (storage or database failure — nothing is stored in that case; safe to retry).
+
+### upload_media_batch
+
+- **Purpose:** upload the actual bytes of 1–10 files in one call, into one destination folder, through the same pipeline as `upload_media`.
+- **Kind:** mutating (media library only). **Capability:** `media.upload`. **Permission:** `media.write`.
+- **Input (strict):** `folderId?`, `files[]` (1–10 of `{ filename, contentBase64, mimeType?, altText?, description? }`).
+- **Output data:** `{ folderId, results: [{ filename, success: true, data: {...upload_media output} } | { filename, success: false, error: { code, message } }], succeeded, failed }`. Files are independent: one failure never discards the others, and nothing fails silently — call again to retry only the failed entries.
+- **Errors:** `FORBIDDEN`, `VALIDATION_ERROR` (empty batch or >10 files).
 
 ### upload_media_from_url
 
 - **Purpose:** import an external http(s) image URL via the existing
   SSRF-safe importer (DNS/private-IP blocking, redirect re-validation,
   timeouts, size and signature checks).
-- **Kind:** mutating (media library only). **Capability:** `media.upload`.
+- **Kind:** mutating (media library only). **Capability:** `media.upload`. **Permission:** `media.write`.
 - **Input (strict):** `url` (required, absolute http(s) ≤2000), `folderId?`,
   `filename?`.
 - **Output data:** `{ id, filename, url, mimeType, sizeBytes, folderId, sourceUrl }`.
@@ -261,7 +344,7 @@ payloads fail whole. **The product is not changed by any of these tools.**
 
 - **Purpose:** move 1–50 assets to a folder (or root). The only
   reorganization available — no copy/rename/trash/delete.
-- **Kind:** mutating (media library only). **Capability:** `media.move`.
+- **Kind:** mutating (media library only). **Capability:** `media.move`. **Permission:** `media.edit`.
 - **Input (strict):** `assetIds[]` (1–50), `folderId?` (null/absent = root).
 - **Output data:** `{ moved: [{ id, filename, url, folderId }] }`. All-or-nothing per call: validation failures move nothing.
 - **Errors:** `VALIDATION_ERROR` (trashed source, name collision, unknown id).
@@ -373,6 +456,12 @@ Semantics (stated in every response): cancelled orders excluded;
 **External image → gallery:**
 
 1. `search_product_images {query:"red shoe"}` → library matches + external candidates with source/licence labels (unverified).
-2. `upload_media_from_url {url:<candidate>, filename:"red-shoe.jpg"}` → library asset (SSRF-safe import).
-3. `prepare_product_media_update {productId, images:[{url:<library url>, alt:"…", source:{…}}]}` → proposal + preview.
+2. Either import the candidate URL (`upload_media_from_url`, SSRF-safe), **or download the image outside BMS and upload its actual bytes**: `upload_media {filename:"red-shoe.jpg", contentBase64:<base64 of the downloaded file>, mimeType:"image/jpeg", folderId:<optional>}` → `{ id, url, width, height, ... }`. (Sending a URL to `upload_media` does not upload anything; use the bytes.)
+3. `prepare_product_media_update {productId, images:[{url:<library url from step 2>, alt:"…", source:{…}}]}` → proposal + preview. Uploading alone never changes the product.
 4. Administrator approves in `/approvals`; `updateProductMedia` applies it. No media is ever deleted by the agent.
+
+**Browse & inspect before uploading:**
+
+1. `list_media_folders {}` → folder tree with counts; `get_media_folder {folderId}` → subfolders/breadcrumbs.
+2. `list_media {folderId, mimeType:"image/*", pageSize:25}` / `search_media {query:"..."}` → paginated public metadata (`id`, filenames, MIME, size, dimensions, folder, `url`).
+3. `view_media {mediaId}` → actual image content (MCP image block, ≤4 MB) or metadata + URL with a stated limitation; `get_media {mediaId}` → full metadata + owning-record references.
