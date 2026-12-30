@@ -1,9 +1,18 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import { OrderDetailTabsShell } from '@/features/orders/ui/components//order-detail-tabs-shell';
+
+// The shell derives its section from the URL. The instance is stable (like
+// Next's), so the optimistic switch survives between renders; tests render
+// without a query, so the first section applies.
+const tabNav = vi.hoisted(() => ({ search: new URLSearchParams() }));
+vi.mock('next/navigation', () => ({
+  useSearchParams: () => tabNav.search,
+  usePathname: () => '/orders/o1',
+}));
 
 afterEach(() => cleanup());
 

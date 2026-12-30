@@ -3,6 +3,7 @@
 import * as React from 'react';
 import type { ReactNode } from 'react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useTabQueryParam } from '@/lib/use-tab-query-param';
 
 /**
  * Section wrapper for the order-detail panels.
@@ -22,7 +23,18 @@ export function OrderDetailTabsShell({
   sections: Array<{ value: string; label: string }>;
   panels: Record<string, ReactNode>;
 }) {
-  const [section, setSection] = React.useState(sections[0]?.value ?? '');
+  /*
+   * The visible section is URL-persistent (`?tab=…`, replaced not pushed) and
+   * validated against `sections` — the list the server built AFTER applying
+   * permissions and data conditions. A URL naming a section the viewer cannot
+   * see therefore falls back to the first available section instead of
+   * exposing anything hidden, and switching sections is purely client-side:
+   * every panel is passed in already rendered.
+   */
+  const { value: section, setValue: setSection } = useTabQueryParam({
+    values: sections.map((entry) => entry.value),
+    fallback: sections[0]?.value ?? '',
+  });
   const stripRef = React.useRef<HTMLDivElement>(null);
 
   // Keep the selected tab in view inside the strip without moving the page.

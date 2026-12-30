@@ -5,6 +5,7 @@ import { getEcommerceSiteAdmin, getEcommerceTrackingSettings, listEcommerceTrack
 import { SitePageHeader } from '@/features/ecommerce/ui/site-dashboard/site-page-header';
 import { ECOMMERCE_SITE_TABS, ecommerceSiteHref } from '@/features/ecommerce/ui/site-dashboard/site-nav-config';
 import { can, requirePermission } from '@/lib/auth/authorize';
+import { searchParamsRecordToURLSearchParams, setQueryParam, urlWithQuery } from '@/lib/url-params';
 
 export const metadata: Metadata = { title: 'Ecommerce site · Tracking' };
 
@@ -12,7 +13,7 @@ export const metadata: Metadata = { title: 'Ecommerce site · Tracking' };
  * Tracking: provider configuration and the delivery logs are two tabs of one
  * page. Provider secrets stay server-side and are never returned to a browser.
  */
-export default async function SiteTrackingPage({ params, searchParams }: { params: Promise<{ siteId: string }>; searchParams: Promise<{ tab?: string }> }) {
+export default async function SiteTrackingPage({ params, searchParams }: { params: Promise<{ siteId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('ecommerce.view', 'ecommerce.tracking.view');
   const { siteId } = await params;
   const query = await searchParams;
@@ -27,6 +28,9 @@ export default async function SiteTrackingPage({ params, searchParams }: { param
   const tabs = ECOMMERCE_SITE_TABS.tracking;
   const active = query.tab === 'logs' ? 'logs' : 'configuration';
   const base = `/ecommerce/site/${site.id}/tracking`;
+  // Tab hrefs keep every other query parameter and REPLACE the history entry:
+  // this is view state of one page, not navigation between pages.
+  const tabHref = (id: string) => urlWithQuery(base, setQueryParam(searchParamsRecordToURLSearchParams(query), 'tab', id));
 
   return <div>
     <SitePageHeader
@@ -35,7 +39,7 @@ export default async function SiteTrackingPage({ params, searchParams }: { param
       actions={<Link className="rounded-md border px-3 py-2 text-sm hover:bg-muted" href={ecommerceSiteHref(site.id, 'integrations/manage')}>How to configure tracking</Link>}
     />
     <nav aria-label="Tracking sections" className="mb-4 flex flex-wrap gap-2 text-sm">
-      {tabs.map((tab) => <Link key={tab.id} href={`${base}?tab=${tab.id}`} aria-current={active === tab.id ? 'page' : undefined} className={`rounded-md border px-3 py-1.5 ${active === tab.id ? 'bg-muted font-medium' : 'hover:bg-muted'}`}>{tab.label}</Link>)}
+      {tabs.map((tab) => <Link key={tab.id} href={tabHref(tab.id)} replace scroll={false} aria-current={active === tab.id ? 'page' : undefined} className={`rounded-md border px-3 py-1.5 ${active === tab.id ? 'bg-muted font-medium' : 'hover:bg-muted'}`}>{tab.label}</Link>)}
     </nav>
     {active === 'configuration' ? <div className="space-y-4">
       <EcommerceTrackingAdmin siteId={site.id} settings={settings} events={events} canManage={canManage} canRetry={canRetry} />

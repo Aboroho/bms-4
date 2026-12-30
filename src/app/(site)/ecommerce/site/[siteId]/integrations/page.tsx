@@ -7,6 +7,7 @@ import { getEcommerceSiteAdmin } from '@/features/ecommerce/server';
 import { SitePageHeader } from '@/features/ecommerce/ui/site-dashboard/site-page-header';
 import { ecommerceSiteHref } from '@/features/ecommerce/ui/site-dashboard/site-nav-config';
 import { can, requirePermission } from '@/lib/auth/authorize';
+import { searchParamsRecordToURLSearchParams, setQueryParam, urlWithQuery } from '@/lib/url-params';
 
 export const metadata: Metadata = { title: 'Ecommerce site · Integrations' };
 
@@ -17,7 +18,7 @@ export const metadata: Metadata = { title: 'Ecommerce site · Integrations' };
  * distinct pages with distinct audiences — they are never mixed into one
  * document.
  */
-export default async function SiteIntegrationsPage({ params, searchParams }: { params: Promise<{ siteId: string }>; searchParams: Promise<{ tab?: string }> }) {
+export default async function SiteIntegrationsPage({ params, searchParams }: { params: Promise<{ siteId: string }>; searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requirePermission('ecommerce.view');
   const { siteId } = await params;
   const query = await searchParams;
@@ -26,6 +27,9 @@ export default async function SiteIntegrationsPage({ params, searchParams }: { p
   const canPlayground = user.isSuperAdmin || can(user, 'ecommerce.playground');
   const tab = query.tab === 'documentation' ? 'documentation' : 'credentials';
   const base = `/ecommerce/site/${site.id}/integrations`;
+  // Tab hrefs keep every other query parameter and REPLACE the history entry:
+  // this is view state of one page, not navigation between pages.
+  const tabHref = (id: string) => urlWithQuery(base, setQueryParam(searchParamsRecordToURLSearchParams(query), 'tab', id));
 
   return <div>
     <SitePageHeader
@@ -34,8 +38,8 @@ export default async function SiteIntegrationsPage({ params, searchParams }: { p
       actions={canPlayground ? <Link className="rounded-md border px-3 py-2 text-sm hover:bg-muted" href={ecommerceSiteHref(site.id, 'playground')}>Open API playground</Link> : null}
     />
     <nav aria-label="Integration sections" className="mb-4 flex flex-wrap gap-2 text-sm">
-      <Link href={`${base}?tab=credentials`} aria-current={tab === 'credentials' ? 'page' : undefined} className={`rounded-md border px-3 py-1.5 ${tab === 'credentials' ? 'bg-muted font-medium' : 'hover:bg-muted'}`}>API credentials</Link>
-      <Link href={`${base}?tab=documentation`} aria-current={tab === 'documentation' ? 'page' : undefined} className={`rounded-md border px-3 py-1.5 ${tab === 'documentation' ? 'bg-muted font-medium' : 'hover:bg-muted'}`}>API documentation</Link>
+      <Link href={tabHref('credentials')} replace scroll={false} aria-current={tab === 'credentials' ? 'page' : undefined} className={`rounded-md border px-3 py-1.5 ${tab === 'credentials' ? 'bg-muted font-medium' : 'hover:bg-muted'}`}>API credentials</Link>
+      <Link href={tabHref('documentation')} replace scroll={false} aria-current={tab === 'documentation' ? 'page' : undefined} className={`rounded-md border px-3 py-1.5 ${tab === 'documentation' ? 'bg-muted font-medium' : 'hover:bg-muted'}`}>API documentation</Link>
     </nav>
 
     {tab === 'credentials' ? <div className="space-y-4">
@@ -47,7 +51,7 @@ export default async function SiteIntegrationsPage({ params, searchParams }: { p
           <p>Grant the narrowest set of scopes the integration needs: <code>read</code> for a catalogue-only storefront, <code>write</code> for a storefront server that creates orders, and <code>customer</code> only if you offer customer accounts. Never place a credential in browser code.</p>
           <p>The secret is displayed once. Copy it straight into the integration’s secret store — it cannot be shown again and support cannot recover it.</p>
           <div className="flex flex-wrap gap-2 pt-1">
-            <Link className="rounded-md border px-3 py-2 hover:bg-muted" href={`${base}?tab=documentation`}>Which scopes should I choose?</Link>
+            <Link className="rounded-md border px-3 py-2 hover:bg-muted" href={tabHref('documentation')} replace scroll={false}>Which scopes should I choose?</Link>
             <Link className="rounded-md border px-3 py-2 hover:bg-muted" href={ecommerceSiteHref(site.id, 'tracking')}>Tracking integrations</Link>
           </div>
         </CardContent>

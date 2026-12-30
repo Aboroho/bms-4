@@ -61,8 +61,8 @@ export default async function InventoryRacksPage({ searchParams }: { searchParam
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <nav aria-label="Rack list view" role="tablist" className="flex items-center gap-1 rounded-xl border bg-card p-1">
-          <Link href={makeViewHref(storeId, q, 'racks')} role="tab" aria-selected={view === 'racks'} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === 'racks' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Rack view</Link>
-          {canView ? <Link href={makeViewHref(storeId, q, 'variants')} role="tab" aria-selected={view === 'variants'} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === 'variants' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Variant view</Link> : null}
+          <Link href={makeViewHref(storeId, q, 'racks')} replace scroll={false} role="tab" aria-selected={view === 'racks'} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === 'racks' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Rack view</Link>
+          {canView ? <Link href={makeViewHref(storeId, q, 'variants')} replace scroll={false} role="tab" aria-selected={view === 'variants'} className={`rounded-lg px-3 py-2 text-sm font-medium ${view === 'variants' ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-accent'}`}>Variant view</Link> : null}
         </nav>
         <form method="get" action="/inventory/racks" role="search" className="flex w-full items-center gap-2 sm:max-w-sm">
           <input type="hidden" name="store" value={storeId} />

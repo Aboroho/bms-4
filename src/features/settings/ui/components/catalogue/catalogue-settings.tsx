@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useTabQueryParam } from '@/lib/use-tab-query-param';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ResponsiveDialog, useIsMobile } from '@/components/shared/responsive-dialog';
 import {
@@ -29,7 +30,6 @@ import {
   type CatalogueAttribute,
   type CatalogueBrand,
   type CatalogueCategory,
-  type CatalogueTab,
 } from './catalogue-model';
 import { CategoryPanel } from './category-panel';
 import { BrandPanel } from './brand-panel';
@@ -62,7 +62,13 @@ export function CatalogueSettings({
   const router = useRouter();
   const isMobile = useIsMobile();
   const [pending, startTransition] = React.useTransition();
-  const [tab, setTab] = React.useState<CatalogueTab>('categories');
+  // URL-persistent section selection (replaced, not pushed): all three panels'
+  // data is client-side, so switching sections needs no server round trip.
+  const { value: tab, setValue: setTabValue } = useTabQueryParam({
+    values: CATALOGUE_TABS.map((entry) => entry.value),
+    fallback: 'categories',
+  });
+
   const [search, setSearch] = React.useState('');
 
   const [renaming, setRenaming] = React.useState<RenameTarget | null>(null);
@@ -195,7 +201,7 @@ export function CatalogueSettings({
         </p>
       </div>
 
-      <Tabs value={tab} onValueChange={(value) => setTab(value as CatalogueTab)}>
+      <Tabs value={tab} onValueChange={(value) => setTabValue(value)}>
         <TabsList aria-label="Catalogue sections" className="flex w-full flex-wrap justify-start gap-1 sm:w-auto">
           {CATALOGUE_TABS.map((entry) => (
             <TabsTrigger key={entry.value} value={entry.value}>

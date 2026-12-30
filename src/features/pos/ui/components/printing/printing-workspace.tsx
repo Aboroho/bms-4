@@ -34,6 +34,7 @@ import { ThermalInvoiceDocument } from '@/features/pos/ui/components/print-docum
 import { NormalInvoiceDocument } from '@/features/pos/ui/components/print-documents/normal-invoice-document';
 import { CourierLabelSheet, printCourierLabelJob, useCourierLabelPreparation } from '@/features/pos/ui/components/print-documents/courier-label-document';
 import { PriceTagSheetPages, expandPriceTagLabels } from '@/features/pos/ui/components/print-documents/price-tag-document';
+import { setQueryParam, urlWithQuery } from '@/lib/url-params';
 import { printDocument } from './print-document';
 import { PreviewFrame } from './preview-frame';
 import { ThermalInvoicePanel } from './thermal-invoice-panel';
@@ -92,7 +93,11 @@ export function PrintingWorkspace({
   const selectDocument = (next: string) => {
     if (!isPrintDocumentId(next)) return;
     setDocument(next);
-    router.replace(`/settings/printing?document=${next}`, { scroll: false });
+    // The selected document is view state: replace the entry (never push) and
+    // keep every other query parameter instead of overwriting the whole
+    // query string.
+    const search = setQueryParam(new URLSearchParams(window.location.search), 'document', next);
+    router.replace(urlWithQuery('/settings/printing', search), { scroll: false });
   };
 
   const patch = React.useCallback(

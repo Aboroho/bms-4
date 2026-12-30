@@ -48,6 +48,9 @@ export function ReportNav() {
                   <Link
                     key={report.slug}
                     href={hrefFor(report.slug)}
+                    /* Same-page content switch: replace the entry, keep the scroll. */
+                    replace
+                    scroll={false}
                     className={cn('flex items-center rounded px-2 py-2 text-sm', report.slug === active ? 'bg-primary/10 font-medium text-primary' : 'hover:bg-muted')}
                   >
                     {report.title}
@@ -71,6 +74,9 @@ export function ReportNav() {
                     <li key={report.slug}>
                       <Link
                         href={hrefFor(report.slug)}
+                        /* Same-page content switch: replace the entry, keep the scroll. */
+                        replace
+                        scroll={false}
                         aria-current={isActive ? 'page' : undefined}
                         className={cn(
                           'block rounded-md px-2 py-1.5 text-sm transition-colors',

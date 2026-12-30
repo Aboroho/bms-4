@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import userEvent from '@testing-library/user-event';
 
+const tabNav = vi.hoisted(() => ({ search: new URLSearchParams() }));
 const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   push: vi.fn(),
@@ -16,7 +17,14 @@ const mocks = vi.hoisted(() => ({
   duplicate: vi.fn(),
 }));
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh, push: mocks.push, back: vi.fn() }) }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: mocks.refresh, push: mocks.push, back: vi.fn() }),
+  // The tab strip derives its selection from the URL. The instance is stable
+  // (like Next's), so the optimistic tab switch survives between renders;
+  // tests render without a query, so the default (first) tab applies.
+  useSearchParams: () => tabNav.search,
+  usePathname: () => '/products/p1',
+}));
 vi.mock('next/link', () => ({
   default: ({ children, href, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { children?: React.ReactNode }) => (
     <a href={href} {...rest}>{children}</a>

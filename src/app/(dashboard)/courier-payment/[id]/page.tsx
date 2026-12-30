@@ -7,10 +7,10 @@ import { StatusBadge } from '@/components/shared/status-badge';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { EmptyState } from '@/components/ui/empty-state';
 import { RemovePaymentOrderButton } from '@/features/payments/ui/components/allocate-dialog';
 import { AddDeliveryChargeButton } from '@/features/payments/ui/components/delivery-charge-dialog';
+import { CourierPaymentTabs } from '@/features/payments/ui/components/courier-payment-tabs';
 import { PaymentWarningChips, ResyncCourierPaymentButton, VerifyPaymentButton } from '@/features/payments/ui/components/payment-sync-dialogs';
 import {
   ConsignmentCountCard,
@@ -175,14 +175,16 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
         chargesIncomplete={chargesIncomplete}
       />
 
-      <Tabs id="match" defaultValue="matched" className="space-y-3">
-        <TabsList aria-label="Courier payment orders">
-          <TabsTrigger value="matched">Matched ({matchedCount})</TabsTrigger>
-          <TabsTrigger value="removed">Removed ({removedCount})</TabsTrigger>
-          <TabsTrigger value="unmatched">Unmatched ({unmatchedCount})</TabsTrigger>
-        </TabsList>
-
-        <TabsContent value="matched">
+      {/*
+        The three reconciliation panels are built here on the server and handed
+        to the client tabs wrapper, which only decides which one is visible and
+        keeps the selection in the URL (replaced, not pushed).
+      */}
+      <CourierPaymentTabs
+        matchedCount={matchedCount}
+        removedCount={removedCount}
+        unmatchedCount={unmatchedCount}
+        matched={
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Matched orders · included in payment totals</CardTitle>
@@ -203,9 +205,8 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
               )}
             </CardContent>
           </Card>
-        </TabsContent>
-
-        <TabsContent value="removed">
+        }
+        removed={
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Removed exact matches · excluded from payment totals</CardTitle>
@@ -222,9 +223,8 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
               )}
             </CardContent>
           </Card>
-        </TabsContent>
-
-        <TabsContent value="unmatched">
+        }
+        unmatched={
           <Card>
             <CardHeader><CardTitle className="text-base">Unmatched courier consignments</CardTitle></CardHeader>
             <CardContent className="space-y-2 p-4 sm:p-6">
@@ -324,8 +324,8 @@ export default async function CourierPaymentDetailPage({ params }: { params: Pro
               )}
             </CardContent>
           </Card>
-        </TabsContent>
-      </Tabs>
+        }
+      />
 
       <p className="text-xs text-muted-foreground">
         Courier payment figures come from this provider&apos;s own consignment records. Order collections, pre-collected money, other providers&apos; payments and payment-batch totals are never mixed into this page.

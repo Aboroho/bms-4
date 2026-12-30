@@ -93,8 +93,24 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
   const showCosts = user.isSuperAdmin || can(user, 'costs.view');
 
   const searchBase = { q, categoryId, brandId, stockStatus, store: storeFilterValue, attr: attrRaw };
+  /*
+   * Any query parameter this page does not consume itself (today: none; in the
+   * future: whatever a filter or integration adds) must survive tab and
+   * pagination changes — the tab component must not discard parameters just
+   * because it does not use them.
+   */
+  const consumedKeys = new Set(['tab', 'page', 'q', 'categoryId', 'brandId', 'stockStatus', 'store', 'attr']);
+  const extraParams = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (consumedKeys.has(key)) continue;
+    if (Array.isArray(value)) {
+      for (const entry of value) if (typeof entry === 'string') extraParams.append(key, entry);
+    } else if (typeof value === 'string') {
+      extraParams.set(key, value);
+    }
+  }
   const makeHref = (nextPage: number) => {
-    const search = new URLSearchParams();
+    const search = new URLSearchParams(extraParams);
     for (const [key, value] of Object.entries(searchBase)) {
       if (Array.isArray(value)) {
         for (const entry of value) search.append(key, entry);
@@ -106,8 +122,15 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
     search.set('page', String(nextPage));
     return `/inventory?${search.toString()}`;
   };
+  /*
+   * Tab hrefs keep every current filter (and reset only the page, as before).
+   * The Links render with `replace`: the tab is view state of THIS page, so
+   * switching must not push a history entry. The server renders the panel
+   * from the query, so the change goes through the router — never
+   * history.replaceState alone.
+   */
   const tabHref = (nextTab: Tab) => {
-    const search = new URLSearchParams();
+    const search = new URLSearchParams(extraParams);
     for (const [key, value] of Object.entries(searchBase)) {
       if (Array.isArray(value)) {
         for (const entry of value) search.append(key, entry);
@@ -189,10 +212,10 @@ export default async function InventoryPage({ searchParams }: { searchParams: Pr
       {/* Tab state lives in the URL so it survives refresh, pagination and filters. */}
       <div role="tablist" aria-label="Inventory views" className="flex flex-wrap gap-1">
         <Button asChild size="sm" variant={tab === 'summary' ? 'default' : 'ghost'} role="tab" aria-selected={tab === 'summary'}>
-          <Link href={tabHref('summary')} aria-current={tab === 'summary' ? 'page' : undefined}>Summary</Link>
+          <Link href={tabHref('summary')} replace scroll={false} aria-current={tab === 'summary' ? 'page' : undefined}>Summary</Link>
         </Button>
         <Button asChild size="sm" variant={tab === 'products' ? 'default' : 'ghost'} role="tab" aria-selected={tab === 'products'}>
-          <Link href={tabHref('products')} aria-current={tab === 'products' ? 'page' : undefined}>Products / Variants</Link>
+          <Link href={tabHref('products')} replace scroll={false} aria-current={tab === 'products' ? 'page' : undefined}>Products / Variants</Link>
         </Button>
       </div>
 
