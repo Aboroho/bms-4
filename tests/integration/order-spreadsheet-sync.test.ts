@@ -10,6 +10,8 @@ import type {
   SpreadsheetService,
   WorksheetInfo,
 } from '@/features/integrations/domain/service-contracts';
+import { Client } from 'pg';
+
 import {
   countHistoricalOrders,
   getSpreadsheetSyncManagerData,
@@ -18,6 +20,7 @@ import {
   retryFailedSync,
   saveDestination,
   triggerHistoricalSync,
+  tryAcquireDestinationLocks,
   type SpreadsheetServiceResolver,
 } from '@/features/order-spreadsheet-sync/server';
 
@@ -105,6 +108,10 @@ class FakeSheets implements SpreadsheetService {
 
   async createSpreadsheet(): Promise<never> {
     throw new Error('not implemented in fake');
+  }
+
+  async listSpreadsheets() {
+    return { spreadsheets: [], nextPageToken: null, incomplete: false };
   }
 
   async readRange(request: { spreadsheetId: string; range: string }) {
@@ -1297,5 +1304,187 @@ describe('stale worker generation guards', () => {
     await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
     expect(fake.grid()).toHaveLength(2);
     expect(fake.grid()[1]![1]).toBe('Second Name');
+  });
+});
+
+describe('destination lock integrity (P1 coverage / P2 cleanup)', () => {
+  /** A separate PG session for holding/probing advisory locks like another worker would. */
+  async function probeClient(): Promise<Client> {
+    const client = new Client({ connectionString: process.env.DATABASE_URL });
+    await client.connect();
+    return client;
+  }
+
+  function advisoryLockKey(orderId: string, destinationId: string): string {
+    return `bms-sheet-sync:${orderId}:${destinationId}`;
+  }
+
+  it('a destination enabled between claim-time and the under-lock reload is processed WITH its lock', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id, { connectionId: 'conn-a', spreadsheetId: 'wb-a' });
+    // Disabled at claim time: the claim-time lock set will NOT include it.
+    const destB = await enableDestinationDirectly(store.id, {
+      connectionId: 'conn-b',
+      spreadsheetId: 'wb-b',
+      isEnabled: false,
+    });
+    const fakeA = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const fakeB = new FakeSheets('wb-b', 'Book wb-b', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fakeA, 'conn-b': fakeB });
+    const order = await makeOrder(store.id);
+
+    const result = await processOrderSpreadsheetOutbox({
+      limit: 10,
+      resolveService: resolver,
+      // Race-window mutation: enable the disabled destination AFTER the
+      // claim-time destination set was loaded and locked, BEFORE the
+      // under-lock reload — exactly the P1 window.
+      afterLocksAcquired: async () => {
+        await prisma.orderSpreadsheetDestination.update({
+          where: { id: destB.id },
+          data: { isEnabled: true },
+        });
+      },
+    });
+
+    expect(result.deferred).toBe(0);
+    expect(result.completed).toBe(1);
+    // The newly enabled destination was processed — it must never be
+    // processed without its advisory lock; the coverage re-check acquires
+    // it (uncontended here) before any write.
+    expect(fakeA.grid()).toHaveLength(2);
+    expect(fakeB.grid()).toHaveLength(2);
+    expect(fakeB.grid()[1]![0]).toBe(order.code);
+  });
+
+  it('defers the whole lease instead of processing a destination whose lock is held elsewhere', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id, { connectionId: 'conn-a', spreadsheetId: 'wb-a' });
+    const destB = await enableDestinationDirectly(store.id, {
+      connectionId: 'conn-b',
+      spreadsheetId: 'wb-b',
+      isEnabled: false,
+    });
+    const fakeA = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const fakeB = new FakeSheets('wb-b', 'Book wb-b', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fakeA, 'conn-b': fakeB });
+    const order = await makeOrder(store.id);
+
+    const probe = await probeClient();
+    try {
+      const result = await processOrderSpreadsheetOutbox({
+        limit: 10,
+        resolveService: resolver,
+        afterLocksAcquired: async () => {
+          // Enable B and hold its (order, destination) lock from another
+          // session, as a concurrent worker legitimately would.
+          await prisma.orderSpreadsheetDestination.update({
+            where: { id: destB.id },
+            data: { isEnabled: true },
+          });
+          const held = await probe.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [
+            advisoryLockKey(order.id, destB.id),
+          ]);
+          expect(held.rows[0]?.locked).toBe(true);
+        },
+      });
+
+      // The worker refuses to process the uncovered destination: the whole
+      // lease is deferred — nothing is written, not even the locked destination A.
+      expect(result.deferred).toBe(1);
+      expect(result.completed).toBe(0);
+      expect(fakeA.grid()).toHaveLength(1);
+      expect(fakeB.grid()).toHaveLength(1);
+      const row = await outboxRow(order.id);
+      expect(row?.isPending).toBe(true);
+      expect(row?.lastError).toBe('destination-lock-busy');
+    } finally {
+      await probe.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [
+        advisoryLockKey(order.id, destB.id),
+      ]).catch(() => undefined);
+      await probe.end().catch(() => undefined);
+    }
+
+    // Once the contending lock is gone, the retry completes both destinations.
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fakeA.grid()).toHaveLength(2);
+    expect(fakeB.grid()).toHaveLength(2);
+    expect(fakeB.grid()[1]![0]).toBe(order.code);
+  });
+
+  it('releases locks acquired before a mid-acquisition failure and never leaves stale session locks (P2)', async () => {
+    const workerClient = await probeClient();
+    const other = await probeClient();
+    try {
+      // Sabotage the second try-lock to simulate the connection failing
+      // right after the first advisory lock was acquired.
+      const original = workerClient.query.bind(workerClient);
+      let calls = 0;
+      (workerClient as unknown as { query: typeof workerClient.query }).query = (async (
+        ...args: Parameters<typeof workerClient.query>
+      ) => {
+        calls += 1;
+        if (calls === 2) throw new Error('connection dropped mid-acquisition');
+        return original(...(args as Parameters<typeof workerClient.query>));
+      }) as typeof workerClient.query;
+
+      const key1 = 'bms-sheet-sync:test-p2:key-1';
+      const key2 = 'bms-sheet-sync:test-p2:key-2';
+      let unsafeCleanups = 0;
+      const handle = await tryAcquireDestinationLocks(workerClient, [key1, key2], () => {
+        unsafeCleanups += 1;
+      });
+
+      expect(handle).toBeNull();
+      // The release of key1 succeeded through the still-alive connection,
+      // so the caller was not told the cleanup was unsafe.
+      expect(unsafeCleanups).toBe(0);
+
+      // No stale session-level lock: another session acquires key1 immediately.
+      const probe = await other.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [key1]);
+      expect(probe.rows[0]?.locked).toBe(true);
+      await other.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key1]);
+    } finally {
+      await workerClient.end().catch(() => undefined);
+      await other.end().catch(() => undefined);
+    }
+  });
+
+  it('reports unsafe cleanup (connection must be ended) when the release itself fails after a partial acquisition', async () => {
+    const workerClient = await probeClient();
+    const other = await probeClient();
+    try {
+      const original = workerClient.query.bind(workerClient);
+      let calls = 0;
+      (workerClient as unknown as { query: typeof workerClient.query }).query = (async (
+        ...args: Parameters<typeof workerClient.query>
+      ) => {
+        calls += 1;
+        // Fail the second try-lock AND the cleanup unlock of key1.
+        if (calls === 2 || calls === 3) throw new Error('connection unusable');
+        return original(...(args as Parameters<typeof workerClient.query>));
+      }) as typeof workerClient.query;
+
+      const key1 = 'bms-sheet-sync:test-p2b:key-1';
+      const key2 = 'bms-sheet-sync:test-p2b:key-2';
+      let unsafeCleanups = 0;
+      const handle = await tryAcquireDestinationLocks(workerClient, [key1, key2], () => {
+        unsafeCleanups += 1;
+      });
+      expect(handle).toBeNull();
+      // Cleanup could not unlock key1: the caller is told to end the
+      // dedicated connection so the stale session lock dies with it.
+      expect(unsafeCleanups).toBe(1);
+
+      // key1 is still locked on the (now doomed) worker session — ending the
+      // connection, exactly what the worker does on unsafe cleanup, releases it.
+      await workerClient.end().catch(() => undefined);
+      const probe = await other.query('SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked', [key1]);
+      expect(probe.rows[0]?.locked).toBe(true);
+      await other.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key1]);
+    } finally {
+      await workerClient.end().catch(() => undefined);
+      await other.end().catch(() => undefined);
+    }
   });
 });

@@ -38,7 +38,8 @@ export const GOOGLE_PROVIDER_DEFINITION: ProviderDefinition = {
       type: 'secret',
       secret: true,
       required: false,
-      helpText: 'Optional. Used by future Google Picker flows; Drive access itself uses OAuth tokens.',
+      helpText:
+        'Optional. Public browser key used by the Google Picker workbook flow (restrict it to this app\u2019s origin and the Picker API); Drive access itself uses OAuth tokens.',
     },
     {
       key: 'projectNumber',

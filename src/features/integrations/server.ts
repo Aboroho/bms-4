@@ -10,10 +10,13 @@ export {
   getSpreadsheetService,
   getSpreadsheetServiceForSystem,
   getSpreadsheetPickerSession,
+  listConnectionSpreadsheets,
   GOOGLE_PICKER_DRIVE_FILE_SCOPE,
+  GOOGLE_DRIVE_METADATA_READONLY_SCOPE,
   type AvailableConnection,
   type ListAvailableInput,
   type SpreadsheetPickerSession,
+  type ConnectionSpreadsheetsInput,
 } from './application/service-resolution';
 export { IntegrationDomainError, IntegrationProviderError } from './domain/errors';
 export type {
@@ -25,6 +28,9 @@ export type {
   StorageDownloadResult,
   SpreadsheetService,
   SpreadsheetInfo,
+  SpreadsheetListRequest,
+  SpreadsheetListItem,
+  SpreadsheetListResult,
   WorksheetInfo,
   SpreadsheetRangeResult,
   SpreadsheetExport,

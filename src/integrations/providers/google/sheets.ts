@@ -6,6 +6,7 @@ import type {
   WorksheetInfo,
 } from '@/features/integrations/domain/service-contracts';
 import { GoogleApiClient } from './http';
+import { listGoogleSpreadsheetFiles } from './drive';
 
 const SHEETS_BASE_URL = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -127,6 +128,12 @@ export function createGoogleSheetsService({ client }: { client: GoogleApiClient 
 
   return {
     listWorksheets,
+
+    async listSpreadsheets(request) {
+      // Drive `files.list` under the same authenticated client — Google
+      // details stay inside this provider (metadata only, never contents).
+      return listGoogleSpreadsheetFiles(client, request);
+    },
 
     async getSpreadsheetMetadata(spreadsheetId) {
       const spreadsheet = await fetchSpreadsheet(spreadsheetId);

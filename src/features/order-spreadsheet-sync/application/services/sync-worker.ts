@@ -38,6 +38,13 @@ export type ProcessOutboxOptions = {
   deadlineAtMs?: number;
   leaseSeconds?: number;
   resolveService?: SpreadsheetServiceResolver;
+  /**
+   * Test seam ONLY (never set in production): invoked after this lease's
+   * advisory locks are acquired but before the snapshot/destinations are
+   * reloaded under them, so tests can mutate destination rows inside the
+   * exact enable-between-loads race window.
+   */
+  afterLocksAcquired?: (lease: { orderId: string; scopeKey: string; generation: bigint }) => Promise<void>;
 };
 
 export type ProcessOutboxResult = {
@@ -253,7 +260,7 @@ async function loadEnabledDestinations(storeId: string, scopeKey: string): Promi
  * try-lock only: contention defers the lease instead of blocking or
  * deadlocking (keys are always acquired in sorted order anyway).
  */
-type DestinationLockHandle = { release: () => Promise<void> };
+type DestinationLockHandle = { keys: string[]; release: () => Promise<void> };
 
 function destinationLockKey(orderId: string, destinationId: string): string {
   return `bms-sheet-sync:${orderId}:${destinationId}`;
@@ -271,11 +278,34 @@ function lockConnectionString(): string | null {
   }
 }
 
-async function tryAcquireDestinationLocks(
+/**
+ * Exported for targeted PostgreSQL tests of acquisition-failure cleanup
+ * only; production callers use it through `processOrderSpreadsheetOutbox`.
+ *
+ * Try-locks every key in order, releasing the keys already held when any
+ * key cannot be locked. Cleanup is best-effort: if a release itself fails
+ * (the connection may be broken), `onUnsafeCleanup` fires so the caller
+ * can end the dedicated connection — session-level advisory locks die with
+ * their connection, which is the only way to guarantee no stale locks
+ * survive a failed acquisition attempt.
+ */
+export async function tryAcquireDestinationLocks(
   client: Client,
   keys: string[],
+  onUnsafeCleanup?: () => void,
 ): Promise<DestinationLockHandle | null> {
   const acquired: string[] = [];
+  const releaseAcquired = async (): Promise<boolean> => {
+    let allReleased = true;
+    for (const key of acquired) {
+      try {
+        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]);
+      } catch {
+        allReleased = false;
+      }
+    }
+    return allReleased;
+  };
   try {
     for (const key of keys) {
       const res = await client.query<{ locked: boolean }>(
@@ -283,24 +313,32 @@ async function tryAcquireDestinationLocks(
         [key],
       );
       if (!res.rows[0]?.locked) {
-        for (const held of acquired) {
-          await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [held]).catch(() => undefined);
-        }
+        if (!(await releaseAcquired())) onUnsafeCleanup?.();
         return null;
       }
       acquired.push(key);
     }
   } catch {
+    // A query threw mid-acquisition: never leak the locks held so far.
+    if (!(await releaseAcquired())) onUnsafeCleanup?.();
     return null;
   }
   let released = false;
   return {
+    keys: acquired,
     release: async () => {
       if (released) return;
       released = true;
-      for (const key of acquired) {
-        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]).catch(() => undefined);
-      }
+      if (!(await releaseAcquired())) onUnsafeCleanup?.();
+    },
+  };
+}
+
+function combineLockHandles(handles: DestinationLockHandle[]): DestinationLockHandle {
+  return {
+    keys: handles.flatMap((handle) => handle.keys),
+    release: async () => {
+      for (const handle of handles) await handle.release();
     },
   };
 }
@@ -320,6 +358,15 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
   // rest of this invocation defers instead of risking unsynchronized writes.
   const lockClientRef: { client: Client | null } = { client: null };
   let lockClientBroken = false;
+  // A failed lock cleanup means session-level locks may linger on this
+  // dedicated connection: end it immediately so they die with it instead
+  // of blocking other workers for the rest of this invocation.
+  const onUnsafeLockCleanup = async (): Promise<void> => {
+    lockClientBroken = true;
+    const client = lockClientRef.client;
+    lockClientRef.client = null;
+    if (client) await client.end().catch(() => undefined);
+  };
   const ensureLockClient = async (): Promise<Client | null> => {
     if (lockClientBroken) return null;
     if (lockClientRef.client) return lockClientRef.client;
@@ -486,7 +533,7 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
       .map((destination) => destinationLockKey(lease.orderId, destination.id))
       .sort();
     const lockClient = await ensureLockClient();
-    const locks = lockClient ? await tryAcquireDestinationLocks(lockClient, lockKeys) : null;
+    let locks = lockClient ? await tryAcquireDestinationLocks(lockClient, lockKeys, onUnsafeLockCleanup) : null;
     if (!locks) {
       await releaseOutbox(lease.orderId, lease.scopeKey, leaseToken, lease.generation, 0, 'destination-lock-busy').catch(() => undefined);
       result.deferred += 1;
@@ -494,6 +541,10 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     }
 
     try {
+    // Test-only seam: run any race-window mutation between lock acquisition
+    // and the under-lock reload (see ProcessOutboxOptions).
+    await options.afterLocksAcquired?.({ orderId: lease.orderId, scopeKey: lease.scopeKey, generation: lease.generation });
+
     // Reload the snapshot and destination configuration under the lock so
     // the values and configVersion we act on are the freshest possible and
     // cannot be races against another worker writing the same destination.
@@ -504,6 +555,27 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
       continue;
     }
     const destinations = await loadEnabledDestinations(snapshot.storeId, lease.scopeKey);
+
+    // P1 lock-coverage guarantee: the processed set is the RELOADED set, and
+    // a destination enabled/added between the claim-time load and this reload
+    // would not be covered by the locks taken from the claim-time set. Acquire
+    // the missing locks before touching any spreadsheet; if one is contended,
+    // defer the whole lease instead of ever processing an unlocked destination.
+    const covered = locks;
+    const uncoveredKeys = destinations
+      .map((destination) => destinationLockKey(lease.orderId, destination.id))
+      .filter((key) => !covered.keys.includes(key))
+      .sort();
+    if (uncoveredKeys.length > 0 && lockClient) {
+      const extra = await tryAcquireDestinationLocks(lockClient, uncoveredKeys, onUnsafeLockCleanup);
+      if (!extra) {
+        await covered.release();
+        await releaseOutbox(lease.orderId, lease.scopeKey, leaseToken, lease.generation, 0, 'destination-lock-busy').catch(() => undefined);
+        result.deferred += 1;
+        continue;
+      }
+      locks = combineLockHandles([covered, extra]);
+    }
 
     const states = destinations.length
       ? await prisma.orderSpreadsheetSyncState.findMany({

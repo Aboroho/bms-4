@@ -45,6 +45,70 @@ export type GoogleServiceDeps = {
   client: GoogleApiClient;
 };
 
+const SPREADSHEET_MIME = 'application/vnd.google-apps.spreadsheet';
+const SPREADSHEET_LIST_FIELDS = 'nextPageToken,incompleteSearch,files(id,name,modifiedTime)';
+
+export type GoogleSpreadsheetListRequest = {
+  search?: string | null;
+  pageToken?: string | null;
+  pageSize?: number;
+};
+
+export type GoogleSpreadsheetListResult = {
+  spreadsheets: Array<{ spreadsheetId: string; name: string; modifiedAt: string | null }>;
+  nextPageToken: string | null;
+  incomplete: boolean;
+};
+
+/**
+ * Drive `files.list` filtered to Google Sheets files only, excluding
+ * trashed items, including Shared Drives (`supportsAllDrives` +
+ * `includeItemsFromAllDrives`). Requests metadata fields only — never
+ * contents. Google reports `incompleteSearch: true` when it could not
+ * apply the query to every corpus it normally searches (e.g. some Shared
+ * Drives); that flag is surfaced instead of silently claiming complete
+ * results. Metadata listing requires the read-only
+ * `drive.metadata.readonly` grant; callers enforce that scope check
+ * before this adapter runs.
+ */
+export async function listGoogleSpreadsheetFiles(
+  client: GoogleApiClient,
+  request: GoogleSpreadsheetListRequest,
+): Promise<GoogleSpreadsheetListResult> {
+  const clauses = [`mimeType = '${SPREADSHEET_MIME}'`, 'trashed = false'];
+  const search = request.search?.trim();
+  if (search) clauses.push(`name contains '${escapeQueryValue(search)}'`);
+  const params = new URLSearchParams({
+    q: clauses.join(' and '),
+    fields: SPREADSHEET_LIST_FIELDS,
+    pageSize: String(Math.min(Math.max(request.pageSize ?? 20, 1), 100)),
+    orderBy: 'modifiedTime desc, name',
+    // Shared Drives: search every drive the account can access, not just My Drive.
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+  if (request.pageToken) params.set('pageToken', request.pageToken);
+  const result = await client.requestJson<{
+    files?: Array<{ id?: string; name?: string; modifiedTime?: string }>;
+    nextPageToken?: string;
+    incompleteSearch?: boolean;
+  }>({
+    method: 'GET',
+    url: `${DRIVE_FILES_URL}?${params.toString()}`,
+  });
+  return {
+    spreadsheets: (result.files ?? [])
+      .filter((file): file is { id: string; name?: string; modifiedTime?: string } => Boolean(file.id))
+      .map((file) => ({
+        spreadsheetId: file.id,
+        name: file.name ?? file.id,
+        modifiedAt: file.modifiedTime ?? null,
+      })),
+    nextPageToken: result.nextPageToken ?? null,
+    incomplete: result.incompleteSearch === true,
+  };
+}
+
 export function createGoogleDriveService({ client }: GoogleServiceDeps): StorageService {
   const fetchMetadata = async (fileId: string): Promise<DriveFileJson> =>
     client.requestJson<DriveFileJson>({

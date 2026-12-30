@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { toast } from 'sonner';
-import { ArrowLeft, FileSpreadsheet, FolderOpen, Loader2 } from 'lucide-react';
+import { ArrowLeft, FileSpreadsheet, FolderOpen, ListPlus, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -26,6 +26,7 @@ import {
 } from '../../shared';
 import { useGooglePicker, type PickedWorkbook } from '../hooks/use-google-picker';
 import { MappingEditor, type MappingEditorColumn } from './mapping-editor';
+import { SpreadsheetListPanel } from './spreadsheet-list-panel';
 
 type RecentOrder = { id: string; code: string; orderDate: string };
 
@@ -82,6 +83,7 @@ export function DestinationEditor(props: {
   const [worksheetsByWorkbook, setWorksheetsByWorkbook] = React.useState<Record<string, WorkbookWorksheetView[]>>({});
   const [loadingWorkbookId, setLoadingWorkbookId] = React.useState<string | null>(null);
   const [pickerBusy, setPickerBusy] = React.useState(false);
+  const [listOpen, setListOpen] = React.useState(false);
   const [reauthorizationNeeded, setReauthorizationNeeded] = React.useState(false);
 
   const [selected, setSelected] = React.useState<SelectedWorksheet | null>(
@@ -257,6 +259,45 @@ export function DestinationEditor(props: {
     return () => clearTimeout(timer);
   }, [previewSignature, mappings, matchingColumnIndex, sampleOrderId, storeId, selected]);
 
+  // Shared workbook collection for BOTH selection methods: Google Picker
+  // and the native selector add into the same list, dedupe by spreadsheet
+  // id, then load worksheets through the same BMS server action.
+  const addWorkbooks = React.useCallback(
+    (picked: PickedWorkbook[]) => {
+      setWorkbooks((current) => {
+        const merged = [...current];
+        for (const workbook of picked) {
+          if (!merged.some((w) => w.id === workbook.id)) merged.push(workbook);
+        }
+        return merged;
+      });
+      for (const workbook of picked) {
+        void loadWorksheets(workbook.id, headerRow).then((data) => {
+          if (data) {
+            setWorkbooks((current) =>
+              current.map((w) => (w.id === workbook.id ? { ...w, name: data.title || w.name } : w)),
+            );
+          }
+        });
+      }
+    },
+    [headerRow, loadWorksheets],
+  );
+
+  const removeWorkbook = (workbookId: string) => {
+    setWorkbooks((current) => current.filter((w) => w.id !== workbookId));
+    setWorksheetsByWorkbook((current) => {
+      const next = { ...current };
+      delete next[workbookId];
+      return next;
+    });
+    if (selected?.spreadsheetId === workbookId) {
+      setSelected(null);
+      setColumns([]);
+      setHeadersLoadedFor(null);
+    }
+  };
+
   const pickWorkbooks = async () => {
     if (!connectionId) {
       toast.error('Choose a Google Sheets connection first.');
@@ -282,24 +323,7 @@ export function DestinationEditor(props: {
         apiKey: session.data.apiKey,
         accessToken: session.data.accessToken,
         projectNumber: session.data.projectNumber,
-        onPicked: (picked) => {
-          setWorkbooks((current) => {
-            const merged = [...current];
-            for (const workbook of picked) {
-              if (!merged.some((w) => w.id === workbook.id)) merged.push(workbook);
-            }
-            return merged;
-          });
-          for (const workbook of picked) {
-            void loadWorksheets(workbook.id, headerRow).then((data) => {
-              if (data) {
-                setWorkbooks((current) =>
-                  current.map((w) => (w.id === workbook.id ? { ...w, name: data.title || w.name } : w)),
-                );
-              }
-            });
-          }
-        },
+        onPicked: (picked) => addWorkbooks(picked),
       });
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Workbook picking could not start.');
@@ -383,20 +407,47 @@ export function DestinationEditor(props: {
                 </Select>
               )}
             </div>
-            <Button type="button" onClick={() => void pickWorkbooks()} disabled={pickerBusy || connections.length === 0}>
-              {pickerBusy ? <Loader2 className="size-4 animate-spin" /> : <FolderOpen className="size-4" />}
-              Choose workbooks
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" onClick={() => void pickWorkbooks()} disabled={pickerBusy || connections.length === 0}>
+                {pickerBusy ? <Loader2 className="size-4 animate-spin" /> : <FolderOpen className="size-4" />}
+                Browse Google Drive
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  if (!connectionId) {
+                    toast.error('Choose a Google Sheets connection first.');
+                    return;
+                  }
+                  setListOpen((open) => !open);
+                }}
+                disabled={connections.length === 0}
+              >
+                <ListPlus className="size-4" />
+                Select spreadsheet
+              </Button>
+            </div>
           </div>
           <p className="text-xs text-muted-foreground">
-            Picking runs under the selected connection’s Google account — you can select several workbooks at once.
-            Only the workbook and worksheet references are saved; your files are never listed or copied by BMS.
+            Both options run under the selected connection’s Google account — select several workbooks in any
+            combination. Only the workbook and worksheet references are saved; BMS lists names only and never
+            downloads your files.
           </p>
           {reauthorizationNeeded ? (
             <p className="rounded-md bg-warning/15 px-3 py-2 text-sm text-warning-foreground" role="alert">
               This connection was authorized before workbook picking existed. Reauthorize it under Integrations to
               grant file-selection access, then pick again.
             </p>
+          ) : null}
+
+          {listOpen && connectionId ? (
+            <SpreadsheetListPanel
+              storeId={storeId}
+              connectionId={connectionId}
+              selectedIds={workbooks.map((w) => w.id)}
+              onAdd={(workbook) => addWorkbooks([workbook])}
+            />
           ) : null}
 
           {workbooks.length > 0 ? (
@@ -409,6 +460,17 @@ export function DestinationEditor(props: {
                       <FileSpreadsheet className="size-4 text-muted-foreground" aria-hidden />
                       <span className="min-w-0 truncate">{workbook.name}</span>
                       {loadingWorkbookId === workbook.id ? <Loader2 className="size-4 animate-spin" /> : null}
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="ml-auto h-7 w-7 shrink-0 p-0"
+                        aria-label={`Remove ${workbook.name}`}
+                        title="Remove this workbook from the selection"
+                        onClick={() => removeWorkbook(workbook.id)}
+                      >
+                        <X className="size-4" />
+                      </Button>
                     </p>
                     {!sheets ? (
                       <p className="text-xs text-muted-foreground">Loading worksheets…</p>

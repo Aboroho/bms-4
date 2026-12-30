@@ -45,6 +45,7 @@ export {
 } from './application/services/order-snapshot';
 export {
   processOrderSpreadsheetOutbox,
+  tryAcquireDestinationLocks,
   spreadsheetSyncBacklog,
   type ProcessOutboxOptions,
   type ProcessOutboxResult,
