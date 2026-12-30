@@ -73,7 +73,9 @@ describe('Google OAuth protocol', () => {
     }));
     const scopes = (url.searchParams.get('scope') ?? '').split(' ');
     expect(scopes).toContain('https://www.googleapis.com/auth/spreadsheets');
-    expect(scopes).not.toContain('https://www.googleapis.com/auth/drive.file');
+    // Picker support: the narrow drive.file scope is included, never unrestricted drive.
+    expect(scopes).toContain('https://www.googleapis.com/auth/drive.file');
+    expect(scopes).not.toContain('https://www.googleapis.com/auth/drive');
     expect(scopes).toContain('openid');
   });
 

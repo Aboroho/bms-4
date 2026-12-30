@@ -1,0 +1,164 @@
+import 'server-only';
+
+import { prisma } from '@/lib/db';
+import { NotFoundError } from '@/lib/errors';
+import { canInStore, requireStorePermission } from '@/lib/auth/authorize';
+import type { SessionUser } from '@/lib/auth/session';
+import { listAvailableConnections, type AvailableConnection } from '@/features/integrations/server';
+import type { SpreadsheetColumnMapping } from '../../domain/mapping-policy';
+import { spreadsheetSyncBacklog } from '../services/sync-worker';
+
+export type SpreadsheetDestinationView = {
+  id: string;
+  connectionId: string;
+  spreadsheetId: string;
+  spreadsheetTitle: string | null;
+  worksheetId: number;
+  worksheetTitle: string;
+  headerRow: number;
+  dataStartRow: number;
+  matchingColumnIndex: number;
+  mappings: SpreadsheetColumnMapping[];
+  isEnabled: boolean;
+  configVersion: number;
+  syncedOrders: number;
+  failedOrders: number;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  lastErrorAt: string | null;
+};
+
+export type SpreadsheetManagerData = {
+  store: { id: string; name: string; code: string };
+  profileEnabled: boolean;
+  destinations: SpreadsheetDestinationView[];
+  connections: AvailableConnection[];
+  workerConfigured: boolean;
+  pendingOrders: number;
+  recentOrders: Array<{ id: string; code: string; orderDate: string }>;
+};
+
+export function spreadsheetWorkerConfigured(): boolean {
+  const secret = process.env.ORDER_SPREADSHEET_SYNC_CRON_SECRET?.trim();
+  return Boolean(secret && Buffer.byteLength(secret, 'utf8') >= 32);
+}
+
+function parseMappings(raw: unknown): SpreadsheetColumnMapping[] {
+  if (!Array.isArray(raw)) return [];
+  const mappings: SpreadsheetColumnMapping[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const record = entry as Record<string, unknown>;
+    if (typeof record.columnIndex === 'number' && typeof record.template === 'string') {
+      mappings.push({ columnIndex: record.columnIndex, template: record.template });
+    }
+  }
+  return mappings.sort((a, b) => a.columnIndex - b.columnIndex);
+}
+
+export async function getSpreadsheetSyncManagerData(
+  user: SessionUser,
+  storeId: string,
+): Promise<SpreadsheetManagerData> {
+  requireStorePermission(user, storeId, 'orders.spreadsheet.manage');
+  const store = await prisma.store.findUnique({
+    where: { id: storeId },
+    select: { id: true, name: true, code: true, deletedAt: true },
+  });
+  if (!store || store.deletedAt) throw new NotFoundError('Store');
+
+  const profile = await prisma.orderSpreadsheetProfile.findUnique({
+    where: { storeId },
+    select: {
+      enabled: true,
+      destinations: {
+        orderBy: [{ spreadsheetTitle: 'asc' }, { worksheetTitle: 'asc' }],
+        select: {
+          id: true,
+          connectionId: true,
+          spreadsheetId: true,
+          spreadsheetTitle: true,
+          worksheetId: true,
+          worksheetTitle: true,
+          headerRow: true,
+          dataStartRow: true,
+          matchingColumnIndex: true,
+          mappings: true,
+          isEnabled: true,
+          configVersion: true,
+        },
+      },
+    },
+  });
+
+  const destinations: SpreadsheetDestinationView[] = await Promise.all(
+    (profile?.destinations ?? []).map(async (destination) => {
+      const [syncedOrders, failedOrders, latestSync, latestFailure] = await Promise.all([
+        prisma.orderSpreadsheetSyncState.count({ where: { destinationId: destination.id, lastSyncedAt: { not: null } } }),
+        prisma.orderSpreadsheetSyncState.count({ where: { destinationId: destination.id, lastError: { not: null } } }),
+        prisma.orderSpreadsheetSyncState.findFirst({
+          where: { destinationId: destination.id, lastSyncedAt: { not: null } },
+          orderBy: { lastSyncedAt: 'desc' },
+          select: { lastSyncedAt: true },
+        }),
+        prisma.orderSpreadsheetSyncLog.findFirst({
+          where: { destinationId: destination.id, outcome: { in: ['FAILURE', 'CONFLICT'] } },
+          orderBy: { createdAt: 'desc' },
+          select: { errorMessage: true, createdAt: true },
+        }),
+      ]);
+      return {
+        id: destination.id,
+        connectionId: destination.connectionId,
+        spreadsheetId: destination.spreadsheetId,
+        spreadsheetTitle: destination.spreadsheetTitle,
+        worksheetId: destination.worksheetId,
+        worksheetTitle: destination.worksheetTitle,
+        headerRow: destination.headerRow,
+        dataStartRow: destination.dataStartRow,
+        matchingColumnIndex: destination.matchingColumnIndex,
+        mappings: parseMappings(destination.mappings),
+        isEnabled: destination.isEnabled,
+        configVersion: destination.configVersion,
+        syncedOrders,
+        failedOrders,
+        lastSyncedAt: latestSync?.lastSyncedAt?.toISOString() ?? null,
+        lastError: latestFailure?.errorMessage ?? null,
+        lastErrorAt: latestFailure?.createdAt?.toISOString() ?? null,
+      };
+    }),
+  );
+
+  const [connections, pendingOrders, recentOrders] = await Promise.all([
+    listAvailableConnections(user, { service: 'spreadsheet', storeId }),
+    spreadsheetSyncBacklog(storeId),
+    prisma.order.findMany({
+      where: { storeId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 10,
+      select: { id: true, code: true, orderDate: true },
+    }),
+  ]);
+
+  return {
+    store: { id: store.id, name: store.name, code: store.code },
+    profileEnabled: profile?.enabled ?? false,
+    destinations,
+    connections,
+    workerConfigured: spreadsheetWorkerConfigured(),
+    pendingOrders,
+    recentOrders: recentOrders.map((o) => ({ id: o.id, code: o.code, orderDate: o.orderDate.toISOString() })),
+  };
+}
+
+/** Stores whose spreadsheet profile this user may manage (for All-Stores mode). */
+export async function listManageableSpreadsheetStores(
+  user: SessionUser,
+): Promise<Array<{ id: string; name: string; code: string }>> {
+  const stores = await prisma.store.findMany({
+    where: { isActive: true, deletedAt: null },
+    select: { id: true, name: true, code: true },
+    orderBy: { name: 'asc' },
+  });
+  return stores.filter((store) => canInStore(user, store.id, 'orders.spreadsheet.manage'));
+}

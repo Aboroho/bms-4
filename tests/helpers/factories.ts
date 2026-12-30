@@ -37,6 +37,7 @@ export async function resetDatabase(prisma: PrismaClient): Promise<void> {
     // records are append-only financial evidence and must be cleared with them.
     'PaymentBatchOrder', 'PaymentBatch', 'AccountingBatch', 'Expense', 'OrderCharge', 'OrderCollection', 'OrderCollectable',
     'OrderPaymentAssociation', 'CourierWebhookRequest', 'CourierEvent', 'CourierStatusOverride',
+    'OrderSpreadsheetSyncLog', 'OrderSpreadsheetSyncState', 'OrderSpreadsheetSyncOutbox', 'OrderSpreadsheetDestination', 'OrderSpreadsheetProfile',
     'CourierConsignment', 'Notification', 'OrderStatusHistory', 'OrderDeliveryLog',
     'ExchangeLink', 'Refund', 'ReturnEntry', 'InventoryMovement', 'OrderLine', 'Order', 'OrderCacheOutbox',
     'PurchaseReceiptLine', 'PurchaseReceipt', 'PurchaseLine', 'Purchase', 'Supplier',

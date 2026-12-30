@@ -154,6 +154,7 @@ export type PermissionKey =
   | 'orders.edit_after_dispatch'
   | 'orders.stock_override'
   | 'orders.change_code'
+  | 'orders.spreadsheet.manage'
   | 'invoices.print'
   // Returns, exchanges and refunds
   | 'returns.view'
@@ -450,6 +451,7 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'orders.edit_after_dispatch', label: 'Edit after dispatch', description: 'Edit an order after it has been dispatched.', group: 'Orders', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view'), same('orders.edit')) },
   { key: 'orders.stock_override', label: 'Confirm despite shortage', description: 'Confirm an order that is short of available stock.', group: 'Orders', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view'), same('orders.confirm')) },
   { key: 'orders.change_code', label: 'Change order code', description: 'Rename an order code before dispatch. The previous code stays on courier booking attempts and in the audit history.', group: 'Orders', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
+  { key: 'orders.spreadsheet.manage', label: 'Manage order spreadsheet sync', description: 'Configure Google Sheets destinations for this store\u2019s orders and choose which order fields are written to which spreadsheet columns. Does not by itself grant use of any Google connection \u2014 integration use permissions are checked separately.', group: 'Orders', scope: 'STORE', riskLevel: 'ELEVATED', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
   { key: 'invoices.print', label: 'Print invoices', description: 'Print order invoices and courier labels for an order.', group: 'Orders', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'RESOURCE_STORE', dependencies: allOf(same('orders.view')) },
 
   { key: 'returns.view', label: 'View returns', description: 'Open the Return & delivery workspace. Does not authorize any return operation by itself.', group: 'Returns', scope: 'STORE', riskLevel: 'STANDARD', accessMode: 'ACTIVE_STORE' },
