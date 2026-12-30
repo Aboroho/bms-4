@@ -6,7 +6,11 @@ import type { SessionUser } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { IntegrationDomainError } from '../domain/errors';
 import type { IntegrationServiceId } from '../domain/types';
-import type { SpreadsheetService, StorageService } from '../domain/service-contracts';
+import type {
+  SpreadsheetListResult,
+  SpreadsheetService,
+  StorageService,
+} from '../domain/service-contracts';
 import { isConnectionUsableInStore } from '../domain/scope-policy';
 import {
   getProviderRegistration,
@@ -200,6 +204,70 @@ export async function getSpreadsheetServiceForSystem(input: {
 }
 
 export const GOOGLE_PICKER_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
+/**
+ * Read-only, account-wide Drive metadata scope required by the native
+ * spreadsheet listing. Google classifies it as a RESTRICTED scope (see the
+ * provider scope constants and the order-spreadsheet-sync docs).
+ */
+export const GOOGLE_DRIVE_METADATA_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.metadata.readonly';
+
+export type ConnectionSpreadsheetsInput = {
+  connectionId: string;
+  storeId: string | null;
+  search?: string | null;
+  pageToken?: string | null;
+  pageSize?: number;
+  /** Test injection: a custom Google HTTP client (production uses fetchGoogleHttp). */
+  http?: GoogleHttpClient;
+};
+
+/** Scope a connection must hold for native account-wide listing to work. */
+function connectionHoldsScope(connection: IntegrationConnection, scope: string): boolean {
+  const granted = new Set((connection.grantedScopes ?? '').split(/\s+/).filter(Boolean));
+  try {
+    const bundleScopes = decryptConnectionBundle(connection.encryptedCredentials).grantedScopes ?? '';
+    for (const entry of bundleScopes.split(/\s+/).filter(Boolean)) granted.add(entry);
+  } catch {
+    // A malformed bundle fails closed below via the token call; scope
+    // inference from the row alone is enough to decide reauthorization.
+  }
+  return granted.has(scope);
+}
+
+/**
+ * Server-side spreadsheet listing for the native selector (Method B of the
+ * order spreadsheet destination editor). Resolves the connection exactly
+ * like service resolution (provider/service/active/store-scope/`use`
+ * permission), additionally requires the read-only
+ * `drive.metadata.readonly` grant — connections authorized before that
+ * scope existed get a reauthorization-required error, never a silent
+ * broadening — and then lists spreadsheets through the SAME provider
+ * adapter used for everything else. Returns only safe metadata (id, name,
+ * modified date); no contents, no storage paths, no tokens.
+ */
+export async function listConnectionSpreadsheets(
+  user: SessionUser,
+  input: ConnectionSpreadsheetsInput,
+): Promise<SpreadsheetListResult> {
+  const connection = await resolveUsableConnection(user, { ...input, service: 'spreadsheet' });
+  if (!connectionHoldsScope(connection, GOOGLE_DRIVE_METADATA_READONLY_SCOPE)) {
+    throw new IntegrationDomainError(
+      'This Google Sheets connection was authorized before account-wide spreadsheet listing was enabled. Reauthorize the connection (Integrations) to grant read-only metadata access, or use “Browse Google Drive” instead.',
+      'METADATA_SCOPE_REAUTHORIZATION_REQUIRED',
+    );
+  }
+  const service = await getSpreadsheetService(user, {
+    connectionId: input.connectionId,
+    storeId: input.storeId,
+    http: input.http,
+  });
+  return service.listSpreadsheets({
+    search: input.search ?? null,
+    pageToken: input.pageToken ?? null,
+    pageSize: input.pageSize,
+  });
+}
 
 export type SpreadsheetPickerSession = {
   /** Short-lived OAuth access token for the Picker; never a refresh token. */

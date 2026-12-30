@@ -25,6 +25,18 @@ export const GOOGLE_STORAGE_SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
 ] as const;
 
+/**
+ * Read-only, account-wide Drive metadata scope used by the native
+ * spreadsheet selector (Drive `files.list` of sheet names/dates — never
+ * contents). Google classifies this scope as RESTRICTED: production use
+ * requires restricted-scope OAuth app verification plus an annual
+ * third-party security assessment (CASA via the App Defense Alliance).
+ * `drive.file` (Picker) and `spreadsheets` stay non-sensitive/restricted
+ * only in the Sheets sense — see docs/integrations/order-spreadsheet-sync.md.
+ */
+export const GOOGLE_DRIVE_METADATA_READONLY_SCOPE =
+  'https://www.googleapis.com/auth/drive.metadata.readonly' as const;
+
 export const GOOGLE_SPREADSHEET_SCOPES = [
   ...GOOGLE_IDENTITY_SCOPES,
   'https://www.googleapis.com/auth/spreadsheets',
@@ -32,6 +44,10 @@ export const GOOGLE_SPREADSHEET_SCOPES = [
   // under this connection's own account. `drive.file` only covers files the
   // app creates/opens/picks — never unrestricted Drive access.
   'https://www.googleapis.com/auth/drive.file',
+  // Read-only, account-wide metadata so the native spreadsheet selector can
+  // list sheet names/dates through the server. Read-only by design; never
+  // downloads contents; never broadened to `drive`/`drive.readonly`.
+  GOOGLE_DRIVE_METADATA_READONLY_SCOPE,
 ] as const;
 
 export const GOOGLE_OAUTH_CALLBACK_PATH = '/api/integrations/google/callback';

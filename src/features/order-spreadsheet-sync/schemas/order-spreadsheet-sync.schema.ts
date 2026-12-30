@@ -70,6 +70,19 @@ export const workbookWorksheetsSchema = z.object({
 
 export const pickerConfigSchema = z.object({ storeId, connectionId });
 
+/**
+ * Native spreadsheet listing (Method B): search text, cursor and page size
+ * are all bounded; the page token stays opaque (it is echoed back to Google
+ * verbatim, never parsed).
+ */
+export const spreadsheetListSchema = z.object({
+  storeId,
+  connectionId,
+  search: z.string().trim().max(200).optional().nullable(),
+  pageToken: z.string().max(2048).optional().nullable(),
+  pageSize: z.number().int().min(1).max(50).optional(),
+});
+
 export const orderPreviewSchema = z.object({
   storeId,
   orderId: z.string().trim().min(1).max(60),

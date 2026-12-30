@@ -3,7 +3,10 @@ import type { PrismaClient } from '@prisma/client';
 
 import { createTestClient } from './setup';
 import { createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
+
+const METADATA_SCOPE = 'https://www.googleapis.com/auth/drive.metadata.readonly';
 import { ForbiddenError } from '@/lib/errors';
+import { IntegrationDomainError } from '@/features/integrations/domain/errors';
 import {
   clearProviderCredentials,
   isProviderConfigured,
@@ -22,6 +25,7 @@ import {
   getSpreadsheetService,
   getStorageService,
   listAvailableConnections,
+  listConnectionSpreadsheets,
 } from '@/features/integrations/application/service-resolution';
 import { decryptPlatformBundle } from '@/features/integrations/application/credential-bundles';
 import { IntegrationNotConfiguredError, IntegrationScopeError } from '@/features/integrations/domain/errors';
@@ -42,6 +46,8 @@ function fakeGoogleHttp(options: {
   userinfoFails?: boolean;
   driveFails?: boolean;
   sheetsFails?: boolean;
+  /** Files returned by Drive files.list (native spreadsheet listing). */
+  driveFiles?: Array<{ id: string; name: string; modifiedTime?: string }>;
 } = {}) {
   const requests: GoogleHttpRequest[] = [];
   const http: GoogleHttpClient = {
@@ -74,7 +80,7 @@ function fakeGoogleHttp(options: {
       }
       if (req.url.includes('drive/v3/files')) {
         if (options.driveFails) return json(401, { error: { message: 'bad drive token' } });
-        return json(200, { files: [] });
+        return json(200, { files: options.driveFiles ?? [] });
       }
       if (req.url.includes('sheets.googleapis.com')) {
         if (options.sheetsFails) return json(403, { error: { message: 'Sheets API has not been used' } });
@@ -552,5 +558,78 @@ describe('service-specific connections', () => {
     await expect(
       getSpreadsheetService(userA, { connectionId: sheetsStore.connectionId, storeId: storeB.id, http }),
     ).rejects.toBeInstanceOf(IntegrationScopeError);
+  });
+});
+
+describe('native spreadsheet listing (Method B)', () => {
+  it('a connection authorized before the metadata scope exists asks for reauthorization instead of listing', async () => {
+    await saveGooglePlatformCredentials();
+    const { http } = fakeGoogleHttp();
+    const sheets = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'spreadsheet', http });
+
+    await expect(
+      listConnectionSpreadsheets(superAdmin, { connectionId: sheets.connectionId, storeId: null, http }),
+    ).rejects.toMatchObject({ code: 'METADATA_SCOPE_REAUTHORIZATION_REQUIRED' });
+  });
+
+  it('lists read-only spreadsheet metadata through the connection once the scope is granted', async () => {
+    await saveGooglePlatformCredentials();
+    const { http, requests } = fakeGoogleHttp({
+      driveFiles: [{ id: 'wb-1', name: 'Order Log', modifiedTime: '2026-12-01T10:00:00.000Z' }],
+    });
+    const drive = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'storage', http });
+    const sheets = await connectGoogle(superAdmin, { scopeType: 'BUSINESS', serviceId: 'spreadsheet', http });
+    await prisma.integrationConnection.update({
+      where: { id: sheets.connectionId },
+      data: { grantedScopes: `openid email profile https://www.googleapis.com/auth/drive.file ${METADATA_SCOPE}` },
+    });
+
+    const result = await listConnectionSpreadsheets(superAdmin, {
+      connectionId: sheets.connectionId,
+      storeId: null,
+      http,
+      search: 'order',
+      pageSize: 20,
+    });
+    expect(result.spreadsheets).toEqual([
+      { spreadsheetId: 'wb-1', name: 'Order Log', modifiedAt: '2026-12-01T10:00:00.000Z' },
+    ]);
+    expect(result.incomplete).toBe(false);
+    const listRequest = requests.filter((r) => r.url.includes('drive/v3/files?')).at(-1)!;
+    const params = new URL(listRequest.url).searchParams;
+    expect(params.get('q')).toContain("mimeType = 'application/vnd.google-apps.spreadsheet'");
+    expect(params.get('q')).toContain('trashed = false');
+    expect(params.get('q')).toContain('name contains');
+    expect(params.get('supportsAllDrives')).toBe('true');
+
+    // A Drive (storage) connection can never be used for spreadsheet listing.
+    await expect(
+      listConnectionSpreadsheets(superAdmin, { connectionId: drive.connectionId, storeId: null, http }),
+    ).rejects.toBeInstanceOf(IntegrationDomainError);
+  });
+
+  it('a user without the connection-use permission can never list, even with spreadsheet-manage rights', async () => {
+    await saveGooglePlatformCredentials();
+    const { http } = fakeGoogleHttp();
+    const store = await createStore(prisma);
+    const sheets = await connectGoogle(superAdmin, {
+      scopeType: 'STORE',
+      serviceId: 'spreadsheet',
+      storeId: store.id,
+      http,
+    });
+    await prisma.integrationConnection.update({
+      where: { id: sheets.connectionId },
+      data: { grantedScopes: `openid email profile https://www.googleapis.com/auth/drive.file ${METADATA_SCOPE}` },
+    });
+    // Has orders.spreadsheet.manage (the action gate) but NOT integrations.store.use.
+    const staffer = await createUserContext(prisma, {
+      storeIds: [store.id],
+      storePermissions: ['orders.spreadsheet.manage'],
+    });
+
+    await expect(
+      listConnectionSpreadsheets(staffer, { connectionId: sheets.connectionId, storeId: store.id, http }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
   });
 });

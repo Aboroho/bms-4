@@ -3,7 +3,7 @@
 import { toActionResult, type ActionResult } from '@/lib/errors';
 import { getPermittedUser } from '@/lib/auth/session';
 import { storeAction } from '@/lib/action-guard';
-import { getSpreadsheetPickerSession } from '@/features/integrations/server';
+import { getSpreadsheetPickerSession, listConnectionSpreadsheets } from '@/features/integrations/server';
 import {
   removeDestination,
   saveDestination,
@@ -23,6 +23,7 @@ import {
   orderPreviewSchema,
   pickerConfigSchema,
   removeDestinationSchema,
+  spreadsheetListSchema,
   retrySyncSchema,
   saveDestinationSchema,
   setDestinationEnabledSchema,
@@ -52,6 +53,24 @@ export const getWorkbookWorksheetsAction = storeAction(
 export const getSpreadsheetPickerConfigAction = storeAction(
   { permissions: ['orders.spreadsheet.manage'], schema: pickerConfigSchema, module: 'orders', action: 'SPREADSHEET_PICKER_CONFIG', entityType: 'OrderSpreadsheetDestination' },
   async ({ input, user }) => getSpreadsheetPickerSession(user, input),
+);
+
+/**
+ * Native spreadsheet listing (Method B). Resolves the connection and its
+ * read-only metadata scope inside the integrations framework on every
+ * call; Google API details never reach this layer. A connection lacking
+ * the metadata scope fails with METADATA_SCOPE_REAUTHORIZATION_REQUIRED.
+ */
+export const listConnectionSpreadsheetsAction = storeAction(
+  { permissions: ['orders.spreadsheet.manage'], schema: spreadsheetListSchema, module: 'orders', action: 'SPREADSHEET_LIST_VIEW', entityType: 'OrderSpreadsheetDestination' },
+  async ({ input, user }) =>
+    listConnectionSpreadsheets(user, {
+      connectionId: input.connectionId,
+      storeId: input.storeId,
+      search: input.search ?? null,
+      pageToken: input.pageToken ?? null,
+      pageSize: input.pageSize,
+    }),
 );
 
 export const getOrderPreviewAction = storeAction(

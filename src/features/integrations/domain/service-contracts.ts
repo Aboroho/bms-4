@@ -95,6 +95,34 @@ export type SpreadsheetMetadata = {
   worksheets: WorksheetInfo[];
 };
 
+export type SpreadsheetListRequest = {
+  /** Free-text search by spreadsheet name; null/empty = browse (most recently modified first). */
+  search?: string | null;
+  /** Opaque provider cursor returned by a previous call. */
+  pageToken?: string | null;
+  /** Desired page size; providers clamp to their own bounds. */
+  pageSize?: number;
+};
+
+export type SpreadsheetListItem = {
+  spreadsheetId: string;
+  name: string;
+  /** ISO-8601 last-modified timestamp, when the provider reports one. */
+  modifiedAt: string | null;
+};
+
+export type SpreadsheetListResult = {
+  spreadsheets: SpreadsheetListItem[];
+  nextPageToken: string | null;
+  /**
+   * True when the provider could not search every location it normally
+   * would (e.g. some Shared Drives refused the query) and the returned
+   * page may be incomplete. Callers must surface this, never claim the
+   * list was exhaustive.
+   */
+  incomplete: boolean;
+};
+
 /**
  * One typed row mutation inside a workbook. Worksheets are identified by
  * their stable numeric `worksheetId`; `worksheetTitle` is the current title
@@ -129,6 +157,15 @@ export type SpreadsheetBatchMutation = SpreadsheetUpdateRowMutation | Spreadshee
 
 export type SpreadsheetService = {
   createSpreadsheet(request: { title: string }): Promise<SpreadsheetInfo>;
+  /**
+   * Lists spreadsheets visible to the connected account (read-only
+   * metadata only — never file contents). Supports name search and
+   * cursor pagination; `incomplete` reports partial search coverage
+   * instead of silently claiming all results were returned. Google
+   * implements this through Drive `files.list` filtered to Google Sheets
+   * files, excluding trashed items, including Shared Drives.
+   */
+  listSpreadsheets(request: SpreadsheetListRequest): Promise<SpreadsheetListResult>;
   listWorksheets(spreadsheetId: string): Promise<WorksheetInfo[]>;
   getSpreadsheetMetadata(spreadsheetId: string): Promise<SpreadsheetMetadata>;
   readRange(request: { spreadsheetId: string; range: string }): Promise<SpreadsheetRangeResult>;

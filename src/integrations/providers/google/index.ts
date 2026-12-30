@@ -9,6 +9,7 @@ export {
   GOOGLE_IDENTITY_SCOPES,
   GOOGLE_STORAGE_SCOPES,
   GOOGLE_SPREADSHEET_SCOPES,
+  GOOGLE_DRIVE_METADATA_READONLY_SCOPE,
   GOOGLE_AUTHORIZE_URL,
   GOOGLE_TOKEN_URL,
   GOOGLE_USERINFO_URL,
@@ -34,5 +35,5 @@ export {
   type GoogleHttpRequest,
   type GoogleHttpResponse,
 } from './http';
-export { createGoogleDriveService, type GoogleServiceDeps } from './drive';
+export { createGoogleDriveService, listGoogleSpreadsheetFiles, type GoogleServiceDeps } from './drive';
 export { createGoogleSheetsService } from './sheets';

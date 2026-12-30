@@ -10,6 +10,7 @@ import {
   createGoogleSheetsService,
   exchangeGoogleCode,
   fetchGoogleIdentity,
+  listGoogleSpreadsheetFiles,
   refreshGoogleAccessToken,
   testGoogleServiceAccess,
   type GoogleHttpClient,
@@ -75,7 +76,12 @@ describe('Google OAuth protocol', () => {
     expect(scopes).toContain('https://www.googleapis.com/auth/spreadsheets');
     // Picker support: the narrow drive.file scope is included, never unrestricted drive.
     expect(scopes).toContain('https://www.googleapis.com/auth/drive.file');
+    // Native listing support: read-only account-wide metadata (a RESTRICTED
+    // scope — requested deliberately, documented in the sync docs).
+    expect(scopes).toContain('https://www.googleapis.com/auth/drive.metadata.readonly');
     expect(scopes).not.toContain('https://www.googleapis.com/auth/drive');
+    expect(scopes).not.toContain('https://www.googleapis.com/auth/drive.readonly');
+    expect(scopes).not.toContain('https://www.googleapis.com/auth/drive.metadata');
     expect(scopes).toContain('openid');
   });
 
@@ -215,7 +221,69 @@ describe('Google Drive adapter', () => {
   });
 });
 
+describe('Google spreadsheet listing (native selector)', () => {
+  it('lists Google Sheets files only, excluding trashed items, with Shared Drives and metadata fields', async () => {
+    const { http, requests } = fakeHttp(() =>
+      jsonResponse(200, {
+        files: [
+          { id: 'sheet-1', name: 'Orders 2026', modifiedTime: '2026-12-01T10:00:00Z' },
+          { id: 'sheet-2', name: 'Archive' },
+          { id: undefined, name: 'skipped — no id' },
+        ],
+      }),
+    );
+    const result = await listGoogleSpreadsheetFiles(apiClient(http), { pageSize: 20 });
+    expect(requests[0]!.url).toContain('drive/v3/files?');
+    const params = new URL(requests[0]!.url).searchParams;
+    expect(params.get('q')).toBe(
+      "mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false",
+    );
+    expect(params.get('fields')).toBe('nextPageToken,incompleteSearch,files(id,name,modifiedTime)');
+    expect(params.get('pageSize')).toBe('20');
+    expect(params.get('supportsAllDrives')).toBe('true');
+    expect(params.get('includeItemsFromAllDrives')).toBe('true');
+    expect(params.get('orderBy')).toBe('modifiedTime desc, name');
+    expect(result.spreadsheets).toEqual([
+      { spreadsheetId: 'sheet-1', name: 'Orders 2026', modifiedAt: '2026-12-01T10:00:00Z' },
+      { spreadsheetId: 'sheet-2', name: 'Archive', modifiedAt: null },
+    ]);
+    expect(result.nextPageToken).toBeNull();
+    expect(result.incomplete).toBe(false);
+  });
+
+  it('escapes search text into the name filter and passes the cursor page token', async () => {
+    const { http, requests } = fakeHttp(() => jsonResponse(200, { files: [], nextPageToken: 'cursor-9', incompleteSearch: true }));
+    const result = await listGoogleSpreadsheetFiles(apiClient(http), {
+      search: "O'Brien \u0026 Co",
+      pageToken: 'cursor-4',
+      pageSize: 999,
+    });
+    const params = new URL(requests[0]!.url).searchParams;
+    expect(params.get('q')).toContain("name contains 'O\\'Brien & Co'");
+    expect(params.get('pageToken')).toBe('cursor-4');
+    // Clamped to the Drive maximum of 100.
+    expect(params.get('pageSize')).toBe('100');
+    // incompleteSearch must surface as `incomplete`, never silently ignored.
+    expect(result.incomplete).toBe(true);
+    expect(result.nextPageToken).toBe('cursor-9');
+  });
+
+  it('normalizes provider failures for the listing call', async () => {
+    const { http } = fakeHttp(() => jsonResponse(403, { error: { message: 'insufficientPermissions' } }));
+    await expect(listGoogleSpreadsheetFiles(apiClient(http), {})).rejects.toBeInstanceOf(IntegrationProviderError);
+  });
+});
+
 describe('Google Sheets adapter', () => {
+  it('exposes listSpreadsheets through the SpreadsheetService contract (Drive files.list)', async () => {
+    const { http, requests } = fakeHttp(() => jsonResponse(200, { files: [{ id: 'ws-1', name: 'Workbook' }] }));
+    const service = createGoogleSheetsService({ client: apiClient(http) });
+    const result = await service.listSpreadsheets({ search: 'work' });
+    expect(requests[0]!.url).toContain('drive/v3/files?');
+    expect(new URL(requests[0]!.url).searchParams.get('q')).toContain('name contains');
+    expect(result.spreadsheets[0]).toEqual({ spreadsheetId: 'ws-1', name: 'Workbook', modifiedAt: null });
+  });
+
   it('creates spreadsheets and lists worksheets', async () => {
     const { http } = fakeHttp((req) =>
       req.method === 'POST'

@@ -37,4 +37,8 @@ export type { SpreadsheetDestinationView, SpreadsheetManagerData } from './appli
 export type { WorkbookWorksheetView, WorkbookWorksheetsView } from './application/queries/get-worksheets';
 export type { OrderPreviewRow } from './application/queries/get-order-preview';
 export type { SpreadsheetSyncLogView, SpreadsheetSyncStatus } from './application/queries/get-sync-history';
-export type { AvailableConnection } from '@/features/integrations/server';
+export type {
+  AvailableConnection,
+  SpreadsheetListItem,
+  SpreadsheetListResult,
+} from '@/features/integrations/server';
