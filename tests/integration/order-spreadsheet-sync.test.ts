@@ -55,6 +55,16 @@ class FakeSheets implements SpreadsheetService {
   applyCalls = 0;
   readCalls = 0;
   failNextApplyWith: unknown = null;
+  /** Artificial latency inside apply, to widen race windows in concurrency tests. */
+  applyDelayMs = 0;
+  /** When set, applyBatchMutations blocks until this resolves (worker paused mid-write). */
+  applyGate: Promise<void> | null = null;
+  /** Invoked when an apply starts (before any gate), for test synchronization. */
+  onApplyStart: (() => void) | null = null;
+  /** Throw once when a mutation targets this worksheet title (partial-batch failures). */
+  failOnceForWorksheetTitle: string | null = null;
+  failOnceStatus = 503;
+  private failOnceUsed = false;
   private grids = new Map<string, CellValue[][]>();
 
   constructor(
@@ -132,12 +142,23 @@ class FakeSheets implements SpreadsheetService {
 
   async applyBatchMutations(request: { spreadsheetId: string; mutations: SpreadsheetBatchMutation[] }) {
     this.applyCalls += 1;
+    this.onApplyStart?.();
+    if (this.applyGate) await this.applyGate;
+    if (this.applyDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.applyDelayMs));
     if (this.failNextApplyWith) {
       const failure = this.failNextApplyWith;
       this.failNextApplyWith = null;
       throw failure;
     }
     for (const mutation of request.mutations) {
+      if (
+        !this.failOnceUsed &&
+        this.failOnceForWorksheetTitle &&
+        mutation.worksheetTitle === this.failOnceForWorksheetTitle
+      ) {
+        this.failOnceUsed = true;
+        throw Object.assign(new Error('Simulated provider failure'), { providerStatus: this.failOnceStatus });
+      }
       const rows = this.rows(request.spreadsheetId, mutation.worksheetTitle);
       if (mutation.type === 'updateRow') {
         const target = mutation.row - 1;
@@ -307,6 +328,18 @@ async function outboxRow(orderId: string, scopeKey = '') {
   return prisma.orderSpreadsheetSyncOutbox.findUnique({
     where: { orderId_scopeKey: { orderId, scopeKey } },
   });
+}
+
+function latch() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+async function expireOutboxLease(orderId: string, scopeKey = '') {
+  await prisma.$executeRaw`UPDATE "OrderSpreadsheetSyncOutbox" SET "leaseUntil" = CURRENT_TIMESTAMP - interval '1 second' WHERE "orderId" = ${orderId} AND "scopeKey" = ${scopeKey}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -767,5 +800,502 @@ describe('failure parking and revival', () => {
     expect(fake.grid()).toHaveLength(3);
     expect(fake.grid()[0]![0]).toBe('Weekly report notes');
     expect(fake.grid()[2]![0]).toBe(order.code);
+  });
+});
+
+const HEADER_ROW = ['Order code', 'Customer', 'Status', 'Collectable'];
+
+describe('independent scoped generations', () => {
+  it('historical generation 8 for A does not suppress a later ordinary update', async () => {
+    const store = await createStore(prisma);
+    const order = await makeOrder(store.id, 'Original Name');
+    const destA = await enableDestinationDirectly(store.id, { connectionId: 'conn-a', spreadsheetId: 'wb-a' });
+    const destB = await enableDestinationDirectly(store.id, { connectionId: 'conn-b', spreadsheetId: 'wb-b' });
+    const fakeA = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const fakeB = new FakeSheets('wb-b', 'Book wb-b', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fakeA, 'conn-b': fakeB });
+
+    // Eight destination-scoped historical runs for A only.
+    for (let i = 0; i < 8; i += 1) {
+      await triggerHistoricalSync(admin, { storeId: store.id, destinationId: destA.id });
+      await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    }
+    const stateA = await prisma.orderSpreadsheetSyncState.findUnique({
+      where: { destinationId_orderId: { destinationId: destA.id, orderId: order.id } },
+    });
+    expect(stateA?.lastSyncedScopedGeneration).toBe(BigInt(8));
+    expect(stateA?.lastSyncedGeneration).toBe(BigInt(0));
+    // A's historical runs never touched B.
+    expect(fakeB.grid()).toHaveLength(1);
+    expect(
+      await prisma.orderSpreadsheetSyncState.findUnique({
+        where: { destinationId_orderId: { destinationId: destB.id, orderId: order.id } },
+      }),
+    ).toBeNull();
+
+    // Ordinary update: the all-destinations generation starts low (independent
+    // of A's scoped generation 8) and must still synchronize everywhere.
+    await prisma.order.update({ where: { id: order.id }, data: { customerName: 'Renamed Buyer' } });
+    const normalRow = await outboxRow(order.id, '');
+    expect(normalRow).not.toBeNull();
+    expect(normalRow!.generation).toBeLessThan(BigInt(8));
+
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fakeA.grid()[1]![1]).toBe('Renamed Buyer'); // updated, not skipped
+    expect(fakeB.grid()[1]![1]).toBe('Renamed Buyer'); // appended with latest data
+    expect(fakeA.grid()).toHaveLength(2);
+    expect(fakeB.grid()).toHaveLength(2);
+  });
+
+  it('repeated historical sync does not suppress later ordinary changes', async () => {
+    const store = await createStore(prisma);
+    const dest = await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id, 'First Name');
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()[1]![1]).toBe('First Name');
+
+    await triggerHistoricalSync(admin, { storeId: store.id, destinationId: dest.id });
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    await triggerHistoricalSync(admin, { storeId: store.id, destinationId: dest.id });
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+
+    await prisma.order.update({ where: { id: order.id }, data: { customerName: 'Later Name' } });
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![1]).toBe('Later Name');
+  });
+
+  it('configuration change re-syncs with the new mapping instead of skipping as already synced', async () => {
+    const store = await createStore(prisma);
+    const dest = await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id, 'Sheet Customer');
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()[1]![1]).toBe('Sheet Customer');
+
+    const editedMappings = MAPPINGS.map((m) =>
+      m.columnIndex === 1 ? { ...m, template: '{{customer.name}} (synced)' } : m,
+    );
+    await saveDestination(
+      admin,
+      {
+        storeId: store.id,
+        destinationId: dest.id,
+        connectionId: 'conn-a',
+        spreadsheetId: 'wb-a',
+        worksheetId: 0,
+        headerRow: 1,
+        dataStartRow: 2,
+        matchingColumnIndex: 0,
+        mappings: editedMappings,
+      },
+      { service: fake },
+    );
+
+    await prisma.order.update({ where: { id: order.id }, data: { customerPhone: '01812345678' } });
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![1]).toBe('Sheet Customer (synced)');
+  });
+});
+
+describe('concurrent workers', () => {
+  it('normal and destination-scoped rows for the same order+destination never duplicate the row', async () => {
+    const store = await createStore(prisma);
+    const dest = await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id); // ordinary ('') row queued by trigger
+    await triggerHistoricalSync(admin, { storeId: store.id, destinationId: dest.id }); // scoped row
+
+    const gate = latch();
+    const started = latch();
+    fake.applyGate = gate.promise;
+    fake.onApplyStart = () => started.resolve();
+
+    const first = processOrderSpreadsheetOutbox({ limit: 1, resolveService: resolver });
+    await started.promise;
+
+    // Second worker claims the scoped row but must defer on the
+    // order+destination lock instead of racing a second append.
+    const second = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(second.deferred).toBe(1);
+    expect(fake.grid()).toHaveLength(1); // first write still gated
+
+    gate.resolve();
+    expect((await first).completed).toBe(1);
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+
+    expect(fake.grid()).toHaveLength(2); // exactly ONE data row
+    expect(fake.grid()[1]![0]).toBe(order.code);
+  });
+
+  it('two overlapping workers cannot both claim and write the same queue row', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id);
+
+    const gate = latch();
+    const started = latch();
+    fake.applyGate = gate.promise;
+    fake.onApplyStart = () => started.resolve();
+
+    const first = processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    await started.promise;
+    const second = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(second.claimed).toBe(0);
+
+    gate.resolve();
+    await first;
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![0]).toBe(order.code);
+  });
+
+  it('different orders process concurrently without deferring onto each other', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    fake.applyDelayMs = 30;
+    const resolver = resolverFor({ 'conn-a': fake });
+    await makeOrder(store.id, 'Order One');
+    await makeOrder(store.id, 'Order Two');
+
+    const [r1, r2] = await Promise.all([
+      processOrderSpreadsheetOutbox({ limit: 1, resolveService: resolver }),
+      processOrderSpreadsheetOutbox({ limit: 1, resolveService: resolver }),
+    ]);
+    expect(r1.deferred + r2.deferred).toBe(0);
+    expect(r1.completed + r2.completed).toBe(2);
+    expect(fake.grid()).toHaveLength(3);
+  });
+
+  it('different destinations for the same order process concurrently', async () => {
+    const store = await createStore(prisma);
+    const order = await makeOrder(store.id);
+    const destA = await enableDestinationDirectly(store.id, { connectionId: 'conn-a', spreadsheetId: 'wb-a' });
+    const destB = await enableDestinationDirectly(store.id, { connectionId: 'conn-b', spreadsheetId: 'wb-b' });
+    const fakeA = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const fakeB = new FakeSheets('wb-b', 'Book wb-b', [ordersWorksheet()], [HEADER_ROW]);
+    fakeA.applyDelayMs = 30;
+    fakeB.applyDelayMs = 30;
+    const resolver = resolverFor({ 'conn-a': fakeA, 'conn-b': fakeB });
+    await triggerHistoricalSync(admin, { storeId: store.id, destinationId: destA.id });
+    await triggerHistoricalSync(admin, { storeId: store.id, destinationId: destB.id });
+
+    const [ra, rb] = await Promise.all([
+      processOrderSpreadsheetOutbox({ limit: 1, resolveService: resolver }),
+      processOrderSpreadsheetOutbox({ limit: 1, resolveService: resolver }),
+    ]);
+    expect(ra.deferred + rb.deferred).toBe(0);
+    expect(ra.completed + rb.completed).toBe(2);
+    expect(fakeA.grid()).toHaveLength(2);
+    expect(fakeB.grid()).toHaveLength(2);
+    expect(fakeA.grid()[1]![0]).toBe(order.code);
+    expect(fakeB.grid()[1]![0]).toBe(order.code);
+  });
+});
+
+describe('partial Google write recovery', () => {
+  function archiveWorksheet(): WorksheetInfo {
+    return { sheetId: 1, title: 'Archive', index: 1, rowCount: 1000, columnCount: 26 };
+  }
+
+  async function setupTwoWorksheets() {
+    const store = await createStore(prisma);
+    const destA = await enableDestinationDirectly(store.id, {
+      connectionId: 'conn-a',
+      spreadsheetId: 'wb-a',
+      worksheetId: 0,
+      worksheetTitle: 'Orders',
+    });
+    const destB = await enableDestinationDirectly(store.id, {
+      connectionId: 'conn-a',
+      spreadsheetId: 'wb-a',
+      worksheetId: 1,
+      worksheetTitle: 'Archive',
+    });
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet(), archiveWorksheet()], [HEADER_ROW]);
+    fake.seed('Archive', [HEADER_ROW]);
+    return { store, destA, destB, fake, resolver: resolverFor({ 'conn-a': fake }) };
+  }
+
+  it('append partial success: A recorded successful, B failed, retry completes B without duplicating A', async () => {
+    const { store, destA, destB, fake, resolver } = await setupTwoWorksheets();
+    fake.failOnceForWorksheetTitle = 'Archive';
+    fake.failOnceStatus = 503;
+    const order = await makeOrder(store.id);
+
+    const first = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(first.failed).toBe(1);
+    expect(fake.grid('Orders')).toHaveLength(2);
+    expect(fake.grid('Archive')).toHaveLength(1);
+
+    const stateA = await prisma.orderSpreadsheetSyncState.findUnique({
+      where: { destinationId_orderId: { destinationId: destA.id, orderId: order.id } },
+    });
+    const stateB = await prisma.orderSpreadsheetSyncState.findUnique({
+      where: { destinationId_orderId: { destinationId: destB.id, orderId: order.id } },
+    });
+    expect(stateA?.lastError).toBeNull();
+    expect(stateA?.lastSyncedOrderCode).toBe(order.code);
+    expect(stateB?.lastError).not.toBeNull();
+
+    const retried = await retryFailedSync(admin, { storeId: store.id, destinationId: destB.id });
+    expect(retried.requeued).toBe(1);
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+
+    expect(fake.grid('Archive')).toHaveLength(2);
+    expect(fake.grid('Archive')[1]![0]).toBe(order.code);
+    expect(fake.grid('Orders')).toHaveLength(2); // A not appended again
+  });
+
+  it('update partial success: Orders updates, Archive fails, retry updates Archive only', async () => {
+    const { store, destA, destB, fake, resolver } = await setupTwoWorksheets();
+    const order = await makeOrder(store.id, 'Sheet Customer');
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid('Orders')[1]![1]).toBe('Sheet Customer');
+    expect(fake.grid('Archive')[1]![1]).toBe('Sheet Customer');
+
+    fake.failOnceForWorksheetTitle = 'Archive';
+    fake.failOnceStatus = 500;
+    await prisma.order.update({ where: { id: order.id }, data: { customerName: 'Updated Buyer' } });
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+
+    expect(fake.grid('Orders')[1]![1]).toBe('Updated Buyer');
+    expect(fake.grid('Archive')[1]![1]).toBe('Sheet Customer'); // stale until retry
+    const stateA = await prisma.orderSpreadsheetSyncState.findUnique({
+      where: { destinationId_orderId: { destinationId: destA.id, orderId: order.id } },
+    });
+    const stateB = await prisma.orderSpreadsheetSyncState.findUnique({
+      where: { destinationId_orderId: { destinationId: destB.id, orderId: order.id } },
+    });
+    expect(stateA?.lastError).toBeNull();
+    expect(stateB?.lastError).not.toBeNull();
+
+    await retryFailedSync(admin, { storeId: store.id, destinationId: destB.id });
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid('Archive')[1]![1]).toBe('Updated Buyer');
+    expect(fake.grid('Orders')).toHaveLength(2);
+    expect(fake.grid('Archive')).toHaveLength(2);
+  });
+});
+
+describe('retry lease safety', () => {
+  async function setupScopedFailure() {
+    const store = await createStore(prisma);
+    const order = await makeOrder(store.id);
+    const dest = await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    await triggerHistoricalSync(admin, { storeId: store.id, destinationId: dest.id });
+    fake.failNextApplyWith = Object.assign(new Error('Quota exceeded'), { providerStatus: 429 });
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    await expireOutboxLease(order.id, dest.id);
+    return { store, order, dest, fake, resolver };
+  }
+
+  it('retry during an active scoped lease preserves the lease and defers behind it', async () => {
+    const { store, order, dest, fake, resolver } = await setupScopedFailure();
+
+    const gate = latch();
+    const started = latch();
+    fake.applyGate = gate.promise;
+    fake.onApplyStart = () => started.resolve();
+    const worker = processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    await started.promise;
+
+    const leased = await outboxRow(order.id, dest.id);
+    expect(leased?.leaseToken).not.toBeNull();
+    expect(leased?.generation).toBe(BigInt(1));
+
+    const retried = await retryFailedSync(admin, { storeId: store.id, destinationId: dest.id });
+    expect(retried.requeued).toBe(1);
+    expect(retried.deferred).toBe(1);
+    const afterRetry = await outboxRow(order.id, dest.id);
+    expect(afterRetry?.leaseToken).toBe(leased!.leaseToken);
+    expect(afterRetry?.leaseUntil?.getTime()).toBe(leased!.leaseUntil!.getTime());
+    expect(afterRetry?.generation).toBe(BigInt(2));
+
+    gate.resolve();
+    await worker;
+    const afterWorker = await outboxRow(order.id, dest.id);
+    expect(afterWorker?.isPending).toBe(true); // generation 2 still to process
+    expect(afterWorker?.leaseToken).toBeNull();
+
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![0]).toBe(order.code);
+  });
+
+  it('retry clears an expired lease so the work is immediately claimable', async () => {
+    const { store, order, dest, fake, resolver } = await setupScopedFailure();
+    await prisma.$executeRaw`
+      UPDATE "OrderSpreadsheetSyncOutbox"
+      SET "leaseToken" = 'stale-token', "leaseUntil" = CURRENT_TIMESTAMP - interval '1 minute'
+      WHERE "orderId" = ${order.id} AND "scopeKey" = ${dest.id}`;
+
+    const retried = await retryFailedSync(admin, { storeId: store.id, destinationId: dest.id });
+    expect(retried.requeued).toBe(1);
+    expect(retried.deferred).toBe(0);
+    expect((await outboxRow(order.id, dest.id))?.leaseToken).toBeNull();
+
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![0]).toBe(order.code);
+  });
+
+  it('two simultaneous retries bump generation twice and never steal the active lease', async () => {
+    const { store, order, dest } = await setupScopedFailure();
+    await prisma.$executeRaw`
+      UPDATE "OrderSpreadsheetSyncOutbox"
+      SET "leaseToken" = 'active-token', "leaseUntil" = CURRENT_TIMESTAMP + interval '5 minutes'
+      WHERE "orderId" = ${order.id} AND "scopeKey" = ${dest.id}`;
+    const genBefore = (await outboxRow(order.id, dest.id))!.generation;
+
+    const [a, b] = await Promise.all([
+      retryFailedSync(admin, { storeId: store.id, destinationId: dest.id }),
+      retryFailedSync(admin, { storeId: store.id, destinationId: dest.id }),
+    ]);
+    expect(a.requeued).toBe(1);
+    expect(b.requeued).toBe(1);
+    expect(a.deferred).toBe(1);
+    expect(b.deferred).toBe(1);
+
+    const row = await outboxRow(order.id, dest.id);
+    expect(row?.generation).toBe(genBefore + BigInt(2));
+    expect(row?.leaseToken).toBe('active-token');
+  });
+
+  it('retrying destination A never requeues B and never erases successful state', async () => {
+    const store = await createStore(prisma);
+    const destA = await enableDestinationDirectly(store.id, { connectionId: 'conn-a', spreadsheetId: 'wb-a' });
+    const destB = await enableDestinationDirectly(store.id, { connectionId: 'conn-b', spreadsheetId: 'wb-b' });
+    const fakeA = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const fakeB = new FakeSheets('wb-b', 'Book wb-b', [ordersWorksheet()], [HEADER_ROW]);
+    fakeB.failNextApplyWith = Object.assign(new Error('Quota exceeded'), { providerStatus: 429 });
+    const resolver = resolverFor({ 'conn-a': fakeA, 'conn-b': fakeB });
+    const order = await makeOrder(store.id);
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+
+    const stateA = await prisma.orderSpreadsheetSyncState.findUnique({
+      where: { destinationId_orderId: { destinationId: destA.id, orderId: order.id } },
+    });
+    expect(stateA?.lastSyncedOrderCode).toBe(order.code);
+    expect(stateA?.lastError).toBeNull();
+
+    expect((await retryFailedSync(admin, { storeId: store.id, destinationId: destA.id })).requeued).toBe(0);
+    expect(await outboxRow(order.id, destA.id)).toBeNull();
+
+    const stateAAfter = await prisma.orderSpreadsheetSyncState.findUnique({
+      where: { destinationId_orderId: { destinationId: destA.id, orderId: order.id } },
+    });
+    expect(stateAAfter?.lastSyncedOrderCode).toBe(order.code);
+    expect(stateAAfter?.lastError).toBeNull();
+
+    expect((await retryFailedSync(admin, { storeId: store.id, destinationId: destB.id })).requeued).toBe(1);
+    expect(await outboxRow(order.id, destB.id)).not.toBeNull();
+    expect(await outboxRow(order.id, destA.id)).toBeNull();
+  });
+});
+
+describe('stale worker generation guards', () => {
+  it('a stale worker permanent failure cannot park the newer generation', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id, 'First Name');
+    const genAtClaim = (await outboxRow(order.id))!.generation;
+
+    const gate = latch();
+    const started = latch();
+    fake.applyGate = gate.promise;
+    fake.onApplyStart = () => started.resolve();
+    fake.failNextApplyWith = Object.assign(new Error('Forbidden'), { providerStatus: 403 });
+    const worker = processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    await started.promise;
+
+    await prisma.order.update({ where: { id: order.id }, data: { customerName: 'Second Name' } });
+    expect((await outboxRow(order.id))?.generation).toBe(genAtClaim + BigInt(1));
+
+    gate.resolve();
+    await worker; // permanent failure against the OLD snapshot
+
+    const after = await outboxRow(order.id);
+    expect(after?.parkedAt).toBeNull(); // newer generation NOT parked
+    expect(after?.isPending).toBe(true);
+    expect(after?.generation).toBe(genAtClaim + BigInt(1));
+
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![1]).toBe('Second Name');
+  });
+
+  it('a stale worker success cannot complete the newer generation', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id, 'First Name');
+    const genAtClaim = (await outboxRow(order.id))!.generation;
+
+    const gate = latch();
+    const started = latch();
+    fake.applyGate = gate.promise;
+    fake.onApplyStart = () => started.resolve();
+    const worker = processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    await started.promise;
+
+    await prisma.order.update({ where: { id: order.id }, data: { customerName: 'Second Name' } });
+    gate.resolve();
+    await worker;
+
+    const after = await outboxRow(order.id);
+    expect(after?.isPending).toBe(true); // newer generation still pending
+    expect(after?.generation).toBe(genAtClaim + BigInt(1));
+    expect(after?.processedGeneration).toBe(genAtClaim);
+    expect(after?.leaseToken).toBeNull();
+    expect(fake.grid()[1]![1]).toBe('First Name'); // stale snapshot was written
+
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![1]).toBe('Second Name');
+  });
+
+  it('a stale worker retryable release leaves the newer generation immediately claimable', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [HEADER_ROW]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id, 'First Name');
+    const genAtClaim = (await outboxRow(order.id))!.generation;
+
+    const gate = latch();
+    const started = latch();
+    fake.applyGate = gate.promise;
+    fake.onApplyStart = () => started.resolve();
+    fake.failNextApplyWith = Object.assign(new Error('Quota exceeded'), { providerStatus: 429 });
+    const worker = processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    await started.promise;
+
+    await prisma.order.update({ where: { id: order.id }, data: { customerName: 'Second Name' } });
+    gate.resolve();
+    await worker;
+
+    const after = await outboxRow(order.id);
+    expect(after?.generation).toBe(genAtClaim + BigInt(1));
+    expect(after?.isPending).toBe(true);
+    expect(after?.leaseToken).toBeNull();
+    expect(after?.leaseUntil === null || after!.leaseUntil! <= new Date()).toBe(true);
+
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![1]).toBe('Second Name');
   });
 });

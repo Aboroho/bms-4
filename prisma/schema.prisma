@@ -4006,7 +4006,17 @@ model OrderSpreadsheetSyncState {
   orderId              String
   order                Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
   lastSyncedOrderCode  String?  @db.VarChar(30)
+  /// All-destinations-scope (scopeKey '') queue generation last processed
+  /// successfully for this destination. Independent from the scoped counter
+  /// below — queue generations from different scopes are never compared.
   lastSyncedGeneration BigInt   @default(0)
+  /// Destination-scoped queue (scopeKey = destinationId; historical sync and
+  /// targeted retries) generation last processed successfully.
+  lastSyncedScopedGeneration BigInt @default(0)
+  /// Latest order snapshot stamp (max Order/OrderLine updatedAt) successfully
+  /// written. Guards shared fields (code/config/error) against stale workers:
+  /// a worker may only stamp state for a snapshot at least this fresh.
+  lastSyncedOrderUpdatedAt DateTime? @db.Timestamptz(3)
   configVersion        Int      @default(1)
   lastSyncedAt         DateTime? @db.Timestamptz(3)
   lastError            String?  @db.VarChar(500)

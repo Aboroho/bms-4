@@ -1,6 +1,7 @@
 import 'server-only';
 
 import { randomUUID } from 'node:crypto';
+import { Client } from 'pg';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import {
@@ -46,6 +47,8 @@ export type ProcessOutboxResult = {
   conflicts: number;
   /** Rows parked this run (permanent/attention/conflict — manual fix required). */
   parked: number;
+  /** Rows deferred this run because another worker holds the order+destination lock. */
+  deferred: number;
 };
 
 type ClaimedRow = { orderId: string; scopeKey: string; generation: bigint; attempts: number };
@@ -94,31 +97,49 @@ async function claimOutbox(limit: number, leaseToken: string, leaseSeconds: numb
   );
 }
 
+/**
+ * Completes the exact generation this worker claimed. The lease-token check
+ * proves no other worker owns the row; the generation check (via CASE) means
+ * a worker that processed generation N can never mark a newer generation
+ * N+1 done — but it may clear its own lease so N+1 becomes claimable at once.
+ * All checks happen atomically in this one UPDATE.
+ */
 async function markOutboxDone(orderId: string, scopeKey: string, generation: bigint, leaseToken: string): Promise<void> {
   await prisma.$executeRaw(Prisma.sql`
     UPDATE "OrderSpreadsheetSyncOutbox"
     SET "processedGeneration" = GREATEST("processedGeneration", ${generation}),
-        "isPending" = ("generation" > ${generation}),
+        "isPending" = CASE WHEN "generation" = ${generation} THEN false ELSE "isPending" END,
         "leaseToken" = NULL,
         "leaseUntil" = NULL,
-        "lastError" = NULL,
+        "lastError" = CASE WHEN "generation" = ${generation} THEN NULL ELSE "lastError" END,
         "updatedAt" = CURRENT_TIMESTAMP
     WHERE "orderId" = ${orderId} AND "scopeKey" = ${scopeKey} AND "leaseToken" = ${leaseToken}
   `);
 }
 
+/**
+ * Releases the lease back for retry. Only the lease holder (token match) can
+ * release. The backoff and error code apply only when the row still holds
+ * the exact generation this worker claimed; if a newer generation arrived
+ * meanwhile, the lease is simply cleared (no backoff, no error stamp) so the
+ * newer work is eligible immediately.
+ */
 async function releaseOutbox(
   orderId: string,
   scopeKey: string,
   leaseToken: string,
+  generation: bigint,
   delaySeconds: number,
   errorCode: string,
 ): Promise<void> {
   await prisma.$executeRaw(Prisma.sql`
     UPDATE "OrderSpreadsheetSyncOutbox"
     SET "leaseToken" = NULL,
-        "leaseUntil" = CURRENT_TIMESTAMP + make_interval(secs => ${delaySeconds}),
-        "lastError" = ${errorCode},
+        "leaseUntil" = CASE
+          WHEN "generation" = ${generation}
+          THEN CURRENT_TIMESTAMP + make_interval(secs => ${delaySeconds})
+          ELSE CURRENT_TIMESTAMP END,
+        "lastError" = CASE WHEN "generation" = ${generation} THEN ${errorCode} ELSE "lastError" END,
         "updatedAt" = CURRENT_TIMESTAMP
     WHERE "orderId" = ${orderId} AND "scopeKey" = ${scopeKey} AND "leaseToken" = ${leaseToken}
   `);
@@ -131,19 +152,27 @@ async function releaseOutbox(
  * until a manual retry, a fixing configuration change, or a fresh order
  * change revives them.
  */
+/**
+ * Parks only the exact generation this worker claimed. A stale worker that
+ * processed generation N must never park a newer generation N+1 (even when
+ * the enqueue preserved its lease token): the CASE leaves parkedAt/
+ * parkReason untouched for newer generations, while still clearing the
+ * stale worker's own lease so N+1 is claimable immediately.
+ */
 async function parkOutbox(
   orderId: string,
   scopeKey: string,
   leaseToken: string,
+  generation: bigint,
   reasonCode: string,
 ): Promise<void> {
   await prisma.$executeRaw(Prisma.sql`
     UPDATE "OrderSpreadsheetSyncOutbox"
-    SET "parkedAt" = CURRENT_TIMESTAMP,
-        "parkReason" = ${reasonCode},
+    SET "parkedAt" = CASE WHEN "generation" = ${generation} THEN CURRENT_TIMESTAMP ELSE "parkedAt" END,
+        "parkReason" = CASE WHEN "generation" = ${generation} THEN ${reasonCode} ELSE "parkReason" END,
         "leaseToken" = NULL,
         "leaseUntil" = NULL,
-        "lastError" = ${reasonCode},
+        "lastError" = CASE WHEN "generation" = ${generation} THEN ${reasonCode} ELSE "lastError" END,
         "updatedAt" = CURRENT_TIMESTAMP
     WHERE "orderId" = ${orderId} AND "scopeKey" = ${scopeKey} AND "leaseToken" = ${leaseToken}
   `);
@@ -165,6 +194,117 @@ type DestinationOutcome =
   | { destinationId: string; status: 'SUCCESS'; operation: 'APPEND' | 'UPDATE' }
   | { destinationId: string; status: 'FAILURE' | 'CONFLICT'; operation: 'APPEND' | 'UPDATE' | 'CONFLICT'; error: ClassifiedSyncError };
 
+async function loadEnabledDestinations(storeId: string, scopeKey: string): Promise<DestinationRow[]> {
+  // Scope '' = every enabled destination (normal order changes); a
+  // destination id = only that destination (targeted historical sync or
+  // targeted retry). A removed/disabled target simply drains the row.
+  const destinationRows = await prisma.orderSpreadsheetDestination.findMany({
+    where: {
+      isEnabled: true,
+      ...(scopeKey ? { id: scopeKey } : {}),
+      profile: { storeId, enabled: true },
+    },
+    select: {
+      id: true,
+      connectionId: true,
+      spreadsheetId: true,
+      spreadsheetTitle: true,
+      worksheetId: true,
+      worksheetTitle: true,
+      dataStartRow: true,
+      matchingColumnIndex: true,
+      mappings: true,
+      configVersion: true,
+      profile: { select: { storeId: true } },
+    },
+  });
+  return destinationRows.map((row) => ({
+    id: row.id,
+    connectionId: row.connectionId,
+    spreadsheetId: row.spreadsheetId,
+    spreadsheetTitle: row.spreadsheetTitle,
+    worksheetId: row.worksheetId,
+    worksheetTitle: row.worksheetTitle,
+    dataStartRow: row.dataStartRow,
+    matchingColumnIndex: row.matchingColumnIndex,
+    mappings: parseMappings(row.mappings) ?? [],
+    configVersion: row.configVersion,
+    storeId: row.profile.storeId,
+  }));
+}
+
+/**
+ * Cross-worker serialization at the (order, destination) level.
+ *
+ * Two different outbox rows (all-destinations scope and a destination-scoped
+ * row) for the same order can both target the same destination. Row leases
+ * alone cannot stop both workers from locating "no row yet" and appending a
+ * duplicate. A PostgreSQL session-level advisory lock per
+ * (orderId, destinationId) key closes that race across processes, scopes,
+ * overlapping crons, and manual retries.
+ *
+ * The lock lives on a dedicated `pg` connection owned by one
+ * `processOrderSpreadsheetOutbox` invocation (advisory locks are
+ * per-session, so sharing a connection between concurrent invocations would
+ * defeat the exclusion). No database transaction is held open during Google
+ * calls — the session lock is independent of any transaction, state writes
+ * commit per destination on the Prisma pool, and a crashed worker's locks
+ * die with its connection, so nothing can wedge permanently. Acquisition is
+ * try-lock only: contention defers the lease instead of blocking or
+ * deadlocking (keys are always acquired in sorted order anyway).
+ */
+type DestinationLockHandle = { release: () => Promise<void> };
+
+function destinationLockKey(orderId: string, destinationId: string): string {
+  return `bms-sheet-sync:${orderId}:${destinationId}`;
+}
+
+function lockConnectionString(): string | null {
+  const raw = process.env.DATABASE_URL;
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    url.searchParams.delete('schema');
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
+async function tryAcquireDestinationLocks(
+  client: Client,
+  keys: string[],
+): Promise<DestinationLockHandle | null> {
+  const acquired: string[] = [];
+  try {
+    for (const key of keys) {
+      const res = await client.query<{ locked: boolean }>(
+        'SELECT pg_try_advisory_lock(hashtextextended($1, 0)) AS locked',
+        [key],
+      );
+      if (!res.rows[0]?.locked) {
+        for (const held of acquired) {
+          await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [held]).catch(() => undefined);
+        }
+        return null;
+      }
+      acquired.push(key);
+    }
+  } catch {
+    return null;
+  }
+  let released = false;
+  return {
+    release: async () => {
+      if (released) return;
+      released = true;
+      for (const key of acquired) {
+        await client.query('SELECT pg_advisory_unlock(hashtextextended($1, 0))', [key]).catch(() => undefined);
+      }
+    },
+  };
+}
+
 export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOptions = {}): Promise<ProcessOutboxResult> {
   const limit = options.limit ?? 25;
   const leaseSeconds = options.leaseSeconds ?? DEFAULT_LEASE_SECONDS;
@@ -172,7 +312,36 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     options.resolveService ?? (({ connectionId, storeId }) => getSpreadsheetServiceForSystem({ connectionId, storeId }));
   const leaseToken = randomUUID();
   const claimed = await claimOutbox(limit, leaseToken, leaseSeconds);
-  const result: ProcessOutboxResult = { claimed: claimed.length, completed: 0, failed: 0, conflicts: 0, parked: 0 };
+  const result: ProcessOutboxResult = { claimed: claimed.length, completed: 0, failed: 0, conflicts: 0, parked: 0, deferred: 0 };
+
+  // One dedicated pg connection per invocation for advisory locks (locks are
+  // per-session; concurrent invocations must never share one). Created
+  // lazily; if it breaks mid-run its locks die with the connection and the
+  // rest of this invocation defers instead of risking unsynchronized writes.
+  const lockClientRef: { client: Client | null } = { client: null };
+  let lockClientBroken = false;
+  const ensureLockClient = async (): Promise<Client | null> => {
+    if (lockClientBroken) return null;
+    if (lockClientRef.client) return lockClientRef.client;
+    const connectionString = lockConnectionString();
+    if (!connectionString) {
+      lockClientBroken = true;
+      return null;
+    }
+    try {
+      const client = new Client({ connectionString });
+      client.on('error', () => {
+        lockClientBroken = true;
+        if (lockClientRef.client === client) lockClientRef.client = null;
+      });
+      await client.connect();
+      lockClientRef.client = client;
+      return client;
+    } catch {
+      lockClientBroken = true;
+      return null;
+    }
+  };
 
   const recordLog = async (input: {
     destination: DestinationRow;
@@ -201,86 +370,152 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
       .catch(() => undefined);
   };
 
+  // State recording is snapshot-stamp-guarded and atomic: a worker that
+  // processed an older snapshot can never overwrite state recorded from a
+  // newer snapshot (code, config version, or error), and per-scope generation
+  // counters only move forward (GREATEST). The two counters are independent:
+  // lastSyncedGeneration tracks the all-destinations scope, while
+  // lastSyncedScopedGeneration tracks destination-scoped queue rows — queue
+  // generations from different scopes are never compared against each other.
   const recordStateError = async (destination: DestinationRow, snapshot: LoadedOrderSnapshot, error: ClassifiedSyncError) => {
-    await prisma.orderSpreadsheetSyncState
-      .upsert({
-        where: { destinationId_orderId: { destinationId: destination.id, orderId: snapshot.orderId } },
-        create: {
-          destinationId: destination.id,
-          orderId: snapshot.orderId,
-          // lastSyncedOrderCode means "last code successfully written to the
-          // sheet" — a failed attempt must never stamp it, or the row
-          // locator would mistake an unsynced code for a deleted row.
-          lastSyncedOrderCode: null,
-          lastSyncedGeneration: BigInt(0),
-          configVersion: destination.configVersion,
-          lastError: error.message,
-        },
-        update: { lastError: error.message },
-      })
+    await prisma
+      .$executeRaw(Prisma.sql`
+        INSERT INTO "OrderSpreadsheetSyncState" (
+          "id", "destinationId", "orderId", "lastSyncedOrderCode",
+          "lastSyncedGeneration", "lastSyncedScopedGeneration", "configVersion",
+          "lastSyncedOrderUpdatedAt", "lastError", "createdAt", "updatedAt"
+        ) VALUES (
+          ${randomUUID()}, ${destination.id}, ${snapshot.orderId}, NULL,
+          0, 0, ${destination.configVersion}, NULL, ${error.message},
+          CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+        )
+        ON CONFLICT ("destinationId", "orderId") DO UPDATE SET
+          "lastError" = CASE
+            WHEN "OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt" IS NULL
+              OR ${snapshot.updatedAt} >= "OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt"
+            THEN ${error.message}
+            ELSE "OrderSpreadsheetSyncState"."lastError" END,
+          "updatedAt" = CURRENT_TIMESTAMP
+      `)
       .catch(() => undefined);
   };
 
+  const recordStateSuccess = async (
+    destination: DestinationRow,
+    snapshot: LoadedOrderSnapshot,
+    lease: ClaimedRow,
+  ) => {
+    const scoped = lease.scopeKey !== '';
+    await prisma
+      .$executeRaw(Prisma.sql`
+        INSERT INTO "OrderSpreadsheetSyncState" (
+          "id", "destinationId", "orderId", "lastSyncedOrderCode",
+          "lastSyncedGeneration", "lastSyncedScopedGeneration", "configVersion",
+          "lastSyncedOrderUpdatedAt", "lastSyncedAt", "lastError", "createdAt", "updatedAt"
+        ) VALUES (
+          ${randomUUID()}, ${destination.id}, ${snapshot.orderId}, ${snapshot.code},
+          ${scoped ? 0 : lease.generation}, ${scoped ? lease.generation : 0},
+          ${destination.configVersion}, ${snapshot.updatedAt}, CURRENT_TIMESTAMP, NULL,
+          CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+        )
+        ON CONFLICT ("destinationId", "orderId") DO UPDATE SET
+          "lastSyncedOrderCode" = CASE
+            WHEN "OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt" IS NULL
+              OR ${snapshot.updatedAt} >= "OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt"
+            THEN ${snapshot.code}
+            ELSE "OrderSpreadsheetSyncState"."lastSyncedOrderCode" END,
+          "lastSyncedGeneration" = CASE
+            WHEN NOT ${scoped}
+            THEN GREATEST("OrderSpreadsheetSyncState"."lastSyncedGeneration", ${lease.generation})
+            ELSE "OrderSpreadsheetSyncState"."lastSyncedGeneration" END,
+          "lastSyncedScopedGeneration" = CASE
+            WHEN ${scoped}
+            THEN GREATEST("OrderSpreadsheetSyncState"."lastSyncedScopedGeneration", ${lease.generation})
+            ELSE "OrderSpreadsheetSyncState"."lastSyncedScopedGeneration" END,
+          "configVersion" = GREATEST("OrderSpreadsheetSyncState"."configVersion", ${destination.configVersion}),
+          "lastSyncedOrderUpdatedAt" = GREATEST("OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt", ${snapshot.updatedAt}),
+          "lastSyncedAt" = CASE
+            WHEN "OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt" IS NULL
+              OR ${snapshot.updatedAt} >= "OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt"
+            THEN CURRENT_TIMESTAMP
+            ELSE "OrderSpreadsheetSyncState"."lastSyncedAt" END,
+          "lastError" = CASE
+            WHEN "OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt" IS NULL
+              OR ${snapshot.updatedAt} >= "OrderSpreadsheetSyncState"."lastSyncedOrderUpdatedAt"
+            THEN NULL
+            ELSE "OrderSpreadsheetSyncState"."lastError" END,
+          "updatedAt" = CURRENT_TIMESTAMP
+      `)
+      .catch(() => undefined);
+  };
+
+  try {
   for (let index = 0; index < claimed.length; index += 1) {
     const lease = claimed[index]!;
     if (options.deadlineAtMs && Date.now() > options.deadlineAtMs) {
       // Release this and every remaining claim untouched (lease already
       // expired semantics: leaseUntil = now) so the next run picks them up.
       for (const remaining of claimed.slice(index)) {
-        await releaseOutbox(remaining.orderId, remaining.scopeKey, leaseToken, 0, 'worker-deadline').catch(() => undefined);
+        await releaseOutbox(remaining.orderId, remaining.scopeKey, leaseToken, remaining.generation, 0, 'worker-deadline').catch(() => undefined);
       }
       break;
     }
 
-    const snapshot = await loadOrderSnapshot(prisma, lease.orderId).catch(() => null);
-    if (!snapshot) {
+    const snapshotAtClaim = await loadOrderSnapshot(prisma, lease.orderId).catch(() => null);
+    if (!snapshotAtClaim) {
       // Order no longer exists: never touch external rows; just drain.
       await markOutboxDone(lease.orderId, lease.scopeKey, lease.generation, leaseToken).catch(() => undefined);
       result.completed += 1;
       continue;
     }
 
-    // Scope '' = every enabled destination (normal order changes); a
-    // destination id = only that destination (targeted historical sync or
-    // targeted retry). A removed/disabled target simply drains the row.
-    const destinationRows = await prisma.orderSpreadsheetDestination.findMany({
-      where: {
-        isEnabled: true,
-        ...(lease.scopeKey ? { id: lease.scopeKey } : {}),
-        profile: { storeId: snapshot.storeId, enabled: true },
-      },
-      select: {
-        id: true,
-        connectionId: true,
-        spreadsheetId: true,
-        spreadsheetTitle: true,
-        worksheetId: true,
-        worksheetTitle: true,
-        dataStartRow: true,
-        matchingColumnIndex: true,
-        mappings: true,
-        configVersion: true,
-        profile: { select: { storeId: true } },
-      },
-    });
-    const destinations: DestinationRow[] = destinationRows.map((row) => ({
-      id: row.id,
-      connectionId: row.connectionId,
-      spreadsheetId: row.spreadsheetId,
-      spreadsheetTitle: row.spreadsheetTitle,
-      worksheetId: row.worksheetId,
-      worksheetTitle: row.worksheetTitle,
-      dataStartRow: row.dataStartRow,
-      matchingColumnIndex: row.matchingColumnIndex,
-      mappings: parseMappings(row.mappings) ?? [],
-      configVersion: row.configVersion,
-      storeId: row.profile.storeId,
-    }));
+    const destinationsAtClaim = await loadEnabledDestinations(snapshotAtClaim.storeId, lease.scopeKey);
+    if (destinationsAtClaim.length === 0) {
+      // No enabled destination for this scope (disabled/removed/none
+      // configured): drain without touching Google.
+      await markOutboxDone(lease.orderId, lease.scopeKey, lease.generation, leaseToken).catch(() => undefined);
+      result.completed += 1;
+      continue;
+    }
+
+    // Serialize per (order, destination) across scopes and workers before
+    // reading or writing any spreadsheet. Contention defers this lease
+    // (short delay, the holding worker will finish and a later cron run
+    // completes ours) instead of risking duplicate appends.
+    const lockKeys = destinationsAtClaim
+      .map((destination) => destinationLockKey(lease.orderId, destination.id))
+      .sort();
+    const lockClient = await ensureLockClient();
+    const locks = lockClient ? await tryAcquireDestinationLocks(lockClient, lockKeys) : null;
+    if (!locks) {
+      await releaseOutbox(lease.orderId, lease.scopeKey, leaseToken, lease.generation, 0, 'destination-lock-busy').catch(() => undefined);
+      result.deferred += 1;
+      continue;
+    }
+
+    try {
+    // Reload the snapshot and destination configuration under the lock so
+    // the values and configVersion we act on are the freshest possible and
+    // cannot be races against another worker writing the same destination.
+    const snapshot = await loadOrderSnapshot(prisma, lease.orderId).catch(() => null);
+    if (!snapshot) {
+      await markOutboxDone(lease.orderId, lease.scopeKey, lease.generation, leaseToken).catch(() => undefined);
+      result.completed += 1;
+      continue;
+    }
+    const destinations = await loadEnabledDestinations(snapshot.storeId, lease.scopeKey);
 
     const states = destinations.length
       ? await prisma.orderSpreadsheetSyncState.findMany({
           where: { orderId: snapshot.orderId, destinationId: { in: destinations.map((d) => d.id) } },
-          select: { destinationId: true, lastSyncedOrderCode: true, lastSyncedGeneration: true, configVersion: true, lastError: true },
+          select: {
+            destinationId: true,
+            lastSyncedOrderCode: true,
+            lastSyncedGeneration: true,
+            lastSyncedScopedGeneration: true,
+            configVersion: true,
+            lastError: true,
+          },
         })
       : [];
     const stateByDestination = new Map(states.map((s) => [s.destinationId, s]));
@@ -289,10 +524,20 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     const pending = destinations.filter((destination) => {
       const state = stateByDestination.get(destination.id);
       // Already succeeded for this exact generation + configuration: a
-      // retry must not repeat this destination.
+      // retry must not repeat this destination. The generation compared is
+      // the counter for THIS lease's scope only — scoped and all-destinations
+      // generations are independent and must never be compared to each other
+      // (a historical sync reaching generation 8 must not suppress a later
+      // ordinary update at generation 2).
+      const counter = !state
+        ? null
+        : lease.scopeKey
+          ? state.lastSyncedScopedGeneration
+          : state.lastSyncedGeneration;
       return !(
         state &&
-        state.lastSyncedGeneration >= lease.generation &&
+        counter !== null &&
+        counter >= lease.generation &&
         state.configVersion === destination.configVersion &&
         state.lastSyncedOrderCode === snapshot.code &&
         state.lastError === null
@@ -391,8 +636,14 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
         continue;
       }
 
-      const mutations: SpreadsheetBatchMutation[] = [];
-      const planned = new Map<string, { destination: DestinationRow; title: string; operation: 'APPEND' | 'UPDATE' }>();
+      // Apply ONE mutation per destination and record that destination's
+      // outcome immediately after its own Google call. A single batch
+      // spanning destinations would turn the first failure into a false
+      // failure for destinations already written — and their retry would
+      // then collide with the row they themselves wrote. Per-destination
+      // calls make every outcome exact: successes stay recorded, only the
+      // failed destination is retried. Bounded by the destinations per
+      // order, like the per-mutation appends already were.
       for (let i = 0; i < resolvable.length; i += 1) {
         const { destination, title } = resolvable[i]!;
         const state = stateByDestination.get(destination.id);
@@ -406,66 +657,59 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
           await failDestination(destination, location.error, 'CONFLICT');
           continue;
         }
+
+        let mutation: SpreadsheetBatchMutation;
+        let operation: 'APPEND' | 'UPDATE';
         try {
           if (location.action === 'append') {
             const row = buildAppendRow(sortMappings(destination.mappings), snapshot.values);
-            mutations.push({
+            mutation = {
               type: 'appendRow',
               worksheetId: destination.worksheetId,
               worksheetTitle: title,
               startColumnIndex: row.startColumnIndex,
               startRow: destination.dataStartRow,
               values: row.values,
-            });
-            planned.set(destination.id, { destination, title, operation: 'APPEND' });
+            };
+            operation = 'APPEND';
           } else {
-            mutations.push({
+            mutation = {
               type: 'updateRow',
               worksheetId: destination.worksheetId,
               worksheetTitle: title,
               row: location.row,
               cells: buildMappedCells(destination.mappings, snapshot.values),
-            });
-            planned.set(destination.id, { destination, title, operation: 'UPDATE' });
+            };
+            operation = 'UPDATE';
           }
         } catch (error) {
           await failDestination(destination, classifySyncError(error), 'UPDATE');
+          continue;
         }
-      }
-      if (planned.size === 0) continue;
 
-      try {
-        await service.applyBatchMutations({ spreadsheetId: first.spreadsheetId, mutations });
-      } catch (error) {
-        const classified = classifySyncError(error);
-        for (const { destination, operation } of planned.values()) {
-          await failDestination(destination, classified, operation);
-        }
-        continue;
-      }
-
-      for (const { destination, operation } of planned.values()) {
-        await prisma.orderSpreadsheetSyncState
-          .upsert({
-            where: { destinationId_orderId: { destinationId: destination.id, orderId: snapshot.orderId } },
-            create: {
-              destinationId: destination.id,
-              orderId: snapshot.orderId,
-              lastSyncedOrderCode: snapshot.code,
-              lastSyncedGeneration: lease.generation,
-              configVersion: destination.configVersion,
-              lastSyncedAt: new Date(),
-              lastError: null,
-            },
-            update: {
-              lastSyncedOrderCode: snapshot.code,
-              lastSyncedGeneration: lease.generation,
-              configVersion: destination.configVersion,
-              lastSyncedAt: new Date(),
-              lastError: null,
-            },
+        // Final guard against configuration races: never write to a
+        // destination disabled (or whose profile was disabled) after this
+        // lease loaded it. The destination records no outcome and the lease
+        // drains; re-enabling revives parked work and fresh order changes
+        // re-enqueue through the triggers.
+        const stillEnabled = await prisma.orderSpreadsheetDestination
+          .findUnique({
+            where: { id: destination.id },
+            select: { isEnabled: true, profile: { select: { enabled: true } } },
           })
-          .catch(() => undefined);
+          .catch(() => null);
+        if (!stillEnabled?.isEnabled || !stillEnabled.profile.enabled) {
+          continue;
+        }
+
+        try {
+          await service.applyBatchMutations({ spreadsheetId: first.spreadsheetId, mutations: [mutation] });
+        } catch (error) {
+          await failDestination(destination, classifySyncError(error), operation);
+          continue;
+        }
+
+        await recordStateSuccess(destination, snapshot, lease);
         outcomes.set(destination.id, { destinationId: destination.id, status: 'SUCCESS', operation });
         await recordLog({ destination, snapshot, outcome: 'SUCCESS', operation, attempts: lease.attempts });
       }
@@ -483,14 +727,28 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     } else if (failures.some((f) => f.error.kind === 'RETRYABLE')) {
       // At least one destination may recover on its own: back off and retry.
       const delay = retryDelaySeconds('RETRYABLE', lease.attempts) + Math.floor(Math.random() * 10);
-      await releaseOutbox(lease.orderId, lease.scopeKey, leaseToken, delay, failures[0]!.error.code).catch(() => undefined);
+      await releaseOutbox(lease.orderId, lease.scopeKey, leaseToken, lease.generation, delay, failures[0]!.error.code).catch(() => undefined);
     } else {
       // Every remaining failure is permanent, attention-required, or a
       // conflict: park instead of retrying hourly forever. Successful
       // destinations keep their state, so a later revival skips them.
-      await parkOutbox(lease.orderId, lease.scopeKey, leaseToken, failures[0]!.error.code).catch(() => undefined);
+      await parkOutbox(lease.orderId, lease.scopeKey, leaseToken, lease.generation, failures[0]!.error.code).catch(() => undefined);
       result.parked += 1;
     }
+    } catch {
+      // Unexpected worker failure outside per-destination handling (e.g. a
+      // database error while loading state): release this lease with backoff
+      // and keep draining the batch. Destinations already written keep their
+      // recorded success, so the retry only repeats unfinished work.
+      const delay = retryDelaySeconds('RETRYABLE', lease.attempts) + Math.floor(Math.random() * 10);
+      await releaseOutbox(lease.orderId, lease.scopeKey, leaseToken, lease.generation, delay, 'WORKER_ERROR').catch(() => undefined);
+      result.failed += 1;
+    } finally {
+      await locks.release();
+    }
+  }
+  } finally {
+    await lockClientRef.client?.end().catch(() => undefined);
   }
 
   return result;

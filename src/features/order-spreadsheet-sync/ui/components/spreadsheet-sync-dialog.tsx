@@ -185,7 +185,13 @@ export function SpreadsheetSyncDialog(props: {
     try {
       const response = await retrySpreadsheetSyncAction({ storeId, destinationId: destination.id });
       if (!response.ok) throw new Error(response.error);
-      toast.success(`${response.data.requeued} order${response.data.requeued === 1 ? '' : 's'} queued for retry.`);
+      if (response.data.deferred > 0) {
+        toast.success(
+          `${response.data.deferred} order${response.data.deferred === 1 ? '' : 's'} currently syncing — retry queued right after the current attempt.`,
+        );
+      } else {
+        toast.success(`${response.data.requeued} order${response.data.requeued === 1 ? '' : 's'} queued for retry.`);
+      }
       await reload();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Retry could not be queued.');

@@ -18,13 +18,19 @@ import type { SessionUser } from '@/lib/auth/session';
  * also revives parked rows (permanent/attention/conflict failures wait
  * here until a human fixes the cause and retries, or adjusts configuration).
  *
+ * Lease safety: a retry NEVER clears an unexpired worker lease. The
+ * generation is bumped atomically (so the retry runs right after the active
+ * attempt finishes the older generation) while the lease token/until are
+ * preserved by CASE; expired leases are cleared and immediately claimable.
+ * Such in-flight orders are reported back as `deferred`, not as completed.
+ *
  * Store-wide retry applies the same rule per enabled destination.
  * Disabled destinations/profiles are never retried: re-enable first.
  */
 export async function retryFailedSync(
   user: SessionUser,
   input: { storeId: string; destinationId?: string | null },
-): Promise<{ requeued: number }> {
+): Promise<{ requeued: number; deferred: number }> {
   requireStorePermission(user, input.storeId, 'orders.spreadsheet.manage');
 
   let destinationIds: string[];
@@ -55,6 +61,7 @@ export async function retryFailedSync(
   }
 
   let requeued = 0;
+  let deferred = 0;
   for (const destinationId of destinationIds) {
     requeued += await prisma.$executeRaw(Prisma.sql`
       INSERT INTO "OrderSpreadsheetSyncOutbox" (
@@ -71,11 +78,30 @@ export async function retryFailedSync(
         "isPending" = true,
         "parkedAt" = NULL,
         "parkReason" = NULL,
-        "leaseToken" = NULL,
-        "leaseUntil" = NULL,
+        "leaseToken" = CASE
+          WHEN "OrderSpreadsheetSyncOutbox"."leaseUntil" > CURRENT_TIMESTAMP
+          THEN "OrderSpreadsheetSyncOutbox"."leaseToken" ELSE NULL END,
+        "leaseUntil" = CASE
+          WHEN "OrderSpreadsheetSyncOutbox"."leaseUntil" > CURRENT_TIMESTAMP
+          THEN "OrderSpreadsheetSyncOutbox"."leaseUntil" ELSE NULL END,
         "lastError" = NULL,
         "updatedAt" = CURRENT_TIMESTAMP
     `);
+    // Orders whose scoped row is currently leased by a worker: the retry is
+    // safely queued behind the active attempt (generation bumped above, lease
+    // preserved atomically by the CASE) rather than stealing the lease and
+    // racing a duplicate write. Reported separately so the UI never claims
+    // such retries already ran.
+    const deferredRows = await prisma.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
+      SELECT COUNT(*) AS count
+      FROM "OrderSpreadsheetSyncOutbox" AS queue
+      JOIN "OrderSpreadsheetSyncState" AS state
+        ON state."orderId" = queue."orderId" AND state."destinationId" = ${destinationId}
+      WHERE queue."scopeKey" = ${destinationId}
+        AND queue."leaseUntil" > CURRENT_TIMESTAMP
+        AND state."lastError" IS NOT NULL
+    `);
+    deferred += Number(deferredRows[0]?.count ?? 0);
   }
 
   await recordActivity(prisma, user, {
@@ -84,7 +110,7 @@ export async function retryFailedSync(
     entityType: 'OrderSpreadsheetDestination',
     entityId: input.destinationId ?? undefined,
     storeId: input.storeId,
-    afterData: { requeued, destinationId: input.destinationId ?? null },
+    afterData: { requeued, deferred, destinationId: input.destinationId ?? null },
   });
-  return { requeued };
+  return { requeued, deferred };
 }
