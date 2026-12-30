@@ -199,8 +199,14 @@ export async function splitLineTx(
       : money(dec(line.discountValue).minus(movedDiscountValue ?? 0))
     : null;
   const movedCounter = (value: number) => Math.min(moved, Math.max(0, Math.round((value * moved) / line.quantity)));
-  const movedReturned = movedCounter(line.returnedQuantity);
-  const movedExchanged = movedCounter(line.exchangedQuantity);
+  let movedReturned = movedCounter(line.returnedQuantity);
+  let movedExchanged = movedCounter(line.exchangedQuantity);
+  // The two active commitments together can never exceed the moved quantity;
+  // keep the partition internally consistent even when rounding both shares.
+  while (movedReturned + movedExchanged > moved) {
+    if (movedReturned >= movedExchanged) movedReturned -= 1;
+    else movedExchanged -= 1;
+  }
 
   await tx.orderLine.update({
     where: { id: line.id },
@@ -410,25 +416,43 @@ export async function applyLineTransitions(
       });
     }
 
-    if (request.targetStatus === 'RETURN_PROCESSING') {
-      await tx.orderLine.update({ where: { id: targetLineId }, data: { returnedQuantity: line.returnedQuantity + request.quantity } });
-    }
-    if (request.targetStatus === 'EXCHANGE_PROCESSING') {
-      await tx.orderLine.update({ where: { id: targetLineId }, data: { exchangedQuantity: line.exchangedQuantity + request.quantity } });
-    }
-    if (
-      request.targetStatus === 'RETURNED' || request.targetStatus === 'DAMAGED' || request.targetStatus === 'LOST' ||
-      (request.targetStatus === 'DELIVERED' && line.status === 'RETURN_PROCESSING')
-    ) {
-      await tx.orderLine.update({
+    /*
+     * Returned/exchanged counters track the units CURRENTLY committed to an
+     * active return or exchange workflow on a line: entering processing
+     * increments them, and every exit (Returned/Damaged/Lost, or the
+     * correction back to Delivered) decrements. They are NOT lifetime totals.
+     *
+     * The adjustment must be derived from the target line AFTER any split
+     * above: splitLineTx has already apportioned the pre-split counters
+     * between the retained and moved rows, so writing values computed from
+     * the caller's pre-split `line` would overwrite that partition with
+     * stale totals (e.g. a restored Delivered unit would keep the returned
+     * count of the units that stayed in processing).
+     */
+    const returnedDelta =
+      request.targetStatus === 'RETURN_PROCESSING'
+        ? request.quantity
+        : request.targetStatus === 'RETURNED' || request.targetStatus === 'DAMAGED' || request.targetStatus === 'LOST' ||
+            (request.targetStatus === 'DELIVERED' && line.status === 'RETURN_PROCESSING')
+          ? -request.quantity
+          : 0;
+    const exchangedDelta =
+      request.targetStatus === 'EXCHANGE_PROCESSING'
+        ? request.quantity
+        : request.targetStatus === 'DELIVERED' && line.status === 'EXCHANGE_PROCESSING'
+          ? -request.quantity
+          : 0;
+    if (returnedDelta !== 0 || exchangedDelta !== 0) {
+      const current = await tx.orderLine.findUniqueOrThrow({
         where: { id: targetLineId },
-        data: { returnedQuantity: Math.max(0, line.returnedQuantity - request.quantity) },
+        select: { returnedQuantity: true, exchangedQuantity: true },
       });
-    }
-    if (request.targetStatus === 'DELIVERED' && line.status === 'EXCHANGE_PROCESSING') {
       await tx.orderLine.update({
         where: { id: targetLineId },
-        data: { exchangedQuantity: Math.max(0, line.exchangedQuantity - request.quantity) },
+        data: {
+          ...(returnedDelta !== 0 ? { returnedQuantity: Math.max(0, current.returnedQuantity + returnedDelta) } : {}),
+          ...(exchangedDelta !== 0 ? { exchangedQuantity: Math.max(0, current.exchangedQuantity + exchangedDelta) } : {}),
+        },
       });
     }
 

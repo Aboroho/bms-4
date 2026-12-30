@@ -1,8 +1,10 @@
 import 'server-only';
 
 
+import { Prisma } from '@prisma/client';
 import { recordActivity } from '@/lib/activity';
 import { prisma, type Tx } from '@/lib/db';
+import { withTransaction } from '@/lib/db-utils';
 import { nextDocumentNumber } from '@/lib/documents';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
@@ -61,7 +63,7 @@ export async function createAccountingBatch(user: SessionUser, raw: unknown): Pr
     throw new ValidationError('Select at least one eligible record for the batch.');
   }
 
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'accounting-batch.create');
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true, deletedAt: true } });
     if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
@@ -111,6 +113,55 @@ export async function createAccountingBatch(user: SessionUser, raw: unknown): Pr
       },
       select: { id: true, reference: true },
     });
+
+    /*
+     * Canonical lock order (this batch's row is already locked by the insert
+     * above): AccountingBatch → PaymentBatch → Expense, each in id order —
+     * the same order finalization uses. Hold the locks, then re-validate
+     * every source so a concurrent resync, attach, or edit that raced the
+     * unlocked pre-checks above cannot slip an ineligible record in; the
+     * conditional attach below remains the final guard.
+     */
+    for (const paymentBatchId of [...input.paymentBatchIds].sort()) {
+      if (!(await lockPaymentBatchRow(tx, paymentBatchId))) throw new NotFoundError('Payment batch');
+    }
+    if (input.expenseIds.length > 0) {
+      await tx.$queryRaw`
+        SELECT "id" FROM "Expense" WHERE "id" IN (${Prisma.join([...input.expenseIds].sort())}) ORDER BY "id" FOR UPDATE
+      `;
+    }
+    if (input.paymentBatchIds.length > 0) {
+      const lockedBatches = await tx.paymentBatch.findMany({
+        where: { id: { in: input.paymentBatchIds } },
+        select: { id: true, storeId: true, accountingBatchId: true, isResolved: true, staleOrderCount: true, _count: { select: { orders: true } } },
+      });
+      for (const batchId of input.paymentBatchIds) {
+        const batch = lockedBatches.find((candidate) => candidate.id === batchId);
+        if (!batch) throw new NotFoundError('Payment batch');
+        if (batch.storeId !== input.storeId) {
+          throw new ConflictError('Every selected payment batch must belong to the chosen store.');
+        }
+        if (batch.accountingBatchId) {
+          throw new ConflictError('One or more selected payment batches are already part of another accounting batch.');
+        }
+        if (batch._count.orders === 0) throw new ConflictError('A payment batch with no orders cannot be accounted.');
+        if (!batch.isResolved) throw new ConflictError('A payment batch with an unresolved profit/loss cannot be accounted.');
+        if (batch.staleOrderCount > 0) throw new ConflictError('A payment batch with stale snapshots must be re-synced before it can be accounted.');
+      }
+    }
+    if (input.expenseIds.length > 0) {
+      const lockedExpenses = await tx.expense.findMany({
+        where: { id: { in: input.expenseIds } },
+        select: { id: true, storeId: true, accountingBatchId: true, accountingStatus: true },
+      });
+      for (const expenseId of input.expenseIds) {
+        const expense = lockedExpenses.find((candidate) => candidate.id === expenseId);
+        if (!expense) throw new NotFoundError('Expense');
+        if (expense.storeId !== input.storeId) throw new ConflictError('Every selected expense must belong to the chosen store.');
+        if (expense.accountingStatus !== 'NOT_ACCOUNTED') throw new ConflictError('An accounted expense cannot be added to a batch.');
+        if (expense.accountingBatchId) throw new ConflictError('One or more selected expenses are already part of another accounting batch.');
+      }
+    }
 
     const paymentBatchResult = input.paymentBatchIds.length === 0 ? { count: 0 } : await tx.paymentBatch.updateMany({
       where: { id: { in: input.paymentBatchIds }, accountingBatchId: null, storeId: input.storeId },
@@ -175,7 +226,7 @@ async function assertBatchPermissionFromRaw(
 export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string; profitLossAmount: string }> {
   await assertBatchPermissionFromRaw(user, raw, 'accounting_batches.finalize');
   const input = accountingBatchIdSchema.parse(raw);
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const before = await tx.accountingBatch.findUnique({
       where: { id: input.batchId },
       select: { id: true, reference: true, accountingPeriod: true, accountingStatus: true, storeId: true },
@@ -288,7 +339,7 @@ export async function finalizeAccountingBatch(user: SessionUser, raw: unknown): 
 export async function reopenAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string; released: { paymentBatchIds: string[]; expenseIds: string[] } }> {
   await assertBatchPermissionFromRaw(user, raw, 'accounting_batches.revert');
   const input = reverseAccountingBatchSchema.parse(raw);
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true, storeId: true } });
     if (!before) throw new NotFoundError('Accounting batch');
     if (!canInStore(user, before.storeId, 'accounting_batches.revert')) throw new ForbiddenError('You need the "accounting_batches.revert" permission in that store for this action.');
@@ -363,7 +414,7 @@ export const reverseAccountingBatch = reopenAccountingBatch;
 export async function deleteAccountingBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string }> {
   await assertBatchPermissionFromRaw(user, raw, 'accounting_batches.delete');
   const input = deleteAccountingBatchSchema.parse(raw);
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const before = await tx.accountingBatch.findUnique({ where: { id: input.batchId }, select: { id: true, reference: true, accountingStatus: true, storeId: true } });
     if (!before) throw new NotFoundError('Accounting batch');
     if (!canInStore(user, before.storeId, 'accounting_batches.delete')) throw new ForbiddenError('You need the "accounting_batches.delete" permission in that store for this action.');

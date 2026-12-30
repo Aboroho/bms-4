@@ -166,10 +166,20 @@ async function restoreCancelledExchangeLineTx(
   line: { id: string; stockItemId: string; status: OrderLineStatus; quantity: number; exchangedQuantity: number },
   reason: string,
 ): Promise<void> {
-  if (line.status !== 'EXCHANGE_PROCESSING') {
+  /*
+   * Re-read the line at restore time: the counter decrement below must be
+   * derived from the line's current persisted values, never from a snapshot
+   * taken earlier in the transaction (another link or transition may have
+   * already restored part of this line).
+   */
+  const current = await tx.orderLine.findUnique({
+    where: { id: line.id },
+    select: { id: true, stockItemId: true, status: true, quantity: true, exchangedQuantity: true },
+  });
+  if (!current || current.status !== 'EXCHANGE_PROCESSING') {
     throw new DomainError('The linked original quantity is no longer in exchange processing.', 'NOT_IN_EXCHANGE');
   }
-  if (line.quantity !== link.quantity || line.exchangedQuantity < link.quantity) {
+  if (current.quantity !== link.quantity || current.exchangedQuantity < link.quantity) {
     throw new DomainError('The linked exchange quantity no longer matches its original line.', 'EXCHANGE_LINE_MISMATCH');
   }
 
@@ -205,7 +215,7 @@ async function restoreCancelledExchangeLineTx(
   const transitStoreId = link.transitStoreId ?? original.storeId;
   if (
     movements.length !== 1 ||
-    movements[0]!.stockItemId !== line.stockItemId ||
+    movements[0]!.stockItemId !== current.stockItemId ||
     movements[0]!.quantity !== link.quantity ||
     movements[0]!.sourceStoreId !== original.storeId ||
     movements[0]!.destinationStoreId !== transitStoreId
@@ -220,10 +230,10 @@ async function restoreCancelledExchangeLineTx(
     { actorId: user.id, actorName: user.name, referenceLabel: original.code },
   );
   await tx.orderLine.update({
-    where: { id: line.id },
+    where: { id: current.id },
     data: {
       status: 'DELIVERED',
-      exchangedQuantity: Math.max(0, line.exchangedQuantity - link.quantity),
+      exchangedQuantity: Math.max(0, current.exchangedQuantity - link.quantity),
       transitStoreId: null,
     },
   });

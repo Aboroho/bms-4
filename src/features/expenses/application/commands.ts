@@ -3,10 +3,10 @@ import { recordActivity } from '@/lib/activity';
 
 import { ForbiddenError } from '@/lib/errors';
 import { prisma } from '@/lib/db';
-import { isUniqueConstraintError } from '@/lib/db-utils';
+import { isUniqueConstraintError, withTransaction } from '@/lib/db-utils';
 import { ConflictError, NotFoundError, ValidationError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
-import { refreshAccountingBatchSummary } from '@/features/financials/server';
+import { lockAccountingBatchRow, refreshAccountingBatchSummary } from '@/features/financials/server';
 import { deleteExpenseSchema, validatedCreateExpenseSchema, validatedUpdateExpenseSchema } from '@/features/expenses/schemas/expenses.schema';
 import { EXPENSE_SELECT, ExpenseRecord } from './queries';
 import { canInStore } from '@/lib/auth/authorize';
@@ -69,7 +69,7 @@ export async function updateExpense(user: SessionUser, raw: unknown): Promise<Ex
   await validateStore(input.storeId);
   await validateSalaryUser(input.salaryUserId ?? null);
 
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const current = await tx.expense.findUnique({ where: { id: input.expenseId }, select: EXPENSE_SELECT });
     if (!current) throw new NotFoundError('Expense');
     // The expense's current store and its destination store must both grant
@@ -79,8 +79,22 @@ export async function updateExpense(user: SessionUser, raw: unknown): Promise<Ex
       throw new ForbiddenError('You need the "expenses.edit" permission in that store to manage expenses.');
     }
     assertMutable(current);
+    // Canonical lock order: AccountingBatch → PaymentBatch → Expense. When
+    // the expense already belongs to an accounting batch, lock that parent
+    // BEFORE mutating the expense row, so a concurrent finalize (which
+    // locks AccountingBatch → … → Expense) cannot deadlock against the
+    // summary refresh below. Then re-read and verify the attachment did
+    // not change while the locks were being taken.
+    if (current.accountingBatchId) {
+      await lockAccountingBatchRow(tx, current.accountingBatchId);
+    }
+    const fresh = await tx.expense.findUniqueOrThrow({ where: { id: current.id }, select: EXPENSE_SELECT });
+    if (fresh.accountingBatchId !== current.accountingBatchId) {
+      throw new ConflictError('This expense was attached to or detached from an accounting batch while it was being edited. Nothing was changed; try again.');
+    }
+    assertMutable(fresh);
     const changed = await tx.expense.updateMany({
-      where: { id: current.id, accountingStatus: 'NOT_ACCOUNTED' },
+      where: { id: fresh.id, accountingStatus: 'NOT_ACCOUNTED' },
       data: {
         type: input.type,
         amount: input.amount,
@@ -92,7 +106,7 @@ export async function updateExpense(user: SessionUser, raw: unknown): Promise<Ex
       },
     });
     if (changed.count !== 1) throw new ConflictError('This expense was accounted while it was being edited. Reload before trying again.');
-    const updated = await tx.expense.findUniqueOrThrow({ where: { id: current.id }, select: EXPENSE_SELECT });
+    const updated = await tx.expense.findUniqueOrThrow({ where: { id: fresh.id }, select: EXPENSE_SELECT });
     await recordActivity(tx, user, {
       module: 'expenses',
       action: 'EXPENSE_UPDATED',
@@ -100,24 +114,34 @@ export async function updateExpense(user: SessionUser, raw: unknown): Promise<Ex
       entityId: updated.id,
       reason: input.notes,
       storeId: updated.storeId,
-      beforeData: { type: current.type, amount: current.amount.toString(), notes: current.notes, salaryUserId: current.salaryUserId, storeId: current.storeId },
+      beforeData: { type: fresh.type, amount: fresh.amount.toString(), notes: fresh.notes, salaryUserId: fresh.salaryUserId, storeId: fresh.storeId },
       afterData: { type: updated.type, amount: updated.amount.toString(), notes: updated.notes, salaryUserId: updated.salaryUserId, storeId: updated.storeId },
     });
-    if (current.accountingBatchId) await refreshAccountingBatchSummary(tx, current.accountingBatchId);
+    if (fresh.accountingBatchId) await refreshAccountingBatchSummary(tx, fresh.accountingBatchId);
     return updated;
   });
 }
 
 export async function deleteExpense(user: SessionUser, raw: unknown): Promise<void> {
   const input = deleteExpenseSchema.parse(raw);
-  await prisma.$transaction(async (tx) => {
+  await withTransaction(async (tx) => {
     const current = await tx.expense.findUnique({ where: { id: input.expenseId }, select: EXPENSE_SELECT });
     if (!current) throw new NotFoundError('Expense');
     if (!canInStore(user, current.storeId, 'expenses.delete')) {
       throw new ForbiddenError('You need the "expenses.delete" permission in that store to manage expenses.');
     }
     assertMutable(current);
-    const deleted = await tx.expense.deleteMany({ where: { id: current.id, accountingStatus: 'NOT_ACCOUNTED' } });
+    // Same canonical order as updateExpense: lock the parent accounting
+    // batch before the expense row (see there), then verify under lock.
+    if (current.accountingBatchId) {
+      await lockAccountingBatchRow(tx, current.accountingBatchId);
+    }
+    const fresh = await tx.expense.findUniqueOrThrow({ where: { id: current.id }, select: EXPENSE_SELECT });
+    if (fresh.accountingBatchId !== current.accountingBatchId) {
+      throw new ConflictError('This expense was attached to or detached from an accounting batch while it was being deleted. Nothing was changed; try again.');
+    }
+    assertMutable(fresh);
+    const deleted = await tx.expense.deleteMany({ where: { id: fresh.id, accountingStatus: 'NOT_ACCOUNTED' } });
     if (deleted.count !== 1) throw new ConflictError('This expense was accounted while it was being deleted.');
     await recordActivity(tx, user, {
       module: 'expenses',
@@ -128,7 +152,7 @@ export async function deleteExpense(user: SessionUser, raw: unknown): Promise<vo
       reason: current.notes,
       beforeData: { type: current.type, amount: current.amount.toString(), notes: current.notes, salaryUserId: current.salaryUserId, storeId: current.storeId },
     });
-    if (current.accountingBatchId) await refreshAccountingBatchSummary(tx, current.accountingBatchId);
+    if (fresh.accountingBatchId) await refreshAccountingBatchSummary(tx, fresh.accountingBatchId);
   });
 }
 

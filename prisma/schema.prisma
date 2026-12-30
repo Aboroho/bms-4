@@ -2364,9 +2364,17 @@ model OrderLine {
   productCostSnapshot Decimal?        @db.Decimal(14, 2)
   costSnapshotAt      DateTime?       @db.Timestamptz(3)
 
-  /// Cumulative units of this line that entered return processing (drives the returnable balance).
+  /// Units of this line CURRENTLY committed to an active return workflow:
+  /// incremented when units enter RETURN_PROCESSING, decremented when the
+  /// return completes (RETURNED/DAMAGED/LOST) or is cancelled back to
+  /// DELIVERED. An active-commitment counter, NOT a lifetime total; a line
+  /// split partitions it between the resulting rows (drives the returnable
+  /// balance: quantity - returnedQuantity - exchangedQuantity).
   returnedQuantity   Int                 @default(0)
-  /// Cumulative units linked to an exchange (drives the exchangeable balance).
+  /// Units of this line CURRENTLY committed to an active exchange workflow:
+  /// incremented when units enter EXCHANGE_PROCESSING, decremented when the
+  /// exchange is cancelled back to DELIVERED. Completion (EXCHANGED) is
+  /// terminal and deliberately leaves the committed quantity in place.
   exchangedQuantity  Int                 @default(0)
   /// Store that physically holds the units while they are in transit / awaiting receipt.
   transitStoreId     String?

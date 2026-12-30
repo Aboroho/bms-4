@@ -3,6 +3,7 @@ import 'server-only';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { businessDayRange } from '@/lib/dates';
+import { money } from '@/lib/money';
 import type { ReportFilters, ReportRange } from '../../report-engine';
 
 /**
@@ -13,6 +14,13 @@ import type { ReportFilters, ReportRange } from '../../report-engine';
  * "demand units" are positive-quantity lines that were not returned;
  * "realised units/revenue" are DELIVERED/EXCHANGED positive lines only.
  * Aggregation runs in PostgreSQL grouped by the snapshot region.
+ *
+ * The two grouping modes aggregate in SQL at their own grain and apply the
+ * 200-row cap only AFTER aggregation and ordering: district mode groups by
+ * district directly, so district totals stay complete no matter how many
+ * upazilas a district contains. (Aggregating by upazila first and summing
+ * a truncated result in JavaScript silently dropped districts' tail
+ * upazilas — and forced revenue through binary floats.)
  */
 export type RegionalDemandRow = {
   region: string;
@@ -25,7 +33,7 @@ export type RegionalDemandRow = {
 
 type RegionalAggregateRow = {
   district: string;
-  upazila: string;
+  upazila?: string | null;
   orders: bigint | number;
   demand_units: bigint | number;
   realised_units: bigint | number;
@@ -49,10 +57,11 @@ export async function getRegionalProductDemand(
   if (filters.channel) parts.push(Prisma.sql`o."channel" = ${filters.channel}::"OrderChannel"`);
   if (input.productId) parts.push(Prisma.sql`si."productId" = ${input.productId}`);
 
+  const byUpazila = input.groupBy === 'upazila';
   const rows = await prisma.$queryRaw<Array<RegionalAggregateRow>>(Prisma.sql`
     SELECT
       COALESCE(NULLIF(o."deliveryDistrict", ''), 'Unknown') AS district,
-      COALESCE(NULLIF(o."deliveryUpazila", ''), 'Unknown') AS upazila,
+      ${byUpazila ? Prisma.sql`COALESCE(NULLIF(o."deliveryUpazila", ''), 'Unknown') AS upazila,` : Prisma.empty}
       COUNT(DISTINCT o."id") AS orders,
       COALESCE(SUM(CASE WHEN l."status" <> ${'RETURNED'}::"OrderLineStatus" AND l."quantity" > 0 THEN l."quantity" ELSE 0 END), 0) AS demand_units,
       COALESCE(SUM(CASE WHEN l."status" IN (${'DELIVERED'}::"OrderLineStatus", ${'EXCHANGED'}::"OrderLineStatus") AND l."quantity" > 0 THEN l."quantity" ELSE 0 END), 0) AS realised_units,
@@ -61,40 +70,17 @@ export async function getRegionalProductDemand(
     JOIN "Order" o ON o."id" = l."orderId"
     LEFT JOIN "StockItem" si ON si."id" = l."stockItemId"
     WHERE ${Prisma.join(parts, ' AND ')}
-    GROUP BY district, upazila
-    ORDER BY demand_units DESC
+    GROUP BY ${byUpazila ? Prisma.sql`district, upazila` : Prisma.sql`district`}
+    ORDER BY demand_units DESC, district ASC${byUpazila ? Prisma.sql`, upazila ASC` : Prisma.empty}
     LIMIT 200
   `);
 
-  if (input.groupBy === 'upazila') {
-    return rows.map((row) => ({
-      region: row.district,
-      upazila: row.upazila,
-      orders: toNumber(row.orders),
-      demandUnits: toNumber(row.demand_units),
-      realisedUnits: toNumber(row.realised_units),
-      realisedRevenue: String(row.realised_revenue),
-    }));
-  }
-  const byDistrict = new Map<string, RegionalDemandRow>();
-  for (const row of rows) {
-    const existing = byDistrict.get(row.district);
-    const realisedRevenue = Number(row.realised_revenue);
-    if (!existing) {
-      byDistrict.set(row.district, {
-        region: row.district,
-        upazila: null,
-        orders: toNumber(row.orders),
-        demandUnits: toNumber(row.demand_units),
-        realisedUnits: toNumber(row.realised_units),
-        realisedRevenue: realisedRevenue.toFixed(2),
-      });
-      continue;
-    }
-    existing.orders += toNumber(row.orders);
-    existing.demandUnits += toNumber(row.demand_units);
-    existing.realisedUnits += toNumber(row.realised_units);
-    existing.realisedRevenue = (Number(existing.realisedRevenue) + realisedRevenue).toFixed(2);
-  }
-  return [...byDistrict.values()].sort((a, b) => b.demandUnits - a.demandUnits);
+  return rows.map((row) => ({
+    region: row.district,
+    upazila: byUpazila ? (row.upazila ?? 'Unknown') : null,
+    orders: toNumber(row.orders),
+    demandUnits: toNumber(row.demand_units),
+    realisedUnits: toNumber(row.realised_units),
+    realisedRevenue: money(row.realised_revenue).toFixed(2),
+  }));
 }
