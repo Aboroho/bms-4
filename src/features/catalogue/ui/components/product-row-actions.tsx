@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { Archive, ArchiveRestore, Copy, ExternalLink, MoreHorizontal, PauseCircle, PlayCircle } from 'lucide-react';
+import { Archive, ArchiveRestore, Copy, ExternalLink, MoreHorizontal, PauseCircle, Pencil, PlayCircle, SquarePen } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -22,8 +22,7 @@ import {
 } from '@/features/catalogue/server/actions';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
 import { productLifecycleActions, type ProductLifecycleActionId } from '@/features/catalogue/domain/product-lifecycle-actions';
-import { buildProductDraft } from '@/features/catalogue/domain/product-draft';
-import { saveProductDraft } from '@/features/catalogue/ui/drafts/product-draft-store';
+import { duplicateProductToNewTab } from '@/features/catalogue/ui/drafts/duplicate-product';
 
 /**
  * Row actions on the Product List.
@@ -49,6 +48,7 @@ export function ProductRowActions({
   status,
   userId,
   canCreate,
+  canEdit,
   canArchive,
   canRestore,
 }: {
@@ -59,6 +59,8 @@ export function ProductRowActions({
   userId: string;
   /** May duplicate/create products (products.create). */
   canCreate: boolean;
+  /** May open the edit form — the same gate the detail page and edit route use. */
+  canEdit: boolean;
   /** May make products unavailable (products.archive) — gates Deactivate. */
   canArchive: boolean;
   /** May make products available again (products.restore) — gates Activate. */
@@ -82,24 +84,14 @@ export function ProductRowActions({
 
   /*
    * Duplication: fetch the source, build a draft, store it, open the create
-   * form. A failure anywhere here leaves the catalogue untouched — no record is
-   * created at any point in this flow.
+   * form — in a NEW tab, claimed synchronously inside the click so popup
+   * blockers cannot kill it after the async work. A failure anywhere here
+   * leaves the catalogue untouched — no record is created at any point — and
+   * this tab never navigates away.
    */
   const duplicate = () => {
     startTransition(async () => {
-      const result = await getProductDuplicationSourceAction({ productId });
-      if (!result.ok) {
-        toast.error(result.error);
-        return;
-      }
-      try {
-        const draft = buildProductDraft(result.data, { userId });
-        await saveProductDraft(draft);
-        toast.success(`Draft created from “${title}”. Nothing is saved until you create the product.`);
-        router.push(`/products/new?draft=${encodeURIComponent(draft.draftId)}`);
-      } catch {
-        toast.error('This browser could not store the draft. Check that site storage is allowed and try again.');
-      }
+      await duplicateProductToNewTab({ productId, title, userId, navigate: (url) => router.push(url) });
     });
   };
 
@@ -153,7 +145,14 @@ export function ProductRowActions({
             <ExternalLink className="size-4" /> Open
           </Link>
         </DropdownMenuItem>
-        {showDuplicate || lifecycle.length > 0 ? <DropdownMenuSeparator /> : null}
+        {canEdit ? (
+          <DropdownMenuItem asChild>
+            <Link href={`/products/${productId}/edit`}>
+              <SquarePen className="size-4" /> Edit
+            </Link>
+          </DropdownMenuItem>
+        ) : null}
+        {showDuplicate || canEdit || lifecycle.length > 0 ? <DropdownMenuSeparator /> : null}
         {showDuplicate ? (
           <DropdownMenuItem
             onSelect={(event) => {

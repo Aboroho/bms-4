@@ -64,7 +64,11 @@ export async function getProductDuplicationSource(user: SessionUser, productId: 
       categoryAttributes: { select: { categoryAttributeId: true, value: true } },
       attributes: {
         orderBy: [{ imagePriority: 'asc' }, { attributeId: 'asc' }],
-        select: { attributeId: true, imagePriority: true, values: { select: { attributeValueId: true, imageUrl: true } } },
+        select: {
+          attributeId: true,
+          imagePriority: true,
+          values: { select: { attributeValueId: true, imageUrl: true, selected: true } },
+        },
       },
       variants: {
         orderBy: { position: 'asc' },
@@ -127,6 +131,12 @@ export async function getProductDuplicationSource(user: SessionUser, productId: 
     specifications: product.specifications.map((specification) => ({ label: specification.label, value: specification.value })),
     tags: product.tags.map((tag) => tag.label),
     attributeIds: product.attributes.map((attribute) => attribute.attributeId),
+    attributeValueSelection: Object.fromEntries(
+      product.attributes.map((attribute) => [
+        attribute.attributeId,
+        attribute.values.filter((value) => value.selected).map((value) => value.attributeValueId),
+      ]),
+    ),
     attributePriorities: Object.fromEntries(product.attributes.map((attribute) => [attribute.attributeId, attribute.imagePriority])),
     attributeImages: Object.fromEntries(
       product.attributes

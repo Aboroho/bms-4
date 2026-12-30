@@ -127,7 +127,7 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
              * that were removed) also gives attribute-level photos somewhere to live.
              */
             if (input.productType === 'VARIANT') {
-              await syncProductAttributes(tx, current.id, input.attributeIds, input.attributeImages ?? [], input.attributePriorities ?? []);
+              await syncProductAttributes(tx, current.id, input.attributeIds, input.attributeImages ?? [], input.attributePriorities ?? [], input.attributeSelections ?? []);
             }
 
             if (current.productType === 'REGULAR') {
@@ -136,6 +136,9 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
                 title: input.title,
                 currentCost: decOrNull(input.baseCost),
                 mayEditCosts,
+                // Absent/empty keeps the stored barcode; a different value is an
+                // explicit, validated replacement (variant-sync.ts).
+                barcode: input.barcode ?? null,
               });
               await syncStockItemProjections(tx, current.id);
             } else {
@@ -161,7 +164,9 @@ export async function updateProduct(user: SessionUser, input: UpdateProductInput
           });
         } catch (e) {
           lastBarcodeError = e;
-          if (!isBarcodeUniqueConflict(e) || attempt === 4) throw e;
+          // Deterministic rejections (invalid or duplicate MANUAL barcodes)
+          // must reach the user as-is — retrying cannot change the outcome.
+          if (!isBarcodeUniqueConflict(e) || e instanceof ValidationError || attempt === 4) throw e;
         }
       }
       throw lastBarcodeError;

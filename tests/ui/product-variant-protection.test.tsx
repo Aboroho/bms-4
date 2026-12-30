@@ -107,10 +107,11 @@ describe('variant matrix deletion protection', () => {
         onChange={onChange}
       />,
     );
-    // Deselect Red and regenerate from the remaining Blue combination: the
-    // protected Red row must survive, deactivated, instead of silently
-    // vanishing from the payload.
-    await user.click(screen.getByRole('button', { name: 'Red' }));
+    // Deselect Red (the searchable multi-select's chip remove button) and
+    // regenerate from the remaining Blue combination: the protected Red row
+    // must survive, deactivated, instead of silently vanishing from the
+    // payload.
+    await user.click(screen.getByRole('button', { name: 'Remove Red' }));
     await user.click(screen.getByRole('button', { name: /regenerate variants/i }));
     const lastPayload = onChange.mock.calls.at(-1)?.[0] as VariantRow[];
     const redRow = lastPayload.find((entry) => entry.id === 'v-red');

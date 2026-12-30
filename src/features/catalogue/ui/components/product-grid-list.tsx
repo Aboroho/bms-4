@@ -83,6 +83,7 @@ export function ProductGrid({
   rows,
   userId,
   canCreate,
+  canEdit,
   canArchive,
   canRestore,
   emptyTitle,
@@ -92,6 +93,8 @@ export function ProductGrid({
   rows: ProductGridCard[];
   userId: string;
   canCreate: boolean;
+  /** May open the product edit form (same rule the detail page uses). */
+  canEdit: boolean;
   canArchive: boolean;
   canRestore: boolean;
   emptyTitle: string;
@@ -115,6 +118,7 @@ export function ProductGrid({
           product={product}
           userId={userId}
           canCreate={canCreate}
+          canEdit={canEdit}
           canArchive={canArchive}
           canRestore={canRestore}
         />

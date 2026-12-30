@@ -16,7 +16,10 @@ export type ProductDetail = Prisma.ProductGetPayload<{ select: typeof productSel
  * A variant with ANY historical or inventory reference — order lines, purchase
  * lines, transfer lines, stock movements or a non-zero stock balance — can
  * never be physically deleted (the server enforces this too; see
- * variant-sync). The UI uses this to disable the remove action and explain
+ * variant-sync). A variant carrying an assigned barcode — on the variant OR
+ * its linked stock item — is likewise protected: removing it HIDES it rather
+ * than deleting it, because printed labels and physical stickers may still
+ * reference the code. The UI uses this to adjust the remove action and explain
  * why, while deactivation stays available.
  */
 export type VariantDeletionProtection = { protected: boolean; reasons: string[] };
@@ -128,6 +131,7 @@ const productSelect = {
       id: true,
       sku: true,
       barcode: true,
+      hiddenAt: true,
       label: true,
       sellingPrice: true,
       discountPrice: true,
@@ -172,7 +176,7 @@ const productSelect = {
 
 export type Actor = PermissionSubject & { id: string; name: string };
 
-/** Attribute assignments restored by the product edit form (per-value photos included). */
+/** Attribute assignments restored by the product edit form (per-value photos and the persisted selection included). */
 export async function getProductAttributeAssignments(productId: string) {
   return prisma.productAttribute.findMany({
     where: { productId },
@@ -181,7 +185,7 @@ export async function getProductAttributeAssignments(productId: string) {
       attributeId: true,
       // The per-value photo is part of what the edit form restores.
       imagePriority: true,
-      values: { select: { attributeValueId: true, imageUrl: true } },
+      values: { select: { attributeValueId: true, imageUrl: true, selected: true } },
       attribute: {
         select: {
           id: true,

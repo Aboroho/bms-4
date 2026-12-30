@@ -68,6 +68,7 @@ function renderGrid(products: ProductGridCard[], options: { cartEnabled?: boolea
           rows={products}
           userId={USER_ID}
           canCreate={false}
+          canEdit={false}
           canArchive={false}
           canRestore={false}
           emptyTitle="No products"
@@ -176,7 +177,7 @@ describe('product card grid', () => {
     render(
       <CartProvider userId={USER_ID} enabled>
         <ProductSelectionProvider enabled={false}>
-          <ProductGrid rows={[]} userId={USER_ID} canCreate={false} canArchive={false} canRestore={false} emptyTitle="No active products yet" emptyDescription="Add your first product to start selling." />
+          <ProductGrid rows={[]} userId={USER_ID} canCreate={false} canEdit={false} canArchive={false} canRestore={false} emptyTitle="No active products yet" emptyDescription="Add your first product to start selling." />
         </ProductSelectionProvider>
       </CartProvider>,
     );

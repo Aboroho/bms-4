@@ -65,13 +65,29 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
               .filter((value) => value.imageUrl)
               .map((value) => [value.attributeValueId, value.imageUrl as string]),
           ),
+          // The persisted selection subset per attribute (see
+          // ProductAttributeValue.selected) — restoring the user's exact
+          // choices, not the values the surviving variants happen to use.
+          attributeValueSelection: Object.fromEntries(
+            productAttributes.map((row) => [
+              row.attributeId,
+              row.values.filter((value) => value.selected).map((value) => value.attributeValueId),
+            ]),
+          ),
           variants: product.variants.map((variant) => {
             const stockItem = product.stockItems.find((item) => item.variantId === variant.id);
             return {
               key: variant.id,
               id: variant.id,
               sku: variant.sku,
-              barcode: variant.barcode,
+              // The pair's effective code: the stock item's when the variant
+              // row has none (legacy backfill writes them together on save).
+              barcode: variant.barcode ?? stockItem?.barcode ?? null,
+              // Editing/removing decisions need to know the pair carries a code.
+              hasBarcode: Boolean(variant.barcode || stockItem?.barcode),
+              // Hidden variants render in the editor's collapsed hidden section
+              // and never regenerate as new variants; restoring keeps identity.
+              hidden: variant.hiddenAt !== null,
               label: variant.label,
               attributeValueIds: Object.fromEntries(variant.attributes.map((attribute) => [attribute.attributeId, attribute.attributeValueId])),
               // Empty means "inherit the product price"; the variant row keeps nulls.
@@ -94,6 +110,7 @@ export default async function EditProductPage({ params }: { params: Promise<{ id
               ? [{ url: product.primaryImage, alt: product.title }]
               : [],
           baseCost: product.stockItems.find((item) => item.variantId === null)?.currentCost?.toString() ?? '',
+          barcode: product.stockItems.find((item) => item.variantId === null)?.barcode ?? null,
           weightGrams: product.weightGrams?.toString() ?? '',
           productLengthMm: product.productLengthMm?.toString() ?? '',
           productWidthMm: product.productWidthMm?.toString() ?? '',

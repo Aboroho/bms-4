@@ -21,6 +21,9 @@ import {
 
 const source = (overrides: Partial<DuplicationSource> = {}): DuplicationSource => ({
   id: 'prod_database_id_123',
+  // The selection subset is always known for a persisted product; the draft
+  // type requires it (the duplication source query returns it directly).
+  attributeValueSelection: {},
   title: 'Classic Leather Bag',
   slug: 'classic-leather-bag',
   baseSku: 'BAG-100',

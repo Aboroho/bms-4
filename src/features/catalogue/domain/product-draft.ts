@@ -165,6 +165,8 @@ export type ProductDraft = {
   attributePriorities: Record<string, number>;
   /** attributeValueId -> image URL. */
   attributeImages: Record<string, string>;
+  /** attributeId -> the persisted selected value ids (the generation subset). */
+  attributeValueSelection: Record<string, string[]>;
   /** categoryAttributeId -> value. */
   categoryAttributeValues: Record<string, string>;
   sizeGuideOverride: { title?: string | null; notes?: string | null; chart: unknown } | null;
@@ -210,6 +212,8 @@ export type DuplicationSource = {
   attributeIds: string[];
   attributePriorities: Record<string, number>;
   attributeImages: Record<string, string>;
+  /** The source product's persisted per-attribute value selection (generation subset). */
+  attributeValueSelection: Record<string, string[]>;
   categoryAttributeValues: Record<string, string>;
   baseCost: string | null;
   variants: Array<{
@@ -302,6 +306,9 @@ export function buildProductDraft(source: DuplicationSource, options: BuildDraft
     attributeIds: [...source.attributeIds],
     attributePriorities: { ...source.attributePriorities },
     attributeImages: { ...source.attributeImages },
+    attributeValueSelection: Object.fromEntries(
+      Object.entries(source.attributeValueSelection).map(([attributeId, valueIds]) => [attributeId, [...valueIds]]),
+    ),
     categoryAttributeValues: { ...source.categoryAttributeValues },
     sizeGuideOverride: normalizeSizeGuide(source.sizeGuideOverride),
     variants: source.variants.map((variant) => {

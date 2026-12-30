@@ -146,11 +146,39 @@ describe('server-side protection', () => {
     expect(redAfter!.stockItem).not.toBeNull();
   });
 
-  it('a never-traded variant with zero balances is still physically deleted exactly as before', async () => {
+  it('a never-traded variant with zero balances but an assigned barcode is hidden, not deleted', async () => {
     const { productId, red, blue } = await makeTwoVariantProduct();
     // Red trades so the product keeps at least one protected variant; Blue has
-    // no history and no balances at all.
+    // no history and no balances at all — but it does carry an auto-assigned
+    // barcode, so removal hides it (id, barcode and stock item survive) and
+    // frees nothing for reuse.
     await stockIn(prisma, { storeId, stockItemId: red.stockItem!.id, quantity: 5 });
+
+    await updateOmitting(productId, [blue.id]);
+
+    const hidden = await prisma.productVariant.findUnique({ where: { id: blue.id } });
+    expect(hidden).not.toBeNull();
+    expect(hidden!.hiddenAt).not.toBeNull();
+    expect(hidden!.isActive).toBe(false);
+    expect(hidden!.barcode).toBe(blue.barcode);
+    // The stock item and its registry claim survive the hide.
+    const stockItem = await prisma.stockItem.findUnique({ where: { id: blue.stockItem!.id } });
+    expect(stockItem).not.toBeNull();
+    expect(stockItem!.barcode).toBe(blue.barcode);
+    expect(await prisma.barcodeRegistry.findUnique({ where: { barcode: blue.barcode! } })).not.toBeNull();
+    // Red keeps existing untouched.
+    expect(await prisma.productVariant.findUnique({ where: { id: red.id } })).not.toBeNull();
+  });
+
+  it('a never-traded variant with zero balances and no barcode is still physically deleted exactly as before', async () => {
+    const { productId, red, blue } = await makeTwoVariantProduct();
+    // Red trades so the product keeps at least one protected variant. Blue has
+    // no history, no balances and (as legacy rows may) no barcode at all, so
+    // the long-standing delete behaviour is preserved untouched.
+    await stockIn(prisma, { storeId, stockItemId: red.stockItem!.id, quantity: 5 });
+    await prisma.productVariant.update({ where: { id: blue.id }, data: { barcode: null } });
+    await prisma.stockItem.update({ where: { id: blue.stockItem!.id }, data: { barcode: null } });
+    await prisma.barcodeRegistry.deleteMany({ where: { barcode: blue.barcode! } });
 
     await updateOmitting(productId, [blue.id]);
 
