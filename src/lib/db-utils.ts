@@ -2,6 +2,7 @@ import 'server-only';
 
 import { Prisma } from '@prisma/client';
 import { prisma, type Tx } from '@/lib/db';
+import { ConflictError } from '@/lib/errors';
 
 /**
  * Database helpers shared by the stock-sensitive services.
@@ -54,6 +55,12 @@ export async function withTransaction<T>(fn: (tx: Tx) => Promise<T>, attempts = 
       return result;
     } catch (error) {
       lastError = error;
+      if (attempt === attempts && isRetryableTransactionError(error)) {
+        // Retries are exhausted: surface a clear application-level conflict
+        // (the transaction was rolled back; nothing was partially written)
+        // instead of leaking a raw database deadlock/serialization error.
+        throw new ConflictError('This change conflicted with a concurrent update and was rolled back without any changes. Try again.');
+      }
       if (attempt === attempts || !isRetryableTransactionError(error)) throw error;
       // Exponential backoff with jitter so retries do not collide again.
       await new Promise((resolve) => setTimeout(resolve, 25 * 2 ** (attempt - 1) + Math.random() * 25));

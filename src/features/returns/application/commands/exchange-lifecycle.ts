@@ -8,7 +8,7 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { reverseMovements } from '@/features/inventory/server';
 
 import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/server';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import { lockOrderFinancialContext, recalculateOrderFinancials } from '@/features/financials/server';
 import { applyLineTransitions } from '@/features/orders/server';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { ReceiveExchangeGoodsInput } from '@/features/returns/schemas/returns.schema';
@@ -66,6 +66,9 @@ export async function receiveExchangeGoods(
       select: { id: true, code: true, storeId: true },
     });
     if (!original) throw new NotFoundError('Original order');
+    // Canonical financial locks for the original order before its line is
+    // claimed or moved, so the refresh below cannot invert against a resync.
+    await lockOrderFinancialContext(tx, original.id);
     const receivingStoreId = link.transitStoreId ?? original.storeId;
     if (!hasStoreAccess(user, original.storeId) || !hasStoreAccess(user, link.exchangeOrder.storeId) || !hasStoreAccess(user, receivingStoreId)) {
       throw new ForbiddenError('You do not have access to every store involved in this exchange receipt.');
@@ -293,6 +296,10 @@ async function cancelExchangeOrderTx(
     select: { id: true, code: true, storeId: true },
   });
   if (!original) throw new NotFoundError('Original order');
+  // Lock the original's financial context before any link claim or stock
+  // movement; the replacement cancellation below locks its own (unassigned)
+  // context through changeOrderStatus.
+  await lockOrderFinancialContext(tx, original.id);
   if (!hasStoreAccess(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
   /*
    * Cancelling an exchange releases the replacement's reservations and restores

@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { Tx } from '@/lib/db';
+import { ConflictError } from '@/lib/errors';
 import { dec, money } from '@/lib/money';
 import { deriveOrderSettlement } from '@/features/financials/application/queries/order-financials';
 
@@ -55,6 +56,158 @@ export async function lockAccountingBatchRow(
   return rows[0] ?? null;
 }
 
+type OrderPaymentAssociation = {
+  paymentBatchOrderId: string;
+  paymentBatchId: string;
+  accountingBatchId: string | null;
+  accountingStatus: string | null;
+};
+
+async function readOrderPaymentAssociation(tx: Tx, orderId: string): Promise<OrderPaymentAssociation | null> {
+  const snapshot = await tx.paymentBatchOrder.findUnique({
+    where: { orderId },
+    select: {
+      id: true,
+      paymentBatchId: true,
+      paymentBatch: { select: { accountingBatchId: true, accountingBatch: { select: { accountingStatus: true } } } },
+    },
+  });
+  if (!snapshot) return null;
+  return {
+    paymentBatchOrderId: snapshot.id,
+    paymentBatchId: snapshot.paymentBatchId,
+    accountingBatchId: snapshot.paymentBatch.accountingBatchId,
+    accountingStatus: snapshot.paymentBatch.accountingBatch ? String(snapshot.paymentBatch.accountingBatch.accountingStatus) : null,
+  };
+}
+
+function sameAssociation(a: OrderPaymentAssociation | null, b: OrderPaymentAssociation | null): boolean {
+  // Identity only: the accounting *status* may legitimately change while a
+  // transaction waits for the parent lock (finalization closing an open
+  // batch). That is re-read under the lock and reported through the
+  // returned context, not treated as an association change.
+  if (a === null || b === null) return a === b;
+  return a.paymentBatchOrderId === b.paymentBatchOrderId
+    && a.paymentBatchId === b.paymentBatchId
+    && a.accountingBatchId === b.accountingBatchId;
+}
+
+/**
+ * The payment/accounting context an order financial mutation runs under,
+ * after every relevant row has been locked in canonical order.
+ */
+export type OrderFinancialLockContext =
+  | { kind: 'UNASSIGNED'; paymentBatchId: null; accountingBatchId: null; accountingStatus: null; paymentBatchOrderId: null }
+  | { kind: 'UNATTACHED'; paymentBatchId: string; accountingBatchId: null; accountingStatus: null; paymentBatchOrderId: string }
+  | { kind: 'OPEN_ACCOUNTING'; paymentBatchId: string; accountingBatchId: string; accountingStatus: string; paymentBatchOrderId: string }
+  | { kind: 'ACCOUNTED'; paymentBatchId: string; accountingBatchId: string; accountingStatus: 'ACCOUNTED'; paymentBatchOrderId: string };
+
+function contextFromAssociation(association: OrderPaymentAssociation | null): OrderFinancialLockContext {
+  if (!association) {
+    return { kind: 'UNASSIGNED', paymentBatchId: null, accountingBatchId: null, accountingStatus: null, paymentBatchOrderId: null };
+  }
+  if (!association.accountingBatchId) {
+    return { kind: 'UNATTACHED', paymentBatchId: association.paymentBatchId, accountingBatchId: null, accountingStatus: null, paymentBatchOrderId: association.paymentBatchOrderId };
+  }
+  if (association.accountingStatus === 'ACCOUNTED') {
+    return { kind: 'ACCOUNTED', paymentBatchId: association.paymentBatchId, accountingBatchId: association.accountingBatchId, accountingStatus: 'ACCOUNTED', paymentBatchOrderId: association.paymentBatchOrderId };
+  }
+  return { kind: 'OPEN_ACCOUNTING', paymentBatchId: association.paymentBatchId, accountingBatchId: association.accountingBatchId, accountingStatus: association.accountingStatus ?? 'NOT_ACCOUNTED', paymentBatchOrderId: association.paymentBatchOrderId };
+}
+
+/**
+ * Locks an order's financial context in the canonical order
+ * AccountingBatch → PaymentBatch → Order and returns the verified context.
+ *
+ * The association is first read without locking, the planned parents are
+ * locked, the order row is locked last, and the association is then re-read
+ * under those locks. If membership or the accounting parent changed while
+ * the locks were being acquired (a concurrent batch creation, attach or
+ * detach), a ConflictError aborts the whole transaction so the caller can
+ * retry against the current relationship — the newly discovered parent is
+ * never locked while the order lock is already held, which is exactly the
+ * inversion that deadlocked against payment-batch resynchronization.
+ *
+ * Returns null when the order does not exist (nothing was locked beyond a
+ * possibly vanished parent/payment row, which the caller's rollback or
+ * not-found path releases with the transaction).
+ */
+export async function lockOrderFinancialContext(tx: Tx, orderId: string): Promise<OrderFinancialLockContext | null> {
+  const planned = await readOrderPaymentAssociation(tx, orderId);
+  let lockedAccountingStatus: string | null = null;
+  if (planned?.accountingBatchId) {
+    const locked = await lockAccountingBatchRow(tx, planned.accountingBatchId);
+    lockedAccountingStatus = locked?.accountingStatus ?? null;
+  }
+  if (planned) await lockPaymentBatchRow(tx, planned.paymentBatchId);
+  if (!(await lockOrderRow(tx, orderId))) return null;
+  const current = await readOrderPaymentAssociation(tx, orderId);
+  if (!sameAssociation(planned, current)
+    || (planned?.accountingBatchId && lockedAccountingStatus !== current?.accountingStatus)) {
+    throw new ConflictError('The payment-batch association for this order changed while its financial locks were being taken. Nothing was changed; try again.');
+  }
+  return contextFromAssociation(current);
+}
+
+/**
+ * Batch form of {@link lockOrderFinancialContext} for workflows that touch
+ * several orders at once (courier payment snapshots): every associated
+ * accounting batch is locked first (id order), then every payment batch
+ * (id order), then every order (id order), and each association is verified
+ * unchanged under those locks.
+ */
+export async function lockOrdersFinancialContext(tx: Tx, orderIds: string[]): Promise<void> {
+  const uniqueOrderIds = [...new Set(orderIds)].sort();
+  if (uniqueOrderIds.length === 0) return;
+  const plannedRows = await tx.paymentBatchOrder.findMany({
+    where: { orderId: { in: uniqueOrderIds } },
+    select: {
+      orderId: true,
+      id: true,
+      paymentBatchId: true,
+      paymentBatch: { select: { accountingBatchId: true, accountingBatch: { select: { accountingStatus: true } } } },
+    },
+  });
+  const plannedByOrder = new Map<string, OrderPaymentAssociation>();
+  for (const row of plannedRows) {
+    plannedByOrder.set(row.orderId, {
+      paymentBatchOrderId: row.id,
+      paymentBatchId: row.paymentBatchId,
+      accountingBatchId: row.paymentBatch.accountingBatchId,
+      accountingStatus: row.paymentBatch.accountingBatch ? String(row.paymentBatch.accountingBatch.accountingStatus) : null,
+    });
+  }
+  const accountingBatchIds = [...new Set(plannedRows.map((row) => row.paymentBatch.accountingBatchId).filter((id): id is string => id !== null))].sort();
+  for (const batchId of accountingBatchIds) await lockAccountingBatchRow(tx, batchId);
+  const paymentBatchIds = [...new Set(plannedRows.map((row) => row.paymentBatchId))].sort();
+  for (const batchId of paymentBatchIds) await lockPaymentBatchRow(tx, batchId);
+  for (const orderId of uniqueOrderIds) await lockOrderRow(tx, orderId);
+
+  const currentRows = await tx.paymentBatchOrder.findMany({
+    where: { orderId: { in: uniqueOrderIds } },
+    select: {
+      orderId: true,
+      id: true,
+      paymentBatchId: true,
+      paymentBatch: { select: { accountingBatchId: true, accountingBatch: { select: { accountingStatus: true } } } },
+    },
+  });
+  const currentByOrder = new Map<string, OrderPaymentAssociation>();
+  for (const row of currentRows) {
+    currentByOrder.set(row.orderId, {
+      paymentBatchOrderId: row.id,
+      paymentBatchId: row.paymentBatchId,
+      accountingBatchId: row.paymentBatch.accountingBatchId,
+      accountingStatus: row.paymentBatch.accountingBatch ? String(row.paymentBatch.accountingBatch.accountingStatus) : null,
+    });
+  }
+  for (const orderId of uniqueOrderIds) {
+    if (!sameAssociation(plannedByOrder.get(orderId) ?? null, currentByOrder.get(orderId) ?? null)) {
+      throw new ConflictError('The payment-batch association for an order changed while its financial locks were being taken. Nothing was changed; try again.');
+    }
+  }
+}
+
 /**
  * Flags the payment-batch snapshot of an order as stale.
  *
@@ -62,7 +215,12 @@ export async function lockAccountingBatchRow(
  * snapshot blocks the accounting batch from closing until someone resyncs the
  * payment batch, which replaces every snapshot atomically.
  */
-export async function markOrderSnapshotStale(tx: Tx, orderId: string, reason: string): Promise<void> {
+export async function markOrderSnapshotStale(
+  tx: Tx,
+  orderId: string,
+  reason: string,
+  context?: OrderFinancialLockContext,
+): Promise<void> {
   const snapshot = await tx.paymentBatchOrder.findUnique({
     where: { orderId },
     select: {
@@ -72,6 +230,13 @@ export async function markOrderSnapshotStale(tx: Tx, orderId: string, reason: st
       paymentBatch: { select: { accountingBatch: { select: { accountingStatus: true } } } },
     },
   });
+  if (context) {
+    // The caller locked and verified the association; never write a stale
+    // flag onto a snapshot belonging to a different batch than validated.
+    if (context.kind === 'UNASSIGNED' ? snapshot !== null : !snapshot || snapshot.paymentBatchId !== context.paymentBatchId || snapshot.id !== context.paymentBatchOrderId) {
+      throw new ConflictError('The payment-batch association for this order changed while its financial locks were being taken. Nothing was changed; try again.');
+    }
+  }
   if (!snapshot) return;
   // A closed parent is locked: its snapshot stays exactly as it was accounted.
   if (snapshot.paymentBatch.accountingBatch?.accountingStatus === 'ACCOUNTED') return;
@@ -126,7 +291,14 @@ export async function refreshAccountingBatchSummary(tx: Tx, batchId: string): Pr
  * a courier charge, a refund) must never invalidate someone's open order form.
  */
 export async function recalculateOrderFinancials(tx: Tx, orderId: string): Promise<void> {
-  if (!(await lockOrderRow(tx, orderId))) return;
+  // Canonical order AccountingBatch → PaymentBatch → Order: lock the
+  // payment/accounting context BEFORE the order row, so a concurrent
+  // payment-batch resync (which takes the same order of locks) can never
+  // deadlock against this refresh. Callers that already hold the order lock
+  // for their own workflow re-lock the same rows here as no-ops; the
+  // association is re-verified either way.
+  const context = await lockOrderFinancialContext(tx, orderId);
+  if (!context) return;
   const order = await tx.order.findUnique({ where: { id: orderId }, select: { id: true, channel: true } });
   if (!order) return;
   const settlementStatus = order.channel === 'IN_STORE'
@@ -137,5 +309,6 @@ export async function recalculateOrderFinancials(tx: Tx, orderId: string): Promi
     tx,
     orderId,
     'Order financial records changed after this snapshot was taken.',
+    context,
   );
 }

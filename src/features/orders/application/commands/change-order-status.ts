@@ -9,7 +9,7 @@ import { applyMovements } from '@/features/inventory/server';
 import type { MovementInput } from '@/features/inventory/shared';
 import { canTransitionOrder, POST_DISPATCH_ORDER_STATUSES, lineStatusForOrderTarget, ORDER_STATUS_LABELS, permissionForLineTransition, isWorkflowOnlyLineStatus } from '@/features/orders/domain/status';
 import { applyLineTransitions, rederiveOrderStatus as rederiveOrderStatusTx, splitLineTx } from '@/features/orders/application/commands/order-lines';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import { lockOrderFinancialContext, recalculateOrderFinancials } from '@/features/financials/server';
 
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { ORDER_WORKFLOW_TARGETS, assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
@@ -57,6 +57,12 @@ export async function changeOrderStatus(
   }
 
   const execute = async (tx: Tx) => {
+    // Take the payment/accounting context (AccountingBatch → PaymentBatch →
+    // Order) before any line or stock lock, so the financial refresh at the
+    // end of this workflow can never wait on a batch lock held by a resync
+    // that is itself waiting for this order. A missing order is reported by
+    // the load below exactly as before.
+    await lockOrderFinancialContext(tx, input.orderId);
     const order = await loadOrderForTransition(tx, input.orderId);
     // The order's own store decides the scope — a forged body or a different
     // active store can never widen the check.
@@ -278,6 +284,10 @@ export async function recordLineStatusChangesTx(
   if (input.changes.length === 0) throw new ValidationError('Select at least one quantity to move.');
   if (input.reason.trim().length < 3) throw new ValidationError('Describe the reason for this change.', { reason: ['Required'] });
   await reserveIdempotencyKey(tx, input.idempotencyKey, 'order.line-status');
+  // Same canonical financial lock order as changeOrderStatus: context first,
+  // then the transition load, so the refresh below never inverts against a
+  // concurrent resync.
+  await lockOrderFinancialContext(tx, input.orderId);
   const order = await loadOrderForTransition(tx, input.orderId);
   if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
   assertOrderNotCancelledExchange(order);

@@ -5,7 +5,7 @@ import { ConflictError, DomainError, NotFoundError, ValidationError } from '@/li
 import { recordActivity } from '@/lib/activity';
 import { dec, money, sum } from '@/lib/money';
 import { priceOrder } from '@/features/orders/domain/pricing';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import { lockOrderFinancialContext, recalculateOrderFinancials } from '@/features/financials/server';
 import { recordOrderCollection, syncOrderCollectable } from '@/features/financials/server';
 
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
@@ -120,6 +120,10 @@ export async function recordEcommerceOnlinePayment(
  */
 export async function recordCollectedAmount(user: SessionUser, orderId: string, amount: string, note?: string | null): Promise<void> {
   await withTransaction(async (tx) => {
+    // Lock the payment/accounting context before reading the collections the
+    // delta is computed from, so a concurrent resync or another collection
+    // cannot change the totals underneath the calculation.
+    if (!(await lockOrderFinancialContext(tx, orderId))) throw new NotFoundError('Order');
     const order = await tx.order.findUnique({
       where: { id: orderId },
       select: {

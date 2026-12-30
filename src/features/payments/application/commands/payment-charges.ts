@@ -13,7 +13,7 @@ import {
   recalculateOrderFinancials,
   refreshDerivedCourierCodCharge,
   lockCourierPaymentRow,
-  lockOrderRow,
+  lockOrderFinancialContext,
 } from '@/features/financials/server';
 import { refreshCourierPaymentMatchCounts, recomputePaymentTotals } from './payment-allocation';
 import { can } from '@/lib/auth/authorize';
@@ -122,7 +122,9 @@ export async function addCourierDeliveryCharge(
     if (!consignmentId) {
       throw new ConflictError('This order has no courier consignment ID, so a delivery charge cannot be tied to the payment.');
     }
-    if (!(await lockOrderRow(tx, observed.orderId))) throw new NotFoundError('Order');
+    // Canonical order AccountingBatch → PaymentBatch → Order, then the
+    // courier payment row: never take the order before its batch context.
+    if (!(await lockOrderFinancialContext(tx, observed.orderId))) throw new NotFoundError('Order');
     if (!(await lockCourierPaymentRow(tx, input.paymentId))) throw new NotFoundError('Courier payment');
 
     const association = await loadAssociation(tx, input);
@@ -226,7 +228,9 @@ export async function removePaymentOrderMatch(
     if (!observed.isActive) {
       throw new DomainError('This order was already removed from the payment.', 'MATCH_ALREADY_REMOVED');
     }
-    if (!(await lockOrderRow(tx, observed.orderId))) throw new NotFoundError('Order');
+    // Canonical order AccountingBatch → PaymentBatch → Order, then the
+    // courier payment row: never take the order before its batch context.
+    if (!(await lockOrderFinancialContext(tx, observed.orderId))) throw new NotFoundError('Order');
     if (!(await lockCourierPaymentRow(tx, input.paymentId))) throw new NotFoundError('Courier payment');
 
     const association = await loadAssociation(tx, input);

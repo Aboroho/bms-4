@@ -555,8 +555,23 @@ async function approveAndApply(reference: string) {
   return applyApprovalRequest(approver, { reference });
 }
 
-function envelopeData(res: Awaited<ReturnType<typeof callTool>>): Record<string, any> {
-  return (res.envelope?.structuredContent?.data ?? {}) as Record<string, any>;
+type EnvelopeData = {
+  reference: string;
+  note: string;
+  items: Array<{ preview: { changes?: unknown; variant?: { sku?: string } } }>;
+  totals: { available: number };
+  stores: string[];
+  recommendations: Array<{
+    orderedUnits?: number;
+    leadTimeDays?: number;
+    leadTimeSource?: string;
+    leadTimeSamples?: number;
+  }>;
+  [key: string]: unknown;
+};
+
+function envelopeData(res: Awaited<ReturnType<typeof callTool>>): EnvelopeData {
+  return (res.envelope?.structuredContent?.data ?? {}) as EnvelopeData;
 }
 
 function expectToolRejected(res: Awaited<ReturnType<typeof callTool>>) {

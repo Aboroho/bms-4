@@ -10,7 +10,7 @@ import { canTransitionCourier } from '@/features/orders/shared';
 import { toCourierStatus } from '@/integrations/courier/status-map';
 import type { CourierProvider, CourierWebhookEvent } from '@/integrations/courier/types';
 
-import { recordWebhookCourierDeliveryCharge } from '@/features/financials/server';
+import { lockOrderFinancialContext, recordWebhookCourierDeliveryCharge } from '@/features/financials/server';
 import { eventMetadata, webhookTimestamp } from '../commands/courier-status-sync';
 import { consignmentBookingInvoice } from '../commands/book-consignment';
 import type { SessionUser } from '@/lib/auth/session';
@@ -316,8 +316,12 @@ export async function processStoredCourierEvent(input: {
 
 /** Different events can arrive together; lock the parcel and order first. */
 async function lockAndReadConsignment(tx: Tx, match: MatchedConsignment) {
+  // Financial context first (AccountingBatch → PaymentBatch → Order), then
+  // the parcel row: a webhook-reported delivery charge refreshes the order's
+  // settlement and stale snapshot flags, which must never wait on a batch
+  // lock held by a resync that is itself waiting for this order.
+  await lockOrderFinancialContext(tx, match.orderId);
   await tx.$queryRaw`SELECT "id" FROM "CourierConsignment" WHERE "id" = ${match.id} FOR UPDATE`;
-  await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${match.orderId} FOR UPDATE`;
   return tx.courierConsignment.findUniqueOrThrow({
     where: { id: match.id },
     select: { id: true, orderId: true, status: true, metadata: true, consignmentId: true, trackingCode: true },
