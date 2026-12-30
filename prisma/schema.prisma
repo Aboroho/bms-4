@@ -3957,7 +3957,9 @@ model OrderSpreadsheetDestination {
   createdAt           DateTime @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime @updatedAt @db.Timestamptz(3)
 
-  @@unique([profileId, spreadsheetId, worksheetId])
+  // One BMS owner store-wide per workbook worksheet (enforced by this unique
+  // index plus a server-side check in saveDestination).
+  @@unique([spreadsheetId, worksheetId])
   @@index([connectionId])
   @@index([spreadsheetId])
   @@index([profileId, isEnabled])
@@ -3969,7 +3971,11 @@ model OrderSpreadsheetDestination {
 /// `orderId` is intentionally not a foreign key so hard-deleting an order
 /// never touches external spreadsheet rows — the worker simply no-ops.
 model OrderSpreadsheetSyncOutbox {
-  orderId             String    @id @db.Text
+  orderId             String    @db.Text
+  /// '' = every enabled destination of the store (normal order changes and
+  /// all-destination historical syncs). A destination id = work scoped to
+  /// that one destination only (targeted historical syncs and retries).
+  scopeKey            String    @default("") @db.Text
   generation          BigInt    @default(0)
   processedGeneration BigInt    @default(0)
   isPending           Boolean   @default(false)
@@ -3977,11 +3983,18 @@ model OrderSpreadsheetSyncOutbox {
   leaseUntil          DateTime? @db.Timestamptz(3)
   attempts            Int       @default(0)
   lastError           String?   @db.VarChar(500)
+  /// Permanent/attention/conflict failures park the row here instead of
+  /// retrying forever. Manual retry, a fixing configuration change, or a
+  /// fresh order change (trigger) clears the park.
+  parkedAt            DateTime? @db.Timestamptz(3)
+  parkReason          String?   @db.VarChar(80)
   createdAt           DateTime  @default(now()) @db.Timestamptz(3)
   updatedAt           DateTime  @default(now()) @db.Timestamptz(3)
 
+  @@id([orderId, scopeKey])
   @@index([isPending, updatedAt])
   @@index([leaseUntil])
+  @@index([scopeKey])
 }
 
 /// Last successful synchronization per destination+order. `lastSyncedOrderCode`
@@ -3992,7 +4005,7 @@ model OrderSpreadsheetSyncState {
   destination          OrderSpreadsheetDestination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
   orderId              String
   order                Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  lastSyncedOrderCode  String   @db.VarChar(30)
+  lastSyncedOrderCode  String?  @db.VarChar(30)
   lastSyncedGeneration BigInt   @default(0)
   configVersion        Int      @default(1)
   lastSyncedAt         DateTime? @db.Timestamptz(3)

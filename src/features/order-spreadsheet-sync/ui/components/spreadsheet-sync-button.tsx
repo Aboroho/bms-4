@@ -9,13 +9,20 @@ import {
   getSpreadsheetSyncStatusAction,
   listManageableSpreadsheetStoresAction,
 } from '@/features/order-spreadsheet-sync/server/actions';
-import { SpreadsheetSyncDialog } from './spreadsheet-sync-dialog';
+import dynamic from 'next/dynamic';
+
+// The dialog (with the Google Picker integration) is loaded on demand so
+// its code stays out of the Orders overview bundle for every user.
+const SpreadsheetSyncDialog = dynamic(
+  () => import('./spreadsheet-sync-dialog').then((module) => module.SpreadsheetSyncDialog),
+  { ssr: false },
+);
 
 type SyncBadge = { needsAttention: number; enabledDestinations: number } | null;
 
 /**
  * Orders-page entry point for spreadsheet synchronization. The status badge
- * is best-effort context only — every dialog action re-authorizes
+ * is best-effort context only \u2014 every dialog action re-authorizes
  * server-side, so an inaccurate badge can never grant anything.
  */
 export function SpreadsheetSyncButton({ initialStoreId }: { initialStoreId: string | null }) {

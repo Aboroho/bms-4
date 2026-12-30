@@ -33,12 +33,14 @@ export type SpreadsheetManagerData = {
   profileEnabled: boolean;
   destinations: SpreadsheetDestinationView[];
   connections: AvailableConnection[];
-  workerConfigured: boolean;
+  workerEndpointConfigured: boolean;
   pendingOrders: number;
   recentOrders: Array<{ id: string; code: string; orderDate: string }>;
 };
 
-export function spreadsheetWorkerConfigured(): boolean {
+export function workerEndpointConfigured(): boolean {
+  // NOTE: name kept for internal call sites; the UI reports this as
+  // 'endpoint configured', never as proof a scheduler is running.
   const secret = process.env.ORDER_SPREADSHEET_SYNC_CRON_SECRET?.trim();
   return Boolean(secret && Buffer.byteLength(secret, 'utf8') >= 32);
 }
@@ -145,7 +147,7 @@ export async function getSpreadsheetSyncManagerData(
     profileEnabled: profile?.enabled ?? false,
     destinations,
     connections,
-    workerConfigured: spreadsheetWorkerConfigured(),
+    workerEndpointConfigured: workerEndpointConfigured(),
     pendingOrders,
     recentOrders: recentOrders.map((o) => ({ id: o.id, code: o.code, orderDate: o.orderDate.toISOString() })),
   };

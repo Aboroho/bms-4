@@ -14,7 +14,8 @@ import type { SpreadsheetBatchMutation } from '@/features/integrations/domain/se
  * fake-HTTP harness as integration-google-services.test.ts: field masks on
  * metadata reads, one batchGet for many ranges, adjacent-run grouping for
  * batchUpdate (unmapped columns are never sent), server-side appends via
- * batchAppend, RAW semantics everywhere, and 401 refresh/429 surfacing.
+ * values.append (the only append endpoint Sheets API v4 supports),
+ * RAW semantics everywhere, and 401 refresh/429 surfacing.
  */
 
 function jsonResponse(status: number, body: unknown): GoogleHttpResponse {
@@ -126,7 +127,7 @@ describe('Google Sheets adapter: batched writes', () => {
     ]);
   });
 
-  it('appends through batchAppend with INSERT_ROWS placement', async () => {
+  it('appends through spreadsheets.values.append anchored at the configured first data row', async () => {
     const { service, requests } = sheetsService(() => jsonResponse(200, {}));
     await service.applyBatchMutations({
       spreadsheetId: 'sheet-123',
@@ -136,16 +137,37 @@ describe('Google Sheets adapter: batched writes', () => {
           worksheetId: 42,
           worksheetTitle: 'Orders',
           startColumnIndex: 1,
+          startRow: 3,
           values: ['ORD-2', '', 500],
         },
       ],
     });
     expect(requests).toHaveLength(1);
-    expect(requests[0]!.url).toContain('/values:batchAppend?valueInputOption=RAW&insertDataOption=INSERT_ROWS');
+    // Sheets API v4 has no values:batchAppend; this is the supported
+    // spreadsheets.values.append endpoint with the range URL-encoded.
+    expect(requests[0]!.method).toBe('POST');
+    expect(requests[0]!.url).toContain(`/values/${encodeURIComponent("'Orders'!B3")}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`);
+    expect(requests[0]!.url).not.toContain('batchAppend');
     const body = JSON.parse(requests[0]!.body as string) as {
-      data: Array<{ range: string; values: unknown[] }>;
+      range: string;
+      majorDimension: string;
+      values: unknown[];
     };
-    expect(body.data).toEqual([{ range: "'Orders'!B1", majorDimension: 'ROWS', values: [['ORD-2', '', 500]] }]);
+    expect(body).toEqual({ range: "'Orders'!B3", majorDimension: 'ROWS', values: [['ORD-2', '', 500]] });
+  });
+
+  it('appends one values.append call per mutation (bounded by destinations per order)', async () => {
+    const { service, requests } = sheetsService(() => jsonResponse(200, {}));
+    await service.applyBatchMutations({
+      spreadsheetId: 'sheet-123',
+      mutations: [
+        { type: 'appendRow', worksheetId: 42, worksheetTitle: 'Orders', startColumnIndex: 0, values: ['ORD-1'] },
+        { type: 'appendRow', worksheetId: 7, worksheetTitle: "Sam's Orders", startColumnIndex: 0, startRow: 2, values: ['ORD-1'] },
+      ],
+    });
+    expect(requests).toHaveLength(2);
+    expect(requests[0]!.url).toContain(':append');
+    expect(requests[1]!.url).toContain(`/values/${encodeURIComponent("'Sam''s Orders'!A2")}:append`);
   });
 
   it('does nothing (no HTTP) for an empty mutation list', async () => {

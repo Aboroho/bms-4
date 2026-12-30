@@ -24,7 +24,7 @@ export {
 export {
   getSpreadsheetSyncManagerData,
   listManageableSpreadsheetStores,
-  spreadsheetWorkerConfigured,
+  workerEndpointConfigured,
   type SpreadsheetDestinationView,
   type SpreadsheetManagerData,
 } from './application/queries/get-profile';

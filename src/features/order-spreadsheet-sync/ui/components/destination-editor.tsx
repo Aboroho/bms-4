@@ -270,6 +270,10 @@ export function DestinationEditor(props: {
         if (session.code === 'PICKER_REAUTHORIZATION_REQUIRED') setReauthorizationNeeded(true);
         throw new Error(session.error);
       }
+      if (!session.data.projectNumber) {
+        toast.error('Google Picker is not configured: the Google Cloud project number is missing. Ask an administrator to set it in Settings \u2192 Integrations \u2192 Google (numeric project number, not the project ID).');
+        return;
+      }
       if (!session.data.apiKey) {
         toast.error('Workbook picking needs a Google browser API key configured by the operator. Ask an administrator to add the Sheets developer key, then try again.');
         return;
@@ -277,6 +281,7 @@ export function DestinationEditor(props: {
       await openPicker({
         apiKey: session.data.apiKey,
         accessToken: session.data.accessToken,
+        projectNumber: session.data.projectNumber,
         onPicked: (picked) => {
           setWorkbooks((current) => {
             const merged = [...current];

@@ -5,7 +5,7 @@ import { NotFoundError } from '@/lib/errors';
 import { requireStorePermission } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 import { spreadsheetSyncBacklog } from '../services/sync-worker';
-import { spreadsheetWorkerConfigured } from './get-profile';
+import { workerEndpointConfigured } from './get-profile';
 
 export type SpreadsheetSyncLogView = {
   id: string;
@@ -62,7 +62,7 @@ export async function getSyncHistory(
 
 export type SpreadsheetSyncStatus = {
   pendingOrders: number;
-  workerConfigured: boolean;
+  workerEndpointConfigured: boolean;
   profileEnabled: boolean;
   enabledDestinations: number;
   destinationsNeedingAttention: number;
@@ -85,7 +85,7 @@ export async function getSpreadsheetSyncStatus(
   ]);
   return {
     pendingOrders: await spreadsheetSyncBacklog(storeId),
-    workerConfigured: spreadsheetWorkerConfigured(),
+    workerEndpointConfigured: workerEndpointConfigured(),
     profileEnabled: profile?.enabled ?? false,
     enabledDestinations: (profile?.destinations ?? []).filter((d) => d.isEnabled).length,
     destinationsNeedingAttention,

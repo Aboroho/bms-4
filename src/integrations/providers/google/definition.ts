@@ -40,6 +40,15 @@ export const GOOGLE_PROVIDER_DEFINITION: ProviderDefinition = {
       required: false,
       helpText: 'Optional. Used by future Google Picker flows; Drive access itself uses OAuth tokens.',
     },
+    {
+      key: 'projectNumber',
+      label: 'Google Cloud Project Number (for Picker)',
+      type: 'text',
+      secret: false,
+      required: false,
+      helpText:
+        'Numeric Google Cloud project number (not the project ID) from Cloud Console \u2192 Dashboard. Required by the Picker (setAppId) when authorizing with the drive.file scope.',
+    },
   ],
   services: [
     {

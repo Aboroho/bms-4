@@ -1,6 +1,12 @@
 import type { CellValue } from '@/features/integrations/domain/service-contracts';
 import { sortMappings, type SpreadsheetColumnMapping } from '../../domain/mapping-policy';
-import { duplicateOrderCodeConflict, type ClassifiedSyncError } from '../../domain/sync-policy';
+import {
+  duplicateOrderCodeConflict,
+  orderCodeCollisionConflict,
+  syncedRowMissingConflict,
+  unownedOrderCodeConflict,
+  type ClassifiedSyncError,
+} from '../../domain/sync-policy';
 import { renderTemplate, type OrderSnapshotValues } from '../../domain/template-renderer';
 
 /**
@@ -37,21 +43,33 @@ export function locateOrderRow(input: {
   };
 
   const currentMatches = rowsFor(input.currentCode);
-  const codeChanged = Boolean(input.lastSyncedCode) && input.lastSyncedCode !== input.currentCode;
+  const previousCode = input.lastSyncedCode;
+  const conflict = (error: ClassifiedSyncError): RowLocation => ({ action: 'conflict', error });
 
-  if (codeChanged) {
-    const previousMatches = rowsFor(input.lastSyncedCode!);
+  // The order code changed since the last successful sync. Ownership rules:
+  // the new code must not exist anywhere, and the previous row must be
+  // unambiguous — otherwise another order's row could be overwritten.
+  if (previousCode && previousCode !== input.currentCode) {
+    const previousMatches = rowsFor(previousCode);
+    if (previousMatches.length > 1) return conflict(duplicateOrderCodeConflict(previousCode));
+    if (currentMatches.length > 0) return conflict(orderCodeCollisionConflict(input.currentCode));
     if (previousMatches.length === 1) return { action: 'update', row: previousMatches[0]! };
-    if (previousMatches.length > 1) {
-      return { action: 'conflict', error: duplicateOrderCodeConflict(input.lastSyncedCode!) };
-    }
-    // Previous code is gone: fall through to the current-code search so a
-    // retry after a partial failure still finds (or appends) correctly.
+    // The row we previously synced is gone: never adopt or append over
+    // unknown sheet contents — park for a human to restore the row.
+    return conflict(syncedRowMissingConflict(previousCode));
   }
 
-  if (currentMatches.length === 1) return { action: 'update', row: currentMatches[0]! };
-  if (currentMatches.length > 1) {
-    return { action: 'conflict', error: duplicateOrderCodeConflict(input.currentCode) };
+  if (currentMatches.length > 1) return conflict(duplicateOrderCodeConflict(input.currentCode));
+  if (currentMatches.length === 1) {
+    // Adopt the row only when this order previously synced this exact code.
+    if (previousCode === input.currentCode) return { action: 'update', row: currentMatches[0]! };
+    return conflict(unownedOrderCodeConflict(input.currentCode));
+  }
+
+  // Absent from the sheet.
+  if (previousCode === input.currentCode) {
+    // We synced this code before but the row has disappeared.
+    return conflict(syncedRowMissingConflict(input.currentCode));
   }
   return { action: 'append' };
 }

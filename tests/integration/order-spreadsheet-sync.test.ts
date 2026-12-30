@@ -144,9 +144,24 @@ class FakeSheets implements SpreadsheetService {
         while (rows.length <= target) rows.push([]);
         for (const cell of mutation.cells) rows[target]![cell.columnIndex] = cell.value;
       } else {
+        // Emulate spreadsheets.values.append: search for the table starting
+        // at the anchored first data row and append after its last row.
         const line: CellValue[] = Array.from({ length: mutation.startColumnIndex }, () => '');
         line.push(...mutation.values);
-        rows.push(line);
+        const anchor = Math.max(0, (mutation.startRow ?? 1) - 1);
+        let target = anchor;
+        for (let r = rows.length - 1; r >= anchor; r -= 1) {
+          const row = rows[r]!;
+          const hasValue = row.some(
+            (cell, index) => index >= mutation.startColumnIndex && cell !== null && cell !== '' && cell !== undefined,
+          );
+          if (hasValue) {
+            target = r + 1;
+            break;
+          }
+        }
+        while (rows.length <= target) rows.push([]);
+        rows[target] = line;
       }
     }
   }
@@ -244,11 +259,18 @@ async function makeOrder(storeId: string, customerName = 'Sheet Customer') {
 
 async function enableDestinationDirectly(
   storeId: string,
-  input: { connectionId: string; spreadsheetId: string; worksheetId?: number; isEnabled?: boolean } = {
-    connectionId: 'conn-a',
-    spreadsheetId: 'wb-a',
-  },
+  input: {
+    connectionId?: string;
+    spreadsheetId?: string;
+    worksheetId?: number;
+    worksheetTitle?: string;
+    isEnabled?: boolean;
+    headerRow?: number;
+    dataStartRow?: number;
+  } = {},
 ) {
+  const connectionId = input.connectionId ?? 'conn-a';
+  const spreadsheetId = input.spreadsheetId ?? 'wb-a';
   const profile = await prisma.orderSpreadsheetProfile.upsert({
     where: { storeId },
     create: { storeId, enabled: true, createdById: admin.id },
@@ -258,13 +280,13 @@ async function enableDestinationDirectly(
   return prisma.orderSpreadsheetDestination.create({
     data: {
       profileId: profile.id,
-      connectionId: input.connectionId,
-      spreadsheetId: input.spreadsheetId,
+      connectionId,
+      spreadsheetId,
       spreadsheetTitle: `Book ${input.spreadsheetId}`,
       worksheetId: input.worksheetId ?? 0,
-      worksheetTitle: 'Orders',
-      headerRow: 1,
-      dataStartRow: 2,
+      worksheetTitle: input.worksheetTitle ?? 'Orders',
+      headerRow: input.headerRow ?? 1,
+      dataStartRow: input.dataStartRow ?? 2,
       matchingColumnIndex: 0,
       mappings: MAPPINGS,
       isEnabled: input.isEnabled ?? true,
@@ -281,8 +303,10 @@ function resolverFor(fakes: Record<string, FakeSheets>): SpreadsheetServiceResol
   };
 }
 
-async function outboxRow(orderId: string) {
-  return prisma.orderSpreadsheetSyncOutbox.findUnique({ where: { orderId } });
+async function outboxRow(orderId: string, scopeKey = '') {
+  return prisma.orderSpreadsheetSyncOutbox.findUnique({
+    where: { orderId_scopeKey: { orderId, scopeKey } },
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -530,5 +554,218 @@ describe('permissions, isolation, and removal', () => {
     await removeDestination(admin, { storeId: store.id, destinationId: destination.id });
     expect(await prisma.orderSpreadsheetDestination.findUnique({ where: { id: destination.id } })).toBeNull();
     expect(fake.grid()).toHaveLength(2); // rows stay in Google Sheets
+  });
+});
+
+describe('destination-targeted historical sync and retry', () => {
+  it('historical sync for one destination never writes to the other destination', async () => {
+    const store = await createStore(prisma);
+    const first = await makeOrder(store.id, 'Early One');
+    const second = await makeOrder(store.id, 'Early Two');
+
+    const destA = await enableDestinationDirectly(store.id, { connectionId: 'conn-a', spreadsheetId: 'wb-a' });
+    const destB = await enableDestinationDirectly(store.id, { connectionId: 'conn-b', spreadsheetId: 'wb-b' });
+    const fakeA = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [['Order code', 'Customer', 'Status', 'Collectable']]);
+    const fakeB = new FakeSheets('wb-b', 'Book wb-b', [ordersWorksheet()], [['Order code', 'Customer', 'Status', 'Collectable']]);
+
+    const triggered = await triggerHistoricalSync(admin, { storeId: store.id, destinationId: destB.id });
+    expect(triggered.enqueued).toBe(2);
+    expect(await outboxRow(first.id, destB.id)).not.toBeNull();
+    expect(await outboxRow(first.id, destA.id)).toBeNull();
+
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolverFor({ 'conn-a': fakeA, 'conn-b': fakeB }) });
+    expect(fakeA.grid()).toHaveLength(1); // header only — untouched
+    expect(fakeB.grid().slice(1).map((row) => row[0])).toEqual(expect.arrayContaining([first.code, second.code]));
+    expect(fakeB.grid()).toHaveLength(3);
+  });
+
+  it('destination-scoped retry requeues only that destination', async () => {
+    const store = await createStore(prisma);
+    const destA = await enableDestinationDirectly(store.id, { connectionId: 'conn-a', spreadsheetId: 'wb-a' });
+    const destB = await enableDestinationDirectly(store.id, { connectionId: 'conn-b', spreadsheetId: 'wb-b' });
+    const fakeA = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [['Order code', 'Customer', 'Status', 'Collectable']]);
+    const fakeB = new FakeSheets('wb-b', 'Book wb-b', [ordersWorksheet()], [['Order code', 'Customer', 'Status', 'Collectable']]);
+    fakeB.failNextApplyWith = Object.assign(new Error('Quota exceeded'), { providerStatus: 429 });
+    const resolver = resolverFor({ 'conn-a': fakeA, 'conn-b': fakeB });
+
+    const order = await makeOrder(store.id);
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fakeA.grid()).toHaveLength(2);
+    expect(fakeB.grid()).toHaveLength(1);
+
+    // The healthy destination has nothing to retry.
+    expect((await retryFailedSync(admin, { storeId: store.id, destinationId: destA.id })).requeued).toBe(0);
+    expect((await retryFailedSync(admin, { storeId: store.id, destinationId: destB.id })).requeued).toBe(1);
+
+    const aCalls = fakeA.applyCalls;
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fakeA.applyCalls).toBe(aCalls);
+    expect(fakeB.grid()[1]![0]).toBe(order.code);
+  });
+});
+
+describe('worksheet ownership across stores', () => {
+  it('allows one BMS store per workbook+worksheet, allows other worksheets, and allows editing your own', async () => {
+    const storeA = await createStore(prisma);
+    const storeB = await createStore(prisma);
+    const archive: WorksheetInfo = { sheetId: 1, title: 'Archive', index: 1, rowCount: 1000, columnCount: 26 };
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet(), archive], [['Order code', 'Customer', 'Status', 'Collectable']]);
+    const baseInput = {
+      connectionId: 'conn-a',
+      spreadsheetId: 'wb-a',
+      headerRow: 1,
+      dataStartRow: 2,
+      matchingColumnIndex: 0,
+      mappings: MAPPINGS,
+    };
+
+    const saved = await saveDestination(
+      admin,
+      { ...baseInput, storeId: storeA.id, worksheetId: 0 },
+      { service: fake },
+    );
+
+    // Another store cannot claim the same worksheet.
+    await expect(
+      saveDestination(admin, { ...baseInput, storeId: storeB.id, worksheetId: 0 }, { service: fake }),
+    ).rejects.toThrow(/another BMS store/i);
+
+    // A different worksheet in the same workbook is fine.
+    const other = await saveDestination(
+      admin,
+      { ...baseInput, storeId: storeB.id, worksheetId: 1 },
+      { service: fake },
+    );
+    expect(other.worksheetTitle).toBe('Archive');
+
+    // The owning store can edit its own destination.
+    const edited = await saveDestination(
+      admin,
+      { ...baseInput, storeId: storeA.id, worksheetId: 0, destinationId: saved.id, mappings: MAPPINGS },
+      { service: fake },
+    );
+    expect(edited.id).toBe(saved.id);
+  });
+});
+
+describe('order-code collision safety', () => {
+  it('refuses to adopt or overwrite a row BMS never synced, and parks the conflict', async () => {
+    const store = await createStore(prisma);
+    const destination = await enableDestinationDirectly(store.id);
+    const order = await makeOrder(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [
+      ['Order code', 'Customer', 'Status', 'Collectable'],
+      [order.code, 'Someone Else', 'Pending', 1],
+    ]);
+    const result = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolverFor({ 'conn-a': fake }) });
+    expect(result.conflicts).toBe(1);
+    expect(result.parked).toBe(1);
+    expect(fake.applyCalls).toBe(0);
+    expect(fake.grid()[1]![1]).toBe('Someone Else');
+
+    const log = await prisma.orderSpreadsheetSyncLog.findFirst({
+      where: { destinationId: destination.id, outcome: 'CONFLICT' },
+    });
+    expect(log?.errorCode).toBe('UNOWNED_ORDER_CODE');
+    const outbox = await outboxRow(order.id);
+    expect(outbox?.parkedAt).not.toBeNull();
+    expect(outbox?.parkReason).toBe('UNOWNED_ORDER_CODE');
+  });
+
+  it('never overwrites another row when a changed code collides with an existing row', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [['Order code', 'Customer', 'Status', 'Collectable']]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id, 'Original Buyer');
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()[1]![0]).toBe(order.code);
+
+    const newCode = unique('ORD').toUpperCase();
+    // Another order's row already carries the new code.
+    fake.seed('Orders', [
+      ['Order code', 'Customer', 'Status', 'Collectable'],
+      [order.code, 'Original Buyer', 'Pending', 1],
+      [newCode, 'Other Buyer', 'Pending', 2],
+    ]);
+    await prisma.order.update({ where: { id: order.id }, data: { code: newCode } });
+    const result = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(result.conflicts).toBe(1);
+    expect(fake.grid()).toHaveLength(3);
+    expect(fake.grid()[1]![0]).toBe(order.code); // our row untouched
+    expect(fake.grid()[2]![1]).toBe('Other Buyer'); // their row untouched
+
+    const log = await prisma.orderSpreadsheetSyncLog.findFirst({ where: { outcome: 'CONFLICT' } });
+    expect(log?.errorCode).toBe('ORDER_CODE_COLLISION');
+  });
+
+  it('parks instead of appending when our previously synced row disappeared', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [['Order code', 'Customer', 'Status', 'Collectable']]);
+    const resolver = resolverFor({ 'conn-a': fake });
+    const order = await makeOrder(store.id);
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(fake.grid()).toHaveLength(2);
+
+    // Someone deleted our row in Google Sheets.
+    fake.seed('Orders', [
+      ['Order code', 'Customer', 'Status', 'Collectable'],
+      ['ORD-OTHER', 'Other Buyer', 'Pending', 5],
+    ]);
+    await prisma.order.update({ where: { id: order.id }, data: { customerName: 'Renamed Buyer' } });
+    const result = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(result.conflicts).toBe(1);
+    expect(fake.grid()).toHaveLength(2); // nothing appended over unknown contents
+
+    const log = await prisma.orderSpreadsheetSyncLog.findFirst({ where: { outcome: 'CONFLICT' } });
+    expect(log?.errorCode).toBe('SYNCED_ROW_MISSING');
+  });
+});
+
+describe('failure parking and revival', () => {
+  it('parks non-retryable failures, skips them on later runs, and revives on manual retry', async () => {
+    const store = await createStore(prisma);
+    const destination = await enableDestinationDirectly(store.id);
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [['Order code', 'Customer', 'Status', 'Collectable']]);
+    fake.failNextApplyWith = Object.assign(new Error('Forbidden'), { providerStatus: 403 });
+    const resolver = resolverFor({ 'conn-a': fake });
+
+    const order = await makeOrder(store.id);
+    const first = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(first.parked).toBe(1);
+    expect(fake.grid()).toHaveLength(1);
+
+    const parked = await outboxRow(order.id);
+    expect(parked?.parkedAt).not.toBeNull();
+    expect(parked?.parkReason).toBe('ACCESS_DENIED');
+
+    // Parked work is not claimed again on later runs.
+    const calls = fake.applyCalls;
+    const second = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(second.claimed).toBe(0);
+    expect(fake.applyCalls).toBe(calls);
+
+    // Manual retry revives the row; the (now healthy) destination syncs once.
+    expect((await retryFailedSync(admin, { storeId: store.id, destinationId: destination.id })).requeued).toBe(1);
+    expect((await outboxRow(order.id, destination.id))?.parkedAt).toBeNull();
+    const third = await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolver });
+    expect(third.completed).toBe(1);
+    expect(fake.grid()).toHaveLength(2);
+    expect(fake.grid()[1]![0]).toBe(order.code);
+  });
+
+  it('honors headerRow/dataStartRow: appends at the configured first data row', async () => {
+    const store = await createStore(prisma);
+    await enableDestinationDirectly(store.id, { headerRow: 2, dataStartRow: 3 });
+    const fake = new FakeSheets('wb-a', 'Book wb-a', [ordersWorksheet()], [
+      ['Weekly report notes'],
+      ['Order code', 'Customer', 'Status', 'Collectable'],
+    ]);
+    const order = await makeOrder(store.id);
+    await processOrderSpreadsheetOutbox({ limit: 10, resolveService: resolverFor({ 'conn-a': fake }) });
+    expect(fake.grid()).toHaveLength(3);
+    expect(fake.grid()[0]![0]).toBe('Weekly report notes');
+    expect(fake.grid()[2]![0]).toBe(order.code);
   });
 });

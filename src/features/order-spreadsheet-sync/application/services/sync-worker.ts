@@ -9,7 +9,7 @@ import {
   type SpreadsheetService,
 } from '@/features/integrations/server';
 import { columnIndexToLetter, sortMappings, type SpreadsheetColumnMapping } from '../../domain/mapping-policy';
-import { classifySyncError, retryDelaySeconds, type ClassifiedSyncError, type SyncErrorKind } from '../../domain/sync-policy';
+import { classifySyncError, retryDelaySeconds, type ClassifiedSyncError } from '../../domain/sync-policy';
 import { validateTemplate } from '../../domain/template-parser';
 import { loadOrderSnapshot, type LoadedOrderSnapshot } from './order-snapshot';
 import { buildAppendRow, buildMappedCells, locateOrderRow } from './spreadsheet-upsert';
@@ -44,9 +44,11 @@ export type ProcessOutboxResult = {
   completed: number;
   failed: number;
   conflicts: number;
+  /** Rows parked this run (permanent/attention/conflict — manual fix required). */
+  parked: number;
 };
 
-type ClaimedRow = { orderId: string; generation: bigint; attempts: number };
+type ClaimedRow = { orderId: string; scopeKey: string; generation: bigint; attempts: number };
 
 type DestinationRow = {
   id: string;
@@ -70,11 +72,12 @@ async function claimOutbox(limit: number, leaseToken: string, leaseSeconds: numb
     (tx) =>
       tx.$queryRaw<Array<ClaimedRow>>(Prisma.sql`
         WITH selected AS (
-          SELECT "orderId"
+          SELECT "orderId", "scopeKey"
           FROM "OrderSpreadsheetSyncOutbox"
           WHERE "isPending" = true
+            AND "parkedAt" IS NULL
             AND ("leaseUntil" IS NULL OR "leaseUntil" <= CURRENT_TIMESTAMP)
-          ORDER BY "updatedAt" ASC, "orderId" ASC
+          ORDER BY "updatedAt" ASC, "orderId" ASC, "scopeKey" ASC
           FOR UPDATE SKIP LOCKED
           LIMIT ${bounded}
         )
@@ -84,14 +87,14 @@ async function claimOutbox(limit: number, leaseToken: string, leaseSeconds: numb
             "attempts" = queue."attempts" + 1,
             "lastError" = NULL
         FROM selected
-        WHERE queue."orderId" = selected."orderId"
-        RETURNING queue."orderId", queue."generation", queue."attempts"
+        WHERE queue."orderId" = selected."orderId" AND queue."scopeKey" = selected."scopeKey"
+        RETURNING queue."orderId", queue."scopeKey", queue."generation", queue."attempts"
       `),
     { isolationLevel: Prisma.TransactionIsolationLevel.ReadCommitted },
   );
 }
 
-async function markOutboxDone(orderId: string, generation: bigint, leaseToken: string): Promise<void> {
+async function markOutboxDone(orderId: string, scopeKey: string, generation: bigint, leaseToken: string): Promise<void> {
   await prisma.$executeRaw(Prisma.sql`
     UPDATE "OrderSpreadsheetSyncOutbox"
     SET "processedGeneration" = GREATEST("processedGeneration", ${generation}),
@@ -100,12 +103,13 @@ async function markOutboxDone(orderId: string, generation: bigint, leaseToken: s
         "leaseUntil" = NULL,
         "lastError" = NULL,
         "updatedAt" = CURRENT_TIMESTAMP
-    WHERE "orderId" = ${orderId} AND "leaseToken" = ${leaseToken}
+    WHERE "orderId" = ${orderId} AND "scopeKey" = ${scopeKey} AND "leaseToken" = ${leaseToken}
   `);
 }
 
 async function releaseOutbox(
   orderId: string,
+  scopeKey: string,
   leaseToken: string,
   delaySeconds: number,
   errorCode: string,
@@ -116,7 +120,32 @@ async function releaseOutbox(
         "leaseUntil" = CURRENT_TIMESTAMP + make_interval(secs => ${delaySeconds}),
         "lastError" = ${errorCode},
         "updatedAt" = CURRENT_TIMESTAMP
-    WHERE "orderId" = ${orderId} AND "leaseToken" = ${leaseToken}
+    WHERE "orderId" = ${orderId} AND "scopeKey" = ${scopeKey} AND "leaseToken" = ${leaseToken}
+  `);
+}
+
+/**
+ * Parks a row whose remaining failures cannot recover by retrying
+ * (permanent, attention-required, or conflict). Parked rows stay pending
+ * and visible (state/log rows carry the reason) but are not claimed again
+ * until a manual retry, a fixing configuration change, or a fresh order
+ * change revives them.
+ */
+async function parkOutbox(
+  orderId: string,
+  scopeKey: string,
+  leaseToken: string,
+  reasonCode: string,
+): Promise<void> {
+  await prisma.$executeRaw(Prisma.sql`
+    UPDATE "OrderSpreadsheetSyncOutbox"
+    SET "parkedAt" = CURRENT_TIMESTAMP,
+        "parkReason" = ${reasonCode},
+        "leaseToken" = NULL,
+        "leaseUntil" = NULL,
+        "lastError" = ${reasonCode},
+        "updatedAt" = CURRENT_TIMESTAMP
+    WHERE "orderId" = ${orderId} AND "scopeKey" = ${scopeKey} AND "leaseToken" = ${leaseToken}
   `);
 }
 
@@ -143,7 +172,7 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     options.resolveService ?? (({ connectionId, storeId }) => getSpreadsheetServiceForSystem({ connectionId, storeId }));
   const leaseToken = randomUUID();
   const claimed = await claimOutbox(limit, leaseToken, leaseSeconds);
-  const result: ProcessOutboxResult = { claimed: claimed.length, completed: 0, failed: 0, conflicts: 0 };
+  const result: ProcessOutboxResult = { claimed: claimed.length, completed: 0, failed: 0, conflicts: 0, parked: 0 };
 
   const recordLog = async (input: {
     destination: DestinationRow;
@@ -179,7 +208,10 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
         create: {
           destinationId: destination.id,
           orderId: snapshot.orderId,
-          lastSyncedOrderCode: snapshot.code,
+          // lastSyncedOrderCode means "last code successfully written to the
+          // sheet" — a failed attempt must never stamp it, or the row
+          // locator would mistake an unsynced code for a deleted row.
+          lastSyncedOrderCode: null,
           lastSyncedGeneration: BigInt(0),
           configVersion: destination.configVersion,
           lastError: error.message,
@@ -195,7 +227,7 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
       // Release this and every remaining claim untouched (lease already
       // expired semantics: leaseUntil = now) so the next run picks them up.
       for (const remaining of claimed.slice(index)) {
-        await releaseOutbox(remaining.orderId, leaseToken, 0, 'worker-deadline').catch(() => undefined);
+        await releaseOutbox(remaining.orderId, remaining.scopeKey, leaseToken, 0, 'worker-deadline').catch(() => undefined);
       }
       break;
     }
@@ -203,14 +235,18 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     const snapshot = await loadOrderSnapshot(prisma, lease.orderId).catch(() => null);
     if (!snapshot) {
       // Order no longer exists: never touch external rows; just drain.
-      await markOutboxDone(lease.orderId, lease.generation, leaseToken).catch(() => undefined);
+      await markOutboxDone(lease.orderId, lease.scopeKey, lease.generation, leaseToken).catch(() => undefined);
       result.completed += 1;
       continue;
     }
 
+    // Scope '' = every enabled destination (normal order changes); a
+    // destination id = only that destination (targeted historical sync or
+    // targeted retry). A removed/disabled target simply drains the row.
     const destinationRows = await prisma.orderSpreadsheetDestination.findMany({
       where: {
         isEnabled: true,
+        ...(lease.scopeKey ? { id: lease.scopeKey } : {}),
         profile: { storeId: snapshot.storeId, enabled: true },
       },
       select: {
@@ -244,7 +280,7 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     const states = destinations.length
       ? await prisma.orderSpreadsheetSyncState.findMany({
           where: { orderId: snapshot.orderId, destinationId: { in: destinations.map((d) => d.id) } },
-          select: { destinationId: true, lastSyncedOrderCode: true, lastSyncedGeneration: true, configVersion: true },
+          select: { destinationId: true, lastSyncedOrderCode: true, lastSyncedGeneration: true, configVersion: true, lastError: true },
         })
       : [];
     const stateByDestination = new Map(states.map((s) => [s.destinationId, s]));
@@ -256,9 +292,10 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
       // retry must not repeat this destination.
       return !(
         state &&
-        state.lastSyncedGeneration === lease.generation &&
+        state.lastSyncedGeneration >= lease.generation &&
         state.configVersion === destination.configVersion &&
-        state.lastSyncedOrderCode === snapshot.code
+        state.lastSyncedOrderCode === snapshot.code &&
+        state.lastError === null
       );
     });
 
@@ -377,6 +414,7 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
               worksheetId: destination.worksheetId,
               worksheetTitle: title,
               startColumnIndex: row.startColumnIndex,
+              startRow: destination.dataStartRow,
               values: row.values,
             });
             planned.set(destination.id, { destination, title, operation: 'APPEND' });
@@ -440,14 +478,18 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     if (failures.length > 0) result.failed += failures.length;
 
     if (failures.length === 0) {
-      await markOutboxDone(lease.orderId, lease.generation, leaseToken).catch(() => undefined);
+      await markOutboxDone(lease.orderId, lease.scopeKey, lease.generation, leaseToken).catch(() => undefined);
       result.completed += 1;
+    } else if (failures.some((f) => f.error.kind === 'RETRYABLE')) {
+      // At least one destination may recover on its own: back off and retry.
+      const delay = retryDelaySeconds('RETRYABLE', lease.attempts) + Math.floor(Math.random() * 10);
+      await releaseOutbox(lease.orderId, lease.scopeKey, leaseToken, delay, failures[0]!.error.code).catch(() => undefined);
     } else {
-      const kinds: SyncErrorKind[] = failures.map((f) => f.error.kind);
-      const delay = kinds.includes('RETRYABLE')
-        ? retryDelaySeconds('RETRYABLE', lease.attempts) + Math.floor(Math.random() * 10)
-        : retryDelaySeconds('PERMANENT', lease.attempts);
-      await releaseOutbox(lease.orderId, leaseToken, delay, failures[0]!.error.code).catch(() => undefined);
+      // Every remaining failure is permanent, attention-required, or a
+      // conflict: park instead of retrying hourly forever. Successful
+      // destinations keep their state, so a later revival skips them.
+      await parkOutbox(lease.orderId, lease.scopeKey, leaseToken, failures[0]!.error.code).catch(() => undefined);
+      result.parked += 1;
     }
   }
 
@@ -456,12 +498,14 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
 
 /** Pending queue size for operational status surfaces. */
 export async function spreadsheetSyncBacklog(storeId?: string): Promise<number> {
-  if (!storeId) return prisma.orderSpreadsheetSyncOutbox.count({ where: { isPending: true } });
   const rows = await prisma.$queryRaw<Array<{ count: bigint }>>(Prisma.sql`
-    SELECT COUNT(*) AS count
-    FROM "OrderSpreadsheetSyncOutbox" AS queue
-    JOIN "Order" AS o ON o."id" = queue."orderId"
-    WHERE queue."isPending" = true AND o."storeId" = ${storeId}
+    SELECT COUNT(*) AS count FROM (
+      SELECT DISTINCT queue."orderId"
+      FROM "OrderSpreadsheetSyncOutbox" AS queue
+      JOIN "Order" AS o ON o."id" = queue."orderId"
+      WHERE queue."isPending" = true AND queue."parkedAt" IS NULL
+        AND (${storeId ?? null}::text IS NULL OR o."storeId" = ${storeId ?? null})
+    ) AS pending_orders
   `);
   return Number(rows[0]?.count ?? 0);
 }

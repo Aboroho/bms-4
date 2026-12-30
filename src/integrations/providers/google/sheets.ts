@@ -205,19 +205,21 @@ export function createGoogleSheetsService({ client }: { client: GoogleApiClient 
         (mutation): mutation is Extract<SpreadsheetBatchMutation, { type: 'appendRow' }> =>
           mutation.type === 'appendRow',
       );
-      if (appends.length > 0) {
-        // batchAppend lets Google place each row after its worksheet's table
-        // server-side — concurrent appends cannot collide on a last row.
+      // Sheets API v4 has no values:batchAppend endpoint. The supported
+      // spreadsheets.values.append searches for the table starting at the
+      // range's top-left cell and appends after it server-side, so
+      // concurrent workers cannot collide on a computed last row and an
+      // empty table appends exactly at the anchored first data row. One
+      // call per append mutation (bounded by the destinations per order).
+      for (const mutation of appends) {
+        const range = `${quoteSheetTitle(mutation.worksheetTitle)}!${columnLetter(mutation.startColumnIndex)}${mutation.startRow ?? 1}`;
         await client.requestJson<unknown>({
           method: 'POST',
-          url: `${base}/values:batchAppend?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+          url: `${base}/values/${encodeRange(range)}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
           body: JSON.stringify({
-            valueInputOption: 'RAW',
-            data: appends.map((mutation) => ({
-              range: `${quoteSheetTitle(mutation.worksheetTitle)}!${columnLetter(mutation.startColumnIndex)}1`,
-              majorDimension: 'ROWS',
-              values: [mutation.values],
-            })),
+            range,
+            majorDimension: 'ROWS',
+            values: [mutation.values],
           }),
         });
       }

@@ -33,20 +33,38 @@ cron POST /api/orders/cron/spreadsheet-sync ────────────
   Per order it loads the latest snapshot (financials come from the single
   authoritative calculation in the financials domain), groups destinations
   by workbook + connection, and issues batched Google calls
-  (`values:batchGet`, `values:batchUpdate`, `values:batchAppend`). Already
-  synced destinations for the same generation + configuration are skipped,
-  so retries never duplicate successful rows.
+  (`values:batchGet`, `values:batchUpdate`, and for new rows
+  `values:append` — the only append endpoint Sheets API v4 supports —
+  anchored at the destination's configured first data row). Already synced
+  destinations for the same generation + configuration are skipped, so
+  retries never duplicate successful rows. Queue rows are scoped: normal
+  order changes use the all-destinations scope, while explicit historical
+  syncs and manual retries carry a destination id and only ever touch that
+  one destination until their Google write succeeds.
 - **Matching**: each destination designates one matching column containing
   exactly `{{order.code}}`. The worker finds the row by the visible order
-  code (stored row numbers are only hints, re-verified every run):
-  exactly one match → update mapped cells only; none → append; more than
-  one → **duplicate conflict, nothing written**. After an order-code change,
-  the previously synced code is located first; if that row is gone it falls
-  back to the current code, and ambiguity always fails safe.
+  code (stored row numbers are only hints, re-verified every run), with
+  ownership-safe rules: a row is updated only when BMS has a record of
+  having synced this order with that code; an existing row with the order's
+  code but no such record is **never adopted or overwritten** (conflict);
+  after an order-code change, the new code must not exist anywhere in the
+  sheet (else **collision conflict**) and the previously synced row must be
+  present and unambiguous (else conflict) — a previously synced row that
+  disappeared parks for a human instead of appending over unknown sheet
+  contents. Duplicate codes conflict with nothing written. All writes use
+  RAW semantics: only mapped cells are sent (unmapped columns and
+  formatting are untouched), `=...` strings stay literal text, and
+  numbers/booleans keep their native types.
 - **Failures**: classified as retryable (429/5xx/network — exponential
-  backoff), needing attention (401/403/revoked — reconnect), or permanent
-  (404/400 — fix the destination). Every attempt is logged without tokens,
-  keys, or cell values.
+  backoff), needing attention (401/403/revoked — reconnect), permanent
+  (404/400 — fix the destination), or conflict (see Matching). Retryable
+  failures back off automatically; when every remaining failure for a queue
+  row is non-retryable the row is **parked**: it stays pending and visible
+  with its reason, but is not claimed again until a manual retry, a
+  configuration fix (mapping edit/re-enable revives parked rows for that
+  destination), or a fresh change to the order. Parking never blocks other
+  destinations of the same order that can still succeed. Every attempt is
+  logged without tokens, keys, or cell values.
 - Cancellation is a normal update. Deleting orders or removing a destination
   never deletes spreadsheet rows.
 
@@ -88,7 +106,7 @@ order code.
 | Permission | Scope | Notes |
 | --- | --- | --- |
 | `orders.spreadsheet.manage` | STORE (elevated) | Required, with its `orders.view` prerequisite, in the target store. **Not** granted to custom roles automatically — assign it per store role deliberately. |
-| `integrations.business.use` / `integrations.store.use` | GLOBAL / STORE | Existing connection-use rules, checked separately by the integrations framework on every resolution (including in the worker). |
+| `integrations.business.use` / `integrations.store.use` | GLOBAL / STORE | Existing connection-use rules. Enforced interactively whenever a permissioned administrator picks workbooks, reads metadata, saves/tests destinations (i.e. when Google access is granted). The background worker runs with **no interactive user** by an explicit system policy: it only drains queue rows for destinations already saved into an enabled store profile, resolves connections server-side by id (never from browser input), and fails per-row when a connection is missing/inactive/unusable. It never creates new access and never pretends an interactive session exists. |
 
 Super administrators hold the permission in every store. UI visibility is
 convenience only; the server actions and commands enforce authorization,
@@ -102,6 +120,14 @@ store isolation, active-store checks, and connection usability on each call.
   Unrestricted Drive scope is never requested. Connections authorized before
   this feature lack `drive.file`: picking prompts a one-time
   **reauthorize** on the Integrations page; syncing itself keeps working.
+- **Picker project number**: Google requires `PickerBuilder.setAppId` with
+  the **numeric** Google Cloud project number (Cloud Console → Dashboard;
+  not the project-ID slug) whenever the token was granted the narrow
+  `drive.file` scope. Configure it as the Google provider’s
+  `projectNumber` platform credential (Settings → Integrations → Google).
+  When missing or non-numeric, workbook picking stops with a clear
+  “project number is missing” message instead of a cryptic Picker failure;
+  already-saved destinations keep syncing (sync does not need the Picker).
 - **Picker developer key**: the Picker also needs the operator’s Google
   browser API key (public by design — it is not a secret). Configure it as
   the Google provider’s `apiKey` platform credential, and restrict it in
@@ -124,7 +150,7 @@ the endpoint periodically (e.g. every minute):
 | Endpoint | `POST /api/orders/cron/spreadsheet-sync?limit=25` (limit 1–100, default 25) |
 | Auth | `Authorization: Bearer <ORDER_SPREADSHEET_SYNC_CRON_SECRET>` |
 | Secret | dedicated env var, ≥ 32 bytes, generated with `openssl rand -hex 32`; never reuse the ecommerce/media cron secrets; runtime env only — never a Docker build arg |
-| Disabled state | secret unset/short → endpoint fails closed (503); the Orders UI shows “worker not configured” and orders simply queue |
+| Disabled state | secret unset/short → endpoint fails closed (503); the Orders UI reports the sync **endpoint** as not configured and orders simply queue. When the endpoint is configured the UI still cannot verify that a scheduler actually calls it — confirm via the pending count / sync history |
 
 Dokploy example (cron job or external scheduler):
 
@@ -143,13 +169,17 @@ a second worker skips rows another worker holds).
 | --- | --- | --- |
 | `ORDER_SPREADSHEET_SYNC_CRON_SECRET` | for syncing | ≥32-byte bearer secret for the cron endpoint. Wired in `.env.example` and `compose.yaml` (runtime only). |
 
-No other new env vars are needed: Google OAuth/client credentials and the
-optional Picker API key live in the existing encrypted integrations
-platform credentials.
+No other new env vars are needed: Google OAuth/client credentials, the
+Picker API key, and the Picker project number live in the existing
+encrypted integrations platform credentials.
 
 ## Data model
 
-Migration `20261231000000_order_spreadsheet_sync` adds five tables:
+Migration `20261231000000_order_spreadsheet_sync` adds five tables, and
+`20261231010000_order_spreadsheet_sync_scoped_queue` hardens them for
+destination-scoped queue rows (`scopeKey`), failure parking
+(`parkedAt`/`parkReason`), global per-worksheet store ownership, and a
+nullable “last successfully synced code”:
 `OrderSpreadsheetProfile` (per-store enablement),
 `OrderSpreadsheetDestination` (workbook/worksheet, rows, matching column,
 JSON mappings, config version), `OrderSpreadsheetSyncOutbox` (coalescing
@@ -161,12 +191,17 @@ last synced code/generation, last error), and `OrderSpreadsheetSyncLog`
 
 - One row per order per worksheet; per-line detail is available only as the
   aggregated `items.*` fields (one cell value per line, newline-joined).
-- Appends rely on Google’s table detection (`batchAppend` with
-  `INSERT_ROWS`): keep each destination worksheet a clean table starting at
-  its data row, without stray values in mapped columns below the table.
+- Appends rely on Google’s table detection (`values:append` with
+  `INSERT_ROWS`, anchored at the configured first data row): keep each
+  destination worksheet a clean table starting at its data row, without
+  stray values in mapped columns below the table.
 - Very large values (>50,000 chars per cell) are rejected by Google and will
   surface as permanent failures; narrow the offending template.
 - History is retained in `OrderSpreadsheetSyncLog`; there is no built-in
   purge job yet (logs are small: one row per destination attempt).
-- If the same workbook worksheet is configured by two stores, both will try
-  to own rows by order code — configure one store per worksheet.
+- A workbook worksheet can be owned by **one BMS store only** (enforced by
+  a database unique index across all stores; different worksheets in the
+  same workbook may belong to different stores). If you delete the owning
+  destination configuration, another store may then claim the worksheet —
+  its pre-existing rows still follow the ownership-safe matching rules
+  above, so stale rows conflict instead of being overwritten.

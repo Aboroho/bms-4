@@ -159,6 +159,13 @@ function buildSpreadsheetService(connection: IntegrationConnection, http?: Googl
  * server-only worker code paths that operate on destinations the user
  * already authorized at configuration time; this function must never be
  * exposed through a client-callable action with a browser-supplied id.
+ * Authorization model: Google access is granted interactively while a
+ * permissioned administrator configures the destination (the interactive
+ * picker/metadata paths apply the normal per-user `use` checks). The
+ * durable worker then only drains outbox rows for destinations already
+ * saved into a store's enabled profile — it never creates new access,
+ * never acts on browser-supplied connection ids, and fails per-row when
+ * the connection is missing/inactive/unusable.
  */
 export async function getSpreadsheetServiceForSystem(input: {
   connectionId: string;
@@ -199,6 +206,8 @@ export type SpreadsheetPickerSession = {
   accessToken: string;
   /** Public browser developer key when configured (not an OAuth secret). */
   apiKey: string | null;
+  /** Numeric Google Cloud project number for PickerBuilder.setAppId, or null when unconfigured/invalid. */
+  projectNumber: string | null;
   email: string | null;
 };
 
@@ -234,15 +243,22 @@ export async function getSpreadsheetPickerSession(
   const tokens = createTokenProvider(connection, http);
   const accessToken = await tokens.getAccessToken();
   let apiKey: string | null = null;
+  let projectNumber: string | null = null;
   try {
     const platform = await loadPlatformCredentialBundle(connection.provider);
     apiKey = platform.apiKey?.trim() ? platform.apiKey.trim() : null;
+    const configuredProjectNumber = platform.projectNumber?.trim() ?? '';
+    // setAppId requires the numeric project number; anything else (blank,
+    // a project ID slug) is reported as missing so the UI can say so clearly.
+    projectNumber = /^\d+$/.test(configuredProjectNumber) ? configuredProjectNumber : null;
   } catch {
     apiKey = null;
+    projectNumber = null;
   }
   return {
     accessToken,
     apiKey,
+    projectNumber,
     email: readConnectionEmail(connection.encryptedCredentials),
   };
 }

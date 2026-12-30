@@ -74,10 +74,13 @@ export async function countHistoricalOrders(user: SessionUser, input: Historical
 
 /**
  * Explicit historical backfill: enqueues existing orders (bounded, oldest
- * first) through the same coalescing outbox. Nothing is written to Google
- * here — the worker reconciles by order code, so re-running is safe.
- * Pausing a backfill = disabling the destination(s); already-queued rows
- * for disabled destinations are skipped by the worker.
+ * first) through the coalescing outbox. Nothing is written to Google here —
+ * the worker reconciles by order code, so re-running is safe. When a
+ * destination is chosen the queue rows are scoped to ONLY that destination
+ * (the worker preserves the targeting through failures and retries); when
+ * omitted, the all-destinations scope is used. Pausing a backfill =
+ * disabling the destination(s); already-queued rows for disabled
+ * destinations are skipped by the worker.
  */
 export async function triggerHistoricalSync(
   user: SessionUser,
@@ -98,7 +101,7 @@ export async function triggerHistoricalSync(
     const added = await prisma.$transaction(async (tx) => {
       let count = 0;
       for (const order of chunk) {
-        if (await enqueueOrderSpreadsheetSync(tx, order.id)) count += 1;
+        if (await enqueueOrderSpreadsheetSync(tx, order.id, input.destinationId ?? null)) count += 1;
       }
       return count;
     });

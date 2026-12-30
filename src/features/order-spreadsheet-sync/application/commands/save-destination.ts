@@ -1,5 +1,6 @@
 import 'server-only';
 
+import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { recordActivity } from '@/lib/activity';
 import { NotFoundError, ValidationError } from '@/lib/errors';
@@ -11,6 +12,10 @@ import {
   validateDestinationMapping,
   type SpreadsheetColumnMapping,
 } from '../../domain/mapping-policy';
+import { reviveParkedSpreadsheetSyncWork } from '../../infrastructure/sync-outbox';
+
+const OWNERSHIP_MESSAGE =
+  'That worksheet is already configured for another BMS store. A Google worksheet can belong to only one store \u2014 choose a different worksheet.';
 
 export type SpreadsheetCommandDeps = {
   /** Test injection: a fake provider-agnostic spreadsheet service. */
@@ -87,7 +92,8 @@ export async function saveDestination(
 
   const sortedMappings = [...input.mappings].sort((a, b) => a.columnIndex - b.columnIndex);
 
-  return prisma.$transaction(async (tx) => {
+  return prisma
+    .$transaction(async (tx) => {
     const profile = await tx.orderSpreadsheetProfile.upsert({
       where: { storeId: input.storeId },
       create: { storeId: input.storeId, enabled: true, createdById: user.id },
@@ -95,17 +101,22 @@ export async function saveDestination(
       select: { id: true },
     });
 
+    // Global worksheet ownership: one BMS store per workbook+worksheet,
+    // enforced here for a friendly message and by the database unique index
+    // against concurrent saves (P2002 translated below).
     const existingByWorksheet = await tx.orderSpreadsheetDestination.findUnique({
       where: {
-        profileId_spreadsheetId_worksheetId: {
-          profileId: profile.id,
+        spreadsheetId_worksheetId: {
           spreadsheetId: input.spreadsheetId,
           worksheetId: input.worksheetId,
         },
       },
-      select: { id: true },
+      select: { id: true, profile: { select: { storeId: true } } },
     });
-    if (input.destinationId && existingByWorksheet && existingByWorksheet.id !== input.destinationId) {
+    if (existingByWorksheet && !(input.destinationId && existingByWorksheet.id === input.destinationId)) {
+      if (existingByWorksheet.profile.storeId !== input.storeId) {
+        throw new ValidationError(OWNERSHIP_MESSAGE);
+      }
       throw new ValidationError('That worksheet is already configured as a destination for this store. Edit the existing destination instead.');
     }
 
@@ -164,6 +175,9 @@ export async function saveDestination(
           select: { id: true, spreadsheetId: true, spreadsheetTitle: true, worksheetId: true, worksheetTitle: true, connectionId: true, configVersion: true },
         });
 
+    // A corrected configuration revives parked failures for this destination.
+    await reviveParkedSpreadsheetSyncWork(tx, saved.id);
+
     await recordActivity(tx, user, {
       module: 'orders',
       action: input.destinationId ? 'SPREADSHEET_DESTINATION_UPDATE' : 'SPREADSHEET_DESTINATION_CREATE',
@@ -178,7 +192,13 @@ export async function saveDestination(
       },
     });
     return saved;
-  });
+    })
+    .catch((error: unknown) => {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        throw new ValidationError(OWNERSHIP_MESSAGE);
+      }
+      throw error;
+    });
 }
 
 export async function setDestinationEnabled(
@@ -199,6 +219,9 @@ export async function setDestinationEnabled(
       data: { isEnabled: input.isEnabled },
       select: { id: true, isEnabled: true },
     });
+    if (input.isEnabled) {
+      await reviveParkedSpreadsheetSyncWork(tx, destination.id);
+    }
     await recordActivity(tx, user, {
       module: 'orders',
       action: input.isEnabled ? 'SPREADSHEET_DESTINATION_ENABLE' : 'SPREADSHEET_DESTINATION_DISABLE',
@@ -222,6 +245,15 @@ export async function setProfileEnabled(
       update: { enabled: input.enabled, updatedById: user.id },
       select: { id: true, enabled: true },
     });
+    if (input.enabled) {
+      const destinations = await tx.orderSpreadsheetDestination.findMany({
+        where: { profileId: profile.id },
+        select: { id: true },
+      });
+      for (const destination of destinations) {
+        await reviveParkedSpreadsheetSyncWork(tx, destination.id);
+      }
+    }
     await recordActivity(tx, user, {
       module: 'orders',
       action: input.enabled ? 'SPREADSHEET_PROFILE_ENABLE' : 'SPREADSHEET_PROFILE_DISABLE',

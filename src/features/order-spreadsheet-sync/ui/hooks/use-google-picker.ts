@@ -27,6 +27,7 @@ type PickerInstance = { setVisible(visible: boolean): void };
 type PickerResponse = { action: string; docs?: PickerDocument[] };
 
 type PickerBuilderInstance = {
+  setAppId(appId: string): PickerBuilderInstance;
   setOAuthToken(token: string): PickerBuilderInstance;
   setDeveloperKey(key: string): PickerBuilderInstance;
   addView(view: PickerDocsView): PickerBuilderInstance;
@@ -91,14 +92,28 @@ export function useGooglePicker() {
     async (input: {
       apiKey: string;
       accessToken: string;
+      /** Numeric Google Cloud project number for setAppId; required for drive.file-authorized Pickers. */
+      projectNumber?: string | null;
       onPicked: (workbooks: PickedWorkbook[]) => void;
       onCancelled?: () => void;
     }) => {
+      // Fail fast with an actionable message instead of a cryptic Picker
+      // error: Google requires AppId = numeric project number when the
+      // OAuth token was granted the narrow drive.file scope.
+      if (!input.projectNumber) {
+        throw new Error(
+          'Google Picker is not configured: the Google Cloud project number is missing. An administrator must set it in Settings \u2192 Integrations \u2192 Google (numeric project number, not the project ID).',
+        );
+      }
+      if (!input.accessToken) {
+        throw new Error('Google Picker is not authorized: no access token was issued. Reconnect the Google account and try again.');
+      }
       await loadPickerScript();
       const picker = await waitForPickerModule();
       const view = new picker.DocsView().setIncludeFolders(false).setMimeTypes('application/vnd.google-apps.spreadsheet');
       view.enableMultipleSelection?.(true);
       const instance = new picker.PickerBuilder()
+        .setAppId(input.projectNumber)
         .setOAuthToken(input.accessToken)
         .setDeveloperKey(input.apiKey)
         .addView(view)

@@ -156,7 +156,9 @@ export function buildOrderSnapshotValues(order: OrderSnapshotAggregate): OrderSn
     });
 
   const joinLines = (values: string[]) => values.join('\n');
-  const nonEmpty = (values: Array<string | null>) => values.filter((v): v is string => Boolean(v));
+  // Aggregate fields keep one entry per line (empty string for a missing
+  // variant) so names/variants/SKUs/quantities stay line-aligned.
+  const aligned = (values: Array<string | null>) => values.map((v) => v ?? '');
 
   return {
     'order.code': order.code,
@@ -198,7 +200,7 @@ export function buildOrderSnapshotValues(order: OrderSnapshotAggregate): OrderSn
     'courier.status': order.consignment?.status ?? null,
     'courier.codAmount': order.consignment ? moneyNumber(order.consignment.codAmount) : null,
     'items.names': joinLines(order.lines.map((l) => l.productTitle)),
-    'items.variantLabels': joinLines(nonEmpty(order.lines.map((l) => l.variantLabel))),
+    'items.variantLabels': joinLines(aligned(order.lines.map((l) => l.variantLabel))),
     'items.skus': joinLines(order.lines.map((l) => l.sku)),
     'items.quantities': joinLines(order.lines.map((l) => String(l.quantity))),
     'items.unitPrices': joinLines(order.lines.map((l) => dec(l.unitPrice).toFixed(2))),

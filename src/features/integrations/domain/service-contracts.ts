@@ -116,6 +116,12 @@ export type SpreadsheetAppendRowMutation = {
   worksheetTitle: string;
   /** 0-based column the appended row starts at. */
   startColumnIndex: number;
+  /**
+   * 1-based first data row of the destination worksheet. The append table
+   * search is anchored here so a configured data start below the header row
+   * is honored (an empty table appends exactly at this row).
+   */
+  startRow?: number;
   values: CellValue[];
 };
 

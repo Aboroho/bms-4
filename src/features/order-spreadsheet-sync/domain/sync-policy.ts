@@ -93,6 +93,30 @@ export function retryDelaySeconds(kind: SyncErrorKind, attempts: number): number
   return Math.min(3600, 30 * 2 ** exponent);
 }
 
+export function orderCodeCollisionConflict(currentCode: string): ClassifiedSyncError {
+  return {
+    kind: 'CONFLICT',
+    code: 'ORDER_CODE_COLLISION',
+    message: `Order code ${currentCode} already exists on a different spreadsheet row. BMS changed nothing \u2014 the code may belong to another order; fix the duplicate in Google Sheets, then retry.`,
+  };
+}
+
+export function syncedRowMissingConflict(code: string): ClassifiedSyncError {
+  return {
+    kind: 'CONFLICT',
+    code: 'SYNCED_ROW_MISSING',
+    message: `The spreadsheet row previously synced for order code ${code} no longer exists. BMS changed nothing \u2014 restore that row in Google Sheets (with the same order code), then retry.`,
+  };
+}
+
+export function unownedOrderCodeConflict(currentCode: string): ClassifiedSyncError {
+  return {
+    kind: 'CONFLICT',
+    code: 'UNOWNED_ORDER_CODE',
+    message: `Order code ${currentCode} already exists in the worksheet but BMS has no record of syncing this order there. BMS changed nothing \u2014 verify the existing row belongs to this order, then remove it or retry after correcting the sheet.`,
+  };
+}
+
 export function duplicateOrderCodeConflict(currentCode: string): ClassifiedSyncError {
   return {
     kind: 'CONFLICT',

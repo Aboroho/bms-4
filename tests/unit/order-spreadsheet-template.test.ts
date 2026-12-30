@@ -269,9 +269,26 @@ describe('row location and append planning', () => {
     expect(locate([])).toEqual({ action: 'append' });
   });
 
-  it('updates the single matching row (1-based spreadsheet rows)', () => {
-    expect(locate(['ORD-9', 'ORD-1', 'ORD-3'])).toEqual({ action: 'update', row: 3 });
-    expect(locate(['  ORD-1  '])).toEqual({ action: 'update', row: 2 });
+  it('updates the single matching row only when BMS previously synced that code (1-based rows)', () => {
+    expect(locate(['ORD-9', 'ORD-1', 'ORD-3'], { lastSyncedCode: 'ORD-1' })).toEqual({ action: 'update', row: 3 });
+    expect(locate(['  ORD-1  '], { lastSyncedCode: 'ORD-1' })).toEqual({ action: 'update', row: 2 });
+  });
+
+  it('never adopts an existing row BMS has no record of syncing', () => {
+    const location = locate(['ORD-9', 'ORD-1']);
+    expect(location.action).toBe('conflict');
+    if (location.action === 'conflict') {
+      expect(location.error.code).toBe('UNOWNED_ORDER_CODE');
+      expect(location.error.kind).toBe('CONFLICT');
+    }
+  });
+
+  it('conflicts when our own previously synced row has disappeared', () => {
+    const location = locate(['ORD-9', ''], { lastSyncedCode: 'ORD-1' });
+    expect(location.action).toBe('conflict');
+    if (location.action === 'conflict') {
+      expect(location.error.code).toBe('SYNCED_ROW_MISSING');
+    }
   });
 
   it('refuses to write when the code appears more than once', () => {
@@ -283,23 +300,24 @@ describe('row location and append planning', () => {
     }
   });
 
-  it('follows an order-code change to the previously synced row', () => {
+  it('follows an order-code change only when the new code is unused and the old row is unambiguous', () => {
     expect(locate(['ORD-OLD'], { currentCode: 'ORD-NEW', lastSyncedCode: 'ORD-OLD' })).toEqual({
       action: 'update',
       row: 2,
     });
-    // Previous row gone, current code already present: update that row.
-    expect(locate(['ORD-NEW'], { currentCode: 'ORD-NEW', lastSyncedCode: 'ORD-OLD' })).toEqual({
-      action: 'update',
-      row: 2,
-    });
-    // Previous row gone and current code absent: safe to append.
-    expect(locate(['ORD-9'], { currentCode: 'ORD-NEW', lastSyncedCode: 'ORD-OLD' })).toEqual({
-      action: 'append',
-    });
-    // Ambiguous previous code: conflict, never a blind append.
+    // The NEW code already exists somewhere: it may belong to another
+    // order, so BMS must not write over it (collision conflict).
+    const collision = locate(['ORD-NEW'], { currentCode: 'ORD-NEW', lastSyncedCode: 'ORD-OLD' });
+    expect(collision.action).toBe('conflict');
+    if (collision.action === 'conflict') expect(collision.error.code).toBe('ORDER_CODE_COLLISION');
+    // Previous row gone: park for a human instead of appending blindly.
+    const missing = locate(['ORD-9'], { currentCode: 'ORD-NEW', lastSyncedCode: 'ORD-OLD' });
+    expect(missing.action).toBe('conflict');
+    if (missing.action === 'conflict') expect(missing.error.code).toBe('SYNCED_ROW_MISSING');
+    // Ambiguous previous code: conflict, never a blind write.
     const conflict = locate(['ORD-OLD', 'ORD-OLD'], { currentCode: 'ORD-NEW', lastSyncedCode: 'ORD-OLD' });
     expect(conflict.action).toBe('conflict');
+    if (conflict.action === 'conflict') expect(conflict.error.code).toBe('DUPLICATE_ORDER_CODE');
   });
 
   it('builds append rows spanning min..max mapped columns with native types', () => {
