@@ -40,7 +40,23 @@ cron POST /api/orders/cron/spreadsheet-sync ────────────
   retries never duplicate successful rows. Queue rows are scoped: normal
   order changes use the all-destinations scope, while explicit historical
   syncs and manual retries carry a destination id and only ever touch that
-  one destination until their Google write succeeds.
+  one destination until their Google write succeeds. Each scope has its own
+  generation counter per destination, so a scoped generation can never
+  suppress an ordinary update (or vice versa).
+- **Concurrency**: all-destinations and destination-scoped rows for the same
+  order can target the same destination, so the worker serializes per
+  (order, destination) with a PostgreSQL session advisory lock before
+  reading or writing that spreadsheet. The lock is held on a dedicated
+  connection for the whole locate+write sequence (a crashed worker's locks
+  die with its connection); contention defers the lease instead of blocking.
+  Different orders and different destinations still process in parallel.
+  Writes are applied **one destination per Google call** and each outcome is
+  recorded immediately, so a partial failure (A written, B failed) keeps A's
+  recorded success and only B is retried. Lease completion/parking/release
+  are generation-aware: a stale worker can only affect the exact generation
+  it claimed, and state is stamped only from snapshots at least as fresh as
+  the last recorded one — stale workers cannot park, complete, or overwrite
+  newer work.
 - **Matching**: each destination designates one matching column containing
   exactly `{{order.code}}`. The worker finds the row by the visible order
   code (stored row numbers are only hints, re-verified every run), with
@@ -175,11 +191,13 @@ encrypted integrations platform credentials.
 
 ## Data model
 
-Migration `20261231000000_order_spreadsheet_sync` adds five tables, and
+Migration `20261231000000_order_spreadsheet_sync` adds five tables,
 `20261231010000_order_spreadsheet_sync_scoped_queue` hardens them for
 destination-scoped queue rows (`scopeKey`), failure parking
 (`parkedAt`/`parkReason`), global per-worksheet store ownership, and a
-nullable “last successfully synced code”:
+nullable “last successfully synced code”, and
+`20261231020000_order_spreadsheet_sync_concurrency` adds the independent
+scoped-generation counter and snapshot stamp:
 `OrderSpreadsheetProfile` (per-store enablement),
 `OrderSpreadsheetDestination` (workbook/worksheet, rows, matching column,
 JSON mappings, config version), `OrderSpreadsheetSyncOutbox` (coalescing

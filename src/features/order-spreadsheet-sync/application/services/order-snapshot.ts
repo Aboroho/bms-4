@@ -32,6 +32,7 @@ export const ORDER_SNAPSHOT_SELECT = {
   orderDate: true,
   holdUntil: true,
   createdAt: true,
+  updatedAt: true,
   dispatchedAt: true,
   status: true,
   courierStatus: true,
@@ -80,6 +81,7 @@ export const ORDER_SNAPSHOT_SELECT = {
       lineTotal: true,
       status: true,
       productCostSnapshot: true,
+      updatedAt: true,
     },
   },
   collections: {
@@ -222,6 +224,12 @@ export type LoadedOrderSnapshot = {
   storeId: string;
   code: string;
   values: OrderSnapshotValues;
+  /**
+   * Freshness stamp of this snapshot: max(Order.updatedAt, OrderLine.updatedAt).
+   * The worker uses it to prevent a stale worker from overwriting sync state
+   * recorded by a worker that processed a newer snapshot.
+   */
+  updatedAt: Date;
 };
 
 type SnapshotClient = Pick<typeof prisma, 'order'> | Pick<Tx, 'order'>;
@@ -233,5 +241,15 @@ export async function loadOrderSnapshot(
 ): Promise<LoadedOrderSnapshot | null> {
   const order = await client.order.findUnique({ where: { id: orderId }, select: ORDER_SNAPSHOT_SELECT });
   if (!order) return null;
-  return { orderId: order.id, storeId: order.storeId, code: order.code, values: buildOrderSnapshotValues(order) };
+  const updatedAt = order.lines.reduce(
+    (latest, line) => (line.updatedAt > latest ? line.updatedAt : latest),
+    order.updatedAt,
+  );
+  return {
+    orderId: order.id,
+    storeId: order.storeId,
+    code: order.code,
+    values: buildOrderSnapshotValues(order),
+    updatedAt,
+  };
 }

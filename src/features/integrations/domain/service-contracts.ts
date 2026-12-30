@@ -142,6 +142,14 @@ export type SpreadsheetService = {
    * into adjacent-column ranges and appends use the provider's server-side
    * append so concurrent writers cannot compute the same last row. Values
    * are written literally (RAW semantics) — strings are never formulas.
+   *
+   * Outcome granularity: the call is all-or-nothing from the caller's point
+   * of view (it throws on the first failing provider request, and earlier
+   * requests in the same call may already have landed). Callers that must
+   * record per-destination outcomes after a partial failure should call
+   * this once per destination with a single mutation — the order sync
+   * worker does exactly that so a successful write is never recorded as
+   * failed because a different destination failed.
    */
   applyBatchMutations(request: { spreadsheetId: string; mutations: SpreadsheetBatchMutation[] }): Promise<void>;
   clearRange(request: { spreadsheetId: string; range: string }): Promise<void>;
