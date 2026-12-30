@@ -90,8 +90,9 @@ checked, in order:
    has no enabled capability *before the tool body runs*. Capabilities:
    `orders.read`, `products.read`, `customers.read`, `purchases.read`,
    `inventory.read`, `sales.read`, `approvals.read`,
-   `products.propose_content`, `products.propose_media`, `media.search`,
-   `media.folder_create`, `media.upload`, `media.move`.
+   `products.propose_content`, `products.propose_media`, `media.list`,
+   `media.view`, `media.search`, `media.folder_create`, `media.upload`,
+   `media.move`.
 3. **BMS service permissions** — tool services run as a synthetic in-memory
    actor (no database user; deliberately **not** a super-admin) carrying
    only the read/propose permissions the fixed query set needs. Underlying
@@ -212,10 +213,25 @@ dedicated tools only — no generic media action exists:
 
 | Tool | Operation |
 | --- | --- |
+| `list_media` | Browse media (folder/query/MIME filters, pagination) |
+| `search_media` | Search by filename, original filename, or folder name |
+| `list_media_folders` | Folder tree with per-folder counts |
+| `get_media_folder` | Inspect one folder (breadcrumbs, subfolders, counts) |
+| `get_media` | Full public metadata + references for one file |
+| `view_media` | Actual image content (MCP image block ≤4 MB) or URL + limitation |
+| `search_product_images` | Library matches + external licence-aware candidates |
 | `create_media_folder` | Create a folder |
-| `upload_media` | Upload a file (base64) through the existing validated pipeline |
+| `upload_media` | Upload a file's actual bytes (base64) through the existing validated pipeline; retry-safe dedupe |
+| `upload_media_batch` | Upload 1–10 files' bytes with per-file outcomes |
 | `upload_media_from_url` | Import an external http(s) URL through the existing SSRF-safe importer |
 | `move_media` | Move 1–50 assets to another folder |
+
+Granular media permissions are enforced inside every media tool body on
+the agent actor — `media.read` (browse/inspect/view), `media.write`
+(upload), `media.edit` (create folder/move) — configured via
+`BMS_AGENT_MEDIA_PERMISSIONS` (unset = all three; empty = none; only
+those three keys can be granted, so no deletion-class permission is
+reachable). Upload permission does not imply folder management.
 
 Explicitly **not** available, by design: delete/trash/permanent-delete
 assets or folders, empty recycle bin, restore, rename, copy, metadata

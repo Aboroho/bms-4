@@ -45,6 +45,36 @@ const AGENT_GLOBAL_PERMISSIONS: PermissionKey[] = [
   'approvals.view',
 ];
 
+/**
+ * Media-library permissions for the agent actor, configurable per
+ * deployment through BMS_AGENT_MEDIA_PERMISSIONS (comma-separated).
+ *
+ * Only media.read / media.write / media.edit can ever be granted this
+ * way — the agent never receives delete, restore, permanent-delete, or
+ * settings permissions, and there is no MCP deletion tool. Unset means
+ * the historical default (all three, matching usage before granular
+ * grants existed); an explicitly empty value grants none. media.read is
+ * added automatically when write/edit is granted because the catalogue
+ * declares it as their dependency (a lone write grant would otherwise
+ * satisfy nothing). Every media tool handler re-checks the specific key
+ * it needs, so granting one ability never silently implies another.
+ */
+const AGENT_MEDIA_PERMISSION_KEYS = ['media.read', 'media.write', 'media.edit'] as const;
+
+export function agentMediaPermissionsFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): PermissionKey[] {
+  const raw = env.BMS_AGENT_MEDIA_PERMISSIONS;
+  if (raw === undefined) return [...AGENT_MEDIA_PERMISSION_KEYS];
+  const granted = new Set<PermissionKey>();
+  for (const part of raw.split(',')) {
+    const key = part.trim() as PermissionKey;
+    if ((AGENT_MEDIA_PERMISSION_KEYS as readonly string[]).includes(key)) granted.add(key);
+  }
+  if (granted.has('media.write') || granted.has('media.edit')) granted.add('media.read');
+  return AGENT_MEDIA_PERMISSION_KEYS.filter((key) => granted.has(key));
+}
+
 /** Store-scoped read keys the agent actor holds in every store. */
 const AGENT_STORE_PERMISSIONS: PermissionKey[] = [
   'inventory.stock.view',
@@ -56,7 +86,7 @@ const AGENT_STORE_PERMISSIONS: PermissionKey[] = [
 ];
 
 export function createAgentActor(storeRoles: StoreRoleAssignment[] = []): SessionUser {
-  const permissions = new Set<PermissionKey>(AGENT_GLOBAL_PERMISSIONS);
+  const permissions = new Set<PermissionKey>([...AGENT_GLOBAL_PERMISSIONS, ...agentMediaPermissionsFromEnv()]);
   return {
     id: AGENT_ACTOR_ID,
     name: AGENT_ACTOR_LABEL,

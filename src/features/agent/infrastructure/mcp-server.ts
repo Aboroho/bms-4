@@ -6,7 +6,14 @@ import { MCP_CAPABILITIES, TOOL_CAPABILITIES } from '../domain/capabilities';
 import type { McpActorContext } from '../application/auth';
 import { toEnvelopeError, type McpEnvelope } from '../application/errors';
 import {
+  MediaViewResult,
   createMediaFolderTool,
+  getMediaFolderTool,
+  getMediaTool,
+  listMediaFoldersTool,
+  listMediaTool,
+  searchMediaTool,
+  viewMediaTool,
   getCustomerTool,
   getInventoryMovements,
   getMarketingRecommendations,
@@ -32,6 +39,7 @@ import {
   searchProductImages,
   searchProducts,
   searchPurchases,
+  uploadMediaBatchTool,
   uploadMediaFromUrlTool,
   uploadMediaTool,
 } from '../application/tools';
@@ -131,6 +139,19 @@ export function buildMcpServer(ctx: McpActorContext): McpServer {
       }
       try {
         const data = await fn(args);
+        if (data instanceof MediaViewResult) {
+          // view_media sandboxed path: the handler already enforced
+          // media.read and size bounds — serve the bytes as real MCP
+          // image content alongside the standard structured envelope.
+          const envelope: McpEnvelope<unknown> = { success: true, data: data.data, request_id: ctx.correlationId };
+          return {
+            content: [
+              { type: 'text', text: JSON.stringify(envelope) },
+              { type: 'image', data: data.imageBase64, mimeType: data.mimeType },
+            ],
+            structuredContent: envelope as Record<string, unknown>,
+          };
+        }
         const envelope: McpEnvelope<unknown> = { success: true, data, request_id: ctx.correlationId };
         return {
           content: [{ type: 'text', text: JSON.stringify(envelope) }],
@@ -421,6 +442,89 @@ export function buildMcpServer(ctx: McpActorContext): McpServer {
   );
 
   // --- Media library -------------------------------------------------------------
+  const mediaSortFields = {
+    sort: z.enum(['createdAt', 'name', 'sizeBytes', 'mimeType']).optional(),
+    sortDir: z.enum(['asc', 'desc']).optional(),
+    page: z.number().int().min(1).max(1000).optional(),
+    pageSize: z.number().int().min(1).max(100).optional(),
+  };
+
+  server.registerTool(
+    'list_media',
+    {
+      title: 'List media files',
+      description: 'List media-library files with pagination. Requires the media.read permission. Omit folderId to list the whole library (most recent first); pass folderId (null = root) to list one folder; pass query to search by filename/original filename/folder name instead. Optional mimeType filter (exact type or prefix like "image/*"). Returns public metadata and viewable URLs — never internal storage paths.',
+      inputSchema: {
+        folderId: z.string().trim().max(60).nullish(),
+        query: z.string().trim().max(200).optional(),
+        mimeType: z.string().trim().max(100).optional(),
+        ...mediaSortFields,
+      },
+      annotations: readOnly,
+    },
+    wrap('list_media', (args) => listMediaTool(ctx, args)),
+  );
+
+  server.registerTool(
+    'search_media',
+    {
+      title: 'Search media files',
+      description: 'Search the media library by filename, original filename, or containing folder name. Requires the media.read permission. Paginated; optional folderId and mimeType filters. Returns public metadata and viewable URLs — never internal storage paths.',
+      inputSchema: {
+        query: z.string().trim().min(1).max(200),
+        folderId: z.string().trim().max(60).nullish(),
+        mimeType: z.string().trim().max(100).optional(),
+        ...mediaSortFields,
+      },
+      annotations: readOnly,
+    },
+    wrap('search_media', (args) => searchMediaTool(ctx, args)),
+  );
+
+  server.registerTool(
+    'list_media_folders',
+    {
+      title: 'List media folders',
+      description: 'List the media-library folder tree (nested, with per-folder file counts) for navigation. Requires the media.read permission. Read-only.',
+      inputSchema: {},
+      annotations: readOnly,
+    },
+    wrap('list_media_folders', () => listMediaFoldersTool(ctx)),
+  );
+
+  server.registerTool(
+    'get_media_folder',
+    {
+      title: 'Inspect media folder',
+      description: 'Inspect one media folder: breadcrumbs, subfolders, and file count. Requires the media.read permission. Read-only.',
+      inputSchema: { folderId: idString },
+      annotations: readOnly,
+    },
+    wrap('get_media_folder', (args) => getMediaFolderTool(ctx, args)),
+  );
+
+  server.registerTool(
+    'get_media',
+    {
+      title: 'Inspect media file',
+      description: 'Get full public metadata for one media file by id: filenames, MIME type, size, image dimensions, folder, alt text, viewable URL, reference count, and owning-record references. Requires the media.read permission. Read-only.',
+      inputSchema: { mediaId: idString },
+      annotations: readOnly,
+    },
+    wrap('get_media', (args) => getMediaTool(ctx, args)),
+  );
+
+  server.registerTool(
+    'view_media',
+    {
+      title: 'View media image content',
+      description: 'View a media file\'s actual image content. Requires the media.read permission. Images up to 4 MB are returned as MCP image content (plus metadata in structuredContent); larger images and non-images return metadata with a viewable URL and an explanation instead.',
+      inputSchema: { mediaId: idString },
+      annotations: readOnly,
+    },
+    wrap('view_media', (args) => viewMediaTool(ctx, args)),
+  );
+
   server.registerTool(
     'search_product_images',
     {
@@ -454,13 +558,15 @@ export function buildMcpServer(ctx: McpActorContext): McpServer {
     'upload_media',
     {
       title: 'Upload media file',
-      description: 'Upload a file (base64 content) into the media library through the existing validated pipeline: extension/MIME allowlists, content-signature verification, and size limits all apply. Uploading never deletes anything.',
+      description: 'Upload a file\'s actual bytes (base64 content) into the media library through the existing validated pipeline: extension/MIME allowlists, content-signature verification, and size limits all apply; the detected (not declared) MIME type is stored. Requires the media.write permission. Retrying the same file into the same folder returns the existing asset (deduplicated: true) instead of a duplicate. Uploading never modifies a product and never deletes anything. Returns the media id, stored filename, URL, dimensions, and warnings.',
       inputSchema: z.strictObject({
         filename: z.string().trim().min(1).max(300),
         contentBase64: z.string().min(1).max(40_000_000),
         mimeType: z.string().trim().max(150).optional(),
         folderId: z.string().trim().max(60).nullish(),
         altText: z.string().trim().max(200).nullish(),
+        description: z.string().trim().max(500).nullish(),
+        idempotencyKey: z.string().trim().max(200).nullish(),
       }),
       annotations: mutating,
     },
@@ -480,6 +586,26 @@ export function buildMcpServer(ctx: McpActorContext): McpServer {
       annotations: mutating,
     },
     wrap('upload_media_from_url', (args) => uploadMediaFromUrlTool(ctx, args)),
+  );
+
+  server.registerTool(
+    'upload_media_batch',
+    {
+      title: 'Upload multiple media files',
+      description: 'Upload 1–10 files\' actual bytes (base64 each) in one call through the same validated pipeline as upload_media. Requires the media.write permission. Each file is independent: the result reports per-file success/failure with error codes, and one bad file never discards the others. Retrying a file that already landed returns it deduplicated instead of duplicating it.',
+      inputSchema: z.strictObject({
+        folderId: z.string().trim().max(60).nullish(),
+        files: z.array(z.strictObject({
+          filename: z.string().trim().min(1).max(300),
+          contentBase64: z.string().min(1).max(40_000_000),
+          mimeType: z.string().trim().max(150).optional(),
+          altText: z.string().trim().max(200).nullish(),
+          description: z.string().trim().max(500).nullish(),
+        })).min(1).max(10),
+      }),
+      annotations: mutating,
+    },
+    wrap('upload_media_batch', (args) => uploadMediaBatchTool(ctx, args)),
   );
 
   server.registerTool(
