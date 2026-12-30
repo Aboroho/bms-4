@@ -12,7 +12,7 @@ import { parseBusinessDate } from '@/lib/dates';
 import { assertOrderNotCancelledExchange } from '@/features/orders/shared';
 import { permissionForLineTransition, isWorkflowOnlyLineStatus } from '@/features/orders/domain/status';
 import { recordLineStatusChangesTx, type LineStatusChange } from '@/features/orders/server';
-import { lockAccountingBatchRow, lockOrderRow, recalculateOrderFinancials } from '@/features/financials/server';
+import { lockOrderFinancialContext, recalculateOrderFinancials, type OrderFinancialLockContext } from '@/features/financials/server';
 import { canTransitionLine, LINE_STATUS_LABELS } from '@/features/orders/shared';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { CreateReturnInput, RecordRefundInput } from '@/features/returns/schemas/returns.schema';
@@ -143,7 +143,11 @@ export async function recordRefund(
 ): Promise<{ id: string; code: string; amount: string; refundedTotal: string }> {
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'refund.record');
-    if (!(await lockOrderRow(tx, input.orderId))) throw new NotFoundError('Order');
+    // Canonical lock order AccountingBatch → PaymentBatch → Order, taken
+    // BEFORE the order row: locking the order first and the accounting batch
+    // second deadlocked against payment-batch resync/finalization.
+    const financialContext = await lockOrderFinancialContext(tx, input.orderId);
+    if (!financialContext) throw new NotFoundError('Order');
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
       select: {
@@ -158,7 +162,7 @@ export async function recordRefund(
     });
     if (!order) throw new NotFoundError('Order');
     if (!hasStoreAccess(user, order.storeId)) throw new ForbiddenError('You do not have access to that order.');
-    await assertNoAccountedPaymentForRefund(tx, input.orderId);
+    assertNoAccountedPaymentForRefund(financialContext);
     assertOrderNotCancelledExchange(order);
     if (!REFUNDABLE_ORDER_STATUSES.includes(order.status)) {
       throw new DomainError('A refund can only be recorded once the order has been dispatched or delivered.', 'ORDER_NOT_REFUNDABLE');
@@ -231,16 +235,11 @@ export const RETURN_HOME_STATUSES: OrderStatus[] = POST_DISPATCH_ORDER_STATUSES;
 export const REFUNDABLE_ORDER_STATUSES: OrderStatus[] = POST_DISPATCH_ORDER_STATUSES;
 
 /** A refund and its order P/L must not land after an associated payment is finalized. */
-async function assertNoAccountedPaymentForRefund(tx: Tx, orderId: string): Promise<void> {
-  // A closed accounting period is immutable. The check reads the order's payment
-  // batch snapshot, which is the source an accounting batch was closed on.
-  const snapshot = await tx.paymentBatchOrder.findUnique({
-    where: { orderId },
-    select: { paymentBatchId: true, paymentBatch: { select: { accountingBatchId: true, accountingBatch: { select: { accountingStatus: true } } } } },
-  });
-  if (!snapshot?.paymentBatch.accountingBatchId) return;
-  const status = await lockAccountingBatchRow(tx, snapshot.paymentBatch.accountingBatchId);
-  if (status?.accountingStatus === 'ACCOUNTED') {
+function assertNoAccountedPaymentForRefund(context: OrderFinancialLockContext): void {
+  // A closed accounting period is immutable. The context was locked and
+  // verified by lockOrderFinancialContext before the order row was taken, so
+  // the parent cannot close underneath this refund.
+  if (context.kind === 'ACCOUNTED') {
     throw new DomainError('A refund cannot be recorded for an order in a closed accounting batch. Reopen the accounting batch first.', 'ACCOUNTED_PAYMENT_REFUND_BLOCKED');
   }
 }

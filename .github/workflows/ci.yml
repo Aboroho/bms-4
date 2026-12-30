@@ -141,6 +141,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      # --ignore-scripts skips the postinstall Prisma generate; the client
+      # must exist before test-db.mjs or any test imports @prisma/client.
+      - name: Generate Prisma client
+        run: npx prisma generate
       - name: Prepare isolated test database
         run: node scripts/test-db.mjs
       - name: Integration tests
@@ -164,6 +168,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci --ignore-scripts
+      # --ignore-scripts skips the postinstall Prisma generate; the client
+      # must exist before the app/tests import @prisma/client.
+      - name: Generate Prisma client
+        run: npx prisma generate
       # --ignore-scripts skips the symlink install script that
       # @embedded-postgres/linux-x64 needs at runtime; run it explicitly.
       - name: Prepare embedded PostgreSQL binaries
@@ -213,7 +221,10 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U bms" --health-interval 5s --health-timeout 5s --health-retries 20
     env:
+      # Same disposable service database under both names: the perf script
+      # reads PERF_DATABASE_URL, Prisma CLI (prisma.config.ts) reads DATABASE_URL.
       PERF_DATABASE_URL: postgresql://bms:bmspass@127.0.0.1:5432/bms_perf_test?schema=public
+      DATABASE_URL: postgresql://bms:bmspass@127.0.0.1:5432/bms_perf_test?schema=public
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -247,7 +258,10 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U bms" --health-interval 5s --health-timeout 5s --health-retries 20
     env:
+      # Same disposable service database under both names: the perf script
+      # reads PERF_DATABASE_URL, Prisma CLI (prisma.config.ts) reads DATABASE_URL.
       PERF_DATABASE_URL: postgresql://bms:bmspass@127.0.0.1:5432/bms_perf_test?schema=public
+      DATABASE_URL: postgresql://bms:bmspass@127.0.0.1:5432/bms_perf_test?schema=public
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

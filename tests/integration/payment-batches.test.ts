@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createCategory, createStore, createUserContext, resetDatabase, stockIn as seedStockIn, unique } from '../helpers/factories';
@@ -24,7 +24,8 @@ import {
   listAccountingBatchCandidates,
   reopenAccountingBatch,
 } from '@/features/accounting-batches/server';
-import { createExpense } from '@/features/expenses/server';
+import { createExpense, updateExpense } from '@/features/expenses/server';
+import { recordRefund } from '@/features/returns/server';
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -611,5 +612,579 @@ describe('accounting batches', () => {
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
     await expect(deleteAccountingBatch(viewer, { batchId: created.id, confirmed: true })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect((await getAccountingBatch(viewer, created.id)).id).toBe(created.id);
+  });
+});
+
+describe('accounting/payment lock ordering under concurrency', () => {
+  /**
+   * Holds the accounting batch row lock in a side transaction until released,
+   * so concurrent commands queue deterministically behind it instead of
+   * racing on timing. All batch commands must take locks in the canonical
+   * order AccountingBatch → PaymentBatch → Expense → Order; with the gate
+   * held, a wrong-order command would grab the payment batch (or expense)
+   * first and then deadlock against finalization once the gate opens.
+   */
+  async function lockAccountingBatchUntilReleased(accountingBatchId: string) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let markLocked!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      markLocked = resolve;
+    });
+    const holder = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT "id" FROM "AccountingBatch" WHERE "id" = ${accountingBatchId} FOR UPDATE`;
+        markLocked();
+        await gate;
+      },
+      { maxWait: 10_000, timeout: 120_000 },
+    );
+    await locked;
+    return { release, holder };
+  }
+
+  function expectNoDeadlock(result: PromiseSettledResult<unknown>) {
+    if (result.status !== 'rejected') return;
+    const reason = result.reason as { code?: string; message?: string };
+    expect(reason.code).not.toBe('40P01');
+    expect(reason.code).not.toBe('P2034');
+    expect(String(reason.message ?? '')).not.toMatch(/deadlock/i);
+  }
+
+  /** Payment-batch header totals must always equal the sum of its order rows. */
+  async function expectPaymentBatchConsistent(paymentBatchId: string) {
+    const batch = await prisma.paymentBatch.findUniqueOrThrow({ where: { id: paymentBatchId } });
+    const rows = await prisma.paymentBatchOrder.findMany({ where: { paymentBatchId } });
+    const sumCollected = rows.reduce((total, row) => total.plus(row.totalCollected), new Prisma.Decimal(0));
+    const sumProfitLoss = rows.reduce((total, row) => total.plus(row.profitLoss), new Prisma.Decimal(0));
+    expect(batch.totalCollected.toFixed(2)).toBe(sumCollected.toFixed(2));
+    expect(batch.profitLossAmount.toFixed(2)).toBe(sumProfitLoss.toFixed(2));
+    return batch;
+  }
+
+  /** A finalized batch's stored totals must equal its live sources exactly. */
+  async function expectAccountingConsistent(accountingBatchId: string) {
+    const batch = await prisma.accountingBatch.findUniqueOrThrow({
+      where: { id: accountingBatchId },
+      include: { paymentBatches: true, expenses: true },
+    });
+    if (batch.accountingStatus === 'ACCOUNTED') {
+      const paymentTotal = batch.paymentBatches.reduce((total, row) => total.plus(row.profitLossAmount), new Prisma.Decimal(0));
+      const expenseTotal = batch.expenses.reduce((total, row) => total.plus(row.amount), new Prisma.Decimal(0));
+      expect(batch.totalPaymentBatchProfitLoss.toFixed(2)).toBe(paymentTotal.toFixed(2));
+      expect(batch.totalExpenses.toFixed(2)).toBe(expenseTotal.toFixed(2));
+      expect(batch.profitLossAmount.toFixed(2)).toBe(paymentTotal.minus(expenseTotal).toFixed(2));
+    }
+    return batch;
+  }
+
+  async function attachedBatch(orderIds: string[]) {
+    const paymentBatch = await createPaymentBatch(admin, batchInput(orderIds));
+    const accountingBatch = await createAccountingBatch(admin, accountingInput([paymentBatch.id]));
+    return { paymentBatchId: paymentBatch.id, accountingBatchId: accountingBatch.id };
+  }
+
+  it('resync concurrent with finalization never deadlocks and leaves consistent totals', async () => {
+    const orderId = await deliveredOrder({});
+    const { paymentBatchId, accountingBatchId } = await attachedBatch([orderId]);
+
+    const gate = await lockAccountingBatchUntilReleased(accountingBatchId);
+    const finalize = finalizeAccountingBatch(admin, { batchId: accountingBatchId });
+    const resync = resyncPaymentBatch(admin, { paymentBatchId, reason: 'Concurrent resync' });
+    gate.release();
+    await gate.holder;
+    const [fin, res] = await Promise.allSettled([finalize, resync]);
+
+    expectNoDeadlock(fin);
+    expectNoDeadlock(res);
+    expect(fin.status).toBe('fulfilled');
+    if (res.status === 'rejected') {
+      // Lost the race: the batch closed first, so the resync is an
+      // intentional business conflict — never a deadlock or partial write.
+      expect(res.reason).toMatchObject({ code: 'CONFLICT' });
+    }
+    const batch = await expectAccountingConsistent(accountingBatchId);
+    expect(batch.accountingStatus).toBe('ACCOUNTED');
+    expect(batch.paymentBatches).toHaveLength(1);
+    expect(batch.paymentBatches[0]?.accountingBatchId).toBe(accountingBatchId);
+    await expectPaymentBatchConsistent(paymentBatchId);
+  });
+
+  it('removing an order concurrent with finalization serializes cleanly', async () => {
+    const first = await deliveredOrder({});
+    const second = await deliveredOrder({});
+    const { paymentBatchId, accountingBatchId } = await attachedBatch([first, second]);
+
+    const gate = await lockAccountingBatchUntilReleased(accountingBatchId);
+    const finalize = finalizeAccountingBatch(admin, { batchId: accountingBatchId });
+    const removal = removeOrderFromPaymentBatch(admin, {
+      paymentBatchId,
+      orderId: second,
+      reason: 'Wrong order selected',
+    });
+    gate.release();
+    await gate.holder;
+    const [fin, rem] = await Promise.allSettled([finalize, removal]);
+
+    expectNoDeadlock(fin);
+    expectNoDeadlock(rem);
+    expect(fin.status).toBe('fulfilled');
+    const batch = await expectAccountingConsistent(accountingBatchId);
+    expect(batch.accountingStatus).toBe('ACCOUNTED');
+    const memberships = await prisma.paymentBatchOrder.count({ where: { paymentBatchId } });
+    const paymentBatch = await expectPaymentBatchConsistent(paymentBatchId);
+    if (rem.status === 'rejected') {
+      expect(rem.reason).toMatchObject({ code: 'CONFLICT' });
+      expect(memberships).toBe(2);
+      expect(paymentBatch.accountingBatchId).toBe(accountingBatchId);
+    } else {
+      expect(memberships).toBe(1);
+    }
+  });
+
+  it('deleting a payment batch concurrent with finalization leaves no partial state', async () => {
+    const orderId = await deliveredOrder({});
+    const { paymentBatchId, accountingBatchId } = await attachedBatch([orderId]);
+
+    const gate = await lockAccountingBatchUntilReleased(accountingBatchId);
+    const finalize = finalizeAccountingBatch(admin, { batchId: accountingBatchId });
+    const deletion = deletePaymentBatch(admin, { paymentBatchId, confirmed: true });
+    gate.release();
+    await gate.holder;
+    const [fin, del] = await Promise.allSettled([finalize, deletion]);
+
+    expectNoDeadlock(fin);
+    expectNoDeadlock(del);
+    const survivingBatch = await prisma.paymentBatch.findUnique({ where: { id: paymentBatchId } });
+    const accounting = await prisma.accountingBatch.findUniqueOrThrow({
+      where: { id: accountingBatchId },
+      include: { paymentBatches: true },
+    });
+    if (del.status === 'fulfilled') {
+      expect(survivingBatch).toBeNull();
+      expect(accounting.accountingStatus).toBe('NOT_ACCOUNTED');
+      expect(accounting.paymentBatches).toHaveLength(0);
+      expect(fin.status).toBe('rejected');
+      if (fin.status === 'rejected') expect(fin.reason).toMatchObject({ code: 'CONFLICT' });
+    } else {
+      expect(del.reason).toMatchObject({ code: 'CONFLICT' });
+      expect(fin.status).toBe('fulfilled');
+      expect(survivingBatch?.accountingBatchId).toBe(accountingBatchId);
+      expect(accounting.accountingStatus).toBe('ACCOUNTED');
+      await expectPaymentBatchConsistent(paymentBatchId);
+    }
+    await expectAccountingConsistent(accountingBatchId);
+  });
+
+  it('concurrent resyncs of two payment batches in one accounting batch both succeed', async () => {
+    const firstOrder = await deliveredOrder({});
+    const secondOrder = await deliveredOrder({});
+    const firstBatch = await createPaymentBatch(admin, batchInput([firstOrder]));
+    const secondBatch = await createPaymentBatch(admin, batchInput([secondOrder]));
+    const accounting = await createAccountingBatch(admin, accountingInput([firstBatch.id, secondBatch.id]));
+
+    const gate = await lockAccountingBatchUntilReleased(accounting.id);
+    const first = resyncPaymentBatch(admin, { paymentBatchId: firstBatch.id, reason: 'Sync first' });
+    const second = resyncPaymentBatch(admin, { paymentBatchId: secondBatch.id, reason: 'Sync second' });
+    gate.release();
+    await gate.holder;
+    const [one, two] = await Promise.allSettled([first, second]);
+
+    expectNoDeadlock(one);
+    expectNoDeadlock(two);
+    expect(one.status).toBe('fulfilled');
+    expect(two.status).toBe('fulfilled');
+    await expectPaymentBatchConsistent(firstBatch.id);
+    await expectPaymentBatchConsistent(secondBatch.id);
+    const batch = await expectAccountingConsistent(accounting.id);
+    expect(batch.paymentBatches).toHaveLength(2);
+  });
+
+  it('reopening concurrent with a resync never deadlocks', async () => {
+    const orderId = await deliveredOrder({});
+    const { paymentBatchId, accountingBatchId } = await attachedBatch([orderId]);
+    await finalizeAccountingBatch(admin, { batchId: accountingBatchId });
+
+    const gate = await lockAccountingBatchUntilReleased(accountingBatchId);
+    const reopen = reopenAccountingBatch(admin, { batchId: accountingBatchId, reason: 'Concurrent reopen', confirmed: true });
+    const resync = resyncPaymentBatch(admin, { paymentBatchId, reason: 'Concurrent resync' });
+    gate.release();
+    await gate.holder;
+    const [re, res] = await Promise.allSettled([reopen, resync]);
+
+    expectNoDeadlock(re);
+    expectNoDeadlock(res);
+    expect(re.status).toBe('fulfilled');
+    const batch = await prisma.accountingBatch.findUniqueOrThrow({
+      where: { id: accountingBatchId },
+      include: { paymentBatches: true },
+    });
+    expect(batch.accountingStatus).toBe('NOT_ACCOUNTED');
+    expect(batch.paymentBatches).toHaveLength(0);
+    const paymentBatch = await prisma.paymentBatch.findUniqueOrThrow({ where: { id: paymentBatchId } });
+    expect(paymentBatch.accountingBatchId).toBeNull();
+    if (res.status === 'rejected') expect(res.reason).toMatchObject({ code: 'CONFLICT' });
+    await expectPaymentBatchConsistent(paymentBatchId);
+  });
+
+  it('updating a batched expense concurrent with finalization never deadlocks', async () => {
+    const orderId = await deliveredOrder({});
+    const paymentBatch = await createPaymentBatch(admin, batchInput([orderId]));
+    const expense = await makeExpense('100.00');
+    const accounting = await createAccountingBatch(admin, accountingInput([paymentBatch.id], [expense.id]));
+
+    const gate = await lockAccountingBatchUntilReleased(accounting.id);
+    const finalize = finalizeAccountingBatch(admin, { batchId: accounting.id });
+    const update = updateExpense(admin, {
+      expenseId: expense.id,
+      type: 'RENT',
+      storeId,
+      amount: '150.00',
+      notes: null,
+      salaryUserId: null,
+    });
+    gate.release();
+    await gate.holder;
+    const [fin, upd] = await Promise.allSettled([finalize, update]);
+
+    expectNoDeadlock(fin);
+    expectNoDeadlock(upd);
+    expect(fin.status).toBe('fulfilled');
+    const savedExpense = await prisma.expense.findUniqueOrThrow({ where: { id: expense.id } });
+    if (upd.status === 'fulfilled') {
+      expect(savedExpense.amount.toFixed(2)).toBe('150.00');
+    } else {
+      // Finalization won: the expense is accounted and locked.
+      expect(upd.reason).toMatchObject({ code: 'CONFLICT' });
+      expect(savedExpense.amount.toFixed(2)).toBe('100.00');
+      expect(savedExpense.accountingStatus).toBe('ACCOUNTED');
+    }
+    const batch = await expectAccountingConsistent(accounting.id);
+    expect(batch.accountingStatus).toBe('ACCOUNTED');
+    expect(batch.totalExpenses.toFixed(2)).toBe(savedExpense.amount.toFixed(2));
+  });
+});
+
+describe('order financial lock ordering under concurrency', () => {
+  /**
+   * Deterministic interleavings for the order-financial mutation paths
+   * (refund, collection) against payment-batch resync / accounting
+   * finalization / batch creation.
+   *
+   * Each test first queues one transaction behind a side-transaction row
+   * gate, starts the second transaction, and then *observes* both backend
+   * pids in pg_locks before releasing the gate. The key assertion is made
+   * while the interleaving is forced: a transaction blocked on the
+   * accounting/payment gate must not already hold the Order row lock.
+   * Holding it is exactly the old inversion (Order → AccountingBatch /
+   * PaymentBatch) that deadlocked against resync; the canonical order
+   * (AccountingBatch → PaymentBatch → Order) blocks before the order lock
+   * is ever taken. Outcomes after release are asserted for coherence
+   * (exactly one of the two serial orders, never a partial write).
+   */
+  const activeGates = new Set<{ release: () => void; holder: Promise<unknown> }>();
+
+  afterEach(async () => {
+    // Never let a failed gated capture leave a holder transaction (and the
+    // transactions queued behind it) wedged into the next test's reset.
+    const gates = [...activeGates];
+    for (const gate of gates) gate.release();
+    await Promise.allSettled(gates.map((gate) => gate.holder));
+    activeGates.clear();
+  });
+
+  async function lockRowUntilReleased(table: 'AccountingBatch' | 'PaymentBatch' | 'Order', id: string) {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let markLocked!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      markLocked = resolve;
+    });
+    const holder = prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRawUnsafe(`SELECT "id" FROM "${table}" WHERE "id" = $1 FOR UPDATE`, id);
+        markLocked();
+        await gate;
+      },
+      { maxWait: 10_000, timeout: 120_000 },
+    );
+    await locked;
+    const entry = { release, holder };
+    activeGates.add(entry);
+    void holder.then(
+      () => activeGates.delete(entry),
+      () => activeGates.delete(entry),
+    );
+    return entry;
+  }
+
+  async function blockedLockPids(): Promise<number[]> {
+    // A SELECT ... FOR UPDATE waiter reports wait_event 'transactionid' (it
+    // queues on the holder's xid) while its pg_locks tuple row can already
+    // read granted=true, so the reliable signal is the activity wait event.
+    const rows = await prisma.$queryRaw<Array<{ pid: number }>>`
+      SELECT DISTINCT a.pid AS pid
+      FROM pg_stat_activity a
+      WHERE a.datname = current_database()
+        AND a.pid <> pg_backend_pid()
+        AND a.wait_event_type = 'Lock'
+    `;
+    return rows.map((row) => Number(row.pid));
+  }
+
+  /**
+   * Whether any other transaction currently holds the order's row lock.
+   * A held SELECT ... FOR UPDATE lock is not directly visible in pg_locks
+   * (only waiters register tuple rows), so probe with NOWAIT instead: in
+   * the gated phase the only transaction that could hold the order is the
+   * mutation under test.
+   */
+  async function isOrderRowLocked(orderId: string): Promise<boolean> {
+    try {
+      await prisma.$transaction(
+        async (tx) => {
+          await tx.$queryRawUnsafe(`SELECT "id" FROM "Order" WHERE "id" = $1 FOR UPDATE NOWAIT`, orderId);
+        },
+        { maxWait: 5_000, timeout: 5_000 },
+      );
+      return false;
+    } catch (error) {
+      const text = `${String((error as { message?: string }).message ?? '')} ${JSON.stringify(error)}`;
+      if (text.includes('could not obtain lock') || text.includes('55P03')) return true;
+      throw error;
+    }
+  }
+
+  async function waitForNewBlockedPid(before: ReadonlySet<number>, timeoutMs = 10_000): Promise<number> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const fresh = (await blockedLockPids()).find((pid) => !before.has(pid));
+      if (fresh !== undefined) return fresh;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error('Timed out waiting for a transaction to block on a row lock');
+  }
+
+  function expectNoDeadlock(result: PromiseSettledResult<unknown>) {
+    if (result.status !== 'rejected') return;
+    const reason = result.reason as { code?: string; message?: string };
+    expect(reason.code).not.toBe('40P01');
+    expect(reason.code).not.toBe('P2034');
+    expect(String(reason.message ?? '')).not.toMatch(/deadlock/i);
+  }
+
+  async function attachedBatchFor(orderIds: string[]) {
+    const paymentBatch = await createPaymentBatch(admin, batchInput(orderIds));
+    const accountingBatch = await createAccountingBatch(admin, accountingInput([paymentBatch.id]));
+    return { paymentBatchId: paymentBatch.id, accountingBatchId: accountingBatch.id };
+  }
+
+  /** Header totals must equal the sum of the snapshot rows, stale or not. */
+  async function expectBatchConsistent(paymentBatchId: string) {
+    const batch = await prisma.paymentBatch.findUniqueOrThrow({ where: { id: paymentBatchId } });
+    const rows = await prisma.paymentBatchOrder.findMany({ where: { paymentBatchId } });
+    const sumOf = (pick: (row: (typeof rows)[number]) => Prisma.Decimal) =>
+      rows.reduce((total, row) => total.plus(pick(row)), new Prisma.Decimal(0)).toFixed(2);
+    expect(batch.totalCollected.toFixed(2)).toBe(sumOf((row) => row.totalCollected));
+    expect(batch.totalRefunds.toFixed(2)).toBe(sumOf((row) => row.totalRefunds));
+    expect(batch.profitLossAmount.toFixed(2)).toBe(sumOf((row) => row.profitLoss));
+    return { batch, rows };
+  }
+
+  async function expectOpenAccountingMatchesPaymentBatch(accountingBatchId: string, paymentBatchId: string) {
+    const accounting = await prisma.accountingBatch.findUniqueOrThrow({ where: { id: accountingBatchId } });
+    const paymentBatch = await prisma.paymentBatch.findUniqueOrThrow({ where: { id: paymentBatchId } });
+    expect(accounting.accountingStatus).toBe('NOT_ACCOUNTED');
+    expect(accounting.totalPaymentBatchProfitLoss.toFixed(2)).toBe(paymentBatch.profitLossAmount.toFixed(2));
+  }
+
+  const refundInputFor = (orderId: string, amount: string) => ({
+    orderId,
+    amount,
+    method: 'CASH' as const,
+    reasonKind: 'RETURNED_ITEM' as const,
+    refundDate: null,
+    note: null,
+    orderLineId: null,
+    overrideReason: null,
+    idempotencyKey: unique('order-refund'),
+  });
+
+  it('refund concurrent with resync: refund blocks on the accounting lock before taking the order', async () => {
+    const orderId = await deliveredOrder({ amountPaid: '1060.00' });
+    const { paymentBatchId, accountingBatchId } = await attachedBatchFor([orderId]);
+
+    const gate = await lockRowUntilReleased('AccountingBatch', accountingBatchId);
+    const beforeResync = new Set(await blockedLockPids());
+    const resync = resyncPaymentBatch(admin, { paymentBatchId, reason: 'Concurrent resync' });
+    await waitForNewBlockedPid(beforeResync);
+    const beforeRefund = new Set(await blockedLockPids());
+    const refund = recordRefund(admin, refundInputFor(orderId, '100.00'), { canOverride: false });
+    await waitForNewBlockedPid(beforeRefund);
+    const refundHeldOrderWhileBlocked = await isOrderRowLocked(orderId);
+    gate.release();
+    await gate.holder;
+    const [res, ref] = await Promise.allSettled([resync, refund]) as [
+      PromiseSettledResult<unknown>,
+      PromiseSettledResult<{ id: string }>,
+    ];
+
+    expect(refundHeldOrderWhileBlocked).toBe(false);
+    expectNoDeadlock(res);
+    expectNoDeadlock(ref);
+    expect(res.status).toBe('fulfilled');
+    expect(ref.status).toBe('fulfilled');
+
+    const refunds = await prisma.refund.findMany({ where: { orderId } });
+    expect(refunds).toHaveLength(1);
+    expect(refunds[0]?.amount.toFixed(2)).toBe('100.00');
+    if (ref.status === 'fulfilled') {
+      const activities = await prisma.activityLog.count({ where: { action: 'REFUND_RECORDED', entityId: ref.value.id } });
+      expect(activities).toBe(1);
+    }
+    const { rows } = await expectBatchConsistent(paymentBatchId);
+    const row = rows[0]!;
+    // Exactly one serial outcome: resync first (snapshot without the refund,
+    // then marked stale by it), or refund first (resync then snapshots it).
+    const resyncFirst = row.isStale && row.totalRefunds.toFixed(2) === '0.00';
+    const refundFirst = !row.isStale && row.totalRefunds.toFixed(2) === '100.00';
+    expect(resyncFirst || refundFirst).toBe(true);
+    await expectOpenAccountingMatchesPaymentBatch(accountingBatchId, paymentBatchId);
+  });
+
+  it('collection concurrent with resync: mutation blocks before the order lock and lands exactly once', async () => {
+    const orderId = await deliveredOrder({ amountPaid: '500.00' });
+    const { paymentBatchId, accountingBatchId } = await attachedBatchFor([orderId]);
+
+    // Hold the payment batch row: resync takes the accounting lock and then
+    // queues on the payment batch, forcing the mutation to reveal its order.
+    const gate = await lockRowUntilReleased('PaymentBatch', paymentBatchId);
+    const beforeResync = new Set(await blockedLockPids());
+    const resync = resyncPaymentBatch(admin, { paymentBatchId, reason: 'Concurrent resync' });
+    await waitForNewBlockedPid(beforeResync);
+    const beforeMutation = new Set(await blockedLockPids());
+    const mutation = recordCollectedAmount(admin, orderId, '800.00', 'Concurrent collection');
+    await waitForNewBlockedPid(beforeMutation);
+    const mutationHeldOrderWhileBlocked = await isOrderRowLocked(orderId);
+    gate.release();
+    await gate.holder;
+    const [res, mut] = await Promise.allSettled([resync, mutation]);
+
+    expect(mutationHeldOrderWhileBlocked).toBe(false);
+    expectNoDeadlock(res);
+    expectNoDeadlock(mut);
+    expect(res.status).toBe('fulfilled');
+    expect(mut.status).toBe('fulfilled');
+
+    const collections = await prisma.orderCollection.findMany({ where: { orderId } });
+    const collectedTotal = collections.reduce((total, row) => total.plus(row.amount), new Prisma.Decimal(0));
+    expect(collectedTotal.toFixed(2)).toBe('800.00');
+    const { rows } = await expectBatchConsistent(paymentBatchId);
+    const row = rows[0]!;
+    const resyncFirst = row.isStale && row.totalCollected.toFixed(2) === '500.00';
+    const mutationFirst = !row.isStale && row.totalCollected.toFixed(2) === '800.00';
+    expect(resyncFirst || mutationFirst).toBe(true);
+    await expectOpenAccountingMatchesPaymentBatch(accountingBatchId, paymentBatchId);
+  });
+
+  it('refund concurrent with finalization: exactly one coherent outcome, never a late write into a closed period', async () => {
+    const orderId = await deliveredOrder({ amountPaid: '1060.00' });
+    const { paymentBatchId, accountingBatchId } = await attachedBatchFor([orderId]);
+
+    const gate = await lockRowUntilReleased('AccountingBatch', accountingBatchId);
+    const beforeFinalize = new Set(await blockedLockPids());
+    const finalize = finalizeAccountingBatch(admin, { batchId: accountingBatchId });
+    await waitForNewBlockedPid(beforeFinalize);
+    const beforeRefund = new Set(await blockedLockPids());
+    const refund = recordRefund(admin, refundInputFor(orderId, '100.00'), { canOverride: false });
+    await waitForNewBlockedPid(beforeRefund);
+    const refundHeldOrderWhileBlocked = await isOrderRowLocked(orderId);
+    gate.release();
+    await gate.holder;
+    const [fin, ref] = await Promise.allSettled([finalize, refund]);
+
+    expect(refundHeldOrderWhileBlocked).toBe(false);
+    expectNoDeadlock(fin);
+    expectNoDeadlock(ref);
+
+    const refundCount = await prisma.refund.count({ where: { orderId } });
+    const accounting = await prisma.accountingBatch.findUniqueOrThrow({ where: { id: accountingBatchId } });
+    const { rows } = await expectBatchConsistent(paymentBatchId);
+    const row = rows[0]!;
+    if (fin.status === 'fulfilled') {
+      // Finalization won: the refund is blocked by the accounted parent and
+      // the closed batch totals match its sources exactly.
+      expect(ref.status).toBe('rejected');
+      if (ref.status === 'rejected') {
+        expect(ref.reason).toMatchObject({ code: 'ACCOUNTED_PAYMENT_REFUND_BLOCKED' });
+      }
+      expect(refundCount).toBe(0);
+      expect(accounting.accountingStatus).toBe('ACCOUNTED');
+      const paymentBatch = await prisma.paymentBatch.findUniqueOrThrow({ where: { id: paymentBatchId } });
+      expect(accounting.totalPaymentBatchProfitLoss.toFixed(2)).toBe(paymentBatch.profitLossAmount.toFixed(2));
+      expect(row.isStale).toBe(false);
+      expect(row.totalRefunds.toFixed(2)).toBe('0.00');
+    } else {
+      // The refund won: it marked the snapshot stale, so finalization must
+      // refuse to close over it.
+      expect(fin.status).toBe('rejected');
+      if (fin.status === 'rejected') expect(fin.reason).toMatchObject({ code: 'CONFLICT' });
+      expect(ref.status).toBe('fulfilled');
+      expect(refundCount).toBe(1);
+      expect(accounting.accountingStatus).toBe('NOT_ACCOUNTED');
+      expect(row.isStale).toBe(true);
+      await expectOpenAccountingMatchesPaymentBatch(accountingBatchId, paymentBatchId);
+    }
+  });
+
+  it('refund concurrent with payment-batch creation: no stale unassigned assumption survives', async () => {
+    const orderId = await deliveredOrder({ amountPaid: '1060.00' });
+
+    // Hold the order row: batch creation queues on it first, then the refund
+    // reads "no membership" and queues behind it. Releasing the gate lets
+    // creation commit first, so the refund's re-read must detect the new
+    // membership instead of proceeding as unassigned.
+    const gate = await lockRowUntilReleased('Order', orderId);
+    const beforeCreate = new Set(await blockedLockPids());
+    const create = createPaymentBatch(admin, batchInput([orderId]));
+    await waitForNewBlockedPid(beforeCreate);
+    const beforeRefund = new Set(await blockedLockPids());
+    const refund = recordRefund(admin, refundInputFor(orderId, '100.00'), { canOverride: false });
+    await waitForNewBlockedPid(beforeRefund);
+    gate.release();
+    await gate.holder;
+    const [created, ref] = await Promise.allSettled([create, refund]) as [
+      PromiseSettledResult<{ id: string }>,
+      PromiseSettledResult<{ id: string }>,
+    ];
+
+    expectNoDeadlock(created);
+    expectNoDeadlock(ref);
+    expect(created.status).toBe('fulfilled');
+
+    const refundCount = await prisma.refund.count({ where: { orderId } });
+    const membership = await prisma.paymentBatchOrder.findUnique({ where: { orderId } });
+    expect(membership).not.toBeNull();
+    if (ref.status === 'rejected') {
+      // Association changed under the refund: safe conflict, zero writes.
+      expect(ref.reason).toMatchObject({ code: 'CONFLICT' });
+      expect(String((ref.reason as { message?: string }).message ?? '')).toMatch(/changed/i);
+      expect(refundCount).toBe(0);
+      expect(membership!.totalRefunds.toFixed(2)).toBe('0.00');
+      expect(membership!.isStale).toBe(false);
+    } else {
+      // The refund genuinely won the order lock first: creation then
+      // snapshots the refund, so the snapshot must include it, fresh.
+      expect(refundCount).toBe(1);
+      expect(membership!.totalRefunds.toFixed(2)).toBe('100.00');
+      expect(membership!.isStale).toBe(false);
+    }
+    if (created.status === 'fulfilled') {
+      await expectBatchConsistent(created.value.id);
+    }
   });
 });

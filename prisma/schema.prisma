@@ -2364,9 +2364,17 @@ model OrderLine {
   productCostSnapshot Decimal?        @db.Decimal(14, 2)
   costSnapshotAt      DateTime?       @db.Timestamptz(3)
 
-  /// Cumulative units of this line that entered return processing (drives the returnable balance).
+  /// Units of this line CURRENTLY committed to an active return workflow:
+  /// incremented when units enter RETURN_PROCESSING, decremented when the
+  /// return completes (RETURNED/DAMAGED/LOST) or is cancelled back to
+  /// DELIVERED. An active-commitment counter, NOT a lifetime total; a line
+  /// split partitions it between the resulting rows (drives the returnable
+  /// balance: quantity - returnedQuantity - exchangedQuantity).
   returnedQuantity   Int                 @default(0)
-  /// Cumulative units linked to an exchange (drives the exchangeable balance).
+  /// Units of this line CURRENTLY committed to an active exchange workflow:
+  /// incremented when units enter EXCHANGE_PROCESSING, decremented when the
+  /// exchange is cancelled back to DELIVERED. Completion (EXCHANGED) is
+  /// terminal and deliberately leaves the committed quantity in place.
   exchangedQuantity  Int                 @default(0)
   /// Store that physically holds the units while they are in transit / awaiting receipt.
   transitStoreId     String?
@@ -3746,3 +3754,148 @@ model IntegrationOAuthState {
   @@index([userId, provider])
   @@index([expiresAt])
 }
+
+// ---------------------------------------------------------------------------
+// Approvals + agent assertions
+// ---------------------------------------------------------------------------
+
+enum ApprovalRequestStatus {
+  PENDING
+  PARTIALLY_APPROVED
+  APPROVED
+  REJECTED
+  EXPIRED
+  APPLYING
+  APPLIED
+  PARTIALLY_APPLIED
+  FAILED
+  CANCELLED
+}
+
+enum ApprovalItemStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  APPLYING
+  APPLIED
+  FAILED
+  CONFLICTED
+  EXPIRED
+  CANCELLED
+}
+
+enum ApprovalEventType {
+  REQUEST_CREATED
+  ITEM_APPROVED
+  ITEM_REJECTED
+  BATCH_APPROVED
+  BATCH_REJECTED
+  REQUEST_EXPIRED
+  REQUEST_CANCELLED
+  APPLICATION_STARTED
+  APPLICATION_SUCCEEDED
+  APPLICATION_FAILED
+  VERSION_CONFLICT
+  PERMISSION_DENIED
+  EXECUTION_RECLAIMED
+  EXECUTION_UNCERTAIN
+}
+
+/// One approval request (a single proposal or a batch of proposals for the
+/// same action). The pieces an approver agrees to are immutable: the exact
+/// proposed payloads live on the items, hash-bound at creation. Pending
+/// approvals are ordinary rows, so they survive application restarts.
+model ApprovalRequest {
+  id               String                @id @default(cuid())
+  /// Human-readable reference used in Telegram chat and audit trails.
+  reference        String                @unique @db.VarChar(30)
+  feature          String                @db.VarChar(60)
+  actionType       String                @db.VarChar(80)
+  /// AGENT | APPLICATION | API | SYSTEM
+  source           String                @db.VarChar(20)
+  status           ApprovalRequestStatus @default(PENDING)
+  requestedById    String                @db.VarChar(60)
+  requestedByLabel String?               @db.VarChar(200)
+  idempotencyKey   String?               @unique @db.VarChar(120)
+  expiresAt        DateTime              @db.Timestamptz(3)
+  decidedById      String?               @db.VarChar(60)
+  decidedAt        DateTime?             @db.Timestamptz(3)
+  completedAt      DateTime?             @db.Timestamptz(3)
+  metadata         Json?
+  items            ApprovalItem[]
+  events           ApprovalEvent[]
+  createdAt        DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime              @updatedAt @db.Timestamptz(3)
+
+  @@index([status, expiresAt])
+  @@index([requestedById, createdAt])
+  @@index([feature, actionType])
+}
+
+/// One proposed operation inside an approval request. `proposedPayload` is
+/// the exact typed payload a registered handler will execute after approval;
+/// `originalSnapshot` plus `expectedVersion`/`expectedFingerprint` guard
+/// against overwriting newer edits, and `proposalHash` binds all three.
+model ApprovalItem {
+  id                  String             @id @default(cuid())
+  requestId           String
+  request             ApprovalRequest    @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  targetEntityType    String             @db.VarChar(60)
+  targetEntityId      String             @db.VarChar(191)
+  actionType          String             @db.VarChar(80)
+  title               String?            @db.VarChar(300)
+  proposedPayload     Json
+  originalSnapshot    Json?
+  preview             Json?
+  expectedVersion     Int?
+  expectedFingerprint String?            @db.VarChar(128)
+  proposalHash        String             @db.VarChar(128)
+  status              ApprovalItemStatus @default(PENDING)
+  decidedById         String?            @db.VarChar(60)
+  decidedAt           DateTime?          @db.Timestamptz(3)
+  appliedById         String?            @db.VarChar(60)
+  appliedAt           DateTime?          @db.Timestamptz(3)
+  executionResult     Json?
+  failureCode         String?            @db.VarChar(60)
+  failureReason       String?            @db.VarChar(500)
+  metadata            Json?
+  /// Execution-attempt fencing for crash recovery: only the worker holding
+  /// the current attempt token may finalize this item, and an expired lease
+  /// makes the attempt reclaimable (see the approvals apply flow).
+  executionAttemptToken   String?   @db.VarChar(64)
+  executionStartedAt      DateTime? @db.Timestamptz(3)
+  executionLeaseExpiresAt DateTime? @db.Timestamptz(3)
+  executionAttempts       Int       @default(0)
+  events              ApprovalEvent[]
+  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
+
+  @@index([requestId])
+  @@index([targetEntityType, targetEntityId])
+  @@index([status])
+  @@index([status, executionLeaseExpiresAt])
+}
+
+/// Append-only approval audit history. Application code only inserts rows;
+/// historical events are never updated or deleted.
+model ApprovalEvent {
+  id            String            @id @default(cuid())
+  requestId     String
+  request       ApprovalRequest   @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  itemId        String?
+  item          ApprovalItem?     @relation(fields: [itemId], references: [id], onDelete: SetNull)
+  type          ApprovalEventType
+  /// USER | AGENT | SYSTEM
+  actorType     String            @db.VarChar(20)
+  actorId       String?           @db.VarChar(60)
+  correlationId String?           @db.VarChar(80)
+  metadata      Json?
+  createdAt     DateTime          @default(now()) @db.Timestamptz(3)
+
+  @@index([requestId, createdAt])
+  @@index([itemId])
+  @@index([type, createdAt])
+}
+
+/// Single-use identity-assertion nonces issued by the trusted Hermes gateway
+/// and consumed by BMS, giving replay protection across restarts.

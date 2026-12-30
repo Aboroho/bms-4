@@ -76,15 +76,23 @@ export const resolveStoreScopes = cache(async (user: SessionUser): Promise<Store
  * there was no store to view, while a user holding only `inventory.stock.view`
  * could see balances they were never granted inventory access to.
  *
- * A Super Administrator holds `inventory.view` in every active store, so the
- * set follows automatically. Deleted and inactive stores are excluded, exactly
- * as they are for the stock scopes.
+ * A Super Administrator holds `inventory.view` in every non-deleted store, so the
+ * set follows automatically. Deleted stores are excluded (permanently gone);
+ * INACTIVE stores stay included so their historical balances/movements remain
+ * readable — unlike the stock scopes above, which are active-only because
+ * they serve order creation and picking.
  */
 export const resolveInventoryViewStoreIds = cache(async (user: SessionUser): Promise<string[]> => {
-  const active = await prisma.store.findMany({ where: { isActive: true, deletedAt: null }, select: { id: true } });
-  const activeIds = active.map((store) => store.id);
-  if (user.isSuperAdmin) return activeIds;
-  const allowed = new Set(activeIds);
+  // Inventory HISTORY must stay readable for stores that are no longer
+  // active (historical balances and movements), so the inventory-view scope
+  // includes every non-deleted store, active or inactive. Deleted stores
+  // still never enter the scope. This deliberately differs from
+  // resolveStoreScopes (order creation / stock picking), which stays
+  // active-only.
+  const visible = await prisma.store.findMany({ where: { deletedAt: null }, select: { id: true } });
+  const visibleIds = visible.map((store) => store.id);
+  if (user.isSuperAdmin) return visibleIds;
+  const allowed = new Set(visibleIds);
   return getStoresWithPermission(user, 'inventory.view').filter((id) => allowed.has(id));
 });
 

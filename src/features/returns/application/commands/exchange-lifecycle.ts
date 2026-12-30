@@ -8,7 +8,7 @@ import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { reverseMovements } from '@/features/inventory/server';
 
 import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/server';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import { lockOrderFinancialContext, recalculateOrderFinancials } from '@/features/financials/server';
 import { applyLineTransitions } from '@/features/orders/server';
 import { POST_DISPATCH_ORDER_STATUSES } from '@/features/orders/shared';
 import type { ReceiveExchangeGoodsInput } from '@/features/returns/schemas/returns.schema';
@@ -66,6 +66,9 @@ export async function receiveExchangeGoods(
       select: { id: true, code: true, storeId: true },
     });
     if (!original) throw new NotFoundError('Original order');
+    // Canonical financial locks for the original order before its line is
+    // claimed or moved, so the refresh below cannot invert against a resync.
+    await lockOrderFinancialContext(tx, original.id);
     const receivingStoreId = link.transitStoreId ?? original.storeId;
     if (!hasStoreAccess(user, original.storeId) || !hasStoreAccess(user, link.exchangeOrder.storeId) || !hasStoreAccess(user, receivingStoreId)) {
       throw new ForbiddenError('You do not have access to every store involved in this exchange receipt.');
@@ -166,10 +169,20 @@ async function restoreCancelledExchangeLineTx(
   line: { id: string; stockItemId: string; status: OrderLineStatus; quantity: number; exchangedQuantity: number },
   reason: string,
 ): Promise<void> {
-  if (line.status !== 'EXCHANGE_PROCESSING') {
+  /*
+   * Re-read the line at restore time: the counter decrement below must be
+   * derived from the line's current persisted values, never from a snapshot
+   * taken earlier in the transaction (another link or transition may have
+   * already restored part of this line).
+   */
+  const current = await tx.orderLine.findUnique({
+    where: { id: line.id },
+    select: { id: true, stockItemId: true, status: true, quantity: true, exchangedQuantity: true },
+  });
+  if (!current || current.status !== 'EXCHANGE_PROCESSING') {
     throw new DomainError('The linked original quantity is no longer in exchange processing.', 'NOT_IN_EXCHANGE');
   }
-  if (line.quantity !== link.quantity || line.exchangedQuantity < link.quantity) {
+  if (current.quantity !== link.quantity || current.exchangedQuantity < link.quantity) {
     throw new DomainError('The linked exchange quantity no longer matches its original line.', 'EXCHANGE_LINE_MISMATCH');
   }
 
@@ -205,7 +218,7 @@ async function restoreCancelledExchangeLineTx(
   const transitStoreId = link.transitStoreId ?? original.storeId;
   if (
     movements.length !== 1 ||
-    movements[0]!.stockItemId !== line.stockItemId ||
+    movements[0]!.stockItemId !== current.stockItemId ||
     movements[0]!.quantity !== link.quantity ||
     movements[0]!.sourceStoreId !== original.storeId ||
     movements[0]!.destinationStoreId !== transitStoreId
@@ -220,10 +233,10 @@ async function restoreCancelledExchangeLineTx(
     { actorId: user.id, actorName: user.name, referenceLabel: original.code },
   );
   await tx.orderLine.update({
-    where: { id: line.id },
+    where: { id: current.id },
     data: {
       status: 'DELIVERED',
-      exchangedQuantity: Math.max(0, line.exchangedQuantity - link.quantity),
+      exchangedQuantity: Math.max(0, current.exchangedQuantity - link.quantity),
       transitStoreId: null,
     },
   });
@@ -283,6 +296,10 @@ async function cancelExchangeOrderTx(
     select: { id: true, code: true, storeId: true },
   });
   if (!original) throw new NotFoundError('Original order');
+  // Lock the original's financial context before any link claim or stock
+  // movement; the replacement cancellation below locks its own (unassigned)
+  // context through changeOrderStatus.
+  await lockOrderFinancialContext(tx, original.id);
   if (!hasStoreAccess(user, original.storeId)) throw new ForbiddenError('You do not have access to the original order.');
   /*
    * Cancelling an exchange releases the replacement's reservations and restores

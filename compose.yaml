@@ -79,6 +79,13 @@ services:
       ECOMMERCE_CRON_SECRET: ${ECOMMERCE_CRON_SECRET:-}
       COURIER_CREDENTIALS_ENCRYPTION_KEY: ${COURIER_CREDENTIALS_ENCRYPTION_KEY:-}
       INTEGRATION_CREDENTIALS_ENCRYPTION_KEY: ${INTEGRATION_CREDENTIALS_ENCRYPTION_KEY:-}
+      # MCP agent integration (POST /api/mcp): single dedicated service API
+      # key for the Hermes gateway. Empty = MCP endpoint disabled (503).
+      # Telegram access control is managed in Hermes, not here.
+      BMS_AGENT_API_KEY: ${BMS_AGENT_API_KEY:-}
+      BMS_AGENT_API_KEY_PREVIOUS: ${BMS_AGENT_API_KEY_PREVIOUS:-}
+      BMS_MCP_RATE_LIMIT_PER_MINUTE: ${BMS_MCP_RATE_LIMIT_PER_MINUTE:-120}
+      BMS_APPROVAL_TTL_HOURS: ${BMS_APPROVAL_TTL_HOURS:-72}
       # Global Steadfast overrides (database-stored per-store credentials win
       # where configured; these deliberate env overrides remain available).
       STEADFAST_API_KEY: ${STEADFAST_API_KEY:-}

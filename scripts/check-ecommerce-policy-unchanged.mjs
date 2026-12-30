@@ -27,7 +27,16 @@ const protectedFiles = new Map([
   // attributed to that user instead of always to System. Derived-status rules,
   // the line transition matrix, splitting and movement posting are untouched;
   // baseline refreshed after diff review.
-  ['src/features/orders/application/commands/order-lines.ts', 'c725fd10998aee2068c48815fa8c4de30afab15b48a86a47ce4fc7dea7543820'],
+  // 2026-12 return-counter fix: returnedQuantity/exchangedQuantity are ACTIVE
+  // commitments (incremented on entering RETURN/EXCHANGE_PROCESSING,
+  // decremented on every exit), not lifetime totals. applyLineTransitions now
+  // derives those adjustments from the target line AFTER splitLineTx has
+  // apportioned the counters, instead of overwriting the split partition with
+  // pre-split values; splitLineTx also clamps the moved counters so their sum
+  // never exceeds the moved quantity. Transition matrix, inventory movements,
+  // pricing and history are untouched; baseline refreshed after diff review,
+  // pinned by counter-integrity regression tests in tests/integration/returns.test.ts.
+  ['src/features/orders/application/commands/order-lines.ts', '80ba23f9bea0b7cf376c1145f67696e4d871f704f773ffbad6b248431b5a297d'],
   ['src/features/orders/domain/pricing.ts', '36ec9f1de18080052169f518a47053f9da09aae3d99150929dce38691602cf14'],
   // Pinned inventory policy includes the reviewed PostgreSQL implementation
   // and Ready Parcel's no-duplicate-pending-rack-out dispatch exception.

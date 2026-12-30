@@ -2,13 +2,13 @@ import 'server-only';
 import type { Prisma } from '@prisma/client';
 
 
-import { prisma, type Tx } from '@/lib/db';
-import { isUniqueConstraintError } from '@/lib/db-utils';
+import { type Tx } from '@/lib/db';
+import { isUniqueConstraintError, withTransaction } from '@/lib/db-utils';
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
-import { lockOrderRow, lockPaymentBatchRow, refreshAccountingBatchSummary } from '@/features/financials/server';
+import { lockAccountingBatchRow, lockOrderRow, lockPaymentBatchRow, refreshAccountingBatchSummary } from '@/features/financials/server';
 import { ORDER_FINANCIAL_SELECT, orderFinancialsFromRow } from '@/features/financials/server';
 import {
   buildPaymentBatchSnapshot,
@@ -38,15 +38,43 @@ import type { SessionUser } from '@/lib/auth/session';
 type LockedBatch = { id: string; reference: string; storeId: string; accountingBatchId: string | null };
 
 async function requireOpenBatch(tx: Tx, paymentBatchId: string): Promise<LockedBatch> {
-  const locked = await lockPaymentBatchRow(tx, paymentBatchId);
-  if (!locked) throw new NotFoundError('Payment batch');
-  if (locked.accountingStatus === 'ACCOUNTED') {
-    throw new ConflictError('This payment batch belongs to a closed accounting batch and is locked.');
+  /*
+   * Canonical lock order for every batch operation: AccountingBatch →
+   * PaymentBatch → Expense → Order. Accounting commands lock the parent
+   * first; locking the payment batch first here deadlocked against
+   * finalization/reopening (each side then waited on the other's lock).
+   *
+   * So: read the current parent without locking, lock it FIRST when one
+   * exists, then lock the payment batch and verify the relationship still
+   * matches what was read. While the parent lock is held its status cannot
+   * change, and a concurrent attach/detach (which must take the same locks
+   * in this order, or contend for the payment-batch row) surfaces as the
+   * explicit conflict below instead of a corrupted summary or a deadlock.
+   * An unassigned batch takes no parent lock at all.
+   */
+  const current = await tx.paymentBatch.findUnique({
+    where: { id: paymentBatchId },
+    select: { id: true, accountingBatchId: true },
+  });
+  if (!current) throw new NotFoundError('Payment batch');
+  let locked: Awaited<ReturnType<typeof lockAccountingBatchRow>> = null;
+  if (current.accountingBatchId) {
+    locked = await lockAccountingBatchRow(tx, current.accountingBatchId);
+    // A missing parent row (null) means it was deleted concurrently (the FK
+    // nulls this reference); the re-read below then mismatches and aborts.
   }
+  const lockedBatch = await lockPaymentBatchRow(tx, paymentBatchId);
+  if (!lockedBatch) throw new NotFoundError('Payment batch');
   const batch = await tx.paymentBatch.findUniqueOrThrow({
     where: { id: paymentBatchId },
     select: { id: true, reference: true, storeId: true, accountingBatchId: true },
   });
+  if (batch.accountingBatchId !== current.accountingBatchId) {
+    throw new ConflictError('This payment batch was attached to or detached from an accounting batch while the change was being prepared. Nothing was changed; try again.');
+  }
+  if (locked && locked.accountingStatus === 'ACCOUNTED') {
+    throw new ConflictError('This payment batch belongs to a closed accounting batch and is locked.');
+  }
   return batch;
 }
 
@@ -112,7 +140,7 @@ export async function createPaymentBatch(user: SessionUser, raw: unknown): Promi
   if (!canInStore(user, input.storeId, 'payments.batches.create')) throw new ForbiddenError('You need the "payments.batches.create" permission in that store for this action.');
   if (input.orderIds.length === 0) throw new ValidationError('Select at least one eligible order.');
 
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'payment-batch.create');
     const store = await tx.store.findUnique({ where: { id: input.storeId }, select: { id: true, isActive: true, name: true, deletedAt: true } });
     if (!store || !store.isActive || store.deletedAt) throw new ValidationError('Choose an active store.', { storeId: ['Choose an active store'] });
@@ -216,7 +244,7 @@ export async function createPaymentBatch(user: SessionUser, raw: unknown): Promi
  */
 export async function resyncPaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; orderCount: number; staleBefore: number }> {
   const input = resyncPaymentBatchSchema.parse(raw);
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
     if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
     const rows = await tx.paymentBatchOrder.findMany({
@@ -276,8 +304,9 @@ export async function resyncPaymentBatch(user: SessionUser, raw: unknown): Promi
 /**
  * Adds orders to an existing payment batch.
  *
- * The batch is locked first, so its accounting status and membership cannot
- * change underneath the operation; orders are then locked in id order (the same
+ * The batch (and its accounting parent, when attached) is locked first —
+ * see `requireOpenBatch` for the canonical order — so its accounting status
+ * and membership cannot change underneath the operation; orders are then locked in id order (the same
  * order removal and creation use) and re-evaluated with the shared eligibility
  * policy against their live financial records. Each new membership gets a fresh
  * snapshot: a previously removed order comes back with today's numbers, not its
@@ -288,7 +317,7 @@ export async function addOrdersToPaymentBatch(
   raw: unknown,
 ): Promise<{ id: string; orderIds: string[]; orderCodes: string[] }> {
   const input = addPaymentBatchOrdersSchema.parse(raw);
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
     if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
 
@@ -376,7 +405,7 @@ export async function addOrdersToPaymentBatch(
 
 export async function removeOrderFromPaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; orderId: string }> {
   const input = removePaymentBatchOrderSchema.parse(raw);
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
     if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
     if (!(await lockOrderRow(tx, input.orderId))) throw new NotFoundError('Order');
@@ -404,7 +433,7 @@ export async function removeOrderFromPaymentBatch(user: SessionUser, raw: unknow
 
 export async function renamePaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; title: string | null }> {
   const input = renamePaymentBatchSchema.parse(raw);
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
     if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
     const title = input.title?.trim() || null;
@@ -424,7 +453,7 @@ export async function renamePaymentBatch(user: SessionUser, raw: unknown): Promi
 
 export async function deletePaymentBatch(user: SessionUser, raw: unknown): Promise<{ id: string; reference: string }> {
   const input = deletePaymentBatchSchema.parse(raw);
-  return prisma.$transaction(async (tx) => {
+  return withTransaction(async (tx) => {
     const batch = await requireOpenBatch(tx, input.paymentBatchId);
     if (!canInStore(user, batch.storeId, 'payments.batches.manage')) throw new ForbiddenError('You need the "payments.batches.manage" permission in that store for this action.');
     if (batch.accountingBatchId) {

@@ -82,6 +82,9 @@ export type PermissionKey =
   | 'catalog.attributes.manage'
   | 'costs.view'
   | 'costs.edit'
+  // Approvals (agent-proposed changes awaiting a human decision)
+  | 'approvals.view'
+  | 'approvals.approve'
   // Customers
   | 'customers.lookup'
   | 'customers.view'
@@ -327,6 +330,17 @@ export const PERMISSIONS: PermissionDefinition[] = [
   { key: 'catalog.attributes.manage', label: 'Manage attributes', description: 'Create attributes and their values.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
   { key: 'costs.view', label: 'View costs and valuation', description: 'See variant cost and inventory valuation figures anywhere they appear.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
   { key: 'costs.edit', label: 'Edit current cost', description: 'Set the current cost on a variant. Cost belongs to the variant, not to a store.', group: 'Catalogue', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
+  { key: 'approvals.view', label: 'View approval requests', description: 'See pending and past approval requests (including agent proposals) with their previews. Does not grant the underlying edit permissions.', group: 'Approvals', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
+  {
+    key: 'approvals.approve',
+    label: 'Decide and execute approvals',
+    description: 'Approve or reject approval requests and execute approved items. Execution re-checks the underlying feature permissions at apply time, and the requester can never approve their own request.',
+    group: 'Approvals',
+    scope: 'GLOBAL',
+    riskLevel: 'ELEVATED',
+    accessMode: 'GLOBAL',
+    dependencies: allOf(global('approvals.view')),
+  },
 
   {
     key: 'customers.lookup',

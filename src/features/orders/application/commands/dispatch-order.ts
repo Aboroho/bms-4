@@ -6,7 +6,7 @@ import { DomainError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
 import { applyLineTransitions } from '@/features/orders/application/commands/order-lines';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import { lockOrderFinancialContext, recalculateOrderFinancials } from '@/features/financials/server';
 
 import { enqueueEcommerceTrackingEvent } from '@/features/ecommerce/server';
 import { assertOrderNotCancelledExchange } from '../../domain/policies/order-workflow.policy';
@@ -74,6 +74,7 @@ export async function markOrderDispatched(
   input: { orderId: string; note?: string | null; confirmRackOutWarning?: boolean },
 ): Promise<{ moved: number }> {
   return withTransaction(async (tx) => {
+    await lockOrderFinancialContext(tx, input.orderId);
     const order = await loadOrderForTransition(tx, input.orderId);
     requireResourceStorePermission(user, order.storeId, 'orders.mark_dispatched');
     assertOrderNotCancelledExchange(order);

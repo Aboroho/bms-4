@@ -159,3 +159,99 @@ export async function listPurchases(params: {
   ]);
   return { rows, total };
 }
+
+/**
+ * Per-product purchase history for replenishment analysis (read-only).
+ * Outstanding quantity follows the purchase policy identity on each line:
+ * outstanding = ordered − received − lost (extra receipts stay outside it),
+ * summed over non-cancelled purchases. Dates are purchase-document dates —
+ * usable as a lead-time hint only when several receipts exist.
+ */
+export async function getProductPurchaseHistory(productId: string) {
+  const [lines, productExists] = await Promise.all([
+    prisma.purchaseLine.findMany({
+      where: {
+        stockItem: { productId },
+        purchase: { status: { not: 'CANCELLED' } },
+      },
+      orderBy: { purchase: { purchaseDate: 'desc' } },
+      select: {
+        stockItemId: true,
+        orderedQuantity: true,
+        receivedQuantity: true,
+        lostQuantity: true,
+        purchase: {
+          select: {
+            id: true,
+            code: true,
+            status: true,
+            purchaseDate: true,
+            completedAt: true,
+            vendorName: true,
+            storeId: true,
+            receipts: { select: { receivedAt: true }, orderBy: { receivedAt: 'asc' }, take: 1 },
+          },
+        },
+      },
+      take: 500,
+    }),
+    prisma.product.findUnique({ where: { id: productId }, select: { id: true } }),
+  ]);
+  if (!productExists) throw new NotFoundError('Product');
+
+  const byStockItem = new Map<
+    string,
+    {
+      stockItemId: string;
+      outstandingQuantity: number;
+      totalOrdered: number;
+      totalReceived: number;
+      lastPurchaseDate: string | null;
+      lastCompletedAt: string | null;
+      vendors: string[];
+      purchaseDates: string[];
+      receiptLeadDays: number[];
+      lastReceiptAt: string | null;
+    }
+  >();
+  for (const line of lines) {
+    const entry = byStockItem.get(line.stockItemId) ?? {
+      stockItemId: line.stockItemId,
+      outstandingQuantity: 0,
+      totalOrdered: 0,
+      totalReceived: 0,
+      lastPurchaseDate: null,
+      lastCompletedAt: null,
+      vendors: [],
+      purchaseDates: [],
+      receiptLeadDays: [],
+      lastReceiptAt: null,
+    };
+    entry.outstandingQuantity += line.orderedQuantity - line.receivedQuantity - line.lostQuantity;
+    entry.totalOrdered += line.orderedQuantity;
+    entry.totalReceived += line.receivedQuantity;
+    const purchaseDate = line.purchase.purchaseDate.toISOString();
+    if (!entry.lastPurchaseDate || purchaseDate > entry.lastPurchaseDate) entry.lastPurchaseDate = purchaseDate;
+    entry.purchaseDates.push(purchaseDate);
+    const completedAt = line.purchase.completedAt?.toISOString() ?? null;
+    if (completedAt && (!entry.lastCompletedAt || completedAt > entry.lastCompletedAt)) {
+      entry.lastCompletedAt = completedAt;
+    }
+    const firstReceiptAt = line.purchase.receipts[0]?.receivedAt ?? null;
+    if (firstReceiptAt) {
+      const leadDays = Math.round((firstReceiptAt.getTime() - line.purchase.purchaseDate.getTime()) / 86_400_000);
+      if (leadDays >= 0) entry.receiptLeadDays.push(leadDays);
+      const receiptIso = firstReceiptAt.toISOString();
+      if (!entry.lastReceiptAt || receiptIso > entry.lastReceiptAt) entry.lastReceiptAt = receiptIso;
+    }
+    if (line.purchase.vendorName && !entry.vendors.includes(line.purchase.vendorName)) {
+      entry.vendors.push(line.purchase.vendorName);
+    }
+    byStockItem.set(line.stockItemId, entry);
+  }
+  return [...byStockItem.values()].map((entry) => ({
+    ...entry,
+    purchaseDates: entry.purchaseDates.slice(0, 20),
+    receiptLeadDays: entry.receiptLeadDays.slice(0, 50),
+  }));
+}

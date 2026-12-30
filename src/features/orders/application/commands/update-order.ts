@@ -13,7 +13,7 @@ import { applyMovements } from '@/features/inventory/server';
 import type { MovementInput } from '@/features/inventory/shared';
 import { priceOrder } from '@/features/orders/domain/pricing';
 import { PRE_DISPATCH_ORDER_STATUSES, lineStatusHoldsReservation, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
-import { recalculateOrderFinancials, syncOrderCollectable } from '@/features/financials/server';
+import { lockOrderFinancialContext, recalculateOrderFinancials, syncOrderCollectable } from '@/features/financials/server';
 
 import type { UpdateOrderInput, UpdateOrderLinesInput } from '@/features/orders/schemas/orders.schema';
 import { normalizeDeliveryLocation } from '@/features/orders/schemas/orders.schema';
@@ -113,6 +113,9 @@ export async function updateOrder(
   const input = normalizeDeliveryLocation(rawInput);
   await withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, `order.update.${input.orderId}`);
+    // Canonical financial lock order before any line/stock lock is taken, so
+    // the settlement refresh at the end cannot deadlock against a resync.
+    if (!(await lockOrderFinancialContext(tx, input.orderId))) throw new NotFoundError('Order');
     const order = await tx.order.findUnique({
       where: { id: input.orderId },
       select: {

@@ -6,7 +6,7 @@ import { ConflictError, NotFoundError } from '@/lib/errors';
 import { dec, money } from '@/lib/money';
 
 import type { CourierPaymentConsignment, CourierPaymentSnapshot } from '@/integrations/courier/types';
-import { lockCourierPaymentRow, lockOrderRow } from '@/features/financials/server';
+import { lockCourierPaymentRow, lockOrdersFinancialContext } from '@/features/financials/server';
 import { courierCodCharge, courierNetReceived } from '@/features/financials/domain/courier-money';
 import { isValidCourierConsignmentId } from '../queries/payment-summary';
 import { findPaymentBySnapshotId, recomputePaymentTotals, refreshCourierPaymentMatchCounts } from './payment-allocation';
@@ -45,7 +45,7 @@ type SnapshotApplyResult = {
   unmatchedRows: UnmatchedPaymentReference[];
 };
 
-/** Lock exact-match system orders before the payment row to serialize association changes safely. */
+/** Lock exact-match system orders (with their payment/accounting context) before the payment row to serialize association changes safely. */
 export async function lockOrdersForPaymentSnapshots(
   tx: Tx,
   providerId: string,
@@ -77,8 +77,11 @@ export async function lockOrdersForPaymentSnapshots(
   ])].sort();
   // Matching a new snapshot may also remove associations that disappeared from
   // the provider response, so lock both exact-ID matches and currently-linked
-  // orders in one stable order before taking any payment-row locks.
-  for (const orderId of orderIds) await lockOrderRow(tx, orderId);
+  // orders in one stable order before taking any payment-row locks. The
+  // financial-context form takes AccountingBatch → PaymentBatch → Order for
+  // every candidate first, so the settlement refreshes during matching can
+  // never wait on a batch lock held by a resync that is waiting for an order.
+  await lockOrdersFinancialContext(tx, orderIds);
   return paymentIds;
 }
 

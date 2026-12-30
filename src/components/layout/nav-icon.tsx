@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   BarChart3,
   Boxes,
+  ClipboardCheck,
   FilePlus2,
   FileText,
   FolderOpen,
@@ -71,6 +72,7 @@ const ICONS: Record<string, LucideIcon> = {
   MessageCircle,
   PlugZap,
   KeyRound,
+  ClipboardCheck,
 };
 
 export function NavIcon({ name, className }: { name: string; className?: string }) {

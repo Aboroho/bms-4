@@ -1342,3 +1342,269 @@ describe('spec 10.3 — exchange goods receipt', () => {
     expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 10, booked: 0 });
   });
 });
+
+describe('partial return/exchange counter integrity', () => {
+  async function orderLinesOf(orderId: string) {
+    return prisma.orderLine.findMany({ where: { orderId }, orderBy: { position: 'asc' } });
+  }
+
+  /** returnedQuantity/exchangedQuantity are ACTIVE commitments, not lifetime totals. */
+  async function assertLineCounterInvariants(orderId: string) {
+    for (const line of await orderLinesOf(orderId)) {
+      expect(line.returnedQuantity).toBeGreaterThanOrEqual(0);
+      expect(line.exchangedQuantity).toBeGreaterThanOrEqual(0);
+      expect(line.returnedQuantity).toBeLessThanOrEqual(line.quantity);
+      expect(line.exchangedQuantity).toBeLessThanOrEqual(line.quantity);
+      expect(line.returnedQuantity + line.exchangedQuantity).toBeLessThanOrEqual(line.quantity);
+    }
+  }
+
+  const cancelReturnUnits = (orderId: string, lineId: string, quantity: number) =>
+    recordReturnAwareLineChanges(admin, {
+      orderId,
+      reason: 'Customer kept part of the return after all',
+      changes: [{ lineId, quantity, targetStatus: 'DELIVERED' }],
+    });
+
+  it('return 3, cancel 1: the restored unit has returnedQuantity 0 and is returnable again', async () => {
+    const order = await makeOrder(3);
+    await deliver(order.id);
+    await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 3 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+    });
+    let lines = await orderLinesOf(order.id);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ status: 'RETURN_PROCESSING', quantity: 3, returnedQuantity: 3, exchangedQuantity: 0 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 7, complete: 0, incomingTransit: 3 });
+
+    await cancelReturnUnits(order.id, order.lineId, 1);
+
+    lines = await orderLinesOf(order.id);
+    expect(lines).toHaveLength(2);
+    const restored = lines.find((line) => line.status === 'DELIVERED')!;
+    const processing = lines.find((line) => line.status === 'RETURN_PROCESSING')!;
+    expect(restored).toMatchObject({ quantity: 1, returnedQuantity: 0, exchangedQuantity: 0 });
+    expect(processing).toMatchObject({ quantity: 2, returnedQuantity: 2, exchangedQuantity: 0 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 7, complete: 1, incomingTransit: 2 });
+
+    const entries = await prisma.returnEntry.findMany({ where: { orderId: order.id }, orderBy: { createdAt: 'asc' } });
+    expect(entries.map((entry) => [entry.status, entry.quantity])).toEqual([
+      ['RETURN_PROCESSING', 2],
+      ['CANCELLED', 1],
+    ]);
+    expect(entries.find((entry) => entry.status === 'CANCELLED')?.orderLineId).toBe(restored.id);
+    expect(entries.find((entry) => entry.status === 'RETURN_PROCESSING')?.orderLineId).toBe(processing.id);
+
+    // The restored unit can enter return processing again.
+    const again = await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: restored.id, quantity: 1 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+    });
+    expect(again.entryIds).toHaveLength(1);
+    const restoredAfter = (await orderLinesOf(order.id)).find((line) => line.id === restored.id)!;
+    expect(restoredAfter).toMatchObject({ status: 'RETURN_PROCESSING', quantity: 1, returnedQuantity: 1 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 7, complete: 0, incomingTransit: 3 });
+  });
+
+  it('return 5, cancel 2, then receive the remaining 3 as Returned', async () => {
+    const order = await makeOrder(5);
+    await deliver(order.id);
+    await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 5 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+    });
+    await assertLineCounterInvariants(order.id);
+
+    await cancelReturnUnits(order.id, order.lineId, 2);
+
+    let lines = await orderLinesOf(order.id);
+    expect(lines).toHaveLength(2);
+    expect(lines.find((line) => line.status === 'DELIVERED')).toMatchObject({ quantity: 2, returnedQuantity: 0 });
+    expect(lines.find((line) => line.status === 'RETURN_PROCESSING')).toMatchObject({ quantity: 3, returnedQuantity: 3 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 5, complete: 2, incomingTransit: 3 });
+
+    const processing = lines.find((line) => line.status === 'RETURN_PROCESSING')!;
+    await markReturned(admin, {
+      orderId: order.id,
+      changes: [{ lineId: processing.id, quantity: 3, targetStatus: 'RETURNED', storeId }],
+      reason: 'All three remaining units were sellable',
+      idempotencyKey: unique('return-receipt'),
+    });
+
+    lines = await orderLinesOf(order.id);
+    expect(lines.find((line) => line.status === 'RETURNED')).toMatchObject({ quantity: 3, returnedQuantity: 0 });
+    expect(lines.find((line) => line.status === 'DELIVERED')).toMatchObject({ quantity: 2, returnedQuantity: 0 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 8, complete: 2, incomingTransit: 0 });
+
+    const entries = await prisma.returnEntry.findMany({ where: { orderId: order.id }, orderBy: { code: 'asc' } });
+    expect(entries.map((entry) => [entry.status, entry.quantity])).toEqual([
+      ['RETURNED', 3],
+      ['CANCELLED', 2],
+    ]);
+  });
+
+  it('starts returns on different portions of one line and cancels them separately', async () => {
+    const order = await makeOrder(6);
+    await deliver(order.id);
+
+    const firstReturn = await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 2 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+    });
+    const firstProcessingId = (await prisma.returnEntry.findUniqueOrThrow({ where: { id: firstReturn.entryIds[0] } })).orderLineId;
+
+    const secondReturn = await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 3 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+    });
+    const secondProcessingId = (await prisma.returnEntry.findUniqueOrThrow({ where: { id: secondReturn.entryIds[0] } })).orderLineId;
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 4, complete: 1, incomingTransit: 5 });
+
+    await cancelReturnUnits(order.id, firstProcessingId, 1);
+    await assertLineCounterInvariants(order.id);
+    await cancelReturnUnits(order.id, secondProcessingId, 2);
+    await assertLineCounterInvariants(order.id);
+
+    const lines = await orderLinesOf(order.id);
+    expect(lines).toHaveLength(5);
+    const byStatusAndQty = lines.map((line) => [line.status, line.quantity, line.returnedQuantity]).sort();
+    expect(byStatusAndQty).toEqual([
+      ['DELIVERED', 1, 0],
+      ['DELIVERED', 1, 0],
+      ['DELIVERED', 2, 0],
+      ['RETURN_PROCESSING', 1, 1],
+      ['RETURN_PROCESSING', 1, 1],
+    ]);
+    expect(await balanceOf()).toMatchObject({ onHand: 4, complete: 4, incomingTransit: 2 });
+
+    const entries = await prisma.returnEntry.findMany({ where: { orderId: order.id }, orderBy: { code: 'asc' } });
+    expect(entries.map((entry) => [entry.status, entry.quantity])).toEqual([
+      ['RETURN_PROCESSING', 1],
+      ['RETURN_PROCESSING', 1],
+      ['CANCELLED', 1],
+      ['CANCELLED', 2],
+    ]);
+  });
+
+  it('partially processes a return (Returned, then Damaged) and cancels the remainder', async () => {
+    const order = await makeOrder(5);
+    await deliver(order.id);
+    await createReturn(admin, {
+      orderId: order.id,
+      lines: [{ orderLineId: order.lineId, quantity: 5 }],
+      reasonKind: 'WRONG_SIZE',
+      note: null,
+    });
+    await assertLineCounterInvariants(order.id);
+
+    await markReturned(admin, {
+      orderId: order.id,
+      changes: [{ lineId: order.lineId, quantity: 2, targetStatus: 'RETURNED', storeId }],
+      reason: 'Two units were sellable',
+      idempotencyKey: unique('return-receipt'),
+    });
+    let lines = await orderLinesOf(order.id);
+    expect(lines.find((line) => line.status === 'RETURNED')).toMatchObject({ quantity: 2, returnedQuantity: 0 });
+    expect(lines.find((line) => line.status === 'RETURN_PROCESSING')).toMatchObject({ quantity: 3, returnedQuantity: 3 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 7, complete: 0, incomingTransit: 3, damaged: 0 });
+
+    const processing = lines.find((line) => line.status === 'RETURN_PROCESSING')!;
+    await markReturned(admin, {
+      orderId: order.id,
+      changes: [{ lineId: processing.id, quantity: 1, targetStatus: 'DAMAGED', storeId }],
+      reason: 'One unit arrived damaged',
+      idempotencyKey: unique('return-receipt'),
+    });
+    lines = await orderLinesOf(order.id);
+    expect(lines.find((line) => line.status === 'DAMAGED')).toMatchObject({ quantity: 1, returnedQuantity: 0 });
+    expect(lines.find((line) => line.status === 'RETURN_PROCESSING')).toMatchObject({ quantity: 2, returnedQuantity: 2 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 7, incomingTransit: 2, damaged: 1 });
+
+    await cancelReturnUnits(order.id, processing.id, 2);
+    lines = await orderLinesOf(order.id);
+    expect(lines.find((line) => line.status === 'DELIVERED')).toMatchObject({ quantity: 2, returnedQuantity: 0 });
+    expect(lines.some((line) => line.status === 'RETURN_PROCESSING')).toBe(false);
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 7, complete: 2, incomingTransit: 0, damaged: 1 });
+
+    const entries = await prisma.returnEntry.findMany({ where: { orderId: order.id }, orderBy: { code: 'asc' } });
+    expect(entries.map((entry) => [entry.status, entry.quantity])).toEqual([
+      ['CANCELLED', 2],
+      ['RETURNED', 2],
+      ['DAMAGED', 1],
+    ]);
+  });
+
+  it('partial exchange splits the counters, and receiving the goods completes only the exchanged portion', async () => {
+    const order = await makeOrder(4);
+    await deliver(order.id);
+    const created = await createExchangeOrder(
+      admin,
+      exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 2 }]),
+    );
+    const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: created.orderId } });
+
+    let lines = await orderLinesOf(order.id);
+    expect(lines).toHaveLength(2);
+    expect(lines.find((line) => line.status === 'EXCHANGE_PROCESSING')).toMatchObject({ quantity: 2, exchangedQuantity: 2, returnedQuantity: 0 });
+    expect(lines.find((line) => line.status === 'DELIVERED')).toMatchObject({ quantity: 2, exchangedQuantity: 0, returnedQuantity: 0 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 6, complete: 2, incomingTransit: 2 });
+
+    await receiveExchangeGoods(admin, {
+      exchangeLinkId: link.id,
+      storeId,
+      note: 'Original goods received',
+      idempotencyKey: unique('exchange-receipt'),
+    });
+
+    lines = await orderLinesOf(order.id);
+    const exchanged = lines.find((line) => line.id === link.originalLineId)!;
+    expect(exchanged).toMatchObject({ status: 'EXCHANGED', quantity: 2, exchangedQuantity: 2 });
+    expect(lines.find((line) => line.status === 'DELIVERED')).toMatchObject({ quantity: 2, exchangedQuantity: 0 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 8, complete: 2, incomingTransit: 0 });
+  });
+
+  it('cancelling a partial exchange restores the exchanged portion with exchangedQuantity 0', async () => {
+    const order = await makeOrder(4);
+    await deliver(order.id);
+    const created = await createExchangeOrder(
+      admin,
+      exchangeOrderInput(order.id, [{ orderLineId: order.lineId, quantity: 2 }]),
+    );
+    const link = await prisma.exchangeLink.findFirstOrThrow({ where: { originalOrderId: order.id, exchangeOrderId: created.orderId } });
+    let lines = await orderLinesOf(order.id);
+    expect(lines.find((line) => line.status === 'EXCHANGE_PROCESSING')).toMatchObject({ quantity: 2, exchangedQuantity: 2 });
+    await assertLineCounterInvariants(order.id);
+
+    await cancelExchangeOrder(admin, created.orderId, 'Customer changed their mind');
+
+    lines = await orderLinesOf(order.id);
+    expect(lines).toHaveLength(2);
+    expect(lines.find((line) => line.id === link.originalLineId)).toMatchObject({ status: 'DELIVERED', quantity: 2, exchangedQuantity: 0 });
+    expect(lines.find((line) => line.id === order.lineId)).toMatchObject({ status: 'DELIVERED', quantity: 2, exchangedQuantity: 0 });
+    await assertLineCounterInvariants(order.id);
+    expect(await balanceOf()).toMatchObject({ onHand: 6, complete: 4, incomingTransit: 0 });
+    expect(await balanceOf(replacementItemId)).toMatchObject({ onHand: 10, booked: 0 });
+  });
+});

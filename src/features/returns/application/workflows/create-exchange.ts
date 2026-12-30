@@ -8,7 +8,7 @@ import { dec, money } from '@/lib/money';
 
 import type { PermissionKey } from '@/lib/permissions';
 import { rederiveOrderStatus as rederiveOrderStatusTx } from '@/features/orders/server';
-import { recalculateOrderFinancials } from '@/features/financials/server';
+import { lockOrderFinancialContext, recalculateOrderFinancials } from '@/features/financials/server';
 import { applyLineTransitions } from '@/features/orders/server';
 import type { CreateExchangeOrderInput } from '@/features/returns/schemas/returns.schema';
 import { canInStore, hasStoreAccess, requireResourceStorePermission } from '@/lib/auth/authorize';
@@ -34,6 +34,9 @@ export async function createExchangeOrder(
 
   return withTransaction(async (tx) => {
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'exchange.create');
+    // Lock the original order's financial context first (canonical order);
+    // the replacement created below is new and unassigned.
+    if (!(await lockOrderFinancialContext(tx, input.originalOrderId))) throw new NotFoundError('Original order');
     const original = await tx.order.findUnique({
       where: { id: input.originalOrderId },
       select: {
