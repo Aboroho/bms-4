@@ -91,8 +91,8 @@ checked, in order:
    `orders.read`, `products.read`, `customers.read`, `purchases.read`,
    `inventory.read`, `sales.read`, `approvals.read`,
    `products.propose_content`, `products.propose_media`, `media.list`,
-   `media.view`, `media.search`, `media.folder_create`, `media.upload`,
-   `media.move`.
+   `media.view`, `media.search`, `media.upload`, `media.rename`,
+   `media.move`, `media.folder_manage`, `media.batch`.
 3. **BMS service permissions** — tool services run as a synthetic in-memory
    actor (no database user; deliberately **not** a super-admin) carrying
    only the read/propose permissions the fixed query set needs. Underlying
@@ -225,18 +225,25 @@ dedicated tools only — no generic media action exists:
 | `upload_media_batch` | Upload 1–10 files' bytes with per-file outcomes |
 | `upload_media_from_url` | Import an external http(s) URL through the existing SSRF-safe importer |
 | `move_media` | Move 1–50 assets to another folder |
+| `rename_media` | Rename a file (storage object moves; references rewritten) |
+| `rename_folder` | Rename a folder (subtree paths/references rewritten) |
+| `media_batch` | Multiple operations in one call, with `$operation_id` references between them |
 
 Granular media permissions are enforced inside every media tool body on
 the agent actor — `media.read` (browse/inspect/view), `media.write`
-(upload), `media.edit` (create folder/move) — configured via
-`BMS_AGENT_MEDIA_PERMISSIONS` (unset = all three; empty = none; only
-those three keys can be granted, so no deletion-class permission is
-reachable). Upload permission does not imply folder management.
+(upload), `media.rename` (rename files), `media.move` (move files),
+`media.folder_manage` (create/rename folders) — configured via
+`BMS_AGENT_MEDIA_PERMISSIONS` (unset = all five; empty = none; the legacy
+umbrella `media.edit` expands to rename+move+folder management; no
+deletion-class key can be granted). No category implies another, and
+`media_batch` re-checks the permission for every operation it contains.
 
 Explicitly **not** available, by design: delete/trash/permanent-delete
-assets or folders, empty recycle bin, restore, rename, copy, metadata
-edits, settings/provider changes, migration, reference rebuilds, or any
-maintenance/cleanup operation. There is no delete tool in the catalogue.
+assets or folders, empty recycle bin, restore, copy, folder moves,
+metadata edits, settings/provider changes, migration, reference rebuilds,
+or any maintenance/cleanup operation. There is no delete tool in the
+catalogue. (File/folder **rename** and file **move** ARE available — see
+the table above — through the same Media Manager services the UI uses.)
 Uploads enforce the existing MIME/extension allowlists, content-signature
 verification (extensions alone are never trusted), and size limits, and
 uploading new media never deletes the old media. Changing a product's

@@ -23,8 +23,8 @@ import type { CreateProductInput } from '@/features/catalogue/shared';
  * - Product changes are proposal-only on MCP; an authenticated BMS
  *   administrator decides in the approval engine (as the /approvals UI
  *   does), then the existing catalogue command executes.
- * - Media writes are limited to create-folder / upload / move; no
- *   delete/trash tool exists.
+ * - Media writes are limited to create-folder / rename-folder / upload /
+ *   rename-file / move; no delete/trash tool exists.
  */
 
 vi.mock('next/cache', async (importOriginal) => {
@@ -199,12 +199,14 @@ describe('MCP authentication (single service key)', () => {
     expect(status).toBe(200);
     const tools = (body.result as { tools: Array<{ name: string }> }).tools.map((t) => t.name).sort();
     expect(tools).toEqual(Object.keys(TOOL_CAPABILITIES).sort());
-    expect(tools).toHaveLength(35);
+    expect(tools).toHaveLength(38);
     for (const forbidden of ['approve_pending_change', 'reject_pending_change']) {
       expect(tools).not.toContain(forbidden);
     }
+    // No deletion/copy-class tools ever; rename_* ARE in the catalogue by
+    // design (rename_media / rename_folder) and are permission-gated.
     for (const name of tools) {
-      expect(name).not.toMatch(/delete|trash|remove|purge|rename|copy/i);
+      expect(name).not.toMatch(/delete|trash|remove|purge|copy/i);
     }
   });
 
@@ -1377,7 +1379,13 @@ describe('media binary upload integrity', () => {
 
 describe('granular MCP media permissions', () => {
   it('parses BMS_AGENT_MEDIA_PERMISSIONS conservatively (read helper, never delete-class keys)', () => {
-    expect(agentMediaPermissionsFromEnv({} as unknown as NodeJS.ProcessEnv)).toEqual(['media.read', 'media.write', 'media.edit']);
+    expect(agentMediaPermissionsFromEnv({} as unknown as NodeJS.ProcessEnv))
+      .toEqual(['media.read', 'media.write', 'media.rename', 'media.move', 'media.folder_manage']);
+    expect(agentMediaPermissionsFromEnv({ BMS_AGENT_MEDIA_PERMISSIONS: 'media.rename' } as unknown as NodeJS.ProcessEnv))
+      .toEqual(['media.read', 'media.rename']);
+    // Legacy umbrella expands to the three granular organize grants.
+    expect(agentMediaPermissionsFromEnv({ BMS_AGENT_MEDIA_PERMISSIONS: 'media.edit' } as unknown as NodeJS.ProcessEnv))
+      .toEqual(['media.read', 'media.rename', 'media.move', 'media.folder_manage']);
     expect(agentMediaPermissionsFromEnv({ BMS_AGENT_MEDIA_PERMISSIONS: 'media.write' } as unknown as NodeJS.ProcessEnv))
       .toEqual(['media.read', 'media.write']);
     expect(agentMediaPermissionsFromEnv({ BMS_AGENT_MEDIA_PERMISSIONS: 'media.delete,media.read' } as unknown as NodeJS.ProcessEnv))
@@ -1442,8 +1450,8 @@ describe('granular MCP media permissions', () => {
     expect(move.structuredContent?.error?.code).toBe('FORBIDDEN');
   });
 
-  it('folder-management actor can create folders and move, but cannot upload', async () => {
-    const perms = ['media.read', 'media.edit'];
+  it('folder-management actor can create and rename folders, but cannot upload, rename files, or move', async () => {
+    const perms = ['media.read', 'media.folder_manage'];
     const folder = await callAs(perms, 'create_media_folder', { name: unique('MgmtFolder') });
     expect(folder.structuredContent?.success).toBe(true);
 
@@ -1453,6 +1461,39 @@ describe('granular MCP media permissions', () => {
     });
     expect(upload.structuredContent?.error?.code).toBe('FORBIDDEN');
     expect(await prisma.mediaAsset.count()).toBe(0);
+
+    const rename = await callAs(perms, 'rename_media', { mediaId: 'whatever', newFilename: 'x.png' });
+    expect(rename.structuredContent?.error?.code).toBe('FORBIDDEN');
+    const move = await callAs(perms, 'move_media', { assetIds: ['whatever'] });
+    expect(move.structuredContent?.error?.code).toBe('FORBIDDEN');
+  });
+
+  it('rename and move permissions are independent of each other and of upload', async () => {
+    // Seed one asset as the full-access default actor, then exercise
+    // subset actors against it.
+    const seeded = await uploadViaMcp(`${unique('RenameSeed')}.png`, MEDIA_PNG_1X1);
+    expect(seeded.success).toBe(true);
+    const mediaId = seeded.data!.id as string;
+
+    const renameOnly = ['media.read', 'media.rename'];
+    const renamed = await callAs(renameOnly, 'rename_media', {
+      mediaId,
+      newFilename: `${unique('RenamedByRenameOnly')}.png`,
+    });
+    expect(renamed.structuredContent?.success).toBe(true);
+    const moveDenied = await callAs(renameOnly, 'move_media', { assetIds: [mediaId] });
+    expect(moveDenied.structuredContent?.error?.code).toBe('FORBIDDEN');
+    const uploadDenied = await callAs(renameOnly, 'upload_media', {
+      filename: 'denied3.png',
+      contentBase64: MEDIA_PNG_1X1.toString('base64'),
+    });
+    expect(uploadDenied.structuredContent?.error?.code).toBe('FORBIDDEN');
+
+    const moveOnly = ['media.read', 'media.move'];
+    const renameDenied = await callAs(moveOnly, 'rename_media', { mediaId, newFilename: 'nope.png' });
+    expect(renameDenied.structuredContent?.error?.code).toBe('FORBIDDEN');
+    const moved = await callAs(moveOnly, 'move_media', { assetIds: [mediaId], folderId: null });
+    expect(moved.structuredContent?.success).toBe(true);
   });
 
   it('actor without media permissions is denied browsing and product-image search', async () => {
@@ -1461,5 +1502,333 @@ describe('granular MCP media permissions', () => {
 
     const searched = await callAs([], 'search_product_images', { query: 'shoe' });
     expect(searched.structuredContent?.error?.code).toBe('FORBIDDEN');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Media rename operations (files + folders) through the Media Manager.
+// ---------------------------------------------------------------------------
+
+describe('media rename operations', () => {
+  it('renames a file: metadata, storage object and bytes stay consistent', async () => {
+    const uploaded = await uploadViaMcp(`${unique('Before')}.png`, MEDIA_PNG_1X1);
+    expect(uploaded.success).toBe(true);
+    const mediaId = uploaded.data!.id as string;
+    const before = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: mediaId } });
+
+    const newFilename = `${unique('After')}.png`;
+    const renamed = await callTool('rename_media', { mediaId, newFilename });
+    const data = renamed.envelope?.structuredContent?.data as ToolData;
+    expect(renamed.envelope?.structuredContent?.success).toBe(true);
+    expect(data.filename).toBe(newFilename);
+    expect(data.id).toBe(mediaId);
+
+    const after = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: mediaId } });
+    expect(after.storageKey).not.toBe(before.storageKey);
+    expect(after.storageKey.endsWith(newFilename)).toBe(true);
+
+    const context = await getMediaContext();
+    expect(await context.provider.exists(before.storageKey)).toBe(false);
+    const read = await context.provider.get(after.storageKey);
+    const chunks: Buffer[] = [];
+    for await (const chunk of read.body) chunks.push(Buffer.from(chunk as Uint8Array));
+    expect(Buffer.concat(chunks).equals(MEDIA_PNG_1X1)).toBe(true);
+  });
+
+  it('rejects duplicate filenames and file-type-changing renames', async () => {
+    const a = await uploadViaMcp(`${unique('DupA')}.png`, MEDIA_PNG_1X1);
+    const b = await uploadViaMcp(`${unique('DupB')}.png`, MEDIA_PNG_1X1);
+    expect(a.success && b.success).toBe(true);
+
+    const dup = await callTool('rename_media', {
+      mediaId: b.data!.id as string,
+      newFilename: a.data!.filename as string,
+    });
+    const dupEnv = dup.envelope?.structuredContent as { success: boolean; error?: { code: string } };
+    expect(dupEnv.success).toBe(false);
+    expect(dupEnv.error?.code).toBe('CONFLICT');
+
+    const typeChange = await callTool('rename_media', {
+      mediaId: a.data!.id as string,
+      newFilename: `${unique('TypeChange')}.jpg`,
+    });
+    const tcEnv = typeChange.envelope?.structuredContent as { success: boolean; error?: { code: string } };
+    expect(tcEnv.success).toBe(false);
+    expect(tcEnv.error?.code).toBe('VALIDATION_ERROR');
+
+    const missing = await callTool('rename_media', { mediaId: 'does-not-exist', newFilename: 'x.png' });
+    expect((missing.envelope?.structuredContent as { error?: { code: string } }).error?.code).toBe('NOT_FOUND');
+  });
+
+  it('renames a folder: id preserved, subtree paths and member URLs follow', async () => {
+    const folderRes = await callTool('create_media_folder', { name: unique('OldName') });
+    const folderId = (folderRes.envelope?.structuredContent?.data as ToolData).id as string;
+    const uploaded = await uploadViaMcp(`${unique('Inside')}.png`, MEDIA_PNG_1X1, { folderId });
+    expect(uploaded.success).toBe(true);
+
+    const newName = unique('NewName');
+    const renamed = await callTool('rename_folder', { folderId, newName });
+    const data = renamed.envelope?.structuredContent?.data as ToolData;
+    expect(data.id).toBe(folderId);
+    expect(data.name).toBe(newName);
+    expect(data.path).toBe(newName);
+
+    const asset = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: uploaded.data!.id as string } });
+    expect(asset.storageKey.startsWith(`${newName}/`)).toBe(true);
+    const inspected = await callTool('get_media', { mediaId: asset.id });
+    const inspectedData = inspected.envelope?.structuredContent?.data as { asset: ToolData; folderPath: string };
+    expect(inspectedData.folderPath).toBe(newName);
+  });
+
+  it('rejects folder renames that collide with a sibling', async () => {
+    const first = await callTool('create_media_folder', { name: unique('SiblingA') });
+    const second = await callTool('create_media_folder', { name: unique('SiblingB') });
+    const firstData = first.envelope?.structuredContent?.data as ToolData;
+    const secondData = second.envelope?.structuredContent?.data as ToolData;
+
+    const renamed = await callTool('rename_folder', {
+      folderId: secondData.id as string,
+      newName: firstData.name as string,
+    });
+    const env = renamed.envelope?.structuredContent as { success: boolean; error?: { code: string } };
+    expect(env.success).toBe(false);
+    expect(['CONFLICT', 'VALIDATION_ERROR']).toContain(env.error?.code);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// media_batch — multiple operations, dependencies, per-op permissions.
+// ---------------------------------------------------------------------------
+
+describe('media_batch operations', () => {
+  const pngB64 = MEDIA_PNG_1X1.toString('base64');
+  type BatchOpResult = {
+    operation_id: string; type: string; status: string;
+    data?: Record<string, unknown>; error?: { code: string; message: string };
+  };
+  type BatchEnvelope = {
+    success: boolean;
+    data?: { status: string; total: number; succeeded: number; failed: number; results: BatchOpResult[] };
+    error?: { code: string; message: string };
+  };
+
+  const up = (id: string, filename: string, extra: Record<string, unknown> = {}) => ({
+    operation_id: id,
+    type: 'upload_media',
+    arguments: { filename, contentBase64: pngB64, ...extra },
+  });
+  const badUp = (id: string, filename: string) => ({
+    operation_id: id,
+    type: 'upload_media',
+    arguments: { filename, contentBase64: Buffer.from('this is not an image file....').toString('base64') },
+  });
+
+  async function batchCall(operations: unknown[], stopOnError?: boolean): Promise<BatchEnvelope> {
+    const res = await callTool('media_batch', {
+      operations,
+      ...(stopOnError !== undefined ? { stop_on_error: stopOnError } : {}),
+    });
+    return res.envelope?.structuredContent as BatchEnvelope;
+  }
+  const opData = (env: BatchEnvelope, id: string) =>
+    (env.data?.results.find((r) => r.operation_id === id)?.data ?? {}) as Record<string, unknown>;
+  const opResult = (env: BatchEnvelope, id: string) => env.data?.results.find((r) => r.operation_id === id);
+
+  it('runs multiple read operations in one call', async () => {
+    await uploadViaMcp(`${unique('BatchRead')}.png`, MEDIA_PNG_1X1);
+    const env = await batchCall([
+      { operation_id: 'folders', type: 'list_media_folders', arguments: {} },
+      { operation_id: 'list', type: 'list_media', arguments: { pageSize: 5 } },
+      { operation_id: 'search', type: 'search_media', arguments: { query: 'zzz-no-match' } },
+    ]);
+    expect(env.data?.status).toBe('success');
+    expect(env.data?.succeeded).toBe(3);
+  });
+
+  it('uploads multiple files in one call with byte integrity', async () => {
+    const env = await batchCall([
+      up('a', `${unique('MultiA')}.png`),
+      up('b', `${unique('MultiB')}.png`),
+    ]);
+    expect(env.data?.status).toBe('success');
+    expect(await prisma.mediaAsset.count()).toBe(2);
+
+    const row = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: opData(env, 'a').id as string } });
+    const context = await getMediaContext();
+    const read = await context.provider.get(row.storageKey);
+    const chunks: Buffer[] = [];
+    for await (const chunk of read.body) chunks.push(Buffer.from(chunk as Uint8Array));
+    expect(Buffer.concat(chunks).equals(MEDIA_PNG_1X1)).toBe(true);
+  });
+
+  it('end-to-end: create folder -> upload into it -> rename -> inspect, in one call', async () => {
+    const folderName = unique('BatchFolder');
+    const renamedTo = `${unique('BatchRenamed')}.png`;
+    const env = await batchCall([
+      { operation_id: 'mk', type: 'create_media_folder', arguments: { name: folderName } },
+      up('up', `${unique('BatchUp')}.png`, { folderId: '$mk.id' }),
+      { operation_id: 'ren', type: 'rename_media', arguments: { mediaId: '$up.id', newFilename: renamedTo } },
+      { operation_id: 'insp', type: 'get_media', arguments: { mediaId: '$up.id' } },
+    ]);
+    expect(env.data?.status).toBe('success');
+    expect(env.data?.succeeded).toBe(4);
+
+    const insp = opData(env, 'insp');
+    const asset = insp.asset as Record<string, unknown>;
+    expect(asset.filename).toBe(renamedTo);
+    expect(asset.folderId).toBe(opData(env, 'mk').id);
+  });
+
+  it('supports upload followed by move within one call', async () => {
+    const env = await batchCall([
+      { operation_id: 'mk', type: 'create_media_folder', arguments: { name: unique('MoveDest') } },
+      up('up', `${unique('ToMove')}.png`),
+      { operation_id: 'mv', type: 'move_media', arguments: { mediaId: '$up.id', folderId: '$mk.id' } },
+    ]);
+    expect(env.data?.status).toBe('success');
+    const row = await prisma.mediaAsset.findUniqueOrThrow({ where: { id: opData(env, 'up').id as string } });
+    expect(row.folderId).toBe(opData(env, 'mk').id);
+    const moved = opData(env, 'mv').moved as Array<Record<string, unknown>>;
+    expect(moved[0]?.folderId).toBe(opData(env, 'mk').id);
+  });
+
+  it('reports partial success for independent operations with one failure', async () => {
+    const env = await batchCall([
+      up('g1', `${unique('OkOne')}.png`),
+      badUp('bad', `${unique('BadOne')}.png`),
+      up('g2', `${unique('OkTwo')}.png`),
+    ]);
+    expect(env.data?.status).toBe('partial_success');
+    expect(env.data?.succeeded).toBe(2);
+    expect(env.data?.failed).toBe(1);
+    expect(opResult(env, 'bad')?.error?.code).toBeTruthy();
+    expect(await prisma.mediaAsset.count()).toBe(2);
+  });
+
+  it('stop_on_error=true stops subsequent operations', async () => {
+    const env = await batchCall([badUp('bad', `${unique('StopBad')}.png`), up('later', `${unique('StopLater')}.png`)], true);
+    expect(env.data?.status).toBe('failed');
+    expect(opResult(env, 'later')?.status).toBe('skipped');
+    expect(opResult(env, 'later')?.error?.code).toBe('SKIPPED');
+    expect(await prisma.mediaAsset.count()).toBe(0);
+  });
+
+  it('stop_on_error=false skips dependents of failed operations but runs independents', async () => {
+    const env = await batchCall([
+      badUp('bad', `${unique('DepBad')}.png`),
+      { operation_id: 'ren', type: 'rename_media', arguments: { mediaId: '$bad.id', newFilename: 'never.png' } },
+      up('good', `${unique('DepGood')}.png`),
+    ]);
+    expect(env.data?.status).toBe('partial_success');
+    expect(opResult(env, 'ren')?.status).toBe('skipped');
+    expect(opResult(env, 'ren')?.error?.code).toBe('DEPENDENCY_FAILED');
+    expect(opResult(env, 'good')?.status).toBe('success');
+    expect(await prisma.mediaAsset.count()).toBe(1);
+  });
+
+  it('honours explicit depends_on even without a $-reference', async () => {
+    const env = await batchCall([
+      badUp('bad', `${unique('DepOnly')}.png`),
+      { operation_id: 'list', type: 'list_media', arguments: { pageSize: 5 }, depends_on: ['bad'] },
+    ]);
+    expect(opResult(env, 'list')?.status).toBe('skipped');
+    expect(opResult(env, 'list')?.error?.code).toBe('DEPENDENCY_FAILED');
+  });
+
+  it('rejects invalid references before executing anything', async () => {
+    const unknown = await batchCall([
+      up('first', `${unique('RefFirst')}.png`),
+      { operation_id: 'insp', type: 'get_media', arguments: { mediaId: '$nope.id' } },
+    ]);
+    expect(unknown.success).toBe(false);
+    expect(unknown.error?.code).toBe('VALIDATION_ERROR');
+    expect(await prisma.mediaAsset.count()).toBe(0);
+
+    const forward = await batchCall([
+      { operation_id: 'early', type: 'get_media', arguments: { mediaId: '$late.id' } },
+      up('late', `${unique('RefLate')}.png`),
+    ]);
+    expect(forward.success).toBe(false);
+    expect(await prisma.mediaAsset.count()).toBe(0);
+  });
+
+  it('rejects duplicate operation ids before executing anything', async () => {
+    const env = await batchCall([up('dup', `${unique('DupOne')}.png`), up('dup', `${unique('DupTwo')}.png`) ]);
+    expect(env.success).toBe(false);
+    expect(env.error?.code).toBe('VALIDATION_ERROR');
+    expect(await prisma.mediaAsset.count()).toBe(0);
+  });
+
+  it('enforces permissions per operation inside a batch', async () => {
+    const actor = createAgentActor();
+    const set = new Set(['media.read', 'media.write']) as typeof actor.globalPermissions;
+    actor.globalPermissions = set;
+    actor.globalDirectPermissions = set;
+    const server = buildMcpServer({ actor, correlationId: 'batch-perm' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: 'batch-perm', version: '1.0.0' });
+    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+    const originalName = `${unique('BatchPerm')}.png`;
+    const result = (await client.callTool({
+      name: 'media_batch',
+      arguments: {
+        operations: [
+          up('up', originalName),
+          { operation_id: 'ren', type: 'rename_media', arguments: { mediaId: '$up.id', newFilename: 'denied.png' } },
+        ],
+      },
+    })) as unknown as { structuredContent?: BatchEnvelope };
+    await client.close().catch(() => undefined);
+
+    const env = result.structuredContent!;
+    expect(env.data?.status).toBe('partial_success');
+    expect(opResult(env, 'up')?.status).toBe('success');
+    expect(opResult(env, 'ren')?.status).toBe('failed');
+    expect(opResult(env, 'ren')?.error?.code).toBe('FORBIDDEN');
+    const row = await prisma.mediaAsset.findFirstOrThrow();
+    expect(row.originalFilename).toBe(originalName);
+  });
+
+  it('is retry-safe: re-running the same upload batch returns the deduplicated asset', async () => {
+    const name = `${unique('BatchRetry')}.png`;
+    const first = await batchCall([up('up', name)]);
+    const second = await batchCall([up('up', name)]);
+    expect(first.data?.status).toBe('success');
+    expect(second.data?.status).toBe('success');
+    expect(opData(second, 'up').deduplicated).toBe(true);
+    expect(opData(second, 'up').id).toBe(opData(first, 'up').id);
+    expect(await prisma.mediaAsset.count()).toBe(1);
+  });
+
+  it('partial storage failure: failed upload cleans up, earlier successes stand', async () => {
+    const markerA = unique('PartialA');
+    const markerB = unique('PartialB');
+    const context = await getMediaContext();
+
+    const txSpy = vi.spyOn(dbPrisma, '$transaction').mockImplementation(
+      (async (fn: (tx: never) => Promise<unknown>) => fn(dbPrisma as never)) as never,
+    );
+    const originalCreate = dbPrisma.mediaAsset.create.bind(dbPrisma.mediaAsset);
+    let createCalls = 0;
+    const createSpy = vi.spyOn(dbPrisma.mediaAsset, 'create').mockImplementation((async (...args: unknown[]) => {
+      createCalls += 1;
+      if (createCalls >= 2) throw new Error('forced insert failure');
+      return (originalCreate as (...a: unknown[]) => Promise<unknown>)(...args);
+    }) as never);
+    let env: BatchEnvelope;
+    try {
+      env = await batchCall([up('a', `${markerA}.png`), up('b', `${markerB}.png`)]);
+    } finally {
+      txSpy.mockRestore();
+      createSpy.mockRestore();
+    }
+
+    expect(env!.data?.status).toBe('partial_success');
+    expect(opResult(env!, 'a')?.status).toBe('success');
+    expect(opResult(env!, 'b')?.status).toBe('failed');
+    expect(await prisma.mediaAsset.count()).toBe(1);
+    const keys = (await context.provider.listPrefix('')).map((e) => e.key);
+    expect(keys.filter((k) => k.includes(markerB))).toEqual([]);
+    expect(keys.some((k) => k.includes(markerA))).toBe(true);
   });
 });

@@ -8,7 +8,8 @@ export { rebuildAllMediaReferences } from '../application/references';
 
 export { uploadAssetBuffer, importAssetFromUrl } from '../application/assets';
 export { moveMediaAssets } from '../application/assets';
-export { createMediaFolder } from '../application/folders';
+export { createMediaFolder, renameMediaFolder } from '../application/folders';
+export { renameMediaAsset } from '../application/assets';
 export {
   removeReferencesForSource,
   syncBannerReferences,
