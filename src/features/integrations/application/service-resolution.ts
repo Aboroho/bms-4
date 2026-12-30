@@ -16,7 +16,8 @@ import {
 import { loadConnection } from './connection-store';
 import { assertCanUseConnection } from './authorize-connection';
 import { createTokenProvider } from './token-service';
-import { readConnectionEmail } from './credential-bundles';
+import { decryptConnectionBundle, readConnectionEmail } from './credential-bundles';
+import { loadPlatformCredentialBundle } from './credentials';
 import { fetchGoogleHttp, type GoogleHttpClient } from '@/integrations/providers/google';
 
 /**
@@ -139,4 +140,125 @@ export async function getSpreadsheetService(
     throw new IntegrationDomainError(`Provider "${connection.provider}" has no spreadsheet service.`, 'INTEGRATION_PROVIDER');
   }
   return registration.createSpreadsheetService(serviceContext(connection, input.http ?? fetchGoogleHttp));
+}
+
+function buildSpreadsheetService(connection: IntegrationConnection, http?: GoogleHttpClient): SpreadsheetService {
+  const registration = getProviderRegistration(connection.provider);
+  if (!registration?.createSpreadsheetService) {
+    throw new IntegrationDomainError(`Provider "${connection.provider}" has no spreadsheet service.`, 'INTEGRATION_PROVIDER');
+  }
+  return registration.createSpreadsheetService(serviceContext(connection, http ?? fetchGoogleHttp));
+}
+
+/**
+ * System (no-user) spreadsheet resolution for durable background workers.
+ * Every non-user invariant of `resolveUsableConnection` still applies —
+ * the connection must exist, be ACTIVE, provide exactly the spreadsheet
+ * service, and be scope-compatible with the store — but no interactive
+ * `use` permission is checked because no user is present. Callers must be
+ * server-only worker code paths that operate on destinations the user
+ * already authorized at configuration time; this function must never be
+ * exposed through a client-callable action with a browser-supplied id.
+ * Authorization model: Google access is granted interactively while a
+ * permissioned administrator configures the destination (the interactive
+ * picker/metadata paths apply the normal per-user `use` checks). The
+ * durable worker then only drains outbox rows for destinations already
+ * saved into a store's enabled profile — it never creates new access,
+ * never acts on browser-supplied connection ids, and fails per-row when
+ * the connection is missing/inactive/unusable.
+ */
+export async function getSpreadsheetServiceForSystem(input: {
+  connectionId: string;
+  storeId: string | null;
+  http?: GoogleHttpClient;
+}): Promise<SpreadsheetService> {
+  const connection = await loadConnection(prisma, input.connectionId);
+  if (!connection) throw new ValidationError('Connection not found.');
+  if (connection.connectionStatus !== 'ACTIVE' || connection.disconnectedAt) {
+    throw new IntegrationDomainError('This connection is not active. Reconnect or reauthorize it before use.', 'INTEGRATION_CONNECTION_INACTIVE');
+  }
+  if (!providerSupportsService(connection.provider, 'spreadsheet')) {
+    throw new IntegrationDomainError(
+      `The ${connection.provider} connection does not provide the spreadsheet service.`,
+      'INTEGRATION_PROVIDER',
+    );
+  }
+  if (connection.serviceId !== 'spreadsheet') {
+    throw new IntegrationDomainError(
+      `This connection is for ${connection.serviceId}, not for spreadsheet. Connect the spreadsheet service separately.`,
+      'INTEGRATION_SERVICE_MISMATCH',
+    );
+  }
+  const usable = isConnectionUsableInStore(
+    { scopeType: connection.scopeType, storeId: connection.storeId, connectionStatus: connection.connectionStatus, disconnectedAt: connection.disconnectedAt },
+    input.storeId,
+  );
+  if (!usable) {
+    throw new IntegrationDomainError('This connection cannot be used in this store.', 'INTEGRATION_SCOPE');
+  }
+  return buildSpreadsheetService(connection, input.http);
+}
+
+export const GOOGLE_PICKER_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+
+export type SpreadsheetPickerSession = {
+  /** Short-lived OAuth access token for the Picker; never a refresh token. */
+  accessToken: string;
+  /** Public browser developer key when configured (not an OAuth secret). */
+  apiKey: string | null;
+  /** Numeric Google Cloud project number for PickerBuilder.setAppId, or null when unconfigured/invalid. */
+  projectNumber: string | null;
+  email: string | null;
+};
+
+/**
+ * Narrow, authenticated Picker session for ONE already-authorized Sheets
+ * connection. Re-validates provider/service/active/scope/`use` permission
+ * exactly like service resolution, additionally requires the narrow
+ * `drive.file` grant (existing connections authorized before Picker support
+ * are told to reauthorize), and returns only a short-lived access token
+ * (through the existing refresh lifecycle) plus the optional public API
+ * key. Refresh tokens and OAuth secrets never leave the server.
+ */
+export async function getSpreadsheetPickerSession(
+  user: SessionUser,
+  input: { connectionId: string; storeId: string | null; http?: GoogleHttpClient },
+): Promise<SpreadsheetPickerSession> {
+  const connection = await resolveUsableConnection(user, { ...input, service: 'spreadsheet' });
+  const granted = new Set((connection.grantedScopes ?? '').split(/\s+/).filter(Boolean));
+  try {
+    const bundleScopes = decryptConnectionBundle(connection.encryptedCredentials).grantedScopes ?? '';
+    for (const scope of bundleScopes.split(/\s+/).filter(Boolean)) granted.add(scope);
+  } catch {
+    // A malformed bundle fails closed below via the token call; scope
+    // inference from the row alone is enough to decide reauthorization.
+  }
+  if (!granted.has(GOOGLE_PICKER_DRIVE_FILE_SCOPE)) {
+    throw new IntegrationDomainError(
+      'This Google Sheets connection was authorized before spreadsheet picking was enabled. Reauthorize the connection (Integrations) to grant file-selection access, then try again.',
+      'PICKER_REAUTHORIZATION_REQUIRED',
+    );
+  }
+  const http = input.http ?? fetchGoogleHttp;
+  const tokens = createTokenProvider(connection, http);
+  const accessToken = await tokens.getAccessToken();
+  let apiKey: string | null = null;
+  let projectNumber: string | null = null;
+  try {
+    const platform = await loadPlatformCredentialBundle(connection.provider);
+    apiKey = platform.apiKey?.trim() ? platform.apiKey.trim() : null;
+    const configuredProjectNumber = platform.projectNumber?.trim() ?? '';
+    // setAppId requires the numeric project number; anything else (blank,
+    // a project ID slug) is reported as missing so the UI can say so clearly.
+    projectNumber = /^\d+$/.test(configuredProjectNumber) ? configuredProjectNumber : null;
+  } catch {
+    apiKey = null;
+    projectNumber = null;
+  }
+  return {
+    accessToken,
+    apiKey,
+    projectNumber,
+    email: readConnectionEmail(connection.encryptedCredentials),
+  };
 }

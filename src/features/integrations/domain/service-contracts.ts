@@ -89,12 +89,61 @@ export type SpreadsheetExport = {
   sheets: { title: string; values: CellRow[] }[];
 };
 
+export type SpreadsheetMetadata = {
+  spreadsheetId: string;
+  title: string;
+  worksheets: WorksheetInfo[];
+};
+
+/**
+ * One typed row mutation inside a workbook. Worksheets are identified by
+ * their stable numeric `worksheetId`; `worksheetTitle` is the current title
+ * resolved from that id (titles can be renamed, ids cannot).
+ */
+export type SpreadsheetUpdateRowMutation = {
+  type: 'updateRow';
+  worksheetId: number;
+  worksheetTitle: string;
+  /** 1-based row number in the worksheet. */
+  row: number;
+  /** Only these columns are written; every other cell is left untouched. */
+  cells: Array<{ columnIndex: number; value: CellValue }>;
+};
+
+export type SpreadsheetAppendRowMutation = {
+  type: 'appendRow';
+  worksheetId: number;
+  worksheetTitle: string;
+  /** 0-based column the appended row starts at. */
+  startColumnIndex: number;
+  /**
+   * 1-based first data row of the destination worksheet. The append table
+   * search is anchored here so a configured data start below the header row
+   * is honored (an empty table appends exactly at this row).
+   */
+  startRow?: number;
+  values: CellValue[];
+};
+
+export type SpreadsheetBatchMutation = SpreadsheetUpdateRowMutation | SpreadsheetAppendRowMutation;
+
 export type SpreadsheetService = {
   createSpreadsheet(request: { title: string }): Promise<SpreadsheetInfo>;
   listWorksheets(spreadsheetId: string): Promise<WorksheetInfo[]>;
+  getSpreadsheetMetadata(spreadsheetId: string): Promise<SpreadsheetMetadata>;
   readRange(request: { spreadsheetId: string; range: string }): Promise<SpreadsheetRangeResult>;
+  /** Reads many ranges in one provider call, returned in request order. */
+  readRanges(request: { spreadsheetId: string; ranges: string[] }): Promise<SpreadsheetRangeResult[]>;
   writeRange(request: { spreadsheetId: string; range: string; values: CellRow[] }): Promise<void>;
   appendRows(request: { spreadsheetId: string; range: string; values: CellRow[] }): Promise<void>;
+  /**
+   * Applies a group of row mutations across worksheets of ONE workbook as
+   * batched provider calls (never one request per cell): updates are grouped
+   * into adjacent-column ranges and appends use the provider's server-side
+   * append so concurrent writers cannot compute the same last row. Values
+   * are written literally (RAW semantics) — strings are never formulas.
+   */
+  applyBatchMutations(request: { spreadsheetId: string; mutations: SpreadsheetBatchMutation[] }): Promise<void>;
   clearRange(request: { spreadsheetId: string; range: string }): Promise<void>;
   exportSpreadsheet(spreadsheetId: string): Promise<SpreadsheetExport>;
 };

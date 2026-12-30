@@ -597,6 +597,7 @@ model Store {
   storeRoleAssignments    UserStoreRole[]
   communicationAccounts   CommunicationAccount[]
   integrationConnections  IntegrationConnection[]
+  orderSpreadsheetProfile OrderSpreadsheetProfile?
 
   @@index([deletedAt])
 }
@@ -2287,6 +2288,7 @@ model Order {
   communicationConversations CommunicationConversation[]
   communicationMessages      CommunicationMessage[]
   ecommerceReviews           EcommerceProductReview[]
+  spreadsheetSyncStates      OrderSpreadsheetSyncState[]
 
   createdById    String?
   createdByName  String?   @db.VarChar(150)
@@ -3899,3 +3901,141 @@ model ApprovalEvent {
 
 /// Single-use identity-assertion nonces issued by the trusted Hermes gateway
 /// and consumed by BMS, giving replay protection across restarts.
+
+// ---------------------------------------------------------------------------
+// Order spreadsheet synchronization
+// ---------------------------------------------------------------------------
+
+enum OrderSpreadsheetSyncOutcome {
+  SUCCESS
+  FAILURE
+  CONFLICT
+}
+
+enum OrderSpreadsheetSyncOperation {
+  APPEND
+  UPDATE
+  CONFLICT
+}
+
+/// One Google Sheets synchronization profile per store. Destinations below it
+/// are the workbooks/worksheets orders are mirrored into.
+model OrderSpreadsheetProfile {
+  id          String   @id @default(cuid())
+  storeId     String   @unique
+  store       Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  enabled     Boolean  @default(true)
+  createdById String?
+  updatedById String?
+  destinations OrderSpreadsheetDestination[]
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  @@index([enabled])
+}
+
+/// One configured worksheet in one workbook. `mappings` is validated JSON:
+/// [{ columnIndex (0-based), template }] — a column appears at most once and
+/// the matching column maps to exactly {{order.code}}.
+model OrderSpreadsheetDestination {
+  id                  String   @id @default(cuid())
+  profileId           String
+  profile             OrderSpreadsheetProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  connectionId        String   @db.VarChar(60)
+  spreadsheetId       String   @db.VarChar(200)
+  spreadsheetTitle    String?  @db.VarChar(300)
+  worksheetId         Int
+  worksheetTitle      String   @db.VarChar(300)
+  headerRow           Int      @default(1)
+  dataStartRow        Int      @default(2)
+  matchingColumnIndex Int
+  mappings            Json
+  isEnabled           Boolean  @default(true)
+  configVersion       Int      @default(1)
+  syncStates          OrderSpreadsheetSyncState[]
+  syncLogs            OrderSpreadsheetSyncLog[]
+  createdAt           DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+
+  // One BMS owner store-wide per workbook worksheet (enforced by this unique
+  // index plus a server-side check in saveDestination).
+  @@unique([spreadsheetId, worksheetId])
+  @@index([connectionId])
+  @@index([spreadsheetId])
+  @@index([profileId, isEnabled])
+}
+
+/// Durable, coalescing queue for order spreadsheet synchronization. Rows are
+/// created/advanced by the bms_order_spreadsheet_sync_* database triggers in
+/// the same transaction as the order mutation (mirroring OrderCacheOutbox);
+/// `orderId` is intentionally not a foreign key so hard-deleting an order
+/// never touches external spreadsheet rows — the worker simply no-ops.
+model OrderSpreadsheetSyncOutbox {
+  orderId             String    @db.Text
+  /// '' = every enabled destination of the store (normal order changes and
+  /// all-destination historical syncs). A destination id = work scoped to
+  /// that one destination only (targeted historical syncs and retries).
+  scopeKey            String    @default("") @db.Text
+  generation          BigInt    @default(0)
+  processedGeneration BigInt    @default(0)
+  isPending           Boolean   @default(false)
+  leaseToken          String?   @db.VarChar(60)
+  leaseUntil          DateTime? @db.Timestamptz(3)
+  attempts            Int       @default(0)
+  lastError           String?   @db.VarChar(500)
+  /// Permanent/attention/conflict failures park the row here instead of
+  /// retrying forever. Manual retry, a fixing configuration change, or a
+  /// fresh order change (trigger) clears the park.
+  parkedAt            DateTime? @db.Timestamptz(3)
+  parkReason          String?   @db.VarChar(80)
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@id([orderId, scopeKey])
+  @@index([isPending, updatedAt])
+  @@index([leaseUntil])
+  @@index([scopeKey])
+}
+
+/// Last successful synchronization per destination+order. `lastSyncedOrderCode`
+/// is what makes order-code changes reconcile onto the previously written row.
+model OrderSpreadsheetSyncState {
+  id                   String   @id @default(cuid())
+  destinationId        String
+  destination          OrderSpreadsheetDestination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  orderId              String
+  order                Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  lastSyncedOrderCode  String?  @db.VarChar(30)
+  lastSyncedGeneration BigInt   @default(0)
+  configVersion        Int      @default(1)
+  lastSyncedAt         DateTime? @db.Timestamptz(3)
+  lastError            String?  @db.VarChar(500)
+  createdAt            DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([destinationId, orderId])
+  @@index([orderId])
+}
+
+/// Bounded, queryable synchronization history. Deliberately stores no rendered
+/// order data, cell values, tokens, or provider payloads.
+model OrderSpreadsheetSyncLog {
+  id               String   @id @default(cuid())
+  destinationId    String?
+  destination      OrderSpreadsheetDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
+  orderId          String?  @db.VarChar(60)
+  orderCode        String?  @db.VarChar(30)
+  storeId          String?  @db.VarChar(60)
+  spreadsheetTitle String?  @db.VarChar(300)
+  worksheetTitle   String?  @db.VarChar(300)
+  outcome          OrderSpreadsheetSyncOutcome
+  operation        OrderSpreadsheetSyncOperation
+  attempts         Int      @default(1)
+  errorCode        String?  @db.VarChar(80)
+  errorMessage     String?  @db.VarChar(500)
+  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([destinationId, createdAt])
+  @@index([orderId, createdAt])
+  @@index([storeId, createdAt])
+}

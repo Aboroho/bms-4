@@ -32,6 +32,7 @@ const EXPECTED_TABLES = [
   'CommunicationAccount', 'CommunicationMessage', 'CommunicationPendingStatus',
   'CommunicationConversation', 'CommunicationAttachment',
   'MediaFolder', 'MediaAsset', 'MediaReference', 'MediaAlias',
+  'OrderSpreadsheetProfile', 'OrderSpreadsheetDestination', 'OrderSpreadsheetSyncOutbox', 'OrderSpreadsheetSyncState', 'OrderSpreadsheetSyncLog',
   'Role', 'RolePermission', 'UserStoreRole', 'Permission',
 ];
 
@@ -51,7 +52,7 @@ const EXPECTED_COLUMNS = [
   ['MediaAsset', 'storageKey'],
 ];
 
-const EXPECTED_FUNCTIONS = ['bms_enqueue_order_cache_invalidation', 'bms_order_cache_row_trigger'];
+const EXPECTED_FUNCTIONS = ['bms_enqueue_order_cache_invalidation', 'bms_order_cache_row_trigger', 'bms_enqueue_order_spreadsheet_sync', 'bms_order_spreadsheet_sync_row_trigger'];
 const EXPECTED_TRIGGER_COUNT = 19;
 const EXPECTED_CONSTRAINT = 'InventoryMovement_exact_typed_line_ref';
 const EXPECTED_PARTIAL_INDEX = 'ReadyParcelBatch_one_unfinished_per_store';

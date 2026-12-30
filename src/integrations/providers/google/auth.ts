@@ -28,6 +28,10 @@ export const GOOGLE_STORAGE_SCOPES = [
 export const GOOGLE_SPREADSHEET_SCOPES = [
   ...GOOGLE_IDENTITY_SCOPES,
   'https://www.googleapis.com/auth/spreadsheets',
+  // Narrow Drive scope so the Google Picker file-selection workflow can run
+  // under this connection's own account. `drive.file` only covers files the
+  // app creates/opens/picks — never unrestricted Drive access.
+  'https://www.googleapis.com/auth/drive.file',
 ] as const;
 
 export const GOOGLE_OAUTH_CALLBACK_PATH = '/api/integrations/google/callback';

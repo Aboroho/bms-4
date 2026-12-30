@@ -104,6 +104,8 @@ services:
       MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:-}
       MEDIA_S3_SESSION_TOKEN: ${MEDIA_S3_SESSION_TOKEN:-}
       MEDIA_CRON_SECRET: ${MEDIA_CRON_SECRET:-}
+      # Order spreadsheet sync worker cron secret (>= 32 bytes; route fails closed without it).
+      ORDER_SPREADSHEET_SYNC_CRON_SECRET: ${ORDER_SPREADSHEET_SYNC_CRON_SECRET:-}
     # Production publishes NO host port. The app listens on 0.0.0.0:3000
     # inside the container (image PORT/HOSTNAME) and Dokploy's reverse
     # proxy reaches it there (domain -> service `app`, container port

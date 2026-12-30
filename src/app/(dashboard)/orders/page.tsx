@@ -26,9 +26,10 @@ import { StatusChips } from '@/features/orders/ui/components//status-chips';
 import { courierConfigurationSummary } from '@/integrations/courier';
 import { countReadyToDispatchPrintable, getPrintDocumentSettings } from '@/features/pos/server';
 import { printAllVisible } from '@/features/pos/domain/courier-label-print-all';
+import { SpreadsheetSyncButton } from '@/features/order-spreadsheet-sync/ui/components/spreadsheet-sync-button';
 import { CourierInvoiceBulkPrintDialog } from '@/features/pos/ui/components//courier-invoice-bulk-print-dialog';
 import { PrintAllReadyToDispatch } from '@/features/pos/ui/components//print-all-ready-to-dispatch';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { can, canInStore, requirePermission } from '@/lib/auth/authorize';
 import { getStoreContext } from '@/lib/auth/session';
 
 export const metadata: Metadata = { title: 'Orders' };
@@ -119,6 +120,14 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
   // create from, so the entry is hidden rather than shown and then refused.
   const orderScopes = await resolveStoreScopes(user);
   const canCreate = (user.isSuperAdmin || can(user, 'orders.create')) && orderScopes.orderStoreIds.length > 0;
+  // Spreadsheet sync management is store-scoped: shown when the user holds
+  // orders.spreadsheet.manage for the active store (or any store in
+  // All-Stores mode). The dialog re-authorizes every action server-side.
+  const canManageSpreadsheet =
+    user.isSuperAdmin ||
+    can(user, 'orders.spreadsheet.manage') ||
+    context.stores.some((store) => canInStore(user, store.id, 'orders.spreadsheet.manage'));
+  const spreadsheetInitialStoreId = context.isAllStores ? null : context.activeStoreId;
   const canBookCourier = can(user, 'courier.booking.create');
   const canOverride = user.isSuperAdmin || can(user, 'orders.status.override');
   // The bulk status workflow supports normal order transitions, dispatch, and
@@ -305,15 +314,21 @@ export default async function OrdersPage({ searchParams }: { searchParams: Promi
           </div>
         </div>
         {/* Bulk Print moved into the one desktop bulk toolbar below; the
-            header keeps only the page-level create action (phones use the FAB). */}
-        <div className="hidden shrink-0 items-center gap-2 md:flex">
-          {canCreate ? (
-            <Button asChild size="sm" className="h-9 gap-1.5 px-3">
-              <Link href="/orders/new">
-                <Plus className="size-4" /> Create order
-              </Link>
-            </Button>
+            header keeps the page-level create action (phones use the FAB)
+            plus the spreadsheet-sync manager for authorized users. */}
+        <div className="flex shrink-0 items-center gap-2">
+          {canManageSpreadsheet ? (
+            <SpreadsheetSyncButton initialStoreId={spreadsheetInitialStoreId} />
           ) : null}
+          <div className="hidden items-center gap-2 md:flex">
+            {canCreate ? (
+              <Button asChild size="sm" className="h-9 gap-1.5 px-3">
+                <Link href="/orders/new">
+                  <Plus className="size-4" /> Create order
+                </Link>
+              </Button>
+            ) : null}
+          </div>
         </div>
       </header>
 

@@ -8,9 +8,14 @@ export {
   listAvailableConnections,
   getStorageService,
   getSpreadsheetService,
+  getSpreadsheetServiceForSystem,
+  getSpreadsheetPickerSession,
+  GOOGLE_PICKER_DRIVE_FILE_SCOPE,
   type AvailableConnection,
   type ListAvailableInput,
+  type SpreadsheetPickerSession,
 } from './application/service-resolution';
+export { IntegrationDomainError, IntegrationProviderError } from './domain/errors';
 export type {
   StorageService,
   StorageFile,
@@ -23,6 +28,10 @@ export type {
   WorksheetInfo,
   SpreadsheetRangeResult,
   SpreadsheetExport,
+  SpreadsheetMetadata,
+  SpreadsheetBatchMutation,
+  SpreadsheetUpdateRowMutation,
+  SpreadsheetAppendRowMutation,
   CellValue,
   CellRow,
 } from './domain/service-contracts';
