@@ -2,7 +2,7 @@
 
 Endpoint: `POST /api/mcp` (see [mcp-server.md](./mcp-server.md) for
 transport, the single service API key, capability enforcement, and the
-response envelope). This document is the full contract for all 35 tools.
+response envelope). This document is the full contract for all 38 tools.
 
 Conventions for every tool:
 
@@ -214,14 +214,23 @@ payloads fail whole. **The product is not changed by any of these tools.**
 ## Media library (direct, narrow)
 
 Media access is granular and enforced server-side on every call (tool
-visibility is never the security mechanism): browsing/inspecting/viewing
-requires `media.read`, binary upload requires `media.write`, and folder
-creation/moves require `media.edit` — the BMS permissions held by the
-agent actor, configured per deployment via `BMS_AGENT_MEDIA_PERMISSIONS`
-(see `.env.example`; unset = all three, empty = none, `media.read` is
-implied by write/edit). Only those three keys can ever be granted this
-way: the agent can never delete, trash, restore, or change media
-settings, and upload permission does **not** imply folder management.
+visibility is never the security mechanism). Five independent categories,
+mapped to BMS permissions held by the agent actor (configured per
+deployment via `BMS_AGENT_MEDIA_PERMISSIONS`, see `.env.example`; unset =
+all five, empty = none, `media.read` is implied by any mutation grant,
+and the legacy umbrella `media.edit` expands to rename+move+folder
+management):
+
+- `media.read` — browse, search, inspect folders/files, view content.
+- `media.write` — upload actual binary files (single, batch, URL import).
+- `media.rename` — rename existing files.
+- `media.move` — move files between folders (including root).
+- `media.folder_manage` — create folders and rename folders.
+
+No category implies another: upload does not grant rename/move/folder
+management, rename does not grant move, and folder management does not
+grant file operations. Delete/restore/permanent-delete/settings keys can
+never be granted to the agent, and there is no MCP deletion tool.
 All uploads go through the existing Media Manager pipeline and the
 configured storage provider (LOCAL/S3) — bytes are never stored in
 PostgreSQL or in an MCP-only location, and responses never expose
@@ -289,7 +298,7 @@ product; product changes still go through the proposal/approval flow.
 ### create_media_folder
 
 - **Purpose:** create one media-library folder, optionally under a parent.
-- **Kind:** mutating (media library only). **Capability:** `media.folder_create`. **Permission:** `media.edit`.
+- **Kind:** mutating (media library only). **Capability:** `media.folder_manage`. **Permission:** `media.folder_manage`.
 - **Input (strict):** `name` (required 1–120), `parentId?`.
 - **Output data:** `{ id, name, path, parentId }`.
 - **Errors:** `VALIDATION_ERROR` (invalid name, duplicate sibling, trashed parent).
@@ -342,12 +351,69 @@ product; product changes still go through the proposal/approval flow.
 
 ### move_media
 
-- **Purpose:** move 1–50 assets to a folder (or root). The only
-  reorganization available — no copy/rename/trash/delete.
-- **Kind:** mutating (media library only). **Capability:** `media.move`. **Permission:** `media.edit`.
+- **Purpose:** move 1–50 assets to a folder (or root) through the Media
+  Manager move operation (storage objects move with the records; name
+  collisions in the destination are rejected before anything moves).
+- **Kind:** mutating (media library only). **Capability:** `media.move`. **Permission:** `media.move`.
 - **Input (strict):** `assetIds[]` (1–50), `folderId?` (null/absent = root).
 - **Output data:** `{ moved: [{ id, filename, url, folderId }] }`. All-or-nothing per call: validation failures move nothing.
-- **Errors:** `VALIDATION_ERROR` (trashed source, name collision, unknown id).
+- **Errors:** `FORBIDDEN` (no `media.move`), `VALIDATION_ERROR` (trashed source, name collision, unknown id/folder).
+
+### rename_media
+
+- **Purpose:** rename an existing media file. Identity, folder, references, and product links are preserved; the physical storage object is moved by the Media Manager rename service and owner references are rewritten to the new URL.
+- **Kind:** mutating (media library only). **Capability:** `media.rename`. **Permission:** `media.rename`.
+- **Input (strict):** `mediaId` (required), `newFilename` (required ≤300; omitting the extension keeps the current one, a different extension must be equivalent — the file type never changes).
+- **Output data:** the updated public asset (same shape as `list_media` items).
+- **Errors:** `FORBIDDEN` (no `media.rename`), `NOT_FOUND`, `CONFLICT` (name already taken in the folder), `VALIDATION_ERROR` (invalid name, type-changing rename, trashed file).
+
+### rename_folder
+
+- **Purpose:** rename an existing media folder. The folder id and hierarchy are preserved; the whole storage prefix moves and subtree paths/references are rewritten by the Media Manager.
+- **Kind:** mutating (media library only). **Capability:** `media.folder_manage`. **Permission:** `media.folder_manage`.
+- **Input (strict):** `folderId` (required), `newName` (required ≤120).
+- **Output data:** `{ id, name, path, parentId }`.
+- **Errors:** `FORBIDDEN` (no `media.folder_manage`), `NOT_FOUND`, `CONFLICT` (sibling folder/file with that name), `VALIDATION_ERROR` (invalid name).
+
+### media_batch
+
+- **Purpose:** perform multiple media operations in **one** MCP call (max 25), in declared order, through the exact same handlers/services and per-operation permission checks as the individual tools — never a second business-logic path, and never a permission bypass.
+- **Kind:** mutating (media library only). **Capability:** `media.batch`. **Permissions:** checked per operation (see types below).
+- **Input (strict):** `{ operations: [...], stop_on_error?: boolean }`. Each operation: `{ operation_id, type, arguments?, depends_on? }` where `operation_id` is unique within the batch (`[A-Za-z0-9_-]{1,64}`) and `type` is one of `list_media`, `search_media`, `list_media_folders`, `get_media_folder`, `get_media`, `upload_media`, `create_media_folder`, `rename_media`, `rename_folder`, `move_media`. `arguments` match the corresponding individual tool (e.g. `upload_media` takes `filename`, `contentBase64`, `folderId?`, …; `move_media` takes `mediaId` or `assetIds[]` plus `folderId?`).
+- **Operation references:** any whole-string argument value of the form `$operation_id` (that operation's primary id) or `$operation_id.field.path` (e.g. `$mk.id`, `$up.id`, `$mv.moved.0.id`, `$ren.filename`) is resolved from an **earlier** operation's result before that operation runs. `depends_on` declares ordering dependencies without a value reference. References to unknown, later, or self operations — and duplicate `operation_id`s — fail the whole batch with `VALIDATION_ERROR` **before anything executes**. (Argument strings starting with `$` followed by word characters are reserved for references.)
+- **Execution:** the full structure is validated first; then operations run in order, each with its own permission check. `stop_on_error: true` stops after the first failure (remaining operations are `skipped` with code `SKIPPED`); `false` (default) continues with independent operations. An operation whose dependency failed or was skipped is **never** executed — it is reported `skipped` with code `DEPENDENCY_FAILED`. Batches are **not atomic** across storage+database: successful operations stand, failed uploads are cleaned up by the Media Manager services (no orphaned objects or dangling records), and upload retries are deduplicated by content, so a failed batch can be safely re-run.
+- **Output data:** `{ status: "success" | "partial_success" | "failed", total, succeeded, failed, results: [{ operation_id, type, status: "success" | "failed" | "skipped", data?, error?: { code, message } }] }` (`failed` counts failed + skipped). Never trust the batch `status` alone — inspect per-operation results.
+- **Errors:** whole-batch `VALIDATION_ERROR` for malformed structure (nothing executed); per-operation errors carry the same codes as the individual tools (`FORBIDDEN`, `NOT_FOUND`, `CONFLICT`, `VALIDATION_ERROR`, …).
+
+**End-to-end batch example** (create folder → upload into it → rename → inspect):
+
+```json
+{
+  "operations": [
+    { "operation_id": "mk", "type": "create_media_folder", "arguments": { "name": "Summer 2026" } },
+    { "operation_id": "up", "type": "upload_media", "arguments": { "filename": "hero.png", "contentBase64": "<base64 of the actual file bytes>", "mimeType": "image/png", "folderId": "$mk.id" } },
+    { "operation_id": "ren", "type": "rename_media", "arguments": { "mediaId": "$up.id", "newFilename": "summer-hero.png" } },
+    { "operation_id": "insp", "type": "get_media", "arguments": { "mediaId": "$up.id" } }
+  ],
+  "stop_on_error": false
+}
+```
+
+Representative response `data`:
+
+```json
+{
+  "status": "success", "total": 4, "succeeded": 4, "failed": 0,
+  "results": [
+    { "operation_id": "mk", "type": "create_media_folder", "status": "success", "data": { "id": "fld_123", "name": "Summer 2026", "path": "Summer 2026", "parentId": null } },
+    { "operation_id": "up", "type": "upload_media", "status": "success", "data": { "id": "med_456", "filename": "hero.png", "folderId": "fld_123", "url": "https://…/media/Summer%202026/hero.png", "width": 1200, "height": 800, "deduplicated": false, "warnings": [] } },
+    { "operation_id": "ren", "type": "rename_media", "status": "success", "data": { "id": "med_456", "filename": "summer-hero.png", "folderId": "fld_123" } },
+    { "operation_id": "insp", "type": "get_media", "status": "success", "data": { "asset": { "id": "med_456", "filename": "summer-hero.png", "folderName": "Summer 2026" }, "folderPath": "Summer 2026", "references": [] } }
+  ]
+}
+```
+
+The resulting media id (`med_456`) is then used exactly like any uploaded asset: `prepare_product_media_update { productId, images: [{ url: "<asset url>", alt: "…" }] }` → human approval. Batch results are deliberately compact — use `list_media`/`search_media` pagination inside batches rather than pulling whole libraries.
 
 ## Approvals (read-only on MCP)
 
@@ -465,3 +531,4 @@ Semantics (stated in every response): cancelled orders excluded;
 1. `list_media_folders {}` → folder tree with counts; `get_media_folder {folderId}` → subfolders/breadcrumbs.
 2. `list_media {folderId, mimeType:"image/*", pageSize:25}` / `search_media {query:"..."}` → paginated public metadata (`id`, filenames, MIME, size, dimensions, folder, `url`).
 3. `view_media {mediaId}` → actual image content (MCP image block, ≤4 MB) or metadata + URL with a stated limitation; `get_media {mediaId}` → full metadata + owning-record references.
+4. Tidy up in the same call when useful: `rename_media {mediaId, newFilename}`, `rename_folder {folderId, newName}`, `move_media {assetIds, folderId}` — or chain folder creation, upload, rename, move, and inspection in one `media_batch` call (see its section).

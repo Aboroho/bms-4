@@ -40,9 +40,11 @@ export const MCP_CAPABILITIES = [
   'media.list',
   'media.view',
   'media.search',
-  'media.folder_create',
+  'media.rename',
+  'media.folder_manage',
   'media.upload',
   'media.move',
+  'media.batch',
 ] as const;
 
 export type McpCapability = (typeof MCP_CAPABILITIES)[number];
@@ -83,11 +85,14 @@ export const TOOL_CAPABILITIES: Record<string, McpCapability> = {
   get_media: 'media.list',
   view_media: 'media.view',
   search_product_images: 'media.search',
-  create_media_folder: 'media.folder_create',
+  create_media_folder: 'media.folder_manage',
+  rename_media: 'media.rename',
+  rename_folder: 'media.folder_manage',
   upload_media: 'media.upload',
   upload_media_from_url: 'media.upload',
   upload_media_batch: 'media.upload',
   move_media: 'media.move',
+  media_batch: 'media.batch',
   get_pending_approval: 'approvals.read',
 } as const;
 
@@ -102,6 +107,9 @@ export const MCP_ERROR_CODES = {
   APPROVAL_ALREADY_USED: 'APPROVAL_ALREADY_USED',
   PROPOSAL_CONFLICT: 'PROPOSAL_CONFLICT',
   RESOURCE_VERSION_CONFLICT: 'RESOURCE_VERSION_CONFLICT',
+  CONFLICT: 'CONFLICT',
+  DEPENDENCY_FAILED: 'DEPENDENCY_FAILED',
+  SKIPPED: 'SKIPPED',
   RATE_LIMITED: 'RATE_LIMITED',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 } as const;

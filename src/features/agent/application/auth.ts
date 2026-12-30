@@ -49,17 +49,27 @@ const AGENT_GLOBAL_PERMISSIONS: PermissionKey[] = [
  * Media-library permissions for the agent actor, configurable per
  * deployment through BMS_AGENT_MEDIA_PERMISSIONS (comma-separated).
  *
- * Only media.read / media.write / media.edit can ever be granted this
- * way — the agent never receives delete, restore, permanent-delete, or
- * settings permissions, and there is no MCP deletion tool. Unset means
- * the historical default (all three, matching usage before granular
- * grants existed); an explicitly empty value grants none. media.read is
- * added automatically when write/edit is granted because the catalogue
- * declares it as their dependency (a lone write grant would otherwise
- * satisfy nothing). Every media tool handler re-checks the specific key
+ * Grantable keys map one-to-one to the MCP media categories:
+ * media.read (browse/search/inspect/view), media.write (binary upload),
+ * media.rename (rename files), media.move (move files), and
+ * media.folder_manage (create/rename folders). The legacy umbrella key
+ * media.edit expands to rename+move+folder_manage for deployments that
+ * configured it before the granular keys existed. Delete, restore,
+ * permanent-delete, and settings keys can never be granted this way —
+ * there is no MCP deletion tool. Unset means the historical default
+ * (every category, matching usage before granular grants existed); an
+ * explicitly empty value grants none. media.read is added automatically
+ * when any mutation key is granted because the catalogue declares it as
+ * their dependency. Every media tool handler re-checks the specific key
  * it needs, so granting one ability never silently implies another.
  */
-const AGENT_MEDIA_PERMISSION_KEYS = ['media.read', 'media.write', 'media.edit'] as const;
+const AGENT_MEDIA_PERMISSION_KEYS = [
+  'media.read',
+  'media.write',
+  'media.rename',
+  'media.move',
+  'media.folder_manage',
+] as const;
 
 export function agentMediaPermissionsFromEnv(
   env: NodeJS.ProcessEnv = process.env,
@@ -69,9 +79,22 @@ export function agentMediaPermissionsFromEnv(
   const granted = new Set<PermissionKey>();
   for (const part of raw.split(',')) {
     const key = part.trim() as PermissionKey;
-    if ((AGENT_MEDIA_PERMISSION_KEYS as readonly string[]).includes(key)) granted.add(key);
+    if (key === 'media.edit') {
+      granted.add('media.rename');
+      granted.add('media.move');
+      granted.add('media.folder_manage');
+    } else if ((AGENT_MEDIA_PERMISSION_KEYS as readonly string[]).includes(key)) {
+      granted.add(key);
+    }
   }
-  if (granted.has('media.write') || granted.has('media.edit')) granted.add('media.read');
+  if (
+    granted.has('media.write') ||
+    granted.has('media.rename') ||
+    granted.has('media.move') ||
+    granted.has('media.folder_manage')
+  ) {
+    granted.add('media.read');
+  }
   return AGENT_MEDIA_PERMISSION_KEYS.filter((key) => granted.has(key));
 }
 

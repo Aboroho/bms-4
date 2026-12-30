@@ -27,7 +27,10 @@ import {
   getRegionalDemand,
   getSalesSummary,
   getStock,
+  mediaBatchTool,
   moveMediaTool,
+  renameMediaFolderTool,
+  renameMediaTool,
   prepareProductClassificationUpdate,
   prepareProductContentUpdate,
   prepareProductMediaUpdate,
@@ -620,6 +623,66 @@ export function buildMcpServer(ctx: McpActorContext): McpServer {
       annotations: mutating,
     },
     wrap('move_media', (args) => moveMediaTool(ctx, args)),
+  );
+
+  server.registerTool(
+    'rename_media',
+    {
+      title: 'Rename media file',
+      description: 'Rename an existing media file by id. Requires the media.rename permission. Applies the Media Manager rename rules: an omitted extension keeps the current one, a different extension must be equivalent (the file type never changes), duplicate names in the same folder are rejected, the physical storage object is moved, and product references are rewritten. Returns the updated public metadata.',
+      inputSchema: z.strictObject({
+        mediaId: idString,
+        newFilename: z.string().trim().min(1).max(300),
+      }),
+      annotations: mutating,
+    },
+    wrap('rename_media', (args) => renameMediaTool(ctx, args)),
+  );
+
+  server.registerTool(
+    'rename_folder',
+    {
+      title: 'Rename media folder',
+      description: 'Rename an existing media folder by id. Requires the media.folder_manage permission. Applies the Media Manager folder rules: sibling-name collisions are rejected, the whole storage prefix is moved, subtree paths and product references are rewritten, and the folder id/hierarchy are preserved. Returns the updated folder.',
+      inputSchema: z.strictObject({
+        folderId: idString,
+        newName: z.string().trim().min(1).max(120),
+      }),
+      annotations: mutating,
+    },
+    wrap('rename_folder', (args) => renameMediaFolderTool(ctx, args)),
+  );
+
+  const batchOperationId = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/, 'operation_id: 1-64 letters, digits, "_" or "-"');
+  const batchOpBase = {
+    operation_id: batchOperationId,
+    depends_on: z.array(batchOperationId).max(10).optional(),
+  };
+  const mediaBatchOperationSchema = z.discriminatedUnion('type', [
+    z.strictObject({ ...batchOpBase, type: z.literal('list_media'), arguments: z.strictObject({ folderId: z.string().trim().max(60).nullish(), query: z.string().trim().max(200).optional(), mimeType: z.string().trim().max(100).optional(), ...mediaSortFields }).optional() }),
+    z.strictObject({ ...batchOpBase, type: z.literal('search_media'), arguments: z.strictObject({ query: z.string().trim().min(1).max(200), folderId: z.string().trim().max(60).nullish(), mimeType: z.string().trim().max(100).optional(), ...mediaSortFields }) }),
+    z.strictObject({ ...batchOpBase, type: z.literal('list_media_folders'), arguments: z.strictObject({}).optional() }),
+    z.strictObject({ ...batchOpBase, type: z.literal('get_media_folder'), arguments: z.strictObject({ folderId: idString }) }),
+    z.strictObject({ ...batchOpBase, type: z.literal('get_media'), arguments: z.strictObject({ mediaId: idString }) }),
+    z.strictObject({ ...batchOpBase, type: z.literal('upload_media'), arguments: z.strictObject({ filename: z.string().trim().min(1).max(300), contentBase64: z.string().min(1).max(40_000_000), mimeType: z.string().trim().max(150).optional(), folderId: z.string().trim().max(60).nullish(), altText: z.string().trim().max(200).nullish(), description: z.string().trim().max(500).nullish(), idempotencyKey: z.string().trim().max(200).nullish() }) }),
+    z.strictObject({ ...batchOpBase, type: z.literal('create_media_folder'), arguments: z.strictObject({ name: z.string().trim().min(1).max(120), parentId: z.string().trim().max(60).nullish() }) }),
+    z.strictObject({ ...batchOpBase, type: z.literal('rename_media'), arguments: z.strictObject({ mediaId: idString, newFilename: z.string().trim().min(1).max(300) }) }),
+    z.strictObject({ ...batchOpBase, type: z.literal('rename_folder'), arguments: z.strictObject({ folderId: idString, newName: z.string().trim().min(1).max(120) }) }),
+    z.strictObject({ ...batchOpBase, type: z.literal('move_media'), arguments: z.strictObject({ mediaId: idString.optional(), assetIds: z.array(z.string().trim().min(1).max(60)).min(1).max(50).optional(), folderId: z.string().trim().max(60).nullish() }) }),
+  ]);
+
+  server.registerTool(
+    'media_batch',
+    {
+      title: 'Batch media operations',
+      description: 'Execute multiple media operations in ONE call (max 25), in declared order, through the same Media Manager services and per-operation permission checks as the individual tools. Each operation: { operation_id (unique, [A-Za-z0-9_-]{1,64}), type, arguments, depends_on? }. Types: list_media, search_media, list_media_folders, get_media_folder, get_media, upload_media, create_media_folder, rename_media, rename_folder, move_media — arguments match the corresponding individual tool. Reference earlier results with whole-string values "$operation_id" (primary id) or "$operation_id.field.path" (e.g. "$mk.id" for a created folder id, "$up.id" for an uploaded file, "$mv.moved.0.id"); referenced operations must appear earlier. Permissions are checked per operation (media.read/write/rename/move/folder_manage) — a batch cannot bypass authorization. stop_on_error=true halts after the first failure; false continues independent operations. Dependents of failed/skipped operations are skipped with DEPENDENCY_FAILED, never executed. The batch is NOT atomic: the response reports overall status (success|partial_success|failed) plus per-operation results; successful operations stand and failed uploads are cleaned up. Upload retries are deduplicated by content.',
+      inputSchema: z.strictObject({
+        operations: z.array(mediaBatchOperationSchema).min(1).max(25),
+        stop_on_error: z.boolean().optional(),
+      }),
+      annotations: mutating,
+    },
+    wrap('media_batch', (args) => mediaBatchTool(ctx, args)),
   );
 
   // --- Approvals (read-only from MCP) ---------------------------------------------

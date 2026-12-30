@@ -15,6 +15,8 @@ import {
   listMediaFolderTree,
   listRecentMedia,
   moveMediaAssets,
+  renameMediaAsset,
+  renameMediaFolder,
   searchMedia,
   toAssetDto,
   uploadAssetBuffer,
@@ -872,7 +874,12 @@ export async function prepareProductVariantMediaUpdate(
 // nothing writes to an MCP-only location.
 // ---------------------------------------------------------------------------
 
-type MediaPermissionKey = 'media.read' | 'media.write' | 'media.edit';
+type MediaPermissionKey =
+  | 'media.read'
+  | 'media.write'
+  | 'media.rename'
+  | 'media.move'
+  | 'media.folder_manage';
 
 function requireMediaPermission(ctx: McpActorContext, key: MediaPermissionKey) {
   if (!canGlobal(ctx.actor, key)) {
@@ -1404,7 +1411,7 @@ export async function createMediaFolderTool(
   ctx: McpActorContext,
   input: { name: string; parentId?: string | null },
 ) {
-  requireMediaPermission(ctx, 'media.edit');
+  requireMediaPermission(ctx, 'media.folder_manage');
   const context = await getMediaContext();
   const folder = await createMediaFolder(ctx.actor, context, {
     name: input.name,
@@ -1577,7 +1584,7 @@ export async function moveMediaTool(
   ctx: McpActorContext,
   input: { assetIds: string[]; folderId?: string | null },
 ) {
-  requireMediaPermission(ctx, 'media.edit');
+  requireMediaPermission(ctx, 'media.move');
   if (input.assetIds.length === 0 || input.assetIds.length > 50) {
     throw new ValidationError('Move between 1 and 50 assets at a time.');
   }
@@ -1591,6 +1598,340 @@ export async function moveMediaTool(
       const dto = toAssetDto(asset, 0, context);
       return { id: dto.id, filename: dto.filename, url: dto.url, folderId: dto.folderId };
     }),
+  };
+}
+
+export async function renameMediaTool(
+  ctx: McpActorContext,
+  input: { mediaId: string; newFilename: string },
+) {
+  requireMediaPermission(ctx, 'media.rename');
+  const context = await getMediaContext();
+  // Existing Media Manager rename: validates the new name (extension may
+  // only change equivalently, never the file type), moves the physical
+  // object through the storage provider, rewrites owner references, and
+  // compensates the storage move if the database write fails.
+  const asset = await renameMediaAsset(ctx.actor, context, {
+    assetId: input.mediaId,
+    filename: input.newFilename,
+  });
+  const dto = toAssetDto(asset, 0, context);
+  let width: number | null = null;
+  let height: number | null = null;
+  if (asset.mimeType.startsWith('image/')) {
+    const head = await readObjectBytes(context, asset.storageKey, PROBE_BYTES);
+    if (head) ({ width, height } = probeImageDimensions(head));
+  }
+  return toPublicMediaAsset(dto, { storageProvider: asset.storageProvider, width, height });
+}
+
+export async function renameMediaFolderTool(
+  ctx: McpActorContext,
+  input: { folderId: string; newName: string },
+) {
+  requireMediaPermission(ctx, 'media.folder_manage');
+  const context = await getMediaContext();
+  // Existing Media Manager folder rename: moves the whole storage prefix,
+  // rewrites subtree paths + aliases + owner references transactionally,
+  // and compensates on failure. Folder id and hierarchy are preserved.
+  const folder = await renameMediaFolder(ctx.actor, context, {
+    folderId: input.folderId,
+    name: input.newName,
+  });
+  return {
+    id: folder.id,
+    name: folder.name,
+    path: folder.path,
+    parentId: folder.parentId,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// media_batch — multiple media operations in one MCP call.
+//
+// The batch executor contains NO business logic of its own: every
+// operation dispatches to the same handler (and therefore the same Media
+// Manager application service + permission check) as the corresponding
+// individual tool. The whole request structure is validated before any
+// mutation runs; permissions are then checked per operation at execution
+// time. Operations run in declared order. Later operations may reference
+// earlier results with "$operation_id" (primary id) or
+// "$operation_id.field.path" (e.g. "$upload.id", "$move.moved.0.id")
+// whole-string argument values, and/or declare depends_on. A dependent
+// operation never runs when its dependency failed or was skipped.
+// Batches are NOT atomic across storage+database: per-operation status
+// reports exactly what happened; successful operations stand, failed
+// uploads are cleaned up by the underlying services, and uploads are
+// retry-safe by content dedupe.
+// ---------------------------------------------------------------------------
+
+const BATCH_OPERATION_TYPES = [
+  'list_media',
+  'search_media',
+  'list_media_folders',
+  'get_media_folder',
+  'get_media',
+  'upload_media',
+  'create_media_folder',
+  'rename_media',
+  'rename_folder',
+  'move_media',
+] as const;
+
+const MAX_BATCH_OPERATIONS = 25;
+const OPERATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+const REFERENCE_PATTERN = /^\$([A-Za-z0-9_-]+)(?:\.([A-Za-z0-9_.]+))?$/;
+
+export type MediaBatchOperationInput = {
+  operation_id: string;
+  type: string;
+  arguments?: Record<string, unknown>;
+  depends_on?: string[];
+};
+
+type MediaBatchOperationResult =
+  | { operation_id: string; type: string; status: 'success'; data: unknown }
+  | { operation_id: string; type: string; status: 'failed' | 'skipped'; error: { code: string; message: string } };
+
+function collectOperationReferences(value: unknown, found: Set<string>): void {
+  if (typeof value === 'string') {
+    const match = REFERENCE_PATTERN.exec(value);
+    if (match) found.add(match[1]);
+  } else if (Array.isArray(value)) {
+    for (const entry of value) collectOperationReferences(entry, found);
+  } else if (value && typeof value === 'object') {
+    for (const entry of Object.values(value)) collectOperationReferences(entry, found);
+  }
+}
+
+function operationDependencies(op: MediaBatchOperationInput): string[] {
+  const found = new Set<string>(op.depends_on ?? []);
+  collectOperationReferences(op.arguments ?? {}, found);
+  return [...found];
+}
+
+/**
+ * Structural pre-validation of the whole batch (runs before any mutation):
+ * unique well-formed operation ids, known types, and dependencies that
+ * point at earlier operations only. Throws ValidationError — the caller
+ * sees one envelope error and nothing was executed.
+ */
+function validateMediaBatchStructure(operations: MediaBatchOperationInput[]): void {
+  if (!Array.isArray(operations) || operations.length === 0 || operations.length > MAX_BATCH_OPERATIONS) {
+    throw new ValidationError(`Provide between 1 and ${MAX_BATCH_OPERATIONS} operations per batch call.`);
+  }
+  const indexById = new Map<string, number>();
+  operations.forEach((op, index) => {
+    if (!op || typeof op !== 'object') throw new ValidationError(`Operation at position ${index + 1} is malformed.`);
+    if (!OPERATION_ID_PATTERN.test(op.operation_id ?? '')) {
+      throw new ValidationError(
+        `Operation at position ${index + 1} has an invalid operation_id (use 1-64 letters, digits, "_" or "-").`,
+      );
+    }
+    if (indexById.has(op.operation_id)) {
+      throw new ValidationError(`Duplicate operation_id "${op.operation_id}" in this batch.`);
+    }
+    indexById.set(op.operation_id, index);
+    if (!(BATCH_OPERATION_TYPES as readonly string[]).includes(op.type)) {
+      throw new ValidationError(
+        `Operation "${op.operation_id}" has unsupported type "${op.type}". Supported types: ${BATCH_OPERATION_TYPES.join(', ')}.`,
+      );
+    }
+    if (
+      op.arguments !== undefined &&
+      (op.arguments === null || typeof op.arguments !== 'object' || Array.isArray(op.arguments))
+    ) {
+      throw new ValidationError(`Operation "${op.operation_id}" arguments must be an object.`);
+    }
+  });
+  for (const op of operations) {
+    const ownIndex = indexById.get(op.operation_id)!;
+    for (const dependencyId of operationDependencies(op)) {
+      if (dependencyId === op.operation_id) {
+        throw new ValidationError(`Operation "${op.operation_id}" cannot depend on itself.`);
+      }
+      const dependencyIndex = indexById.get(dependencyId);
+      if (dependencyIndex === undefined) {
+        throw new ValidationError(`Operation "${op.operation_id}" references unknown operation "${dependencyId}".`);
+      }
+      if (dependencyIndex >= ownIndex) {
+        throw new ValidationError(
+          `Operation "${op.operation_id}" references "${dependencyId}", which does not run before it. Reorder the operations or fix the reference.`,
+        );
+      }
+    }
+  }
+}
+
+function resolveReferenceValue(
+  reference: string,
+  resultsById: Map<string, MediaBatchOperationResult>,
+): unknown {
+  const match = REFERENCE_PATTERN.exec(reference);
+  if (!match) return reference;
+  const [, targetId, path] = match;
+  const target = resultsById.get(targetId);
+  if (!target || target.status !== 'success') {
+    throw new McpToolError('DEPENDENCY_FAILED', `Reference ${reference} could not be resolved because operation "${targetId}" did not succeed.`, 400);
+  }
+  const data = (target.data ?? {}) as Record<string, unknown>;
+  if (!path) {
+    const primary = typeof data.id === 'string' ? data.id : (data.asset as { id?: unknown } | undefined)?.id;
+    if (typeof primary !== 'string') {
+      throw new ValidationError(`Reference ${reference} cannot be resolved: operation "${targetId}" has no primary id. Use a field path such as $${targetId}.id.`);
+    }
+    return primary;
+  }
+  let current: unknown = data;
+  for (const segment of path.split('.')) {
+    if (Array.isArray(current) && /^\d+$/.test(segment)) {
+      current = current[Number(segment)];
+    } else if (current && typeof current === 'object') {
+      current = (current as Record<string, unknown>)[segment];
+    } else {
+      current = undefined;
+    }
+    if (current === undefined) {
+      throw new ValidationError(`Reference ${reference} cannot be resolved: field "${path}" is not present in operation "${targetId}" result.`);
+    }
+  }
+  if (typeof current === 'string') return current;
+  if (typeof current === 'number') return String(current);
+  throw new ValidationError(`Reference ${reference} does not resolve to a scalar value.`);
+}
+
+function resolveOperationArguments(
+  value: unknown,
+  resultsById: Map<string, MediaBatchOperationResult>,
+): unknown {
+  if (typeof value === 'string') {
+    return REFERENCE_PATTERN.test(value) ? resolveReferenceValue(value, resultsById) : value;
+  }
+  if (Array.isArray(value)) return value.map((entry) => resolveOperationArguments(entry, resultsById));
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) out[key] = resolveOperationArguments(entry, resultsById);
+    return out;
+  }
+  return value;
+}
+
+async function executeMediaBatchOperation(
+  ctx: McpActorContext,
+  type: string,
+  args: Record<string, unknown>,
+): Promise<unknown> {
+  switch (type) {
+    case 'list_media':
+      return listMediaTool(ctx, args as MediaBrowseInput);
+    case 'search_media':
+      return searchMediaTool(ctx, args as MediaBrowseInput & { query: string });
+    case 'list_media_folders':
+      return listMediaFoldersTool(ctx);
+    case 'get_media_folder':
+      return getMediaFolderTool(ctx, { folderId: String(args.folderId ?? '') });
+    case 'get_media':
+      return getMediaTool(ctx, { mediaId: String(args.mediaId ?? '') });
+    case 'upload_media':
+      return uploadMediaTool(ctx, args as Parameters<typeof uploadMediaTool>[1]);
+    case 'create_media_folder':
+      return createMediaFolderTool(ctx, args as { name: string; parentId?: string | null });
+    case 'rename_media':
+      return renameMediaTool(ctx, {
+        mediaId: String(args.mediaId ?? ''),
+        newFilename: String(args.newFilename ?? ''),
+      });
+    case 'rename_folder':
+      return renameMediaFolderTool(ctx, {
+        folderId: String(args.folderId ?? ''),
+        newName: String(args.newName ?? ''),
+      });
+    case 'move_media': {
+      const assetIds = Array.isArray(args.assetIds)
+        ? (args.assetIds as string[])
+        : args.mediaId
+          ? [String(args.mediaId)]
+          : null;
+      if (!assetIds || assetIds.length === 0) {
+        throw new ValidationError('move_media requires "assetIds" (array) or "mediaId" (single file).');
+      }
+      return moveMediaTool(ctx, {
+        assetIds,
+        folderId: typeof args.folderId === 'string' ? args.folderId : null,
+      });
+    }
+    default:
+      throw new ValidationError(`Unsupported media operation type "${type}".`);
+  }
+}
+
+export async function mediaBatchTool(
+  ctx: McpActorContext,
+  input: { operations: MediaBatchOperationInput[]; stop_on_error?: boolean },
+) {
+  const operations = input.operations ?? [];
+  validateMediaBatchStructure(operations);
+  const stopOnError = input.stop_on_error ?? false;
+
+  const results: MediaBatchOperationResult[] = [];
+  const byId = new Map<string, MediaBatchOperationResult>();
+  let stopped = false;
+
+  const record = (result: MediaBatchOperationResult) => {
+    results.push(result);
+    byId.set(result.operation_id, result);
+  };
+
+  for (const op of operations) {
+    if (stopped) {
+      record({
+        operation_id: op.operation_id,
+        type: op.type,
+        status: 'skipped',
+        error: { code: 'SKIPPED', message: 'Not executed because an earlier operation failed and stop_on_error is true.' },
+      });
+      continue;
+    }
+
+    const unmetDependencies = operationDependencies(op).filter((id) => byId.get(id)?.status !== 'success');
+    if (unmetDependencies.length > 0) {
+      record({
+        operation_id: op.operation_id,
+        type: op.type,
+        status: 'skipped',
+        error: {
+          code: 'DEPENDENCY_FAILED',
+          message: `Dependencies did not succeed: ${unmetDependencies.join(', ')}. This operation was not executed.`,
+        },
+      });
+      if (stopOnError) stopped = true;
+      continue;
+    }
+
+    try {
+      const args = resolveOperationArguments(op.arguments ?? {}, byId) as Record<string, unknown>;
+      const data = await executeMediaBatchOperation(ctx, op.type, args);
+      record({ operation_id: op.operation_id, type: op.type, status: 'success', data });
+    } catch (error) {
+      const mapped = toEnvelopeError(error);
+      record({
+        operation_id: op.operation_id,
+        type: op.type,
+        status: 'failed',
+        error: { code: mapped.code, message: mapped.message },
+      });
+      if (stopOnError) stopped = true;
+    }
+  }
+
+  const succeeded = results.filter((r) => r.status === 'success').length;
+  const failed = results.filter((r) => r.status === 'failed' || r.status === 'skipped').length;
+  return {
+    status: failed === 0 ? 'success' : succeeded > 0 ? 'partial_success' : 'failed',
+    total: operations.length,
+    succeeded,
+    failed,
+    results,
   };
 }
 

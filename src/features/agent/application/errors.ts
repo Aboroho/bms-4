@@ -1,6 +1,6 @@
 import { ZodError } from 'zod';
 import { ApprovalAlreadyUsedError, ApprovalConflictError, ApprovalDomainError, ApprovalExpiredError } from '@/features/approvals/domain/errors';
-import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
+import { ConflictError, DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import type { McpErrorCode } from '../domain/capabilities';
 
 /** Tool-layer error carrying a stable envelope code. */
@@ -56,9 +56,13 @@ export function toEnvelopeError(error: unknown): { code: McpErrorCode; message: 
   // Feature services (e.g. the media library) raise DomainError with
   // user-facing messages; surface validation/conflict cases with their
   // message, collapse everything else to the generic internal error.
+  if (error instanceof ConflictError) return { code: 'CONFLICT', message: error.message, status: 409 };
   if (error instanceof DomainError) {
     if (error.code === 'VALIDATION') return { code: 'VALIDATION_ERROR', message: error.message, status: 400 };
     if (error.code === 'CONFLICT') return { code: 'PROPOSAL_CONFLICT', message: error.message, status: 409 };
+    // Media Manager domain rules (rename type-change guard, trashed-asset
+    // guard, invalid folder moves) carry safe, user-facing messages.
+    if (error.code.startsWith('MEDIA_')) return { code: 'VALIDATION_ERROR', message: error.message, status: 400 };
   }
   if (error instanceof NotFoundError) return { code: 'NOT_FOUND', message: error.message, status: 404 };
   if (error instanceof ValidationError) return { code: 'VALIDATION_ERROR', message: error.message, status: 400 };
