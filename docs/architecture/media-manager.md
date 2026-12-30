@@ -216,6 +216,29 @@ persisted per user.
   references and per-conversation authorization, and are excluded from the
   public library, listing, registration and prefix operations.
 
+## Public visibility (`MediaVisibility`)
+
+- Every asset row carries `visibility: 'PRIVATE' | 'PUBLIC'` (default
+  `PRIVATE` — the forward migration left all pre-existing assets private).
+  Publishing is per-asset, images only, and decided server-side:
+  `setMediaAssetVisibility` (and its `media.edit`-guarded global action)
+  refuses non-images and trashed assets, and writes a `VISIBILITY_UPDATED`
+  activity-log entry with before/after snapshots.
+- The manager UI grows no second screen: the asset details panel shows a
+  *Public visibility* block (current state, the stable public URL for
+  published images, and a Make public / Make private toggle plus
+  Copy-public-URL). Non-images render the control with the toggle disabled.
+  The UI is convenience only — the server action is the security boundary.
+- Public URLs are generated only when `MEDIA_PUBLIC_BASE_URL` is configured
+  (empty ⇒ disabled ⇒ `publicUrl` is `null` on every DTO). They key off the
+  asset ID, so rename/move/provider migration never changes them, and they
+  are served anonymously by `GET /media/public/{assetId}` (see the Media
+  Library API doc for the route contract, host gating and cache policy).
+  The resolver used by the public ecommerce API
+  (`src/features/media/application/public-media.ts`) batches all lookups —
+  two queries per page regardless of product count — and never emits
+  authenticated URLs for private/unresolved managed images.
+
 ## Settings and environments
 
 Stored as the `media` section of `AppSetting` JSON with safe defaults
@@ -223,7 +246,8 @@ Stored as the `media` section of `AppSetting` JSON with safe defaults
 MIME allow-lists, 30-day recycle retention, auto-purge off) and validated by
 Zod on every save. Docker deployment is unchanged (`UPLOAD_DIR=/app/storage`,
 volume `bms_uploads:/app/storage`); `.env.example` documents the optional
-`MEDIA_S3_*` variables and `MEDIA_CRON_SECRET`.
+`MEDIA_S3_*` variables, `MEDIA_CRON_SECRET`, and `MEDIA_PUBLIC_BASE_URL`
+(public media domain; empty = feature off).
 
 ## Tests
 

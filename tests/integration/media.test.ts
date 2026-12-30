@@ -22,6 +22,7 @@ import {
   renameMediaAsset,
   resolveAssetForKey,
   restoreMediaAssets,
+  setMediaAssetVisibility,
   trashMediaAssets,
   updateMediaAssetMetadata,
   uploadAssetBuffer,
@@ -38,12 +39,17 @@ import { getMediaAssetDetail, listMediaFolder, listRecentMedia, listRecycleBin, 
 import { registerExistingMediaFiles } from '@/features/media/application/register';
 import { migrateMediaProvider } from '@/features/media/application/migrate';
 import { mediaUrlForKey } from '@/features/media/domain/keys';
+import { resolveMediaPublicBaseUrl } from '@/features/media/domain/public-url';
+import { servePublicMediaAsset, getMediaPublicUrlResolution } from '@/features/media/application/serving';
+
 import { rebuildAllMediaReferences } from '@/features/media/application/references';
 
 const PNG_BYTES = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhqbHAAAAAElFTkSuQmCC',
   'base64',
 );
+
+const PDF_BYTES = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer<<>>\n%%EOF', 'utf8');
 
 let prisma: PrismaClient;
 let admin: Awaited<ReturnType<typeof createUserContext>>;
@@ -154,6 +160,7 @@ function localContext(patch: Partial<MediaSettings> = {}): MediaContext {
     provider: new LocalStorageProvider(tmpRoot),
     urlConfig: { baseMediaUrl: settings.baseMediaUrl },
     baseUrl: '/media',
+    publicUrl: { enabled: false } as const,
   };
 }
 
@@ -178,6 +185,7 @@ function s3Context(): MediaContext {
     }),
     urlConfig: { baseMediaUrl: '' },
     baseUrl: '/media',
+    publicUrl: { enabled: false } as const,
   };
 }
 
@@ -187,6 +195,17 @@ async function uploadPng(ctx: MediaContext, filename = 'photo.png', folderId: st
     filename,
     declaredMimeType: 'image/png',
     body: PNG_BYTES,
+  });
+}
+
+const PUBLIC_MEDIA_CONFIG = resolveMediaPublicBaseUrl('https://images.example.com/media/public');
+if (!PUBLIC_MEDIA_CONFIG.enabled) throw new Error('test public media config must be enabled');
+
+function publicRequest(assetId: string, init: { method?: string; headers?: Record<string, string>; host?: string } = {}): Request {
+  const host = init.host ?? 'images.example.com';
+  return new Request(`https://${host}/media/public/${assetId}`, {
+    method: init.method ?? 'GET',
+    headers: init.headers ?? {},
   });
 }
 
@@ -839,5 +858,181 @@ describe('rename/move — owner reference rewriting', () => {
     expect(print?.value).toMatchObject({ document: { headerImage: newUrl } });
     const rows = await prisma.mediaReference.findMany({ where: { assetId: asset.id } });
     expect(rows.every((r) => r.url === newUrl)).toBe(true);
+  });
+});
+
+describe('public visibility and anonymous media serving', () => {
+  // The earlier S3 describe deletes its stub credentials in afterAll; the
+  // provider-migration and S3-serving tests below need them again.
+  beforeAll(() => {
+    process.env.MEDIA_S3_ACCESS_KEY_ID = 'test-key';
+    process.env.MEDIA_S3_SECRET_ACCESS_KEY = 'test-secret';
+  });
+  afterAll(() => {
+    delete process.env.MEDIA_S3_ACCESS_KEY_ID;
+    delete process.env.MEDIA_S3_SECRET_ACCESS_KEY;
+  });
+
+  const pngCtx = () => localContext();
+
+  it('publishes an image, serves it anonymously with a CDN cache policy, and answers conditional requests', async () => {
+    const ctx = pngCtx();
+    const asset = await uploadPng(ctx);
+    const published = await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PUBLIC' });
+    expect(published.visibility).toBe('PUBLIC');
+
+    const response = await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('image/png');
+    expect(response.headers.get('Cache-Control')).toBe('public, max-age=300, stale-while-revalidate=86400');
+    expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(response.headers.get('ETag')).toBe(`"${published.checksum}"`);
+    const body = Buffer.from(await response.arrayBuffer());
+    expect(body.equals(PNG_BYTES)).toBe(true); // actual bytes stream through the StorageProvider
+
+    const head = await servePublicMediaAsset(publicRequest(asset.id, { method: 'HEAD' }), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('Content-Length')).toBe(String(PNG_BYTES.length));
+    expect((await head.arrayBuffer()).byteLength).toBe(0);
+
+    const notModified = await servePublicMediaAsset(
+      publicRequest(asset.id, { headers: { 'if-none-match': `"${published.checksum}"` } }),
+      asset.id,
+      { context: ctx, config: PUBLIC_MEDIA_CONFIG },
+    );
+    expect(notModified.status).toBe(304);
+  });
+
+  it('keeps every non-public state a uniform 404: private, deleted, non-image, unknown id', async () => {
+    const ctx = pngCtx();
+    const png = await uploadPng(ctx);
+    const pdf = await uploadAssetBuffer(admin, ctx, {
+      folderId: null,
+      filename: 'brochure.pdf',
+      declaredMimeType: 'application/pdf',
+      body: PDF_BYTES,
+    });
+    const trashed = await uploadPng(ctx, 'trashed.png');
+    await trashMediaAssets(admin, [trashed.id]);
+
+    // Private by default: exists but is NOT public.
+    expect((await servePublicMediaAsset(publicRequest(png.id), png.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(404);
+    // Non-image (PDF) can never be published…
+    await expect(setMediaAssetVisibility(admin, { assetId: pdf.id, visibility: 'PUBLIC' })).rejects.toThrow(/only image files/i);
+    // …and even forced-public non-images stay 404 on the route.
+    await prisma.mediaAsset.update({ where: { id: pdf.id }, data: { visibility: 'PUBLIC' } });
+    expect((await servePublicMediaAsset(publicRequest(pdf.id), pdf.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(404);
+    // Trashed images cannot be published.
+    await expect(setMediaAssetVisibility(admin, { assetId: trashed.id, visibility: 'PUBLIC' })).rejects.toThrow(/recycle bin/i);
+    // Unknown ids answer the same 404 — never a distinction.
+    const missing = await servePublicMediaAsset(publicRequest('cmdoesnotexist'), 'cmdoesnotexist', { context: ctx, config: PUBLIC_MEDIA_CONFIG });
+    expect(missing.status).toBe(404);
+    const malformed = await servePublicMediaAsset(publicRequest('../etc/passwd'), '../etc/passwd', { context: ctx, config: PUBLIC_MEDIA_CONFIG });
+    expect(malformed.status).toBe(404);
+  });
+
+  it('enforces the configured public hostname: wrong hosts are 404, default-port and case variants match', async () => {
+    const ctx = pngCtx();
+    const asset = await uploadPng(ctx);
+    await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PUBLIC' });
+
+    expect((await servePublicMediaAsset(publicRequest(asset.id, { host: 'bms.example.com' }), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(404);
+    expect((await servePublicMediaAsset(publicRequest(asset.id, { host: 'evil-images.example.com' }), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(404);
+    expect((await servePublicMediaAsset(publicRequest(asset.id, { host: 'IMAGES.EXAMPLE.COM' }), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(200);
+    expect((await servePublicMediaAsset(publicRequest(asset.id, { host: 'images.example.com:443' }), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(200);
+  });
+
+  it('an empty MEDIA_PUBLIC_BASE_URL disables anonymous serving entirely', async () => {
+    const ctx = pngCtx();
+    const asset = await uploadPng(ctx);
+    await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PUBLIC' });
+    const disabled = { enabled: false } as const;
+    expect((await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: ctx, config: disabled })).status).toBe(404);
+  });
+
+  it('renaming, moving, and provider migration all preserve the public URL and its bytes', async () => {
+    const ctx = pngCtx();
+    const asset = await uploadPng(ctx);
+    await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PUBLIC' });
+    const url = (await resolveMediaPublicBaseUrl('https://images.example.com/media/public'));
+    if (!url.enabled) throw new Error('unreachable');
+    const publicUrl = `${url.config.baseUrl}/${asset.id}`;
+
+    await renameMediaAsset(admin, ctx, { assetId: asset.id, filename: 'renamed-hero.png' });
+    expect((await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(200);
+
+    const folder = await createMediaFolder(admin, ctx, { name: 'public-catalogue', parentId: null });
+    await moveMediaAssets(admin, ctx, { assetIds: [asset.id], folderId: folder.id });
+    expect((await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(200);
+
+    // Provider switch LOCAL -> S3 through the real migration service.
+    await saveSettings('media', {
+      ...DEFAULT_SETTINGS.media,
+      provider: 'LOCAL',
+      s3Endpoint,
+      s3Bucket: 'test-bucket',
+      s3Region: 'auto',
+      s3PathStyle: true,
+    });
+    await migrateMediaProvider(admin, ctx, 'S3');
+    const s3 = s3Context();
+    const served = await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: s3, config: PUBLIC_MEDIA_CONFIG });
+    expect(served.status).toBe(200);
+    expect(Buffer.from(await served.arrayBuffer()).equals(PNG_BYTES)).toBe(true);
+
+    // The stable URL string itself never moved.
+    expect(publicUrl).toBe(`${url.config.baseUrl}/${asset.id}`);
+  });
+
+  it('unpublishing revokes anonymous access immediately at the origin', async () => {
+    const ctx = pngCtx();
+    const asset = await uploadPng(ctx);
+    await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PUBLIC' });
+    expect((await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(200);
+    await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PRIVATE' });
+    expect((await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(404);
+    // Publishing again restores access without any re-upload.
+    await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PUBLIC' });
+    expect((await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: ctx, config: PUBLIC_MEDIA_CONFIG })).status).toBe(200);
+  });
+
+  it('records visibility changes in the activity log and reflects them in the asset DTO', async () => {
+    const ctx = pngCtx();
+    const asset = await uploadPng(ctx);
+    await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PUBLIC' });
+    const activity = await prisma.activityLog.findFirstOrThrow({
+      where: { module: 'media', action: 'VISIBILITY_UPDATED', entityId: asset.id },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(activity.beforeData).toMatchObject({ visibility: 'PRIVATE' });
+    expect(activity.afterData).toMatchObject({ visibility: 'PUBLIC' });
+
+    const detail = await getMediaAssetDetail(ctx, asset.id);
+    expect(detail.asset.visibility).toBe('PUBLIC');
+    expect(detail.asset.publicUrl).toBeNull(); // disabled config in this context → no public URL emitted
+
+    const enabledCtx: MediaContext = { ...ctx, publicUrl: PUBLIC_MEDIA_CONFIG };
+    const enabledDetail = await getMediaAssetDetail(enabledCtx, asset.id);
+    expect(enabledDetail.asset.publicUrl).toBe(`${PUBLIC_MEDIA_CONFIG.config.baseUrl}/${asset.id}`);
+
+    // Deleting a public image hides the public URL in the DTO too.
+    await trashMediaAssets(admin, [asset.id]);
+    const trashedDetail = await getMediaAssetDetail(enabledCtx, asset.id);
+    expect(trashedDetail.asset.publicUrl).toBeNull();
+    expect(trashedDetail.asset.visibility).toBe('PUBLIC'); // state kept for audit; serving still 404s
+  });
+
+  it('serves public images from the S3 provider end-to-end', async () => {
+    const s3 = s3Context();
+    const asset = await uploadPng(s3, 's3-photo.png');
+    await setMediaAssetVisibility(admin, { assetId: asset.id, visibility: 'PUBLIC' });
+    const served = await servePublicMediaAsset(publicRequest(asset.id), asset.id, { context: s3, config: PUBLIC_MEDIA_CONFIG });
+    expect(served.status).toBe(200);
+    expect(Buffer.from(await served.arrayBuffer()).equals(PNG_BYTES)).toBe(true);
+  });
+
+  it('never exposes MEDIA_PUBLIC_BASE_URL through getMediaPublicUrlResolution misconfigurations', () => {
+    expect(() => getMediaPublicUrlResolution({ MEDIA_PUBLIC_BASE_URL: 'https://user:pass@images.example.com', NODE_ENV: 'production' })).toThrow(/credentials/i);
+    expect(getMediaPublicUrlResolution({ MEDIA_PUBLIC_BASE_URL: '', NODE_ENV: 'production' })).toEqual({ enabled: false });
   });
 });

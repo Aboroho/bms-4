@@ -10,6 +10,12 @@ services:
     working_dir: /app
     init: true
     command: ["sh", "-c", "npm ci && npm run dev -- --hostname 0.0.0.0"]
+    # Same env_file semantics as production (see compose.yaml): the root
+    # .env reaches the container when present; explicit environment entries
+    # below always override it.
+    env_file:
+      - path: .env
+        required: false
     environment:
       NODE_ENV: development
       DATABASE_URL: ${APP_DATABASE_URL:?Set APP_DATABASE_URL in the application environment}
@@ -77,6 +83,8 @@ services:
       MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:-}
       MEDIA_S3_SESSION_TOKEN: ${MEDIA_S3_SESSION_TOKEN:-}
       MEDIA_CRON_SECRET: ${MEDIA_CRON_SECRET:-}
+      # Public media domain (anonymous image serving). Empty = feature off.
+      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-}
       NEXT_TELEMETRY_DISABLED: "1"
     ports:
       - "${APP_BIND_ADDRESS:-0.0.0.0}:${APP_PORT:-3000}:3000"

@@ -14,6 +14,7 @@ import {
   restoreMediaAssets,
   trashMediaAssets,
   updateMediaAssetMetadata,
+  setMediaAssetVisibility,
 } from '../application/assets';
 import {
   copyMediaFolder,
@@ -53,6 +54,7 @@ import {
   renameFolderSchema,
   restoreSchema,
   updateAssetMetadataSchema,
+  setAssetVisibilitySchema,
 } from '../schemas/media.schema';
 import { can } from '@/lib/auth/authorize';
 
@@ -197,6 +199,16 @@ export const copyMediaAssetsAction = globalAction(
     const assets = await copyMediaAssets(user, context, input);
     refresh();
     return { assets: assets.map((a) => toAssetDto(a, 0, context)) };
+  },
+);
+
+export const setMediaAssetVisibilityAction = globalAction(
+  { permissions: ['media.edit'], schema: setAssetVisibilitySchema, module: 'media', action: 'SET_VISIBILITY', entityType: 'MediaAsset' },
+  async ({ input, user }) => {
+    const asset = await setMediaAssetVisibility(user, input);
+    const context = await getMediaContext();
+    refresh();
+    return { asset: toAssetDto(asset, 0, context) };
   },
 );
 

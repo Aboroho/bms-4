@@ -59,6 +59,11 @@ export const updateAssetMetadataSchema = z.object({
   altText: z.string().trim().max(500).nullable(),
 });
 
+export const setAssetVisibilitySchema = z.object({
+  assetId: z.string().trim().min(1).max(64),
+  visibility: z.enum(['PRIVATE', 'PUBLIC']),
+});
+
 export const assetIdsSchema = z.object({
   assetIds: z.array(z.string().trim().min(1).max(64)).min(1).max(200),
 });

@@ -20,6 +20,8 @@ import {
   FolderTree,
   Home,
   Info,
+  Eye,
+  EyeOff,
   Loader2,
   MoreHorizontal,
   MoveRight,
@@ -32,6 +34,7 @@ import {
   Trash2,
   UploadCloud,
   X,
+  Link2,
 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -66,6 +69,7 @@ import {
   restoreMediaAction,
   trashMediaAssetsAction,
   trashMediaFoldersAction,
+  setMediaAssetVisibilityAction,
   updateMediaAssetMetadataAction,
 } from '../../server/actions';
 import { formatSize, MediaViewer } from './media-viewer';
@@ -2390,10 +2394,18 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         <p className="text-xs text-muted-foreground">Not referenced anywhere yet.</p>
       ) : null}
       {capabilities.canEdit ? (
-        <AltTextEditor asset={asset} onSaved={() => void load()} />
-      ) : asset.altText ? (
-        <div><h3 className="text-xs font-medium text-muted-foreground">Default alt text</h3><p className="text-sm">{asset.altText}</p></div>
-      ) : null}
+        <>
+          <VisibilityControl asset={asset} onSaved={() => void load()} />
+          <AltTextEditor asset={asset} onSaved={() => void load()} />
+        </>
+      ) : (
+        <>
+          <VisibilityControl asset={asset} onSaved={() => void load()} />
+          {asset.altText ? (
+            <div><h3 className="text-xs font-medium text-muted-foreground">Default alt text</h3><p className="text-sm">{asset.altText}</p></div>
+          ) : null}
+        </>
+      )}
       {renderButtonActions(assetMenuActions(asset))}
     </div>
   );
@@ -3098,6 +3110,81 @@ function FolderPicker({
         );
       })}
       {tree.length === 0 ? <p className="px-2 py-3 text-sm text-muted-foreground">No folders yet — files will go to the root.</p> : null}
+    </div>
+  );
+}
+
+/**
+ * Public visibility control (asset details): shows whether the image is
+ * currently anonymously accessible and lets `media.edit` holders publish or
+ * unpublish it. Only image assets can ever be published — non-images render
+ * the control disabled with the reason. Server actions enforce the same
+ * rules; this is convenience UI, never the security boundary.
+ */
+function VisibilityControl({ asset, onSaved }: { asset: MediaAssetDto; onSaved: () => void }) {
+  const isImage = asset.mimeType.startsWith('image/');
+  const [busy, setBusy] = React.useState(false);
+  const [copied, setCopied] = React.useState(false);
+  const toggle = async () => {
+    setBusy(true);
+    const res = await setMediaAssetVisibilityAction({
+      assetId: asset.id,
+      visibility: asset.visibility === 'PUBLIC' ? 'PRIVATE' : 'PUBLIC',
+    });
+    setBusy(false);
+    if (res.ok) {
+      toast.success(res.data.asset.visibility === 'PUBLIC' ? 'Image published to the public media domain.' : 'Image set to private.');
+      onSaved();
+    } else {
+      toast.error(res.error);
+    }
+  };
+  const copyPublicUrl = async () => {
+    if (!asset.publicUrl) return;
+    try {
+      await navigator.clipboard.writeText(asset.publicUrl);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      toast.error('The public URL could not be copied.');
+    }
+  };
+  return (
+    <div className="space-y-1.5" data-testid="media-visibility-control">
+      <h3 className="text-xs font-medium text-muted-foreground">Public visibility</h3>
+      <p className="text-sm">
+        {asset.visibility === 'PUBLIC'
+          ? 'Public — anonymously accessible on the public media domain.'
+          : 'Private — only reachable through authenticated BMS URLs.'}
+      </p>
+      {!isImage ? (
+        <p className="text-xs text-muted-foreground">Only image files can be published.</p>
+      ) : null}
+      {asset.visibility === 'PUBLIC' && asset.publicUrl ? (
+        <p className="break-all font-mono text-xs text-muted-foreground">{asset.publicUrl}</p>
+      ) : null}
+      <div className="flex flex-wrap gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void toggle()}
+          disabled={busy || !isImage}
+          data-testid="media-visibility-toggle"
+        >
+          {busy ? <Loader2 className="size-4 animate-spin" /> : asset.visibility === 'PUBLIC' ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+          {asset.visibility === 'PUBLIC' ? 'Make private' : 'Make public'}
+        </Button>
+        {asset.visibility === 'PUBLIC' && asset.publicUrl ? (
+          <Button type="button" variant="outline" size="sm" onClick={() => void copyPublicUrl()}>
+            <Link2 className="size-4" /> {copied ? 'Copied' : 'Copy public URL'}
+          </Button>
+        ) : null}
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Publishing makes the image reachable without login via its stable URL. Unpublishing revokes access; CDN caches
+        refresh within five minutes.
+      </p>
     </div>
   );
 }

@@ -25,7 +25,9 @@ const asset = (id: string, filename: string): MediaAssetDto => ({
   id, folderId: null, filename, originalFilename: filename,
   storageKey: filename, extension: 'png', mimeType: 'image/png',
   sizeBytes: 1024, altText: null, url: `/media/${filename}`,
-  referenceCount: 0, deletedAt: null, createdAt: stamp, updatedAt: stamp,
+  referenceCount: 0,
+  visibility: 'PRIVATE' as const,
+  publicUrl: null, deletedAt: null, createdAt: stamp, updatedAt: stamp,
 });
 
 beforeEach(() => {

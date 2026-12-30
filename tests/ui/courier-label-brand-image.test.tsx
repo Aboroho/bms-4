@@ -35,7 +35,9 @@ const stamp = '2026-01-01T00:00:00.000Z';
 const dto = (filename: string): MediaAssetDto => ({
   id: `id-${filename}`, folderId: null, filename, originalFilename: filename,
   storageKey: filename, extension: 'png', mimeType: 'image/png', sizeBytes: 1024,
-  altText: null, url: `/media/${filename}`, referenceCount: 0, deletedAt: null,
+  altText: null, url: `/media/${filename}`, referenceCount: 0,
+  visibility: 'PRIVATE' as const,
+  publicUrl: null, deletedAt: null,
   createdAt: stamp, updatedAt: stamp,
 });
 

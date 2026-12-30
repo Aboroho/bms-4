@@ -5,6 +5,7 @@ import type { MediaAsset, MediaFolder, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { DomainError, NotFoundError } from '@/lib/errors';
 import { mediaUrlForKey } from '../domain/keys';
+import { publicMediaUrlForAsset } from '../domain/public-url';
 import type { MediaAssetDto, MediaContext, MediaFolderDto } from './context';
 import { isFolderTrashed } from './folders';
 import { labelReferences, type MediaReferenceLabel } from './references';
@@ -46,6 +47,11 @@ export function toAssetDto(asset: MediaAsset, referenceCount: number, context: M
     sizeBytes: asset.sizeBytes,
     altText: asset.altText,
     url: mediaUrlForKey(asset.storageKey, context.urlConfig),
+    visibility: asset.visibility,
+    publicUrl:
+      asset.visibility === 'PUBLIC' && context.publicUrl.enabled && !asset.deletedAt
+        ? publicMediaUrlForAsset(asset.id, context.publicUrl.config)
+        : null,
     referenceCount,
     deletedAt: asset.deletedAt?.toISOString() ?? null,
     createdAt: asset.createdAt.toISOString(),

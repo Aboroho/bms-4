@@ -3609,6 +3609,14 @@ model MediaFolder {
 /// records which backend physically holds the object. Rows are the
 /// authoritative catalogue — storage is never discovered by scanning alone
 /// (scanning only seeds rows via the register/backfill flow).
+/// Anonymous public serving is opt-in per asset: only PUBLIC image assets
+/// are reachable through the dedicated public media route on the configured
+/// public media hostname; everything else stays behind BMS authentication.
+enum MediaVisibility {
+  PRIVATE
+  PUBLIC
+}
+
 model MediaAsset {
   id               String               @id @default(cuid())
   folderId         String?
@@ -3622,6 +3630,7 @@ model MediaAsset {
   checksum         String               @db.VarChar(64)
   altText          String?              @db.VarChar(500)
   storageProvider  MediaStorageProvider @default(LOCAL)
+  visibility       MediaVisibility      @default(PRIVATE)
   deletedAt        DateTime?            @db.Timestamptz(3)
   deletedById      String?              @db.VarChar(64)
   createdById      String?              @db.VarChar(64)

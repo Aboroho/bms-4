@@ -64,6 +64,7 @@ const asset: MediaAssetDto = {
   id: 'a1', folderId: 'f1', filename: 'shoe.png', originalFilename: 'shoe.png',
   storageKey: 'products/shoe.png', extension: 'png', mimeType: 'image/png',
   sizeBytes: 2048, altText: 'Red shoe', url: '/media/products/shoe.png',
+  visibility: 'PRIVATE', publicUrl: null,
   referenceCount: 2, deletedAt: null, createdAt: stamp, updatedAt: stamp,
 };
 
@@ -131,6 +132,8 @@ beforeEach(() => {
       entries: [{
         kind: 'asset', id: 'a9', name: 'old.png', originalPath: 'old.png',
         deletedAt: stamp, sizeBytes: 512, referenceCount: 0,
+  visibility: 'PRIVATE' as const,
+  publicUrl: null,
       }],
     },
   });
