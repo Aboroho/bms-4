@@ -1,9 +1,34 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 /**
  * Reusable UI flows for order workflows (Stage 3). Every function drives the
  * real form the way staff do — no direct state mutation.
  */
+
+/**
+ * Open a Radix select/combobox and click an option, with the same bounded
+ * re-open loop as the district picker below: a trigger click can land during
+ * progressive hydration before React has attached Radix's listeners, the
+ * listbox never mounts, and an unbounded option locator would then wait out
+ * the whole test budget (observed as a 120 s hang in CI). Re-open with
+ * bounded probes until the option is really there; fail fast with a reason
+ * if it never appears.
+ */
+export async function selectRadixOption(page: Page, trigger: Locator, option: Locator): Promise<void> {
+  let picked = false;
+  for (let attempt = 0; attempt < 3 && !picked; attempt++) {
+    if (await option.isVisible().catch(() => false)) {
+      await option.click();
+      picked = true;
+      break;
+    }
+    await trigger.click({ force: true });
+    await page.waitForTimeout(300);
+  }
+  if (!picked) {
+    throw new Error(`Radix option never became visible after re-opening the trigger 3 times (locator: ${option}).`);
+  }
+}
 
 export interface ShippingOrderInput {
   storeName: string;

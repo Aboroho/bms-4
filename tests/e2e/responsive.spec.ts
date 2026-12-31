@@ -493,9 +493,11 @@ test.describe('@responsive layout geometry', () => {
     const districtAfter = await popoverContent.boundingBox();
     expect(Math.abs(districtAfter!.height - districtBefore!.height), 'district panel height is unchanged after the keyboard closes').toBeLessThanOrEqual(2);
 
-    // Choose Bogura so the Thana field becomes usable.
+    // Choose Bogura so the Thana field becomes usable. Bounded: if the search
+    // filter failed to render the option this fails fast with a diagnostic
+    // instead of the option click waiting out the whole test budget.
     await page.getByPlaceholder(/search district/i).fill('Bogura');
-    await page.getByRole('option', { name: /bogura/i }).first().click();
+    await page.getByRole('option', { name: /bogura/i }).first().click({ timeout: 15_000 });
     await expect(popoverContent).toBeHidden();
     await expect(districtTrigger).toContainText('Bogura');
 

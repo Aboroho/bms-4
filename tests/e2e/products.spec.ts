@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { signIn } from './helpers';
+import { selectRadixOption } from './helpers/ui';
 
 test.describe('product create/edit', () => {
   test.beforeEach(async ({ page }) => {
@@ -18,8 +19,9 @@ test.describe('product create/edit', () => {
     await page.locator('#slug:visible').fill(`e2e-runner-${Date.now()}`);
     await page.locator('#baseSku:visible').fill(`E2E-${Date.now()}`);
     await page.locator('#sellingPrice:visible').fill('1999');
-    await page.locator('#categoryId:visible').click();
-    await page.getByRole('option', { name: 'Footwear', exact: true }).click();
+    // Bounded open-and-pick: a bare trigger click + option click can be
+    // swallowed by the hydration race and hang out the whole test budget.
+    await selectRadixOption(page, page.locator('#categoryId:visible'), page.getByRole('option', { name: 'Footwear', exact: true }).first());
 
     await page.getByRole('button', { name: 'Create product' }).first().click();
     // /products/new must not satisfy the detail route pattern.

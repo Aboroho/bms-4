@@ -198,6 +198,12 @@ jobs:
           # An early crash (build failure, DB boot failure) may leave no
           # artifacts behind; that must not add a second confusing error.
           if-no-files-found: ignore
+      # Surface per-phase pass/fail counts and each failed test's first error
+      # as job summary + check-run annotations, so a red run is diagnosable
+      # from the API even where the raw step logs cannot be downloaded.
+      - name: Summarise E2E results
+        if: always()
+        run: node scripts/e2e-summary.mjs
 
   # Runtime dependency audit: high/critical findings in PRODUCTION
   # dependencies fail the build. Dev-only transitive findings are reported

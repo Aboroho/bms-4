@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { signIn } from './helpers';
 import { one } from './helpers/db';
+import { selectRadixOption } from './helpers/ui';
 
 /**
  * Media Manager end-to-end lifecycle (spec: folder → upload → alt text →
@@ -70,8 +71,7 @@ test.describe('media manager lifecycle', () => {
     await page.locator('#slug:visible').fill(`e2e-media-shoe-${stamp}`);
     await page.locator('#baseSku:visible').fill(`E2E-MED-${stamp}`);
     await page.locator('#sellingPrice:visible').fill('1999');
-    await page.locator('#categoryId:visible').click();
-    await page.getByRole('option', { name: 'Footwear', exact: true }).click();
+    await selectRadixOption(page, page.locator('#categoryId:visible'), page.getByRole('option', { name: 'Footwear', exact: true }).first());
 
     // The media controls live in the collapsed gallery section of the form.
     const gallerySection = page.getByRole('button', { name: '2 · Primary image and gallery' });
@@ -81,7 +81,7 @@ test.describe('media manager lifecycle', () => {
     await page.getByRole('button', { name: 'Media library' }).click();
     const dialog = page.getByRole('dialog', { name: /media library/i });
     await dialog.getByRole('button', { name: folderName }).first().click();
-    await dialog.getByRole('option', { name: new RegExp(filename) }).click();
+    await selectRadixOption(page, dialog.getByRole('button', { name: folderName }).first(), dialog.getByRole('option', { name: new RegExp(filename) }).first());
     await dialog.getByRole('button', { name: /Use 1 file/ }).click();
     await expect(page.locator('img[src*="lifecycle"]').first()).toBeVisible();
 
