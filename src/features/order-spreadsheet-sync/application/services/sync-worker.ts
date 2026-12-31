@@ -39,6 +39,13 @@ export type ProcessOutboxOptions = {
   leaseSeconds?: number;
   resolveService?: SpreadsheetServiceResolver;
   /**
+   * Restrict claiming to ONE store's orders (permission-checked manual
+   * processing from the sync dialog). Unset (the cron endpoint) processes
+   * every store exactly as before — same lease, locks and generation
+   * machinery either way.
+   */
+  storeId?: string;
+  /**
    * Test seam ONLY (never set in production): invoked after this lease's
    * advisory locks are acquired but before the snapshot/destinations are
    * reloaded under them, so tests can mutate destination rows inside the
@@ -76,19 +83,21 @@ type DestinationRow = {
 
 const DEFAULT_LEASE_SECONDS = 120;
 
-async function claimOutbox(limit: number, leaseToken: string, leaseSeconds: number): Promise<ClaimedRow[]> {
+async function claimOutbox(limit: number, leaseToken: string, leaseSeconds: number, storeId?: string): Promise<ClaimedRow[]> {
   const bounded = Math.max(1, Math.min(100, Math.floor(limit)));
   return prisma.$transaction(
     (tx) =>
       tx.$queryRaw<Array<ClaimedRow>>(Prisma.sql`
         WITH selected AS (
-          SELECT "orderId", "scopeKey"
-          FROM "OrderSpreadsheetSyncOutbox"
-          WHERE "isPending" = true
-            AND "parkedAt" IS NULL
-            AND ("leaseUntil" IS NULL OR "leaseUntil" <= CURRENT_TIMESTAMP)
-          ORDER BY "updatedAt" ASC, "orderId" ASC, "scopeKey" ASC
-          FOR UPDATE SKIP LOCKED
+          SELECT queue."orderId", queue."scopeKey"
+          FROM "OrderSpreadsheetSyncOutbox" AS queue
+          ${storeId ? Prisma.sql`JOIN "Order" AS o ON o."id" = queue."orderId"` : Prisma.empty}
+          WHERE queue."isPending" = true
+            AND queue."parkedAt" IS NULL
+            AND (queue."leaseUntil" IS NULL OR queue."leaseUntil" <= CURRENT_TIMESTAMP)
+            ${storeId ? Prisma.sql`AND o."storeId" = ${storeId}` : Prisma.empty}
+          ORDER BY queue."updatedAt" ASC, queue."orderId" ASC, queue."scopeKey" ASC
+          FOR UPDATE OF queue SKIP LOCKED
           LIMIT ${bounded}
         )
         UPDATE "OrderSpreadsheetSyncOutbox" AS queue
@@ -349,7 +358,7 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
   const resolveService: SpreadsheetServiceResolver =
     options.resolveService ?? (({ connectionId, storeId }) => getSpreadsheetServiceForSystem({ connectionId, storeId }));
   const leaseToken = randomUUID();
-  const claimed = await claimOutbox(limit, leaseToken, leaseSeconds);
+  const claimed = await claimOutbox(limit, leaseToken, leaseSeconds, options.storeId);
   const result: ProcessOutboxResult = { claimed: claimed.length, completed: 0, failed: 0, conflicts: 0, parked: 0, deferred: 0 };
 
   // One dedicated pg connection per invocation for advisory locks (locks are

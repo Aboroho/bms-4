@@ -111,6 +111,7 @@ export function DraggableBottomSheet({
   children,
   className,
   scrollClassName,
+  modal = true,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -127,6 +128,13 @@ export function DraggableBottomSheet({
   children: React.ReactNode;
   className?: string;
   scrollClassName?: string;
+  /**
+   * Set false only for sheets that must stay interactive beside foreign
+   * overlays appended to document.body (Google Picker): vaul then skips its
+   * modal focus trap, body pointer lock and outside-dismiss, and this
+   * component renders its own dim overlay to keep the visual.
+   */
+  modal?: boolean;
 }) {
   const defaultHeightRatio = resolveDefaultHeight(defaultHeight);
   const [mode, setMode] = React.useState<SheetMode>(defaultMode);
@@ -643,10 +651,21 @@ export function DraggableBottomSheet({
       handleOnly
       autoFocus
       repositionInputs={false}
+      modal={modal}
     >
       <DrawerContent
         ref={attachSheet}
         showHandle={false}
+        overlay={
+          modal ? undefined : (
+            <div
+              data-bms-non-modal-dim=""
+              className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] dark:bg-black/65"
+              aria-hidden="true"
+              onClick={() => handleOpenChange(false)}
+            />
+          )
+        }
         data-draggable-bottom-sheet=""
         data-draggable-bottom-sheet-state={mode}
         className={cn(
