@@ -182,15 +182,26 @@ function escapeRegExp(value: string): string {
 export async function openOrderSection(page: Page, name: RegExp): Promise<void> {
   const tab = page.getByRole('tab', { name });
   if (await tab.first().isVisible().catch(() => false)) {
-    await tab.first().click();
-    return;
+    // Verify the tab actually activated: a click landing during progressive
+    // hydration can be swallowed, and the section then stays closed while the
+    // caller asserts content that never shows (CI courier failure). Retries
+    // stay bounded.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await tab.first().click();
+      if (await expect(tab.first()).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 }).then(() => true, () => false)) {
+        return;
+      }
+    }
+    throw new Error(`order section tab "${name}" never became aria-selected after 3 clicks`);
   }
   const picker = page.getByLabel(/choose an order section/i);
   await expect(picker).toBeVisible();
   await picker.click();
   const option = page.getByRole('option', { name }).first();
   await expect(option).toBeVisible();
-  await option.click();
+  // Bounded: an unbounded click here waits out the whole test budget when the
+  // option detaches mid-flight.
+  await option.click({ timeout: 10_000 });
   await expect(picker).toHaveAttribute('aria-expanded', 'false');
 }
 

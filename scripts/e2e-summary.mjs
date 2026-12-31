@@ -95,6 +95,28 @@ function annotate(level, message) {
   console.log(`::${level}::${message.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')}`);
 }
 
+/**
+ * Playwright writes an error-context.md (the aria page snapshot at failure)
+ * per failed test. It is the single most useful diagnostic for "locator never
+ * became visible" failures and lives only on the runner — attach a trimmed
+ * copy to the summary so the PR comment carries it.
+ */
+function failureSnapshots(phaseDir) {
+  const dir = join(root, phaseDir);
+  if (!existsSync(dir)) return [];
+  const snapshots = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const contextPath = join(dir, entry.name, 'error-context.md');
+    if (!existsSync(contextPath)) continue;
+    const content = readFileSync(contextPath, 'utf8');
+    // Skip the "# Instructions" preamble; keep the actual page snapshot.
+    const snapshot = content.split('\n').filter((l) => l.trim() && !l.startsWith('#') && !l.startsWith('-')).join('\n').slice(0, 1500);
+    if (snapshot) snapshots.push({ test: entry.name, snapshot });
+  }
+  return snapshots;
+}
+
 const phases = loadPhases();
 if (phases.length === 0) {
   emit('## E2E results');
@@ -121,12 +143,25 @@ for (const { phase, results } of phases) {
   const failures = [];
   collectFailures(results.suites, failures);
   totalFailures.push(...failures.map((f) => ({ phase, ...f })));
+  const snapshots = failureSnapshots(phase);
   for (const f of failures.slice(0, MAX_ANNOTATIONS)) {
     emit('');
     emit(`**FAILED** \`${f.file}\` — ${f.title}`);
     emit('```');
     emit(stripAnsi(f.error).slice(0, 2000));
     emit('```');
+    const slug = f.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
+    // Directory names are "<file>-<title-slug>-<project>"; the title slug is a
+    // substring. With a single failure in the phase, attach it outright.
+    const snapshot = snapshots.find((s) => s.test.includes(slug)) ?? (snapshots.length === 1 ? snapshots[0] : undefined);
+    if (snapshot) {
+      emit('<details><summary>Page snapshot at failure</summary>');
+      emit('');
+      emit('```yaml');
+      emit(snapshot.snapshot);
+      emit('```');
+      emit('</details>');
+    }
     annotate('error', `${phase}: ${f.title} — ${compactError(f.error)}`);
   }
   if (failures.length > MAX_ANNOTATIONS) {

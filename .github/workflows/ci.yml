@@ -161,6 +161,10 @@ jobs:
     name: Browser E2E
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # The result-summary step posts the failure details as a PR comment; the
+    # default token may be read-only, which would silence it.
+    permissions:
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
