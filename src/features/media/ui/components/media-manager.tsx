@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
-import { hasRegisteredOverlays, OverlayHistoryBypassProvider } from '@/lib/overlay-history';
+import { hasRegisteredOverlays, markCurrentEntryAsOverlaySentinel, OverlayHistoryBypassProvider } from '@/lib/overlay-history';
 import {
   ArrowLeft,
   ArrowRight,
@@ -165,8 +165,12 @@ function mediaUrlForView(v: NavView): string {
   const path = window.location.pathname || '/media';
   return qs ? `${path}?${qs}` : path;
 }
-/** Overlays that can own the context-menu barrier session after a swap. */
-type OverlayKind = 'menu' | 'moveCopy' | 'confirmTrash';
+/**
+ * Overlays covered by the manager's own barrier session. Only the desktop
+ * context menu keeps one: every dialog that replaces the menu is handed to
+ * the global overlay-history guard instead (see `openOverlayAfterMenu`).
+ */
+type OverlayKind = 'menu';
 
 /**
  * The one shared desktop dropdown serves three invocation shapes: an item
@@ -377,15 +381,31 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   }, [pushBarrier]);
 
   /**
-   * Hands the live barrier to a replacement overlay opened FROM the menu
-   * (viewer, move/copy dialog, trash confirmation): the same entry now
-   * covers that overlay, and the popstate handler closes it on Back
-   * exactly as it would the menu. No-op without a live barrier — direct
-   * opens are covered by the global overlay guard alone.
+   * Hands a menu action's replacement dialog to the global overlay-history
+   * guard by TRANSFERRING the live barrier entry: the entry is marked as
+   * the dialog's sentinel (synchronous replaceState — see
+   * `markCurrentEntryAsOverlaySentinel`), so exactly ONE entry covers the
+   * dialog. Back closes the dialog; closing it releases the entry; the
+   * dialog's guard registration can never be raced by an asynchronous pop
+   * (which previously closed the just-opened New-Folder dialog instantly).
+   * No-op transition outside a live desktop menu session: toolbar,
+   * inspector and touch-sheet invocations open immediately.
    */
-  const adoptOverlay = React.useCallback((kind: OverlayKind) => {
-    if (barrierRef.current) overlayRef.current = kind;
-  }, []);
+  const openOverlayAfterMenu = React.useCallback(
+    (open: () => void) => {
+      if (overlayRef.current !== 'menu' || !barrierRef.current || typeof window === 'undefined') {
+        open();
+        return;
+      }
+      barrierRef.current = false;
+      overlayRef.current = null;
+      setMenuState(null);
+      syncNavButtons();
+      markCurrentEntryAsOverlaySentinel();
+      open();
+    },
+    [syncNavButtons],
+  );
 
   /**
    * Releases the menu barrier when the menu action opened NO replacement
@@ -410,8 +430,6 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     const kind = overlayRef.current;
     overlayRef.current = null;
     if (kind === 'menu') setMenuState(null);
-    else if (kind === 'moveCopy') setMoveCopy(null);
-    else if (kind === 'confirmTrash') setConfirmDelete(null);
   }, []);
 
   // Sync from the URL whenever the router restores a different entry
@@ -626,9 +644,13 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     setViewer(null);
     const current = mirrorRef.current[mirrorIndexRef.current];
     if ((current?.fileId ?? null) !== null && mirrorIndexRef.current > 0) {
-      // Our own preview entry is current: pop it (Back returns to the
-      // previous folder view, whose URL-sync closes the viewer again —
-      // already null here).
+      // Our own preview entry is current: pop it. The `file` param is also
+      // dropped from the live view SYNCHRONOUSLY so the resolve effect can
+      // never re-open the asset in the gap before the browser's Back lands
+      // (a single close stays a single close); the arriving pop then
+      // reconciles the mirror against the restored view as usual.
+      setViewerFileId(null);
+      currentViewRef.current = { ...current, fileId: null };
       router.back();
       return;
     }
@@ -971,9 +993,10 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   };
 
   const openMoveCopy = (mode: 'move' | 'copy', typedIds: string[], dest: string | null) => {
-    setMoveCopyDest(dest);
-    adoptOverlay('moveCopy');
-    setMoveCopy({ mode, typedIds });
+    openOverlayAfterMenu(() => {
+      setMoveCopyDest(dest);
+      setMoveCopy({ mode, typedIds });
+    });
   };
 
   const startRenameItem = (item: MediaItem) => {
@@ -1022,13 +1045,15 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
 
   /** Opens the ZIP-extraction dialog for an archive asset. */
   const openExtractDialog = (asset: MediaAssetDto) => {
-    setExtractDialog({ asset, plan: null, inspecting: true, mode: 'here', keepOriginal: true, busy: false, error: null });
-    void inspectMediaArchiveAction({ assetId: asset.id }).then((res) => {
-      if (res.ok) {
-        setExtractDialog((prev) => (prev && prev.asset.id === asset.id ? { ...prev, plan: res.data, inspecting: false } : prev));
-      } else {
-        setExtractDialog((prev) => (prev && prev.asset.id === asset.id ? { ...prev, inspecting: false, error: res.error } : prev));
-      }
+    openOverlayAfterMenu(() => {
+      setExtractDialog({ asset, plan: null, inspecting: true, mode: 'here', keepOriginal: true, busy: false, error: null });
+      void inspectMediaArchiveAction({ assetId: asset.id }).then((res) => {
+        if (res.ok) {
+          setExtractDialog((prev) => (prev && prev.asset.id === asset.id ? { ...prev, plan: res.data, inspecting: false } : prev));
+        } else {
+          setExtractDialog((prev) => (prev && prev.asset.id === asset.id ? { ...prev, inspecting: false, error: res.error } : prev));
+        }
+      });
     });
   };
 
@@ -1113,21 +1138,21 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     onPaste: pasteClipboard,
     onCopyUrl: (asset) => void copyUrl(asset),
     onTrashAsset: (asset) => {
-      adoptOverlay('confirmTrash');
-      setConfirmDelete({ assetIds: [asset.id], folderIds: [] });
+      openOverlayAfterMenu(() => setConfirmDelete({ assetIds: [asset.id], folderIds: [] }));
     },
     onTrashFolder: (folder) => {
-      adoptOverlay('confirmTrash');
-      setConfirmDelete({ assetIds: [], folderIds: [folder.id] });
+      openOverlayAfterMenu(() => setConfirmDelete({ assetIds: [], folderIds: [folder.id] }));
     },
     onUploadIntoFolder: (folder) => {
       uploadTargetFolderRef.current = folder.id;
       fileInputRef.current?.click();
     },
     onNewSubfolder: (folder) => {
-      setNewFolderParentId(folder.id);
-      setNewFolderError(null);
-      setNewFolderOpen(true);
+      openOverlayAfterMenu(() => {
+        setNewFolderParentId(folder.id);
+        setNewFolderError(null);
+        setNewFolderOpen(true);
+      });
     },
     onPasteIntoFolder: (destFolderId) => pasteClipboard(destFolderId),
   };
@@ -1148,7 +1173,10 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         label: 'Delete forever',
         icon: <Trash2 className="size-4" />,
         danger: true,
-        onClick: () => setConfirmPermanent(entry.kind === 'asset' ? { assetIds: [entry.id], folderIds: [] } : { assetIds: [], folderIds: [entry.id] }),
+        onClick: () =>
+          openOverlayAfterMenu(() =>
+            setConfirmPermanent(entry.kind === 'asset' ? { assetIds: [entry.id], folderIds: [] } : { assetIds: [], folderIds: [entry.id] }),
+          ),
       });
     }
     return acts;
@@ -1163,9 +1191,13 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         label: 'New folder',
         icon: <FolderPlus className="size-4" />,
         onClick: () => {
-          setNewFolderParentId(destFolderId);
-          setNewFolderError(null);
-          setNewFolderOpen(true);
+          // Menu → dialog hand-off: the barrier is popped first and the
+          // dialog opens once the pop settles (see openOverlayAfterMenu).
+          openOverlayAfterMenu(() => {
+            setNewFolderParentId(destFolderId);
+            setNewFolderError(null);
+            setNewFolderOpen(true);
+          });
         },
       });
       acts.push({
@@ -1192,11 +1224,14 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   };
 
   /**
-   * Runs a menu/sheet action. Desktop menu: the action may adopt the
-   * barrier session for a replacement overlay (viewer/dialog/confirm);
-   * if it didn't — inline rename, copy URL — release the barrier with a
-   * real history pop so no spent entry eats the next Back. Touch sheet:
-   * it is guard-registered like every dialog, so when the action opens a
+   * Runs a menu/sheet action. Desktop menu: actions that open a replacement
+   * overlay hand the barrier over themselves (`openOverlayAfterMenu` — the
+   * barrier pop settles BEFORE the dialog's guard registration, so the pop
+   * can never close the new dialog); the viewer replaces the barrier with
+   * its own `?file=` entry; every other action (inline rename, copy URL,
+   * download, clipboard) leaves the session untouched, so the barrier is
+   * released with a real history pop here. Touch sheet: it is
+   * guard-registered like every dialog, so when the action opens a
    * replacement the sheet closes only AFTER that dialog has mounted and
    * registered (effect below) — never with an empty registry mid-swap,
    * which would make the guard pop the new dialog's sentinel.
@@ -1662,10 +1697,12 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   }
   overlayWasOpenRef.current = anyOverlayOpen;
   keyHandlerRef.current = (e: KeyboardEvent) => {
-    // ANY open overlay — this component's own dialogs AND any Radix
-    // sheet/dialog registered app-wide — suspends every explorer
+    // ANY open overlay — this component's own dialogs (including the
+    // bypassed viewer, which deliberately does NOT register with the
+    // overlay-history guard because it owns its own `?file=` entry) AND
+    // any Radix sheet/dialog registered app-wide — suspends every explorer
     // shortcut. Radix handles Escape itself; nothing below may run.
-    if (overlayRef.current || hasRegisteredOverlays()) return;
+    if (overlayRef.current || anyOverlayOpen || hasRegisteredOverlays()) return;
     if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
     const editable = !!target?.closest?.('input, textarea, select, [contenteditable="true"]');
@@ -1942,8 +1979,34 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
           onDragEnd={dragEnd}
           {...(item.kind === 'folder' ? folderDropHandlers(item.folder) : {})}
         >
+          {/* ONE stable card through the whole rename lifecycle: the click
+              target (thumbnail + labels) stays mounted, so the preview never
+              remounts (no image reload, no scroll jump). While editing, the
+              labels only go invisible (layout preserved) and the editor
+              overlays exactly the name/subtitle zone — the thumbnail and
+              folder icon stay visible above it. The inert button ignores
+              pointer events, so no click can open or select while renaming. */}
+          <button
+            type="button"
+            className={cn(
+              'block w-full rounded-lg p-2 text-left select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-touch-callout:none]',
+              isEditing && 'pointer-events-none',
+            )}
+            aria-label={item.kind === 'folder' ? `Open folder ${item.folder.name}` : `Select ${item.asset.filename}`}
+            aria-pressed={isSelected}
+            tabIndex={isEditing ? -1 : undefined}
+            onClick={(e) => handleItemClick(item, e)}
+            onKeyDown={handleItemKeyDown(item)}
+            onKeyUp={handleItemKeyUp(item)}
+            onContextMenu={(e) => handleItemContextMenu(item, e)}
+            {...longPressHandlers(item)}
+          >
+            {gridThumb(item)}
+            <span className={cn('mt-1.5 block truncate text-sm font-medium', isEditing && 'invisible')}>{displayName(item)}</span>
+            <span className={cn('block truncate text-xs text-muted-foreground', isEditing && 'invisible')}>{itemSubtitle(item)}</span>
+          </button>
           {isEditing ? (
-            <div className="p-2">
+            <div className="absolute inset-x-2 bottom-2 z-10" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
               <InlineRenameInput
                 key={item.typedId}
                 initialName={itemName(item)}
@@ -1953,33 +2016,14 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
                   lastClickRef.current = null;
                 }}
               />
-              <p className="mt-1 truncate text-xs text-muted-foreground">{itemSubtitle(item)}</p>
             </div>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="block w-full rounded-lg p-2 text-left select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-touch-callout:none]"
-                aria-label={item.kind === 'folder' ? `Open folder ${item.folder.name}` : `Select ${item.asset.filename}`}
-                aria-pressed={isSelected}
-                onClick={(e) => handleItemClick(item, e)}
-                onKeyDown={handleItemKeyDown(item)}
-                onKeyUp={handleItemKeyUp(item)}
-                onContextMenu={(e) => handleItemContextMenu(item, e)}
-                {...longPressHandlers(item)}
-              >
-                {gridThumb(item)}
-                <span className="mt-1.5 block truncate text-sm font-medium">{displayName(item)}</span>
-                <span className="block truncate text-xs text-muted-foreground">{itemSubtitle(item)}</span>
-              </button>
-              {isSelected ? (
-                <span className="pointer-events-none absolute top-3 left-3 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
-                  <Check className="size-3.5" />
-                </span>
-              ) : null}
-              {itemMenuButton(item, 'absolute top-1 right-1 bg-background/80 backdrop-blur hover:bg-background')}
-            </>
-          )}
+          ) : null}
+          {isSelected && !isEditing ? (
+            <span className="pointer-events-none absolute top-3 left-3 flex size-5 items-center justify-center rounded-full bg-primary text-primary-foreground">
+              <Check className="size-3.5" />
+            </span>
+          ) : null}
+          {!isEditing ? itemMenuButton(item, 'absolute top-1 right-1 bg-background/80 backdrop-blur hover:bg-background') : null}
         </div>
       </li>
     );
@@ -1997,7 +2041,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         data-media-item={item.typedId}
         aria-busy={isPending || undefined}
         className={cn(
-          'flex items-center motion-safe:transition-opacity',
+          'relative flex items-center motion-safe:transition-opacity',
           isSelected && 'bg-primary/5 ring-1 ring-primary ring-inset',
           isDropTarget && 'outline-dashed outline-2 outline-primary -outline-offset-2',
           isPending && 'pointer-events-none opacity-50',
@@ -2008,57 +2052,69 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         onDragEnd={dragEnd}
         {...(item.kind === 'folder' ? folderDropHandlers(item.folder) : {})}
       >
+        {/* ONE stable row through the whole rename lifecycle: thumbnail (or
+            folder icon) and the size/date columns stay mounted and visible;
+            only the filename/subtitle labels go invisible while the editor
+            overlays exactly their zone. The inert button ignores pointer
+            events, so no click can open or select while renaming. */}
+        <button
+          type="button"
+          className={cn(
+            'flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-touch-callout:none]',
+            isEditing && 'pointer-events-none',
+          )}
+          aria-label={item.kind === 'folder' ? `Open folder ${item.folder.name}` : `Select ${item.asset.filename}`}
+          aria-pressed={isSelected}
+          tabIndex={isEditing ? -1 : undefined}
+          onClick={(e) => handleItemClick(item, e)}
+          onKeyDown={handleItemKeyDown(item)}
+          onKeyUp={handleItemKeyUp(item)}
+          onContextMenu={(e) => handleItemContextMenu(item, e)}
+          {...longPressHandlers(item)}
+        >
+          {item.kind === 'folder' ? (
+            <FolderIcon className="size-8 shrink-0 text-amber-500" />
+          ) : item.asset.mimeType.startsWith('image/') ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={item.asset.url} alt="" className="size-10 shrink-0 rounded object-cover" loading="lazy" />
+          ) : (
+            <span className="flex size-10 shrink-0 items-center justify-center rounded bg-muted"><MediaKindIcon mimeType={item.asset.mimeType} /></span>
+          )}
+          <span className="min-w-0 flex-1">
+            <span className={cn('block truncate text-sm font-medium', isEditing && 'invisible')}>{displayName(item)}</span>
+            <span className={cn('block truncate text-xs text-muted-foreground', isEditing && 'invisible')}>
+              {item.kind === 'folder' ? itemSubtitle(item) : item.asset.storageKey}
+            </span>
+          </span>
+          {item.kind === 'asset' ? (
+            <>
+              <span className="hidden text-xs text-muted-foreground sm:block">{formatSize(item.asset.sizeBytes)}</span>
+              <span className="hidden text-xs text-muted-foreground md:block">{new Date(item.asset.createdAt).toLocaleDateString()}</span>
+            </>
+          ) : (
+            <span className="hidden text-xs text-muted-foreground md:block">{new Date(item.folder.createdAt).toLocaleDateString()}</span>
+          )}
+        </button>
         {isEditing ? (
-          <div className="min-w-0 flex-1 p-2">
-            <InlineRenameInput
-              key={item.typedId}
-              initialName={itemName(item)}
-              onSubmit={(name) => submitRename(item, name)}
-              onDone={() => {
-                setEditingTypedId(null);
-                lastClickRef.current = null;
-              }}
-            />
+          <div
+            className="absolute inset-y-0 right-2 left-14 z-10 flex items-center"
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            <div className="min-w-0 flex-1">
+              <InlineRenameInput
+                key={item.typedId}
+                initialName={itemName(item)}
+                onSubmit={(name) => submitRename(item, name)}
+                onDone={() => {
+                  setEditingTypedId(null);
+                  lastClickRef.current = null;
+                }}
+              />
+            </div>
           </div>
-        ) : (
-          <>
-            <button
-              type="button"
-              className="flex min-w-0 flex-1 items-center gap-3 px-3 py-2 text-left select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [-webkit-touch-callout:none]"
-              aria-label={item.kind === 'folder' ? `Open folder ${item.folder.name}` : `Select ${item.asset.filename}`}
-              aria-pressed={isSelected}
-              onClick={(e) => handleItemClick(item, e)}
-              onKeyDown={handleItemKeyDown(item)}
-              onKeyUp={handleItemKeyUp(item)}
-              onContextMenu={(e) => handleItemContextMenu(item, e)}
-              {...longPressHandlers(item)}
-            >
-              {item.kind === 'folder' ? (
-                <FolderIcon className="size-8 shrink-0 text-amber-500" />
-              ) : item.asset.mimeType.startsWith('image/') ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={item.asset.url} alt="" className="size-10 shrink-0 rounded object-cover" loading="lazy" />
-              ) : (
-                <span className="flex size-10 shrink-0 items-center justify-center rounded bg-muted"><MediaKindIcon mimeType={item.asset.mimeType} /></span>
-              )}
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-sm font-medium">{displayName(item)}</span>
-                <span className="block truncate text-xs text-muted-foreground">
-                  {item.kind === 'folder' ? itemSubtitle(item) : item.asset.storageKey}
-                </span>
-              </span>
-              {item.kind === 'asset' ? (
-                <>
-                  <span className="hidden text-xs text-muted-foreground sm:block">{formatSize(item.asset.sizeBytes)}</span>
-                  <span className="hidden text-xs text-muted-foreground md:block">{new Date(item.asset.createdAt).toLocaleDateString()}</span>
-                </>
-              ) : (
-                <span className="hidden text-xs text-muted-foreground md:block">{new Date(item.folder.createdAt).toLocaleDateString()}</span>
-              )}
-            </button>
-            {itemMenuButton(item, 'mr-2 shrink-0')}
-          </>
-        )}
+        ) : null}
+        {!isEditing ? itemMenuButton(item, 'mr-2 shrink-0') : null}
       </li>
     );
   };
