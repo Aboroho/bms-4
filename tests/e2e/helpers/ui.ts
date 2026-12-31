@@ -23,7 +23,10 @@ export interface ShippingOrderInput {
   holdUntil?: string;
 }
 
-export async function fillShippingCustomer(page: Page, input: ShippingOrderInput): Promise<void> {
+export async function fillShippingCustomer(
+  page: Page,
+  input: Pick<ShippingOrderInput, 'phone' | 'customerName' | 'district'>,
+): Promise<void> {
   // `:visible` scoping: during streaming SSR the form briefly exists twice
   // (revealed tree + hidden segment divs); unscoped #id locators polling in
   // that window trip strict mode. Same pattern as the quantity fields below.

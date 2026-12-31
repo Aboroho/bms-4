@@ -172,7 +172,7 @@ test('double-submitting the create form yields exactly one order @orders @idempo
   const { selectStore, fillShippingCustomer, addProductViaPicker } = await import('../helpers/ui');
   await expect(page.getByRole('navigation', { name: 'Form sections' })).toBeVisible();
   await selectStore(page, main.name);
-  await fillShippingCustomer(page, { storeName: main.name, sku: product.sku, productTitle: product.title, quantity: 1, phone });
+  await fillShippingCustomer(page, { phone });
   await addProductViaPicker(page, product.sku);
   await page.getByLabel(`Quantity for ${product.sku}`).locator('visible=true').first().fill('1');
 

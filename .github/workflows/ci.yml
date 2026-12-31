@@ -183,6 +183,21 @@ jobs:
           E2E_PG_PORT: "55434"
           E2E_WEB_PORT: "3100"
         run: npm run test:e2e:browser
+      # Playwright writes results.json, an HTML report and failure traces for
+      # EVERY phase under /tmp/bms-e2e-artifacts (one subdirectory per phase —
+      # see scripts/e2e-browser.mjs). Without this step a red Browser E2E job
+      # shipped zero evidence, so the failure could not be diagnosed from the
+      # Actions UI at all.
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts-${{ github.run_id }}
+          path: /tmp/bms-e2e-artifacts
+          retention-days: 30
+          # An early crash (build failure, DB boot failure) may leave no
+          # artifacts behind; that must not add a second confusing error.
+          if-no-files-found: ignore
 
   # Runtime dependency audit: high/critical findings in PRODUCTION
   # dependencies fail the build. Dev-only transitive findings are reported

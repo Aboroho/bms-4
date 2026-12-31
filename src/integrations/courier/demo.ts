@@ -23,8 +23,12 @@ import type {
  * parcel always takes the same route (about 60% delivered, 15% partial, 20%
  * returned, 5% stuck in transit), which keeps demos and tests repeatable.
  *
- * `isCourierDemoAllowed()` is the single gate: the provider is never offered when
- * NODE_ENV is production, whatever the database says.
+ * `isCourierDemoAllowed()` is the single gate: the provider is never offered in
+ * a normal production deployment, whatever the database says. The one exception
+ * is the explicit E2E opt-in (`E2E_DEMO_COURIER=1`, set only by the E2E
+ * orchestrator for its disposable server) so the real-browser suite can exercise
+ * booking against a production build instead of a `next dev` server — no
+ * deployment sets `E2E_*` variables, so user-visible behaviour is unchanged.
  */
 
 export const DEMO_PROVIDER_ID = 'demo';
@@ -45,7 +49,7 @@ function isDemoStatus(value: string): value is CourierProviderStatus {
 const OUTCOMES: DemoOutcome[] = ['delivered', 'delivered', 'delivered', 'delivered', 'delivered', 'delivered', 'partial_delivered', 'returned', 'returned', 'stuck'];
 
 export function isCourierDemoAllowed(): boolean {
-  return process.env.NODE_ENV === 'development';
+  return process.env.NODE_ENV === 'development' || process.env.E2E_DEMO_COURIER === '1';
 }
 
 /** Stable 32-bit hash so a tracking code always maps to the same journey. */

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { signIn } from './helpers';
+import { fillShippingCustomer } from './helpers/ui';
 
 test.describe('orders', () => {
   test.beforeEach(async ({ page }) => {
@@ -20,15 +21,13 @@ test.describe('orders', () => {
 
   test('fills the customer panel for a shipping order', async ({ page }) => {
     await page.goto('/orders/new');
-    // `:visible` scoping: streaming SSR briefly duplicates the form in hidden
-    // segment divs; unscoped #id locators trip strict mode in that window.
-    await page.locator('#customerPhone:visible').fill('01712345678');
-    await page.locator('#customerName:visible').fill('E2E Customer');
-    await page.locator('#deliveryAddress:visible').fill('12 Test Road, Bogura');
-    // The fixed mobile action bar can sit over the field; the flow, not
-    // hit-testing, is what this test asserts.
-    await page.locator('#deliveryDistrict:visible').click({ force: true });
-    await page.getByRole('option', { name: 'Bogura' }).first().click();
+    // The shared picker helper — a bare `getByRole('option').click()` here
+    // hung out the whole 120 s test budget on desktop: a forced trigger click
+    // can land during progressive hydration before Radix's listeners exist,
+    // the listbox never mounts, and an unbounded option locator waits forever
+    // (CI failure in the Browser E2E job). The helper re-opens with bounded
+    // probes until the option is really there, then asserts the selection.
+    await fillShippingCustomer(page, { customerName: 'E2E Customer', phone: '01712345678' });
     await expect(page.locator('#customerName:visible')).toHaveValue('E2E Customer');
     // The stage rail must reflect the completed customer stage.
     await expect(page.getByText('Still needed:')).toBeVisible();
