@@ -30,6 +30,7 @@ import {
   getSpreadsheetSyncManagerDataAction,
   getSyncHistoryAction,
   listManageableSpreadsheetStoresAction,
+  processSpreadsheetOutboxNowAction,
   removeSpreadsheetDestinationAction,
   retrySpreadsheetSyncAction,
   setSpreadsheetDestinationEnabledAction,
@@ -37,6 +38,7 @@ import {
   testSpreadsheetDestinationAction,
   triggerHistoricalSyncAction,
 } from '@/features/order-spreadsheet-sync/server/actions';
+import { isGooglePickerSessionActive } from '../hooks/use-google-picker';
 import type {
   SpreadsheetDestinationView,
   SpreadsheetManagerData,
@@ -63,6 +65,7 @@ export function SpreadsheetSyncDialog(props: {
   const [removeTarget, setRemoveTarget] = React.useState<SpreadsheetDestinationView | null>(null);
   const [historyOpen, setHistoryOpen] = React.useState(false);
   const [history, setHistory] = React.useState<SpreadsheetSyncLogView[] | null>(null);
+  const [syncNowBusy, setSyncNowBusy] = React.useState(false);
 
   // Historical sync form state.
   const [historicalDestinationId, setHistoricalDestinationId] = React.useState<string>('ALL');
@@ -131,6 +134,29 @@ export function SpreadsheetSyncDialog(props: {
       return;
     }
     setHistory(response.data);
+  };
+
+  const processQueueNow = async () => {
+    if (!storeId) return;
+    setSyncNowBusy(true);
+    try {
+      const response = await processSpreadsheetOutboxNowAction({ storeId });
+      if (!response.ok) throw new Error(response.error);
+      const result = response.data;
+      const parts = [
+        `${result.completed} order${result.completed === 1 ? '' : 's'} synced`,
+        result.failed > 0 ? `${result.failed} failed` : null,
+        result.parked > 0 ? `${result.parked} parked` : null,
+        result.deferred > 0 ? `${result.deferred} deferred` : null,
+      ].filter(Boolean);
+      if (parts.length === 0 && result.claimed === 0) toast.info('Nothing is queued for this store right now.');
+      else toast.success(`Manual sync: ${parts.join(', ')}. ${result.backlog} order${result.backlog === 1 ? '' : 's'} still queued.`);
+      await reload();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Manual sync could not run.');
+    } finally {
+      setSyncNowBusy(false);
+    }
   };
 
   const toggleDestination = async (destination: SpreadsheetDestinationView, enabled: boolean) => {
@@ -268,7 +294,26 @@ export function SpreadsheetSyncDialog(props: {
         onOpenChange={handleOpenChange}
         title="Order spreadsheet sync"
         description="Mirror this store’s orders into Google Sheets worksheets you choose. Only the columns you map are ever written."
-        maxWidth="max-w-4xl"
+        /*
+         * Nearly full screen (97vw × 96dvh, centered with a small margin):
+         * the destination editor, mapping table and sync history need the
+         * room. Sizing lands on THIS dialog only via className overrides.
+         */
+        className="h-[96dvh] max-h-[96dvh] w-[97vw] max-w-[97vw]"
+        /*
+         * The destination editor hosts the Google Picker, whose iframe is
+         * appended to document.body OUTSIDE this dialog: Radix's modal
+         * machinery (body pointer lock + focus trap + outside-dismiss)
+         * would make the Picker unclickable and steal focus from it. The
+         * non-modal presentation renders its own dim and keeps body
+         * scrolling locked; the handler below keeps the dialog open —
+         * with all destination/mapping state intact — while a Picker
+         * session is initializing or on screen.
+         */
+        modal={false}
+        onPointerDownOutside={(event) => {
+          if (isGooglePickerSessionActive()) event.preventDefault();
+        }}
         mobileDefaultHeight={0.8}
         mobileDefaultMode="full"
         footer={
@@ -336,6 +381,17 @@ export function SpreadsheetSyncDialog(props: {
               />
             ) : (
               <>
+                {data.triggersInstalled === false ? (
+                  <p className="flex gap-2 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
+                    <span>
+                      The spreadsheet-sync database triggers are MISSING on this deployment — order changes never
+                      reach the queue and nothing can be written to Google Sheets. An administrator must apply the
+                      pending migrations (<code className="rounded bg-background/60 px-1">npx prisma migrate deploy</code>
+                      ) and verify with <code className="rounded bg-background/60 px-1">npm run diagnose:order-spreadsheet-sync</code>.
+                    </span>
+                  </p>
+                ) : null}
                 {data.workerEndpointConfigured ? null : (
                   <p className="flex gap-2 rounded-md bg-warning/15 px-3 py-2 text-sm text-warning-foreground" role="alert">
                     <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />
@@ -349,8 +405,9 @@ export function SpreadsheetSyncDialog(props: {
                 <p className="flex gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground" role="note">
                   <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
                   <span>
-                    Background sync runs only when a scheduler calls the endpoint. BMS cannot verify from here whether
-                    a scheduler is active \u2014 check the pending count and sync history after scheduling.
+                    Background sync runs only when a scheduler calls the sync endpoint. BMS cannot verify from here
+                    whether a scheduler is active — use “Sync queued orders now” to test the full pipeline without
+                    waiting for it, then confirm via the pending count and sync history.
                   </span>
                 </p>
 
@@ -369,6 +426,38 @@ export function SpreadsheetSyncDialog(props: {
                     onCheckedChange={(checked) => void toggleProfile(checked)}
                     aria-label="Enable spreadsheet sync for this store"
                   />
+                </div>
+
+                {/*
+                  Operational status + a bounded, permission-checked manual
+                  drain of the store's own queue. The external scheduler
+                  stays responsible for automatic recurring sync — this only
+                  makes the pipeline verifiable on demand (same lease and
+                  concurrency machinery as the cron endpoint).
+                */}
+                <div className="flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">Sync queue</p>
+                    <p className="text-xs text-muted-foreground">
+                      {data.pendingOrders > 0
+                        ? `${data.pendingOrders} order${data.pendingOrders === 1 ? '' : 's'} waiting to sync`
+                        : 'No orders waiting to sync'}
+                      {data.parkedOrders > 0
+                        ? ` · ${data.parkedOrders} parked needing attention (fix the destination, then use “Retry failed”)`
+                        : ''}
+                      .
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={syncNowBusy}
+                    onClick={() => void processQueueNow()}
+                  >
+                    {syncNowBusy ? <Loader2 className="size-3.5 animate-spin" /> : <Send className="size-3.5" />}
+                    Sync queued orders now
+                  </Button>
                 </div>
 
                 <section aria-label="Spreadsheet destinations" className="space-y-2">

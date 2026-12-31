@@ -44,11 +44,18 @@ function DrawerOverlay({ className, ...props }: React.ComponentProps<typeof Draw
 
 const DrawerContent = React.forwardRef<
   React.ElementRef<typeof DrawerPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & { showHandle?: boolean }
->(function DrawerContent({ className, children, showHandle = true, ...props }, ref) {
+  React.ComponentPropsWithoutRef<typeof DrawerPrimitive.Content> & { showHandle?: boolean; overlay?: React.ReactNode }
+>(function DrawerContent({ className, children, showHandle = true, overlay, ...props }, ref) {
   return (
     <DrawerPortal>
       <DrawerOverlay />
+      {/*
+        Optional extra backdrop node. Radix renders no overlay for non-modal
+        drawers; callers that opt out of modal (e.g. to host the Google
+        Picker beside the sheet) pass their own dim here so the visual
+        matches the modal presentation.
+      */}
+      {overlay}
       <DrawerPrimitive.Content
         ref={ref}
         data-slot="drawer-content"

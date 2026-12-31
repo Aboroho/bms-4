@@ -18,6 +18,7 @@
     "verify:courier-labels-pdf": "node scripts/print-verify/courier-labels-pdf.mjs",
     "test:unit": "npm run verify:ecommerce-policy && vitest run tests/unit",
     "test:integration": "node scripts/test-db.mjs && vitest run --config vitest.integration.config.ts",
+    "diagnose:order-spreadsheet-sync": "node scripts/diagnose-order-spreadsheet-sync.mjs",
     "typecheck": "tsc --noEmit",
     "db:test:setup": "node scripts/test-db.mjs",
     "test:e2e:browser": "node scripts/e2e-browser.mjs",

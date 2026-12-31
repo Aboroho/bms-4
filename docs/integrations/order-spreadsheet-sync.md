@@ -133,6 +133,49 @@ stay), or queue that destination’s existing orders. **Sync existing orders**
 bounded (5,000 orders per run); re-running is safe because rows match by
 order code.
 
+## Multiple line items: one row per order
+
+Each worksheet keeps **exactly one row per order**, identified by the unique
+`{{order.code}}` matching column — never one row per line item. An order with
+several line items is represented by the `items.*` registry fields, which are
+**newline-separated lists, one value per line item, all in the same line
+order** (`items.names` line 1 ↔ `items.quantities` line 1 ↔ `items.statuses`
+line 1 …). A line item without a variant keeps an **empty line** in
+`items.variantLabels` so the remaining columns stay aligned. Adding, editing
+or removing a line item rewrites the SAME order row in place (the OrderLine
+triggers re-enqueue the order), and order-level financial values always come
+from the authoritative financial calculation, never from the item lists.
+
+Example — order `ORD-1001` with two line items (Leather Bag, Brown / Large,
+qty 2 at 1500.00; Canvas Tote, Black / One Size, qty 1 at 800.00):
+
+```
+Order code:      ORD-1001
+Customer:        Rahim
+Item names:      Leather Bag
+                 Canvas Tote
+
+Item variants:   Brown / Large
+                 Black / One Size
+
+Item quantities: 2
+                 1
+
+Unit prices:     1500.00
+                 800.00
+
+Item statuses:   Pending
+                 Pending
+```
+
+(Each value shown above occupies its own line inside the single spreadsheet
+cell; the first value always refers to the first line item.) The mapping
+editor's field list explains this per field, and the live preview renders a
+real multi-line order so the alignment is visible before saving. A separate
+per-line worksheet is deliberately out of scope: it would need its own unique
+line key and per-line reconciliation, and would break the one-row-per-order
+matching contract.
+
 ## Permissions
 
 | Permission | Scope | Notes |
@@ -227,6 +270,11 @@ proxy), allow the same single origin in `script-src`.
 | Listing empty for an account that has sheets | Search only matches names; Shared Drives need the account to have access — the panel shows an explicit note when Google reports incomplete search coverage. |
 | “results may be incomplete” | Google could not apply the query to every Shared Drive — narrow the search or browse My Drive directly. |
 | Picker uses the wrong Google account | Picker always runs under the SELECTED BMS connection’s account; pick the right connection in the editor first. |
+| Picker “hangs” (button spins forever, nothing opens) | Script/module load failed silently — now fixed with finite timeouts and retry; the button toast shows the exact reason (network blocked, CSP, missing `gapi`, missing `google.picker`). Click Browse again to retry. |
+| Picker iframe unclickable or BMS dialog closes on first Picker click | The dialog must be non-modal so the Google iframe (appended to `document.body`) can receive clicks and focus — the spreadsheet dialog already opts out of Radix modal mode; do not switch it back. |
+| Picker opens but the search field cannot be typed in | A parent MODAL dialog traps focus — same root cause as above; the dialog must stay non-modal. |
+| Picker blank / console CSP frame violation | Reverse proxy or CDN overriding the CSP `frame-src https:` — check the EFFECTIVE response header (`curl -sI https://YOUR-BMS-ORIGIN/orders | grep -i content-security-policy`) for an infrastructure layer replacing the app header. |
+| Orders never appear in the sheet | Run `npm run diagnose:order-spreadsheet-sync`: missing triggers/migrations, no enabled destination, no scheduler calling the endpoint, parked rows, or authorization failures are each reported with the fix. |
 
 ## Worker cron (Dokploy / any scheduler)
 
@@ -248,8 +296,59 @@ curl -fsS -X POST \
   "https://YOUR-BMS-ORIGIN/api/orders/cron/spreadsheet-sync?limit=50"
 ```
 
-Schedule it every 1–5 minutes; overlapping calls are safe (leased claims —
-a second worker skips rows another worker holds).
+Schedule it **every 1 minute** (recommended; 1–5 minutes is safe); overlapping
+calls are safe (leased claims — a second worker skips rows another worker
+holds).
+
+The endpoint answers with the counters to verify processing:
+
+```json
+{ "success": true, "data": { "claimed": 1, "completed": 1, "failed": 0,
+  "conflicts": 0, "parked": 0, "deferred": 0, "backlog": 0 } }
+```
+
+`backlog` is the remaining pending (non-parked) queue size; `parked` rows
+need manual attention (fix the destination, then “Retry failed”). Setting the
+secret only CONFIGURES the endpoint — it does not start anything: confirm the
+Dokploy cron job actually exists and that the pending count in the manager
+decreases.
+
+## Verifying the deployment (diagnostics)
+
+The manager dialog shows everything it can see: pending and parked queue
+counts, a **“Sync queued orders now”** button (a bounded, permission-checked
+manual drain of THIS store’s queue using the same lease/lock machinery as the
+cron — useful to prove the pipeline without waiting for the scheduler), and
+distinct alerts for: cron secret not configured, missing database triggers /
+migrations, parked orders, and per-destination failures in the sync history.
+
+For deep verification against the live database, run the read-only
+diagnostic:
+
+```sh
+DATABASE_URL=... npm run diagnose:order-spreadsheet-sync
+```
+
+It checks the trigger functions and triggers, the applied sync migrations,
+per-store profile/destination gating, queue state, the last sync attempts,
+and the cron secret (value never printed), and prints the exact Dokploy
+configuration above.
+
+Quick manual SQL check that the enqueue machinery exists on the target
+database (read-only):
+
+```sql
+SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'bms_enqueue_order_spreadsheet_sync') AS fn,
+       EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_class c ON c."oid" = t."tgrelid"
+               WHERE NOT t.tgisinternal AND c.relname = 'Order'
+                 AND t.tgname = 'bms_order_spreadsheet_sync_order') AS order_trigger,
+       EXISTS (SELECT 1 FROM pg_trigger t JOIN pg_class c ON c."oid" = t."tgrelid"
+               WHERE NOT t.tgisinternal AND c.relname = 'OrderLine'
+                 AND t.tgname = 'bms_order_spreadsheet_sync_order_line') AS line_trigger;
+```
+
+All three columns must be `true`. Source migrations being present in the
+repository does NOT mean the production database has applied them.
 
 ## Environment variables
 

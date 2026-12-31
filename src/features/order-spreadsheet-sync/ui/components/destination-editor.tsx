@@ -76,12 +76,15 @@ export function DestinationEditor(props: {
 }) {
   const { storeId, connections, recentOrders, initial, onSaved, onCancel } = props;
   const isEdit = Boolean(initial);
-  const { openPicker } = useGooglePicker();
+  const { openPicker, closePicker } = useGooglePicker();
 
   const [connectionId, setConnectionId] = React.useState(initial?.connectionId ?? (connections.length === 1 ? connections[0]!.id : ''));
   const [workbooks, setWorkbooks] = React.useState<PickedWorkbook[]>([]);
   const [worksheetsByWorkbook, setWorksheetsByWorkbook] = React.useState<Record<string, WorkbookWorksheetView[]>>({});
   const [loadingWorkbookId, setLoadingWorkbookId] = React.useState<string | null>(null);
+  // `pickerBusy` covers INITIALIZATION only (script load + module init +
+  // open). The hook resolves `openPicker` the moment the Picker window is
+  // visible, so the spinner never keeps spinning while the user selects.
   const [pickerBusy, setPickerBusy] = React.useState(false);
   const [listOpen, setListOpen] = React.useState(false);
   const [reauthorizationNeeded, setReauthorizationNeeded] = React.useState(false);
@@ -105,6 +108,13 @@ export function DestinationEditor(props: {
   const [saveErrors, setSaveErrors] = React.useState<string[]>([]);
   const [saving, setSaving] = React.useState(false);
   const [headersLoadedFor, setHeadersLoadedFor] = React.useState<string | null>(null);
+
+  // The Picker's access token belongs to the selected connection: switching
+  // connections (or the editor mounting with no connection) ends any live
+  // session so it can never run under a stale token.
+  React.useEffect(() => {
+    closePicker();
+  }, [connectionId, closePicker]);
 
   const mappings = React.useMemo<SpreadsheetColumnMapping[]>(
     () =>
@@ -319,6 +329,10 @@ export function DestinationEditor(props: {
         toast.error('Workbook picking needs a Google browser API key configured by the operator. Ask an administrator to add the Sheets developer key, then try again.');
         return;
       }
+      // Resolves as soon as the Picker window is visible (or throws with an
+      // actionable message if loading/initialization failed or timed out).
+      // Selection happens in the callback below; `finally` then stops the
+      // initialization spinner — the Picker itself owns the user's time.
       await openPicker({
         apiKey: session.data.apiKey,
         accessToken: session.data.accessToken,

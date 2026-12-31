@@ -34,7 +34,16 @@ export type SpreadsheetManagerData = {
   destinations: SpreadsheetDestinationView[];
   connections: AvailableConnection[];
   workerEndpointConfigured: boolean;
+  /** Distinct orders with claimable (non-parked) queue rows for this store. */
   pendingOrders: number;
+  /** Distinct orders whose queue rows are parked (attention required, not retried automatically). */
+  parkedOrders: number;
+  /**
+   * Read-only probe that the enqueue triggers actually exist on THIS
+   * database: a deployment that has not applied the sync migrations would
+   * otherwise silently never queue anything.
+   */
+  triggersInstalled: boolean;
   recentOrders: Array<{ id: string; code: string; orderDate: string }>;
 };
 
@@ -43,6 +52,39 @@ export function workerEndpointConfigured(): boolean {
   // 'endpoint configured', never as proof a scheduler is running.
   const secret = process.env.ORDER_SPREADSHEET_SYNC_CRON_SECRET?.trim();
   return Boolean(secret && Buffer.byteLength(secret, 'utf8') >= 32);
+}
+
+/**
+ * Read-only probe for the enqueue machinery on the CONNECTED database: the
+ * trigger functions exist and the Order/OrderLine triggers are installed.
+ * A deployment that has not applied the sync migrations fails this check —
+ * the UI then says exactly that instead of leaving orders silently unsynced.
+ */
+async function spreadsheetSyncTriggersInstalled(): Promise<boolean> {
+  try {
+    const rows = await prisma.$queryRaw<Array<{ ok: boolean }>>`
+      SELECT (
+        EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'bms_enqueue_order_spreadsheet_sync')
+        AND EXISTS (
+          SELECT 1
+          FROM pg_trigger AS t JOIN pg_class AS c ON c."oid" = t."tgrelid"
+          WHERE NOT t."tgisinternal" AND c."relname" = 'Order'
+            AND t."tgname" = 'bms_order_spreadsheet_sync_order'
+        )
+        AND EXISTS (
+          SELECT 1
+          FROM pg_trigger AS t JOIN pg_class AS c ON c."oid" = t."tgrelid"
+          WHERE NOT t."tgisinternal" AND c."relname" = 'OrderLine'
+            AND t."tgname" = 'bms_order_spreadsheet_sync_order_line'
+        )
+      ) AS ok
+    `;
+    return rows[0]?.ok === true;
+  } catch {
+    // An unreadable catalog is unexpected (pg_catalog is PUBLIC-readable):
+    // never warn spuriously — the CLI diagnostic performs deep verification.
+    return true;
+  }
 }
 
 function parseMappings(raw: unknown): SpreadsheetColumnMapping[] {
@@ -131,9 +173,16 @@ export async function getSpreadsheetSyncManagerData(
     }),
   );
 
-  const [connections, pendingOrders, recentOrders] = await Promise.all([
+  const [connections, pendingOrders, parkedOrders, triggersInstalled, recentOrders] = await Promise.all([
     listAvailableConnections(user, { service: 'spreadsheet', storeId }),
     spreadsheetSyncBacklog(storeId),
+    prisma.$queryRaw<Array<{ count: bigint }>>`
+      SELECT COUNT(DISTINCT queue."orderId")::bigint AS count
+      FROM "OrderSpreadsheetSyncOutbox" AS queue
+      JOIN "Order" AS o ON o."id" = queue."orderId"
+      WHERE queue."parkedAt" IS NOT NULL AND o."storeId" = ${storeId}
+    `,
+    spreadsheetSyncTriggersInstalled(),
     prisma.order.findMany({
       where: { storeId },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
@@ -149,6 +198,8 @@ export async function getSpreadsheetSyncManagerData(
     connections,
     workerEndpointConfigured: workerEndpointConfigured(),
     pendingOrders,
+    parkedOrders: Number(parkedOrders[0]?.count ?? BigInt(0)),
+    triggersInstalled,
     recentOrders: recentOrders.map((o) => ({ id: o.id, code: o.code, orderDate: o.orderDate.toISOString() })),
   };
 }

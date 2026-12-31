@@ -12,6 +12,7 @@ import {
   testDestination,
 } from '../application/commands/save-destination';
 import { retryFailedSync } from '../application/commands/retry-sync';
+import { processSpreadsheetOutboxNow } from '../application/commands/process-now';
 import { countHistoricalOrders, triggerHistoricalSync } from '../application/commands/trigger-historical-sync';
 import { getSpreadsheetSyncManagerData, listManageableSpreadsheetStores } from '../application/queries/get-profile';
 import { getWorkbookWorksheets } from '../application/queries/get-worksheets';
@@ -106,6 +107,18 @@ export const testSpreadsheetDestinationAction = storeAction(
 export const retrySpreadsheetSyncAction = storeAction(
   { permissions: ['orders.spreadsheet.manage'], schema: retrySyncSchema, module: 'orders', action: 'SPREADSHEET_SYNC_RETRY', entityType: 'OrderSpreadsheetDestination' },
   async ({ input, user }) => retryFailedSync(user, input),
+);
+
+/**
+ * Bounded manual drain of the SELECTED store's queue ("Sync queued orders
+ * now"). `orders.spreadsheet.manage` is enforced by the guard AND inside the
+ * command; the store restriction is passed into the worker's claim filter so
+ * a user can never process another store's queue, and the external scheduler
+ * keeps its role for automatic recurring sync.
+ */
+export const processSpreadsheetOutboxNowAction = storeAction(
+  { permissions: ['orders.spreadsheet.manage'], schema: managerDataSchema, module: 'orders', action: 'SPREADSHEET_SYNC_PROCESS_NOW', entityType: 'OrderSpreadsheetSyncOutbox' },
+  async ({ input, user }) => processSpreadsheetOutboxNow(user, input.storeId),
 );
 
 export const countHistoricalOrdersAction = storeAction(
