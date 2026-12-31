@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import userEvent from '@testing-library/user-event';
 
+const tabNav = vi.hoisted(() => ({ search: new URLSearchParams() }));
 const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   push: vi.fn(),
@@ -13,15 +14,28 @@ const mocks = vi.hoisted(() => ({
   archive: vi.fn(),
   restore: vi.fn(),
   remove: vi.fn(),
+  duplicate: vi.fn(),
 }));
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: mocks.refresh, push: mocks.push, back: vi.fn() }) }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: mocks.refresh, push: mocks.push, back: vi.fn() }),
+  // The tab strip derives its selection from the URL. The instance is stable
+  // (like Next's), so the optimistic tab switch survives between renders;
+  // tests render without a query, so the default (first) tab applies.
+  useSearchParams: () => tabNav.search,
+  usePathname: () => '/products/p1',
+}));
 vi.mock('next/link', () => ({
   default: ({ children, href, ...rest }: React.AnchorHTMLAttributes<HTMLAnchorElement> & { children?: React.ReactNode }) => (
     <a href={href} {...rest}>{children}</a>
   ),
 }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/features/catalogue/ui/drafts/duplicate-product', () => ({
+  // The real helper opens a new tab from the click and stores an IndexedDB
+  // draft; here only the call and its arguments matter.
+  duplicateProductToNewTab: (...a: unknown[]) => mocks.duplicate(...a),
+}));
 vi.mock('@/features/catalogue/server/actions', () => ({
   activateProductAction: (...a: unknown[]) => mocks.activate(...a),
   deactivateProductAction: (...a: unknown[]) => mocks.deactivate(...a),
@@ -40,6 +54,8 @@ const baseProps = {
   productId: 'p1',
   productTitle: 'Leather tote',
   status: 'ACTIVE' as const,
+  userId: 'user-1',
+  canCreate: true,
   canEdit: true,
   canEditPricing: true,
   canEditStockPolicy: true,
@@ -57,45 +73,73 @@ const baseProps = {
 const openMenu = async (props = {}) => {
   const user = userEvent.setup();
   render(<ProductDetailActions {...baseProps} {...props} />);
-  await user.click(screen.getByRole('button', { name: /Actions for Leather tote/ }));
+  await user.click(screen.getByRole('button', { name: /More actions for Leather tote/ }));
   await new Promise((resolve) => setTimeout(resolve, 50));
   return user;
 };
 const menuItems = () => screen.queryAllByRole('menuitem').map((node) => node.textContent?.trim());
 
 beforeEach(() => {
-  for (const fn of [mocks.refresh, mocks.push, mocks.activate, mocks.deactivate, mocks.archive, mocks.restore, mocks.remove]) fn.mockReset();
+  for (const fn of [mocks.refresh, mocks.push, mocks.activate, mocks.deactivate, mocks.archive, mocks.restore, mocks.remove, mocks.duplicate]) fn.mockReset();
   for (const fn of [mocks.activate, mocks.deactivate, mocks.archive, mocks.restore, mocks.remove]) fn.mockResolvedValue({ ok: true });
+  mocks.duplicate.mockResolvedValue(undefined);
 });
 afterEach(cleanup);
 
-describe('product detail action menu', () => {
-  it('holds exactly one Edit entry, plus the quick actions and the lifecycle actions', async () => {
-    await openMenu();
+describe('product detail action bar', () => {
+  it('shows Edit, the lifecycle action and Duplicate as primary buttons, and keeps them out of the menu', async () => {
+    const user = userEvent.setup();
+    render(<ProductDetailActions {...baseProps} />);
+    // Edit: exactly one control on the page, a link to the edit form.
+    const edit = screen.getAllByRole('link', { name: /^Edit$/ });
+    expect(edit).toHaveLength(1);
+    expect(edit[0]).toHaveAttribute('href', '/products/p1/edit');
+    // Lifecycle: Deactivate for an active product (products.archive path).
+    expect(screen.getByRole('button', { name: 'Deactivate' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Activate' })).not.toBeInTheDocument();
+    // Duplicate sits in the bar too.
+    expect(screen.getByRole('button', { name: /Duplicate/ })).toBeInTheDocument();
+    // None of the primary actions are menu items any more: the menu keeps the
+    // secondary ones (quick edits, archive, delete).
+    await user.click(screen.getByRole('button', { name: /More actions for Leather tote/ }));
     const items = menuItems();
-    expect(items.filter((item) => item?.includes('Edit product'))).toHaveLength(1);
-    expect(items).toEqual(expect.arrayContaining(['Edit product', 'Classification', 'Pricing', 'Stock policy', 'Deactivate', 'Archive']));
-    // Exactly one Edit control on the page, and it is inside this menu.
-    expect(screen.getAllByRole('menuitem', { name: /Edit product/ })).toHaveLength(1);
+    expect(items).toEqual(expect.arrayContaining(['Classification', 'Pricing', 'Stock policy', 'Archive']));
+    expect(items).not.toContain('Edit product');
+    expect(items).not.toContain('Deactivate');
+    expect(items).not.toContain('Activate');
+    expect(items).not.toContain('Duplicate');
   });
 
-  it('offers Activate for an inactive product and Deactivate for an active one', async () => {
-    await openMenu({ status: 'INACTIVE' });
-    expect(menuItems()).toContain('Activate');
-    expect(menuItems()).not.toContain('Deactivate');
+  it('offers Activate for an inactive product and Restore — only Restore — for an archived one', () => {
+    render(<ProductDetailActions {...baseProps} status="INACTIVE" />);
+    expect(screen.getByRole('button', { name: 'Activate' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Deactivate' })).not.toBeInTheDocument();
+    cleanup();
+    render(<ProductDetailActions {...baseProps} status="ARCHIVED" />);
+    expect(screen.getByRole('button', { name: 'Restore' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Deactivate' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Duplicate/ })).toBeInTheDocument();
   });
 
-  it('offers Restore — and only Restore — for an archived product', async () => {
-    await openMenu({ status: 'ARCHIVED' });
-    expect(menuItems()).toContain('Restore');
-    expect(menuItems()).not.toContain('Archive');
-    expect(menuItems()).not.toContain('Deactivate');
+  it('duplicates through the IndexedDB draft workflow in a new tab, with no server-side copy', async () => {
+    const user = userEvent.setup();
+    render(<ProductDetailActions {...baseProps} />);
+    await user.click(screen.getByRole('button', { name: /Duplicate/ }));
+    await vi.waitFor(() => expect(mocks.duplicate).toHaveBeenCalledTimes(1));
+    expect(mocks.duplicate).toHaveBeenCalledWith(
+      expect.objectContaining({ productId: 'p1', title: 'Leather tote', userId: 'user-1' }),
+    );
+    // No lifecycle/deletion server action ran — duplication stores a draft only.
+    for (const fn of [mocks.activate, mocks.deactivate, mocks.archive, mocks.restore, mocks.remove]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
   });
 
   it('renders nothing at all when the viewer may do none of it', () => {
     render(
       <ProductDetailActions
         {...baseProps}
+        canCreate={false}
         canEdit={false}
         canEditPricing={false}
         canEditStockPolicy={false}
@@ -103,7 +147,8 @@ describe('product detail action menu', () => {
         canRestore={false}
       />,
     );
-    expect(screen.queryByRole('button', { name: /Actions for/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /More actions for/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Duplicate/ })).not.toBeInTheDocument();
   });
 
   it('keeps each quick action behind its own permission', async () => {
@@ -124,8 +169,9 @@ describe('product detail action menu', () => {
   });
 
   it('runs the existing lifecycle action, reports the result and refreshes the page', async () => {
-    const user = await openMenu();
-    await user.click(screen.getByRole('menuitem', { name: /Deactivate/ }));
+    const user = userEvent.setup();
+    render(<ProductDetailActions {...baseProps} />);
+    await user.click(screen.getByRole('button', { name: 'Deactivate' }));
     expect(mocks.deactivate).toHaveBeenCalledWith({ productId: 'p1' });
     await vi.waitFor(() => expect(mocks.refresh).toHaveBeenCalled());
   });
@@ -133,8 +179,9 @@ describe('product detail action menu', () => {
   it('reports a rejected action instead of appearing to do nothing', async () => {
     const { toast } = await import('sonner');
     mocks.deactivate.mockResolvedValue({ ok: false, error: 'Not allowed.' });
-    const user = await openMenu();
-    await user.click(screen.getByRole('menuitem', { name: /Deactivate/ }));
+    const user = userEvent.setup();
+    render(<ProductDetailActions {...baseProps} />);
+    await user.click(screen.getByRole('button', { name: 'Deactivate' }));
     await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith('Not allowed.'));
     expect(mocks.refresh).not.toHaveBeenCalled();
   });
@@ -160,7 +207,7 @@ describe('the server/client boundary', () => {
    */
   it('passes plain values to the action menu, never a trigger function or an element', () => {
     const page = readFileSync(path.resolve(__dirname, '../../src/app/(dashboard)/products/[id]/page.tsx'), 'utf8');
-    const menuCall = page.slice(page.indexOf('<ProductDetailActions'), page.indexOf('<ProductDetailActions') + 1600);
+    const menuCall = page.slice(page.indexOf('<ProductDetailActions'), page.indexOf('<ProductDetailActions') + 2400);
     // No `trigger=` is handed across the boundary any more…
     expect(menuCall).not.toContain('trigger=');
     // …and the three quick-edit dialogs are no longer rendered by the server page.

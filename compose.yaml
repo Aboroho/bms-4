@@ -17,6 +17,14 @@ services:
         # worker count; set only on memory-constrained builders.
         NEXT_BUILD_CPUS: ${NEXT_BUILD_CPUS:-}
     restart: unless-stopped
+    # Root .env passed into the container wholesale. `required: false`
+    # keeps deployments working when the host environment injects variables
+    # another way (e.g. Dokploy environment fields) and no .env file exists
+    # on disk — with a file present it takes effect normally. Explicit
+    # `environment:` entries below ALWAYS override env-file values.
+    env_file:
+      - path: .env
+        required: false
     environment:
       NODE_ENV: production
       # Database (external PostgreSQL; the endpoint must be reachable from
@@ -104,6 +112,9 @@ services:
       MEDIA_S3_SECRET_ACCESS_KEY: ${MEDIA_S3_SECRET_ACCESS_KEY:-}
       MEDIA_S3_SESSION_TOKEN: ${MEDIA_S3_SESSION_TOKEN:-}
       MEDIA_CRON_SECRET: ${MEDIA_CRON_SECRET:-}
+      # Public media domain (anonymous image serving). Empty = feature off;
+      # never falls back to the BMS domain. See docs/operations/deployment-docker.md.
+      MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-}
       # Order spreadsheet sync worker cron secret (>= 32 bytes; route fails closed without it).
       ORDER_SPREADSHEET_SYNC_CRON_SECRET: ${ORDER_SPREADSHEET_SYNC_CRON_SECRET:-}
     # Production publishes NO host port. The app listens on 0.0.0.0:3000

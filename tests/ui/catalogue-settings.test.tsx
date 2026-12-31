@@ -4,7 +4,13 @@ import userEvent from '@testing-library/user-event';
 import { CatalogueSettings } from '@/features/settings/ui/components/catalogue/catalogue-settings';
 import type { CatalogueAttribute, CatalogueBrand, CatalogueCategory } from '@/features/settings/ui/components/catalogue/catalogue-model';
 
-vi.mock('next/navigation', () => ({ useRouter: () => ({ refresh: vi.fn() }), usePathname: () => '/catalogue/setting' }));
+const tabNav = vi.hoisted(() => ({ search: new URLSearchParams() }));
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
+  usePathname: () => '/catalogue/setting',
+  // Stable instance (like Next's), so the optimistic section switch survives.
+  useSearchParams: () => tabNav.search,
+}));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
 vi.mock('@/features/settings/server/actions', () => ({
   createCategoryAction: vi.fn(async () => ({ ok: true, data: { id: 'new', name: 'New' } })),

@@ -13,11 +13,6 @@ const actions = vi.hoisted(() => ({
 
 vi.mock('@/features/media/server/actions', () => actions);
 
-vi.mock('@/features/media/ui/components/media-upload', () => ({
-  uploadMediaFiles: vi.fn(async () => []),
-  uploadImagesToMedia: vi.fn(async () => []),
-}));
-
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 
 const stamp = '2026-01-01T00:00:00.000Z';
@@ -25,7 +20,9 @@ const asset = (id: string, filename: string): MediaAssetDto => ({
   id, folderId: null, filename, originalFilename: filename,
   storageKey: filename, extension: 'png', mimeType: 'image/png',
   sizeBytes: 1024, altText: null, url: `/media/${filename}`,
-  referenceCount: 0, deletedAt: null, createdAt: stamp, updatedAt: stamp,
+  referenceCount: 0,
+  visibility: 'PRIVATE' as const,
+  publicUrl: null, deletedAt: null, createdAt: stamp, updatedAt: stamp,
 });
 
 beforeEach(() => {

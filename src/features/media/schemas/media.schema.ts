@@ -59,6 +59,11 @@ export const updateAssetMetadataSchema = z.object({
   altText: z.string().trim().max(500).nullable(),
 });
 
+export const setAssetVisibilitySchema = z.object({
+  assetId: z.string().trim().min(1).max(64),
+  visibility: z.enum(['PRIVATE', 'PUBLIC']),
+});
+
 export const assetIdsSchema = z.object({
   assetIds: z.array(z.string().trim().min(1).max(64)).min(1).max(200),
 });
@@ -70,6 +75,14 @@ export const folderIdsSchema = z.object({
 export const restoreSchema = z.object({
   assetIds: z.array(z.string().trim().min(1).max(64)).default([]),
   folderIds: z.array(z.string().trim().min(1).max(64)).default([]),
+});
+
+/** ZIP extraction destination + original-handling contract. */
+export const extractArchiveSchema = z.object({
+  assetId: z.string().trim().min(1).max(64),
+  destinationFolderId: z.string().trim().max(64).nullable().default(null),
+  mode: z.enum(['here', 'new', 'existing']),
+  keepOriginal: z.boolean().default(true),
 });
 
 export const importFromUrlSchema = z.object({

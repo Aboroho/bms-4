@@ -620,8 +620,15 @@ export class LocalStorageProvider implements StorageProvider {
       await fs.rename(fromResolved.absolute, toResolved.absolute);
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code !== 'EXDEV') throw error;
-      await this.copyTreeContents(root, fromResolved.absolute, toResolved.absolute, fromPrefix);
-      await this.removeTree(fromResolved.absolute);
+      try {
+        await this.copyTreeContents(root, fromResolved.absolute, toResolved.absolute, fromPrefix);
+        await this.removeTree(fromResolved.absolute);
+      } catch (copyError) {
+        // Cross-device move failed mid-copy: unwind the partial destination
+        // so a retry starts clean and the source stays authoritative.
+        await this.removeTree(toResolved.absolute).catch(() => undefined);
+        throw copyError;
+      }
     }
   }
 

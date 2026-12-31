@@ -134,6 +134,7 @@ const source = (title: string, baseSku: string) => ({
   attributeIds: [],
   attributePriorities: {},
   attributeImages: {},
+  attributeValueSelection: {},
   categoryAttributeValues: {},
   baseCost: null,
   variants: [

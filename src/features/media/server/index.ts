@@ -7,6 +7,7 @@ export { registerExistingMediaFiles } from '../application/register';
 export { rebuildAllMediaReferences } from '../application/references';
 
 export { uploadAssetBuffer, importAssetFromUrl } from '../application/assets';
+export { extractMediaArchive, planArchiveExtraction } from '../application/archive';
 export { moveMediaAssets } from '../application/assets';
 export { createMediaFolder, renameMediaFolder } from '../application/folders';
 export { renameMediaAsset } from '../application/assets';
@@ -19,7 +20,16 @@ export {
   syncSiteReferences,
 } from '../application/references';
 export { migrateMediaProvider, purgeExpiredRecycleBin } from '../application/migrate';
-export { serveMediaKey } from '../application/serving';
+export { serveMediaKey, servePublicMediaAsset, getMediaPublicUrlResolution } from '../application/serving';
+export { setMediaAssetVisibility } from '../application/assets';
+export { resolvePublicMediaUrls, rewriteManagedImagesInHtml } from '../application/public-media';
+export {
+  publicMediaUrlForAsset,
+  isPublicMediaHost,
+  normalizeRequestHost,
+  resolveMediaPublicBaseUrl,
+} from '../domain/public-url';
+export type { MediaPublicUrlConfig, MediaPublicUrlResolution } from '../domain/public-url';
 export { toAssetDto } from '../application/library';
 export type { MediaAssetDto, MediaFolderDto } from '../application/context';
 // Pure URL/key helpers (domain rules) — used by the approvals media

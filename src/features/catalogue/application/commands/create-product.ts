@@ -5,7 +5,7 @@ import { CACHE_DOMAINS, invalidateCacheDomainsAfterCommit } from '@/lib/cache';
 import { attributeImageCandidates, resolveVariantImageDetailed } from '@/features/catalogue/domain/image-inheritance';
 import { slugifyProductTitle } from '@/features/catalogue/domain/slug';
 import { withTransaction, isUniqueConstraintError } from '@/lib/db-utils';
-import { allocateUniqueVariantBarcode, assertValidEan13, isBarcodeUniqueConflict } from '@/lib/barcode';
+import { allocateUniqueVariantBarcode, assertValidEan13, claimSellableBarcode, isBarcodeAvailable, isBarcodeUniqueConflict } from '@/lib/barcode';
 import { ConflictError, DomainError, ValidationError } from '@/lib/errors';
 import { recordActivity } from '@/lib/activity';
 import { getMediaContext } from '@/features/media/server';
@@ -126,6 +126,31 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         await tx.productTag.createMany({ data: tags.map((label) => ({ productId: product.id, label })) });
       }
 
+      /*
+       * The product's selected attribute values — the persisted generation
+       * subset the edit form restores and regenerates from. Rows exist for
+       * every globally active value of the axis (they carry the per-value
+       * photos); only the selected ones participate in generation. Callers
+       * that do not send a selection (import, older API clients) get their
+       * subset derived from the variants they actually submit, below — the
+       * same rule the migration used for existing products.
+       */
+      const selectionInput = input.attributeSelections ?? [];
+      const selectionByAttribute = new Map<string, Set<string>>();
+      for (const entry of selectionInput) {
+        const axis = attributes.find((attribute) => attribute.id === entry.attributeId);
+        if (!axis) throw new ValidationError('One or more attribute selections are invalid.', { attributeSelections: ['One or more attribute selections are invalid.'] });
+        const known = new Set(axis.values.map((value) => value.id));
+        const chosen = new Set<string>();
+        for (const valueId of entry.valueIds) {
+          if (!known.has(valueId)) {
+            throw new ValidationError('One or more attribute selections are invalid.', { attributeSelections: ['One or more attribute selections are invalid.'] });
+          }
+          chosen.add(valueId);
+        }
+        selectionByAttribute.set(entry.attributeId, chosen);
+      }
+
       // Attribute axes for variant products
       const productAttributeRows = new Map<string, string>();
       const priorityByAttribute = new Map((input.attributePriorities ?? []).map((entry) => [entry.attributeId, entry.imagePriority]));
@@ -142,11 +167,18 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
         /*
          * The axis' allowed values become rows on the product attribute. They
          * are what an attribute-level photo hangs off, so creating them here
-         * means a newly added axis can carry a picture immediately.
+         * means a newly added axis can carry a picture immediately. `selected`
+         * marks the generation subset; rows are created for every active value
+         * so a photo can attach to an unselected value too.
          */
         if (attribute.values.length > 0) {
+          const chosen = selectionByAttribute.get(attribute.id);
           await tx.productAttributeValue.createMany({
-            data: attribute.values.map((value) => ({ productAttributeId: row.id, attributeValueId: value.id })),
+            data: attribute.values.map((value) => ({
+              productAttributeId: row.id,
+              attributeValueId: value.id,
+              ...(chosen ? { selected: chosen.has(value.id) } : {}),
+            })),
           });
         }
       }
@@ -160,7 +192,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
          * allocated one, exactly as before.
          */
         const barcode = await resolveSellableBarcode(tx, input.barcode);
-        await tx.stockItem.create({
+        const regularItem = await tx.stockItem.create({
           data: {
             sku: input.baseSku,
             barcode,
@@ -175,7 +207,11 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
             lowStockThreshold: input.lowStockThreshold ?? null,
             currentCost: mayEditCosts ? decOrNull(input.baseCost ?? input.variants[0]?.cost) : null,
           },
+          select: { id: true },
         });
+        // Authoritative race-safe claim: a manual barcode loses here if another
+        // transaction took it between the pre-check and this insert.
+        await claimSellableBarcode(tx, barcode, regularItem.id, input.barcode ? 'MANUAL' : 'AUTO');
       } else {
         if (input.variants.length > MAX_VARIANTS_PER_PRODUCT) throw new ValidationError(`A product may not exceed ${MAX_VARIANTS_PER_PRODUCT} variants.`);
         // A variant product with no attribute axes always owns one Default variant.
@@ -233,7 +269,7 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
             { sellingPrice: input.sellingPrice, discountPrice: input.discountPrice },
             { sellingPrice: variantInput.sellingPrice, discountPrice: variantInput.discountPrice, discountDisabled: variantInput.discountDisabled },
           );
-          await tx.stockItem.create({
+          const variantItem = await tx.stockItem.create({
             data: {
               sku: variantInput.sku,
               barcode,
@@ -253,9 +289,36 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
               lowStockThreshold: variantInput.lowStockThreshold ?? input.lowStockThreshold ?? null,
               currentCost: mayEditCosts ? decOrNull(variantInput.cost) : null,
             },
+            select: { id: true },
           });
+          await claimSellableBarcode(tx, barcode, variantItem.id, variantInput.barcode ? 'MANUAL' : 'AUTO');
+        }
+
+      /*
+       * Persisted attribute-value selection when the caller did not send one:
+       * the subset the submitted variants actually use — the same rule the
+       * migration applied to existing products. With an explicit selection the
+       * rows above already carry it (variant values are inside it; a variant
+       * value outside the selection is force-selected here because a real
+       * variant must remain regenerable).
+       */
+      const usedByVariants = new Map<string, Set<string>>();
+      for (const variantInput of variantInputs) {
+        for (const [attributeId, valueId] of Object.entries(variantInput.attributeValueIds ?? {})) {
+          if (!usedByVariants.has(attributeId)) usedByVariants.set(attributeId, new Set());
+          usedByVariants.get(attributeId)!.add(valueId);
         }
       }
+      for (const [attributeId, rowId] of productAttributeRows) {
+        const used = usedByVariants.get(attributeId);
+        if (!used || used.size === 0) continue;
+        await tx.productAttributeValue.updateMany({
+          where: { productAttributeId: rowId, attributeValueId: { in: [...used] } },
+          data: { selected: true },
+        });
+      }
+      }
+
 
       await syncProductReferences(tx, product.id, (await getMediaContext()).urlConfig);
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: product.id } });
@@ -271,8 +334,11 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
     });
         } catch (e) {
           lastBarcodeError = e;
-          if (!isBarcodeUniqueConflict(e) || attempt === 4) throw e;
-          // Barcode collision (rare race) — sequence advanced; retry with a fresh allocation.
+          // A validation rejection (bad or duplicate MANUAL barcode) is
+          // deterministic — retrying the same input cannot succeed. Only an
+          // automatic-allocation collision (rare sequence race) retries with
+          // a fresh allocation.
+          if (!isBarcodeUniqueConflict(e) || e instanceof ValidationError || attempt === 4) throw e;
         }
       }
       throw lastBarcodeError;
@@ -288,11 +354,13 @@ export async function createProduct(user: SessionUser, input: CreateProductInput
  * The barcode a sellable item is created with.
  *
  * Without a supplied value this allocates a brand-new one — the behaviour
- * ordinary product creation and browser duplication have always had. With a
- * supplied value (only product import sends one) it is accepted only after
- * server-side validation: it must be a structurally valid EAN-13 and must not
- * already be used by another stock item or variant. A conflict is reported,
- * never silently overwritten.
+ * ordinary product creation, the manual barcode form and browser duplication
+ * all share. With a supplied value (import, or a manually typed barcode) it is
+ * accepted only after server-side validation: it must be a structurally valid
+ * EAN-13 and must not already be used by another sellable item. The check
+ * here is a fast, friendly pre-check; the authoritative race-safe decision is
+ * the registry claim (`claimSellableBarcode`) in the same transaction that
+ * writes the item, so a barcode taken concurrently still loses.
  */
 export async function resolveSellableBarcode(tx: Tx, supplied?: string | null): Promise<string> {
   const candidate = typeof supplied === 'string' ? supplied.trim() : '';
@@ -304,11 +372,7 @@ export async function resolveSellableBarcode(tx: Tx, supplied?: string | null): 
       barcode: ['A barcode must be 13 digits with a valid check digit.'],
     });
   }
-  const [stockItem, variant] = await Promise.all([
-    tx.stockItem.findFirst({ where: { barcode: candidate }, select: { id: true } }),
-    tx.productVariant.findFirst({ where: { barcode: candidate }, select: { id: true } }),
-  ]);
-  if (stockItem || variant) {
+  if (!(await isBarcodeAvailable(tx, candidate))) {
     throw new ValidationError(`The barcode ${candidate} is already used by another item.`, {
       barcode: ['That barcode is already used by another item.'],
     });
@@ -318,11 +382,14 @@ export async function resolveSellableBarcode(tx: Tx, supplied?: string | null): 
 
 export async function nextSellableBarcode(tx: Tx): Promise<string> {
   return allocateUniqueVariantBarcode(tx, async (barcode) => {
-    const [stockItem, variant] = await Promise.all([
+    // The registry is the authoritative index; the per-table unique
+    // constraints remain as defence in depth for any registry gap.
+    const [owner, stockItem, variant] = await Promise.all([
+      tx.barcodeRegistry.findUnique({ where: { barcode }, select: { stockItemId: true } }),
       tx.stockItem.findFirst({ where: { barcode }, select: { id: true } }),
       tx.productVariant.findFirst({ where: { barcode }, select: { id: true } }),
     ]);
-    return Boolean(stockItem || variant);
+    return Boolean(owner || stockItem || variant);
   });
 }
 

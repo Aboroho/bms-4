@@ -90,6 +90,12 @@ export type MediaListing = {
   error: string | null;
   mode: 'folder' | 'search' | 'recycle';
   reload: () => Promise<void>;
+  /** Recycle-bin pagination: appends the next page (no-op elsewhere). */
+  loadMoreRecycle: () => Promise<void>;
+  /** True while a recycle-bin page fetch is in flight. */
+  loadingMoreRecycle: boolean;
+  /** Another recycle-bin page exists. */
+  recycleHasMore: boolean;
 };
 
 /**
@@ -106,6 +112,9 @@ export function useMediaListing(params: MediaListingParams): MediaListing {
   const [breadcrumbs, setBreadcrumbs] = React.useState<MediaBreadcrumb[]>([{ id: null, name: 'All files' }]);
   const [tree, setTree] = React.useState<MediaFolderDto[]>([]);
   const [recycleEntries, setRecycleEntries] = React.useState<MediaRecycleEntry[]>([]);
+  const [recycleCursor, setRecycleCursor] = React.useState<string | null>(null);
+  const [recycleHasMore, setRecycleHasMore] = React.useState(false);
+  const [loadingMoreRecycle, setLoadingMoreRecycle] = React.useState(false);
   const [loading, setLoading] = React.useState(true);
   const [refreshing, setRefreshing] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
@@ -143,6 +152,8 @@ export function useMediaListing(params: MediaListingParams): MediaListing {
       setAssets([]);
       setFolders([]);
       setRecycleEntries(res.data.entries);
+      setRecycleCursor(res.data.nextBefore);
+      setRecycleHasMore(Boolean(res.data.nextBefore));
       return;
     }
     const effectiveRecent = recent && !query;
@@ -190,7 +201,28 @@ export function useMediaListing(params: MediaListingParams): MediaListing {
     void reload({ initial: true });
   }, [reload]);
 
+  /** Appends the next recycle-bin page (cursor-based, stale-safe). */
+  const loadMoreRecycle = React.useCallback(async () => {
+    if (!recycle || !recycleCursor || loadingMoreRecycle) return;
+    const seq = seqRef.current;
+    setLoadingMoreRecycle(true);
+    try {
+      const res = await listRecycleBinAction({ before: recycleCursor });
+      if (seqRef.current !== seq) return;
+      if (res.ok) {
+        setRecycleEntries((prev) => [...prev, ...res.data.entries]);
+        setRecycleCursor(res.data.nextBefore);
+        setRecycleHasMore(Boolean(res.data.nextBefore));
+      }
+    } finally {
+      setLoadingMoreRecycle(false);
+    }
+  }, [recycle, recycleCursor, loadingMoreRecycle]);
+
   return {
+    loadMoreRecycle,
+    loadingMoreRecycle,
+    recycleHasMore,
     folders,
     assets,
     breadcrumbs,

@@ -14,6 +14,17 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
+import { manualBarcodeFieldError } from '@/lib/barcode-format';
 import { FormSection } from '@/features/catalogue/ui/components/form-section';
 import { Switch } from '@/components/ui/switch';
 import { FieldRow, FormField } from '@/components/shared/form-field';
@@ -63,6 +74,15 @@ const formSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title'),
   slug: z.string().trim().max(180).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$|^$/, 'Lowercase letters, numbers and single dashes'),
   baseSku: z.string().trim().min(2, 'Enter a base SKU'),
+  /**
+   * Manual barcode for the REGULAR product's stock item. Kept as a string —
+   * never a number. Blank means "generate automatically" on create and
+   * "keep the assigned barcode" on edit; a value is validated here for a
+   * useful early error and re-validated server-side (format, check digit,
+   * cross-table uniqueness). Changing an assigned barcode asks for
+   * confirmation before the save goes through.
+   */
+  barcode: z.string().trim().max(13),
   productType: z.enum(['REGULAR', 'VARIANT']),
   categoryId: z.string().min(1, 'Choose a category'),
   brandId: z.string(),
@@ -95,6 +115,8 @@ export type ProductFormInitial = {
   title: string;
   slug?: string;
   baseSku: string;
+  /** The REGULAR product's assigned stock-item barcode (edit only; null when none). */
+  barcode?: string | null;
   productType: 'REGULAR' | 'VARIANT';
   categoryId: string;
   brandId: string;
@@ -110,6 +132,8 @@ export type ProductFormInitial = {
   seoTitle: string;
   seoDescription: string;
   attributeIds: string[];
+  /** The persisted per-attribute value selection (exact generation subset). */
+  attributeValueSelection?: Record<string, string[]>;
   /** Product-specific image priority per attribute (lower wins). */
   attributePriorities?: Record<string, number>;
   /** attributeValueId -> photo, restored when editing an existing product. */
@@ -244,7 +268,28 @@ export function ProductForm({
    * unchanged from before.
    */
   const [attributeImages, setAttributeImages] = React.useState<Record<string, string>>(initial.attributeImages ?? {});
-  const [variants, setVariants] = React.useState<VariantRow[]>(initial.variants);
+  const [variants, setVariants] = React.useState<VariantRow[]>(initial.variants.filter((row) => !row.hidden));
+  /*
+   * Hidden variants: deselected while carrying an assigned barcode. They stay
+   * out of the payload (so the server keeps them hidden) and render in the
+   * matrix's collapsed hidden section; restoring moves a row back into the
+   * payload with its original identity.
+   */
+  const [hiddenVariants, setHiddenVariants] = React.useState<VariantRow[]>(initial.variants.filter((row) => row.hidden));
+  /*
+   * The persisted per-attribute value selection (generation subset), kept in
+   * sync with the matrix via onSelectionChange so a save persists the exact
+   * choices — including values selected but not yet used by any variant.
+   */
+  const [attributeValueSelection, setAttributeValueSelection] = React.useState<Record<string, string[]>>(initial.attributeValueSelection ?? {});
+  /* Field-level barcode error surfaced by the server (form has no RHF key for it). */
+  const [barcodeError, setBarcodeError] = React.useState<string | undefined>();
+  /*
+   * Barcode replacements pending confirmation: collected at submit time and
+   * shown old -> new before the save proceeds. A normal Save never silently
+   * changes an assigned barcode.
+   */
+  const [barcodeChange, setBarcodeChange] = React.useState<Array<{ label: string; from: string; to: string }> | null>(null);
   /* Explicit primary + ordered gallery. Never auto-derived from each other. */
   const [primaryImage, setPrimaryImage] = React.useState<string | null>(initial.primaryImage ?? null);
   const [images, setImages] = React.useState<Array<{ url: string; alt?: string | null }>>(initial.images);
@@ -274,6 +319,7 @@ export function ProductForm({
       title: initial.title,
       slug: initial.slug ?? '',
       baseSku: initial.baseSku,
+      barcode: initial.barcode ?? '',
       productType: initial.productType,
       categoryId: initial.categoryId,
       brandId: initial.brandId || 'none',
@@ -351,6 +397,7 @@ export function ProductForm({
   const tagsKey = JSON.stringify(tags);
   const attributeIdsKey = JSON.stringify(attributeIds);
   const attributeImagesKey = JSON.stringify(attributeImages);
+  const attributeValueSelectionKey = JSON.stringify(attributeValueSelection);
   const categoryAttributeValuesKey = JSON.stringify(categoryAttributeValues);
   const variantsKey = JSON.stringify(variants);
 
@@ -371,6 +418,7 @@ export function ProductForm({
     attributeIds,
     attributePriorities,
     attributeImages,
+    attributeValueSelection,
     categoryAttributeValues,
     sizeGuideOverride,
     variants,
@@ -384,6 +432,7 @@ export function ProductForm({
       attributeIds,
       attributePriorities,
       attributeImages,
+      attributeValueSelection,
       categoryAttributeValues,
       sizeGuideOverride,
       variants,
@@ -450,6 +499,7 @@ export function ProductForm({
         attributeIds,
         attributePriorities,
         attributeImages,
+        attributeValueSelection,
         categoryAttributeValues,
         sizeGuideOverride: sizeGuideOverride ? { title: sizeGuideOverride.title ?? null, notes: sizeGuideOverride.notes ?? null, chart: sizeGuideOverride.chart } : null,
         variants: variants.map((row) => ({
@@ -488,6 +538,7 @@ export function ProductForm({
     tagsKey,
     attributeIdsKey,
     attributeImagesKey,
+    attributeValueSelectionKey,
     categoryAttributeValuesKey,
     variantsKey,
   ]);
@@ -525,11 +576,29 @@ export function ProductForm({
     setAttributeIds((previous) => (previous.includes(attributeId) ? previous.filter((id) => id !== attributeId) : [...previous, attributeId]));
   };
 
+  /** Restore a hidden variant: same row identity, back into the save payload. */
+  const restoreVariant = (key: string) => {
+    const row = hiddenVariants.find((entry) => entry.key === key);
+    if (!row) return;
+    setHiddenVariants((current) => current.filter((entry) => entry.key !== key));
+    setVariants((current) => [...current, { ...row, hidden: false, isActive: true }]);
+    // The row's values must be part of the persisted selection again.
+    setAttributeValueSelection((previous) => {
+      const next = { ...previous };
+      for (const [attributeId, valueId] of Object.entries(row.attributeValueIds)) {
+        next[attributeId] = Array.from(new Set([...(next[attributeId] ?? []), valueId]));
+      }
+      return next;
+    });
+    toast.info(`“${row.label || row.sku}” restored — save to apply. Its id, barcode and stock item are unchanged.`);
+  };
+
   const numberOrNull = (value: string) => (value.trim() === '' ? null : Number(value));
 
   const onSubmit = form.handleSubmit(async (values) => {
     setServerError(null);
     setVariantError(undefined);
+    setBarcodeError(undefined);
     setShortDescriptionError(undefined);
     if (values.productType === 'VARIANT' && selectedAxes.length > 0 && variants.length === 0) {
       setVariantError('Generate variants from your selected options.');
@@ -546,6 +615,54 @@ export function ProductForm({
       goToSection('descriptions');
       return;
     }
+    // Manual barcode pre-flight: a useful field-level error before the server
+    // sees anything. Empty always passes — blank means auto-generate (create)
+    // or keep-assigned (edit).
+    {
+      const regularError = manualBarcodeFieldError(values.barcode);
+      if (regularError) {
+        setBarcodeError(regularError);
+        toast.error(regularError);
+        goToSection('basic');
+        return;
+      }
+      for (const row of variants) {
+        const rowError = manualBarcodeFieldError(row.barcode ?? '');
+        if (rowError) {
+          setVariantError(`Variant "${row.label || row.sku}": ${rowError}`);
+          goToSection('variants');
+          return;
+        }
+      }
+    }
+    /*
+     * Changing an ASSIGNED barcode is sensitive — printed labels and physical
+     * stickers may still carry the old code. Collect every replacement (the
+     * regular item and each saved variant) and require an explicit
+     * confirmation showing old -> new before the save proceeds. Unchanged or
+     * empty fields never trigger it, and the server re-validates everything.
+     */
+    const replacements: Array<{ label: string; from: string; to: string }> = [];
+    const regularBarcode = values.barcode.trim();
+    if (isEdit && initial.barcode && regularBarcode && regularBarcode !== initial.barcode) {
+      replacements.push({ label: 'Product barcode', from: initial.barcode, to: regularBarcode });
+    }
+    for (const row of variants) {
+      const original = initial.variants.find((entry) => entry.id === row.id)?.barcode ?? null;
+      const current = row.barcode?.trim() ?? '';
+      if (row.id && original && current && current !== original) {
+        replacements.push({ label: row.label || row.sku, from: original, to: current });
+      }
+    }
+    if (replacements.length > 0) {
+      setBarcodeChange(replacements);
+      return;
+    }
+    await doSubmit(values);
+  });
+
+  /** The actual save, run directly or after the barcode-change confirmation. */
+  const doSubmit = async (values: FormValues) => {
     const variantPayload =
       values.productType === 'VARIANT'
         ? variants.length > 0
@@ -557,6 +674,12 @@ export function ProductForm({
               sku: row.sku,
               label: row.label,
               attributeValueIds: row.attributeValueIds,
+              /*
+               * Manual barcode, kept a string. Empty/undefined means
+               * "generate" for new rows and "keep the assigned barcode" for
+               * saved rows — clearing a field never erases a barcode.
+               */
+              barcode: row.barcode?.trim() || undefined,
               /*
                * Empty means inherit, so null is sent — never a copy of the
                * product price, which would silently become an override and stop
@@ -647,6 +770,18 @@ export function ProductForm({
       attributePriorities: attributeIds
         .filter((attributeId) => attributePriorities[attributeId] !== undefined)
         .map((attributeId) => ({ attributeId, imagePriority: attributePriorities[attributeId] })),
+      // The REGULAR product's manual barcode; empty means auto/keep. Variant
+      // products carry their barcodes per row instead.
+      ...(values.productType === 'REGULAR' && values.barcode.trim() ? { barcode: values.barcode.trim() } : {}),
+      // The persisted per-attribute selection subset (generation inputs).
+      ...(values.productType === 'VARIANT' && attributeIds.length > 0
+        ? {
+            attributeSelections: attributeIds.map((attributeId) => ({
+              attributeId,
+              valueIds: attributeValueSelection[attributeId] ?? [],
+            })),
+          }
+        : {}),
       attributeIds,
       /*
        * Attribute photos are sent ONLY for attributes that support images —
@@ -687,9 +822,12 @@ export function ProductForm({
       for (const [field, messages] of Object.entries(result.fieldErrors)) {
         if (field in form.getValues()) {
           formFields[field] = messages;
-        } else if (field === 'variants') {
+        } else if (field === 'variants' || field === 'attributeSelections') {
           setVariantError(messages[0]);
           goToSection('variants');
+        } else if (field === 'barcode') {
+          setBarcodeError(messages[0]);
+          goToSection('basic');
         } else if (field === 'shortDescriptionContent' || field === 'shortDescription') {
           setShortDescriptionError(messages[0]);
           goToSection('descriptions');
@@ -702,7 +840,7 @@ export function ProductForm({
       applyServerFieldErrors(form, formFields);
       if (Object.keys(formFields).length > 0) toast.error(formFields[Object.keys(formFields)[0]][0]);
     }
-  }, focusOnInvalid(form));
+  };
 
   const errorEntries = Object.entries(form.formState.errors).filter(([field]) => field !== 'variants');
   const FIELD_LABELS: Record<string, string> = {
@@ -729,6 +867,48 @@ export function ProductForm({
   return (
     <form onSubmit={onSubmit} className={`mx-auto max-w-5xl space-y-5 ${FORM_ACTION_BAR_SPACE_ALWAYS}`} noValidate>
       {serverError ? <FormBanner title="Could not save product" description={serverError} /> : null}
+      {/*
+        Confirmation for changing ASSIGNED barcodes. Shown only when a saved
+        barcode is actually being replaced; lists every old -> new pair. The
+        server re-validates the replacement (format, check digit, uniqueness)
+        regardless of this dialog.
+      */}
+      <AlertDialog open={barcodeChange !== null} onOpenChange={(open) => { if (!open) setBarcodeChange(null); }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Change barcode?</AlertDialogTitle>
+            <AlertDialogDescription>
+              You are about to change an assigned barcode. Previously printed labels and physical
+              barcode stickers may still show the old code — scanners will no longer find the item
+              by it. The old value stops working immediately on save.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul className="space-y-1.5 rounded-md border p-2.5 text-sm">
+            {barcodeChange?.map((replacement) => (
+              <li key={`${replacement.from}->${replacement.to}`} className="flex flex-wrap items-center gap-2">
+                <span className="min-w-0 flex-1 truncate font-medium">{replacement.label}</span>
+                <span className="font-mono text-xs tabular-nums text-muted-foreground line-through">{replacement.from}</span>
+                <span aria-hidden className="text-xs text-muted-foreground">→</span>
+                <span className="font-mono text-xs tabular-nums text-foreground">{replacement.to}</span>
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep old barcode</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={(event) => {
+                event.preventDefault();
+                setBarcodeChange(null);
+                void form.handleSubmit(async (values) => {
+                  await doSubmit(values);
+                })();
+              }}
+            >
+              Change barcode and save
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       {draftEnabled && draft ? (
         <div className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-sky-500/30 bg-sky-500/5 p-3">
           <div className="min-w-0">
@@ -830,6 +1010,32 @@ export function ProductForm({
               <FormField id="baseSku" label="Base SKU" required error={form.formState.errors.baseSku?.message}>
                 <Input id="baseSku" className="font-mono uppercase" {...form.register('baseSku')} />
               </FormField>
+              {productType === 'REGULAR' ? (
+                <FormField
+                  id="barcode"
+                  label="Barcode (EAN-13)"
+                  error={barcodeError ?? form.formState.errors.barcode?.message}
+                  className="col-span-full sm:col-span-1"
+                  hint={
+                    isEdit && initial.barcode
+                      ? 'Assigned — leave unchanged to keep it, or replace it (a confirmation will ask before saving).'
+                      : 'Optional. Leave blank and one is generated automatically when you save.'
+                  }
+                >
+                  <Input
+                    id="barcode"
+                    inputMode="numeric"
+                    className="font-mono tabular-nums"
+                    placeholder="13 digits"
+                    value={form.watch('barcode')}
+                    onChange={(event) => {
+                      // Digits only, capped at 13 — the value stays a string.
+                      const digits = event.target.value.replace(/\D/g, '').slice(0, 13);
+                      form.setValue('barcode', digits, { shouldDirty: true, shouldValidate: true });
+                    }}
+                  />
+                </FormField>
+              ) : null}
               <FormField id="categoryId" label="Category" required error={form.formState.errors.categoryId?.message}>
                 <Select value={categoryId} onValueChange={(value) => form.setValue('categoryId', value, { shouldValidate: true })}>
                   <SelectTrigger id="categoryId">
@@ -948,6 +1154,10 @@ export function ProductForm({
                   attributeImages={attributeImages}
                   productImage={primaryImage ?? images[0]?.url ?? null}
                   initialRows={variants}
+                  hiddenRows={hiddenVariants}
+                  initialSelection={Object.keys(initial.attributeValueSelection ?? {}).length > 0 ? initial.attributeValueSelection : undefined}
+                  onSelectionChange={setAttributeValueSelection}
+                  onRestoreHidden={(row) => setHiddenVariants((current) => current.filter((entry) => entry.key !== row.key))}
                   onChange={(rows) => {
                     setVariants(rows);
                     setVariantError(undefined);

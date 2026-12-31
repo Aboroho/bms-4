@@ -1,5 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
+
+import { searchParamsRecordToURLSearchParams, urlWithQuery } from '@/lib/url-params';
 import { Store as StoreIcon } from 'lucide-react';
 
 import { PageHeader } from '@/components/shared/page-header';
@@ -29,11 +31,25 @@ const VIEW_LABELS: Record<ViewKey, string> = { active: 'Active', inactive: 'Inac
 export default async function StoresAdminPage({
   searchParams,
 }: {
-  searchParams: Promise<{ view?: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const viewer = await requirePermission('stores.manage');
   const params = await searchParams;
-  const view: ViewKey = params.view === 'inactive' || params.view === 'deleted' ? params.view : 'active';
+  const rawView = Array.isArray(params.view) ? params.view[0] : params.view;
+  const view: ViewKey = rawView === 'inactive' || rawView === 'deleted' ? rawView : 'active';
+  /*
+   * View hrefs keep every other query parameter (the view tab is view state of
+   * this page) and the Links REPLACE the current history entry instead of
+   * pushing one. The established shape stays: the active view has no `view`
+   * parameter at all, so `/admin/stores` remains the canonical active URL.
+   */
+  const viewParams = searchParamsRecordToURLSearchParams(params);
+  viewParams.delete('view');
+  const viewHref = (key: ViewKey) => {
+    const search = new URLSearchParams(viewParams);
+    if (key !== 'active') search.set('view', key);
+    return urlWithQuery('/admin/stores', search);
+  };
   const stores = await listManagedStores(viewer);
 
   const rows: ManagedStoreRow[] = stores[view];
@@ -155,7 +171,9 @@ export default async function StoresAdminPage({
         {(Object.keys(VIEW_LABELS) as ViewKey[]).map((key) => (
           <Link
             key={key}
-            href={key === 'active' ? '/admin/stores' : `/admin/stores?view=${key}`}
+            href={viewHref(key)}
+            replace
+            scroll={false}
             aria-current={view === key ? 'page' : undefined}
             className={cn(
               'shrink-0 rounded-lg px-3 py-2 text-sm font-medium transition-colors',

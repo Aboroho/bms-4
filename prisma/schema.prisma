@@ -686,6 +686,25 @@ model BarcodeSequence {
   counter Int
 }
 
+/// Race-safe registry of every barcode in circulation.
+///
+/// ProductVariant.barcode and StockItem.barcode carry per-table unique
+/// constraints, so "not in either table" cannot be checked atomically across
+/// both. Every barcode write therefore claims its value here, in the same
+/// transaction that writes the item: the primary key makes a duplicate claim
+/// fail at insert time, closing the check-then-insert race between a manual
+/// entry and an automatic allocation. A variant and its linked stock item are
+/// ONE sellable identity and share a single registry row (keyed by the stock
+/// item). Deleting the stock item frees the barcode for reuse.
+model BarcodeRegistry {
+  barcode     String    @id @db.Char(13)
+  stockItemId String    @unique
+  stockItem   StockItem @relation(fields: [stockItemId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([stockItemId])
+}
+
 // Ecommerce storefronts (kept separate from shared catalogue and operations)
 // ---------------------------------------------------------------------------
 
@@ -1560,6 +1579,12 @@ model ProductAttributeValue {
   /// Variants inherit it when they have no image of their own, in the order
   /// variant image -> attribute image -> product image.
   imageUrl           String?          @db.VarChar(1000)
+  /// Whether the product's variant generation currently includes this value.
+  /// Rows exist for every globally active value of the axis (they carry the
+  /// per-value photos); `selected` is the persisted generation subset the form
+  /// restores and regenerates from. Unselected rows keep their photos and any
+  /// variant references.
+  selected           Boolean          @default(false)
 
   @@unique([productAttributeId, attributeValueId])
   @@index([attributeValueId])
@@ -1570,8 +1595,14 @@ model ProductVariant {
   productId         String
   product           Product                   @relation(fields: [productId], references: [id], onDelete: Cascade)
   sku               String                    @unique @db.VarChar(80)
-  /// Internal EAN-13-compatible barcode (13 numeric chars, incl. check digit). Immutable after assignment.
+  /// Internal EAN-13-compatible barcode (13 numeric chars, incl. check digit). Editable through the
+  /// product form with validation; always identical to the linked stock item's barcode.
   barcode           String?                   @unique @db.Char(13)
+  /// When the variant was hidden (deselected while carrying an assigned barcode).
+  /// A hidden variant keeps its id, barcode, stock item and history — it only
+  /// stops being selectable/sellable, and its combination is never regenerated
+  /// as a new variant. Null = a normal (visible) variant.
+  hiddenAt          DateTime?                 @db.Timestamptz(3)
   label             String                    @db.VarChar(200)
   /// Variant-level selling-price override. Null means "inherit the product's
   /// base selling price" — see domain/pricing.ts.
@@ -1615,7 +1646,8 @@ model ProductVariantAttribute {
 model StockItem {
   id                String          @id @default(cuid())
   sku               String          @unique @db.VarChar(80)
-  /// Internal EAN-13 barcode (13 numeric chars). Immutable; unique across all sellable items/outlets.
+  /// Internal EAN-13 barcode (13 numeric chars). Unique across all sellable items/outlets;
+  /// editable through the product form with validation. Mirrored in BarcodeRegistry.
   barcode           String?         @unique @db.Char(13)
   productId         String
   product           Product         @relation(fields: [productId], references: [id])
@@ -1652,6 +1684,8 @@ model StockItem {
 
   @@index([productId])
   @@index([isActive])
+  /// The barcode-registry row claiming this item's barcode (one sellable identity, one row).
+  barcodeRegistry   BarcodeRegistry?
 }
 
 // ---------------------------------------------------------------------------
@@ -3609,6 +3643,14 @@ model MediaFolder {
 /// records which backend physically holds the object. Rows are the
 /// authoritative catalogue — storage is never discovered by scanning alone
 /// (scanning only seeds rows via the register/backfill flow).
+/// Anonymous public serving is opt-in per asset: only PUBLIC image assets
+/// are reachable through the dedicated public media route on the configured
+/// public media hostname; everything else stays behind BMS authentication.
+enum MediaVisibility {
+  PRIVATE
+  PUBLIC
+}
+
 model MediaAsset {
   id               String               @id @default(cuid())
   folderId         String?
@@ -3622,6 +3664,7 @@ model MediaAsset {
   checksum         String               @db.VarChar(64)
   altText          String?              @db.VarChar(500)
   storageProvider  MediaStorageProvider @default(LOCAL)
+  visibility       MediaVisibility      @default(PRIVATE)
   deletedAt        DateTime?            @db.Timestamptz(3)
   deletedById      String?              @db.VarChar(64)
   createdById      String?              @db.VarChar(64)

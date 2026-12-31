@@ -277,8 +277,14 @@ export function isTextExtension(extension: string): boolean {
 export const ZIP_OFFICE_EXTENSIONS: Record<string, string> = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.sheet',
+  // The OOXML presentation MIME — not the spreadsheet one this mapping
+  // historically carried, which made valid PPTX files fail validation.
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
 };
+
+/** Generic ZIP archives (distinct from the ZIP-based OOXML office files). */
+export const ZIP_ARCHIVE_MIME = 'application/zip';
+export const ZIP_ARCHIVE_EXTENSION = 'zip';
 
 /** Legacy OLE office extensions and their canonical MIME types. */
 export const OLE_OFFICE_MIME: Record<string, string> = {

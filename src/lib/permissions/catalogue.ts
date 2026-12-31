@@ -117,7 +117,10 @@ export type PermissionKey =
   | 'media.edit'
   | 'media.rename'
   | 'media.move'
+  | 'media.copy'
   | 'media.folder_manage'
+  | 'media.metadata.manage'
+  | 'media.visibility.manage'
   | 'media.delete'
   | 'media.restore'
   | 'media.permanent_delete'
@@ -406,13 +409,16 @@ export const PERMISSIONS: PermissionDefinition[] = [
    */
   { key: 'media.read', label: 'Browse media library', description: 'Browse, search, preview and select existing files in the central media library.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL' },
   { key: 'media.write', label: 'Upload media', description: 'Upload files and create folders in the media library.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
-  { key: 'media.edit', label: 'Organize media', description: 'Rename, move and copy files and folders, and edit media metadata such as default alt text.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.edit', label: 'Organize media', description: 'Organize the library: rename, move and copy files and folders, edit metadata and change visibility.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read'), global('media.rename'), global('media.move'), global('media.copy'), global('media.folder_manage'), global('media.metadata.manage'), global('media.visibility.manage')) },
   // Granular organize grants used by the MCP agent actor (see
   // BMS_AGENT_MEDIA_PERMISSIONS): the umbrella media.edit stays the UI
   // grant, while the agent receives only the slices it is configured for.
   { key: 'media.rename', label: 'Rename media files', description: 'Rename existing files in the media library.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
   { key: 'media.move', label: 'Move media files', description: 'Move existing files between media-library folders (including root).', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.copy', label: 'Copy media files', description: 'Copy existing files and folders within the media library.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
   { key: 'media.folder_manage', label: 'Manage media folders', description: 'Create and rename folders in the media library.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.metadata.manage', label: 'Edit media metadata', description: 'Edit file metadata such as default alt text.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
+  { key: 'media.visibility.manage', label: 'Change media visibility', description: 'Switch files between private and public visibility.', group: 'Media', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
   { key: 'media.delete', label: 'Move media to recycle bin', description: 'Move unreferenced files and folders into the recycle bin (soft delete).', group: 'Media', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
   { key: 'media.restore', label: 'Restore media', description: 'Restore files and folders from the recycle bin.', group: 'Media', scope: 'GLOBAL', riskLevel: 'STANDARD', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },
   { key: 'media.permanent_delete', label: 'Permanently delete media', description: 'Permanently delete trashed files and empty the recycle bin. Referenced files can never be permanently deleted.', group: 'Media', scope: 'GLOBAL', riskLevel: 'ELEVATED', accessMode: 'GLOBAL', dependencies: allOf(global('media.read')) },

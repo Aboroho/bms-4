@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import {
   Archive,
   ArchiveRestore,
+  Copy,
   MoreHorizontal,
   PauseCircle,
   Pencil,
@@ -33,29 +34,31 @@ import {
   deleteProductAction,
   restoreProductAction,
 } from '@/features/catalogue/server/actions';
+import { duplicateProductToNewTab } from '@/features/catalogue/ui/drafts/duplicate-product';
 import { ClassificationDialog, ProductPricingDialog, StockPolicyDialog } from './quick-edit-dialogs';
 
 /**
- * The product's actions, in one three-dot menu in the page header.
+ * The product's actions, as a PRIMARY action bar plus a three-dot context menu.
  *
- * They used to be split across two places that disagreed: an Edit button in the
- * header AND an "Edit product" button in the overview below Add to Cart, next to
- * Classification, Pricing and Stock Policy; while Archive and Restore sat in the
- * header as separate buttons. The same page offered two ways to do one thing and
- * four different visual weights for comparable actions.
+ * The frequent actions sit directly in the page header as buttons — Edit,
+ * Activate/Deactivate (Restore for archived products) and Duplicate — because
+ * they are the everyday actions and were buried in a menu. The three-dot menu
+ * keeps the secondary ones: Delete permanently, Archive, and the quick-edit
+ * dialogs (Classification, Pricing, Stock policy).
  *
- * Everything now lives here, in the header, once:
+ * Permissions are unchanged and everywhere the same:
+ *   • Edit          — the detail page/edit route's gate (any partial-edit perm)
+ *   • Activate      — products.restore (via the shared lifecycle rule)
+ *   • Deactivate    — products.archive (via the shared lifecycle rule)
+ *   • Restore       — products.restore (archived products only)
+ *   • Duplicate     — products.create, using the SAME browser draft workflow as
+ *                     the product list: duplication source -> IndexedDB draft ->
+ *                     /products/new?draft=… in a NEW tab. No server-side copy.
+ *   • Delete        — products.delete AND a server-confirmed eligibility check
  *
- *   • Edit product          — the only Edit entry on the page
- *   • Classification, Pricing, Stock policy — the quick actions from below Add
- *                             to Cart, opened through the same dialogs as before
- *   • Activate / Deactivate / Restore / Archive — from the shared lifecycle rule
- *   • Delete                — destructive, separated, and only when the server
- *                             has already confirmed the product is eligible
- *
- * Every entry keeps the permission it had. Hiding an entry is a convenience,
- * never the authorization: each server action re-checks, and the delete command
- * re-counts its blockers inside the transaction.
+ * Hiding an entry is a convenience, never the authorization: each server action
+ * re-checks, and the delete command re-counts its blockers inside the
+ * transaction. Super Administrator visibility is unchanged.
  *
  * The three quick-edit dialogs are built HERE, from plain data, rather than being
  * passed in as elements by the page. The page is a Server Component and these
@@ -70,7 +73,9 @@ export function ProductDetailActions({
   productId,
   productTitle,
   status,
+  userId,
   canEdit,
+  canCreate,
   canEditPricing,
   canEditStockPolicy,
   canArchive,
@@ -85,7 +90,11 @@ export function ProductDetailActions({
   productId: string;
   productTitle: string;
   status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED';
+  /** Drafts are namespaced per user; the page passes the signed-in user's id. */
+  userId: string;
   canEdit: boolean;
+  /** May duplicate/create products (products.create). */
+  canCreate: boolean;
   canEditPricing: boolean;
   canEditStockPolicy: boolean;
   canArchive: boolean;
@@ -112,6 +121,13 @@ export function ProductDetailActions({
 
   const lifecycle = productLifecycleActions(status, { canArchive, canRestore });
   const has = (id: ProductLifecycleActionId) => lifecycle.some((action) => action.id === id);
+
+  /** Duplicate via the shared IndexedDB draft workflow, in a NEW tab. */
+  const duplicate = () => {
+    startTransition(async () => {
+      await duplicateProductToNewTab({ productId, title: productTitle, userId, navigate: (url) => router.push(url) });
+    });
+  };
 
   const run = (action: () => Promise<{ ok: boolean; error?: string }>, success: string) => {
     startTransition(async () => {
@@ -150,127 +166,123 @@ export function ProductDetailActions({
     }, `“${productTitle}” is archived.`);
 
   const hasQuickActions = canEdit;
-  const hasLifecycle = lifecycle.length > 0;
   const hasDestructive = canDelete;
+  const hasMenu = has('archive') || hasDestructive || hasQuickActions || canEditPricing || canEditStockPolicy;
 
-  if (!canEdit && !hasQuickActions && !hasLifecycle && !hasDestructive) return null;
+  if (!canEdit && !canCreate && !hasMenu && !lifecycle.length) return null;
 
+  /*
+   * The primary action bar (direct buttons) and the three-dot menu for
+   * everything secondary. On phones the bar wraps; buttons use compact
+   * sizing so all three primary actions stay reachable without horizontal
+   * scrolling, and the menu keeps the destructive/secondary entries.
+   */
   return (
     <>
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button type="button" size="icon-sm" variant="outline" aria-label={`Actions for ${productTitle}`} disabled={pending}>
-            <MoreHorizontal className="size-4" />
+      <div className="flex flex-wrap items-center justify-end gap-1.5" data-testid="product-action-bar">
+        {canEdit ? (
+          <Button asChild size="sm" variant="outline">
+            <Link href={`/products/${productId}/edit`}>
+              <Pencil className="size-4" /> Edit
+            </Link>
           </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-56">
-          {/* The single Edit entry for this page. */}
-          {canEdit ? (
-            <DropdownMenuItem asChild>
-              <Link href={`/products/${productId}/edit`}>
-                <Pencil className="size-4" /> Edit product
-              </Link>
-            </DropdownMenuItem>
-          ) : null}
-
-          {/* The quick actions that used to sit below Add to Cart. Each keeps
-              its own permission gate, and each dialog is rendered here on the
-              client with a client-side `trigger` function. */}
-          {hasQuickActions || canEditPricing || canEditStockPolicy ? <DropdownMenuSeparator /> : null}
-          {hasQuickActions ? (
-            <div className="contents">
-              <ClassificationDialog
-                productId={productId}
-                categoryId={classification.categoryId}
-                brandId={classification.brandId}
-                isFeatured={classification.isFeatured}
-                categories={classification.categories}
-                brands={classification.brands}
-                trigger={(openDialog) => (
-                  <QuickActionMenuItem icon={<Tag className="size-4" />} label="Classification" openDialog={openDialog} />
-                )}
-              />
-            </div>
-          ) : null}
-          {canEditPricing ? (
-            <div className="contents">
-              <ProductPricingDialog
-                productId={productId}
-                sellingPrice={pricing.sellingPrice}
-                discountPrice={pricing.discountPrice}
-                variantCount={pricing.variantCount}
-                trigger={(openDialog) => (
-                  <QuickActionMenuItem icon={<TrendingDown className="size-4" />} label="Pricing" openDialog={openDialog} />
-                )}
-              />
-            </div>
-          ) : null}
-          {canEditStockPolicy ? (
-            <div className="contents">
-              <StockPolicyDialog
-                productId={productId}
-                lowStockThreshold={stockPolicy.lowStockThreshold}
-                trigger={(openDialog) => (
-                  <QuickActionMenuItem
-                    icon={<SlidersHorizontal className="size-4" />}
-                    label="Stock policy"
-                    openDialog={openDialog}
+        ) : null}
+        {/* Lifecycle: Activate/Deactivate for live products, Restore for an
+            archived one — always the shared lifecycle rule. */}
+        {has('deactivate') ? (
+          <Button type="button" size="sm" variant="outline" onClick={deactivate} disabled={pending}>
+            <PauseCircle className="size-4" /> Deactivate
+          </Button>
+        ) : null}
+        {has('activate') ? (
+          <Button type="button" size="sm" variant="outline" onClick={activate} disabled={pending}>
+            <PlayCircle className="size-4" /> Activate
+          </Button>
+        ) : null}
+        {has('restore') ? (
+          <Button type="button" size="sm" variant="outline" onClick={restore} disabled={pending}>
+            <ArchiveRestore className="size-4" /> Restore
+          </Button>
+        ) : null}
+        {canCreate ? (
+          <Button type="button" size="sm" variant="outline" onClick={() => duplicate()} disabled={pending}>
+            <Copy className="size-4" /> Duplicate
+          </Button>
+        ) : null}
+        {hasMenu ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" size="icon-sm" variant="ghost" aria-label={`More actions for ${productTitle}`} disabled={pending}>
+                <MoreHorizontal className="size-4" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              {/* The quick actions that used to sit below Add to Cart. Each keeps
+                  its own permission gate, and each dialog is rendered here on the
+                  client with a client-side `trigger` function. */}
+              {hasQuickActions ? (
+                <div className="contents">
+                  <ClassificationDialog
+                    productId={productId}
+                    categoryId={classification.categoryId}
+                    brandId={classification.brandId}
+                    isFeatured={classification.isFeatured}
+                    categories={classification.categories}
+                    brands={classification.brands}
+                    trigger={(openDialog) => (
+                      <QuickActionMenuItem icon={<Tag className="size-4" />} label="Classification" openDialog={openDialog} />
+                    )}
                   />
-                )}
-              />
-            </div>
-          ) : null}
+                </div>
+              ) : null}
+              {canEditPricing ? (
+                <div className="contents">
+                  <ProductPricingDialog
+                    productId={productId}
+                    sellingPrice={pricing.sellingPrice}
+                    discountPrice={pricing.discountPrice}
+                    variantCount={pricing.variantCount}
+                    trigger={(openDialog) => (
+                      <QuickActionMenuItem icon={<TrendingDown className="size-4" />} label="Pricing" openDialog={openDialog} />
+                    )}
+                  />
+                </div>
+              ) : null}
+              {canEditStockPolicy ? (
+                <div className="contents">
+                  <StockPolicyDialog
+                    productId={productId}
+                    lowStockThreshold={stockPolicy.lowStockThreshold}
+                    trigger={(openDialog) => (
+                      <QuickActionMenuItem
+                        icon={<SlidersHorizontal className="size-4" />}
+                        label="Stock policy"
+                        openDialog={openDialog}
+                      />
+                    )}
+                  />
+                </div>
+              ) : null}
 
-          {/* Lifecycle, from the same rule the Product List uses. */}
-          {hasLifecycle ? <DropdownMenuSeparator /> : null}
-          {has('activate') ? (
-            <DropdownMenuItem
-              onSelect={(event) => {
-                event.preventDefault();
-                activate();
-              }}
-            >
-              <PlayCircle className="size-4" /> Activate
-            </DropdownMenuItem>
-          ) : null}
-          {has('deactivate') ? (
-            <DropdownMenuItem
-              onSelect={(event) => {
-                event.preventDefault();
-                deactivate();
-              }}
-            >
-              <PauseCircle className="size-4" /> Deactivate
-            </DropdownMenuItem>
-          ) : null}
-          {has('restore') ? (
-            <DropdownMenuItem
-              onSelect={(event) => {
-                event.preventDefault();
-                restore();
-              }}
-            >
-              <ArchiveRestore className="size-4" /> Restore
-            </DropdownMenuItem>
-          ) : null}
-
-          {/* Destructive actions, kept apart from everything reversible. */}
-          {has('archive') || hasDestructive ? <DropdownMenuSeparator /> : null}
-          {has('archive') ? (
-            <DropdownMenuItem
-              onSelect={() => setArchiveOpen(true)}
-              className="text-destructive focus:text-destructive"
-            >
-              <Archive className="size-4" /> Archive
-            </DropdownMenuItem>
-          ) : null}
-          {hasDestructive ? (
-            <DropdownMenuItem onSelect={() => setDeleteOpen(true)} className="text-destructive focus:text-destructive">
-              <Trash2 className="size-4" /> Delete permanently
-            </DropdownMenuItem>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
+              {/* Destructive actions, kept apart from everything reversible. */}
+              {hasQuickActions || canEditPricing || canEditStockPolicy ? <DropdownMenuSeparator /> : null}
+              {has('archive') ? (
+                <DropdownMenuItem
+                  onSelect={() => setArchiveOpen(true)}
+                  className="text-destructive focus:text-destructive"
+                >
+                  <Archive className="size-4" /> Archive
+                </DropdownMenuItem>
+              ) : null}
+              {hasDestructive ? (
+                <DropdownMenuItem onSelect={() => setDeleteOpen(true)} className="text-destructive focus:text-destructive">
+                  <Trash2 className="size-4" /> Delete permanently
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+      </div>
 
       <ConfirmDialog
         open={archiveOpen}

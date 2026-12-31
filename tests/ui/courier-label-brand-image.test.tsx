@@ -22,20 +22,16 @@ const mediaActions = vi.hoisted(() => ({
   importMediaFromUrlAction: vi.fn(),
   listMediaFolderAction: vi.fn(),
 }));
-const uploadMock = vi.hoisted(() => ({ uploadMediaFiles: vi.fn() }));
-
 vi.mock('@/features/media/server/actions', () => mediaActions);
-vi.mock('@/features/media/ui/components/media-upload', () => ({
-  uploadMediaFiles: uploadMock.uploadMediaFiles,
-  uploadImagesToMedia: vi.fn(async () => []),
-}));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 
 const stamp = '2026-01-01T00:00:00.000Z';
 const dto = (filename: string): MediaAssetDto => ({
   id: `id-${filename}`, folderId: null, filename, originalFilename: filename,
   storageKey: filename, extension: 'png', mimeType: 'image/png', sizeBytes: 1024,
-  altText: null, url: `/media/${filename}`, referenceCount: 0, deletedAt: null,
+  altText: null, url: `/media/${filename}`, referenceCount: 0,
+  visibility: 'PRIVATE' as const,
+  publicUrl: null, deletedAt: null,
   createdAt: stamp, updatedAt: stamp,
 });
 
@@ -75,9 +71,28 @@ beforeEach(() => {
       folders: [], assets: [dto('brand.png'), dto('brand-uploaded.png')],
     },
   });
-  uploadMock.uploadMediaFiles.mockResolvedValue([
-    { filename: 'brand.jpg', ok: true, asset: dto('brand-uploaded.png') },
-  ]);
+  // Picker uploads go through the shared upload queue (real XHR): stub the
+  // transport so a queued file "completes" as brand-uploaded.png.
+  class FakeUploadXHR {
+    open = vi.fn();
+    upload = { onprogress: null as ((event: { lengthComputable: boolean; loaded: number; total: number }) => void) | null };
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    onloadend: (() => void) | null = null;
+    status = 0;
+    responseText = '';
+    send = vi.fn(() => {
+      this.status = 200;
+      this.responseText = JSON.stringify({
+        results: [{ filename: 'brand.jpg', ok: true, asset: dto('brand-uploaded.png') }],
+      });
+      this.onload?.();
+      this.onloadend?.();
+    });
+    abort = vi.fn(() => this.onabort?.());
+  }
+  vi.stubGlobal('XMLHttpRequest', FakeUploadXHR);
 });
 
 afterEach(() => {
@@ -112,8 +127,8 @@ describe('courier label brand image picker', () => {
       document.querySelector<HTMLInputElement>('input[type="file"]')!);
     const file = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], 'brand.jpg', { type: 'image/jpeg' });
     await user.upload(fileInput, file);
-    await waitFor(() => expect(uploadMock.uploadMediaFiles).toHaveBeenCalled());
-
+    // The queued upload completes (stubbed XHR) and the gallery gains the
+    // uploaded asset row, from which the canonical URL is selected.
     await user.click(await screen.findByRole('option', { name: /brand-uploaded\.png/ }));
     await user.click(screen.getByRole('button', { name: 'Use image' }));
     await waitFor(() => expect(onChange).toHaveBeenCalledWith({ logoUrl: '/media/brand-uploaded.png' }));

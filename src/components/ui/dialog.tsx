@@ -4,15 +4,20 @@ import * as React from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { XIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { useOverlayHistoryGuard } from '@/lib/overlay-history';
+import { useOverlayHistoryBypassed, useOverlayHistoryGuard } from '@/lib/overlay-history';
 
 function Dialog(props: React.ComponentProps<typeof DialogPrimitive.Root>) {
   /*
    * Every dialog registers with the shared overlay-history stack (see
    * `@/lib/overlay-history`): opening one arms the browser Back button to
-   * close it instead of navigating away from the page underneath.
+   * close it instead of navigating away from the page underneath. A
+   * provider-marked bypass (an overlay that owns a REAL history entry,
+   * e.g. the media viewer's `?file=` URL) skips registration so one Back
+   * press is never split between a sentinel and the real entry.
    */
+  const bypassed = useOverlayHistoryBypassed();
   const guard = useOverlayHistoryGuard(props.open, props.defaultOpen, props.onOpenChange);
+  if (bypassed) return <DialogPrimitive.Root data-slot="dialog" {...props} />;
   return <DialogPrimitive.Root data-slot="dialog" {...props} open={guard.open} onOpenChange={guard.onOpenChange} />;
 }
 

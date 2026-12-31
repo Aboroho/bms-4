@@ -32,6 +32,7 @@ export function ProductCard({
   product,
   userId,
   canCreate,
+  canEdit,
   canArchive,
   canRestore,
   onQuickView,
@@ -39,6 +40,8 @@ export function ProductCard({
   product: ProductGridCard;
   userId: string;
   canCreate: boolean;
+  /** May open the product edit form — the detail page/edit route's own gate. */
+  canEdit: boolean;
   canArchive: boolean;
   canRestore: boolean;
   /**
@@ -169,6 +172,7 @@ export function ProductCard({
               status={product.status}
               userId={userId}
               canCreate={canCreate}
+              canEdit={canEdit}
               canArchive={canArchive}
               canRestore={canRestore}
             />

@@ -47,6 +47,11 @@ export function ProductStatusTabs({
             <Link
               key={tab.id}
               href={hrefs[tab.id]}
+              // The status tab is view state of the list: replace the current
+              // history entry instead of pushing one, and keep the scroll
+              // position rather than jumping to the top of the page.
+              replace
+              scroll={false}
               aria-current={isActive ? 'page' : undefined}
               data-status-tab={tab.id}
               className={cn(
@@ -83,6 +88,7 @@ export function ProductGrid({
   rows,
   userId,
   canCreate,
+  canEdit,
   canArchive,
   canRestore,
   emptyTitle,
@@ -92,6 +98,8 @@ export function ProductGrid({
   rows: ProductGridCard[];
   userId: string;
   canCreate: boolean;
+  /** May open the product edit form (same rule the detail page uses). */
+  canEdit: boolean;
   canArchive: boolean;
   canRestore: boolean;
   emptyTitle: string;
@@ -115,6 +123,7 @@ export function ProductGrid({
           product={product}
           userId={userId}
           canCreate={canCreate}
+          canEdit={canEdit}
           canArchive={canArchive}
           canRestore={canRestore}
         />

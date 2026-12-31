@@ -6,6 +6,7 @@ import { getSessionUser } from '@/lib/auth/session';
 import { uploadAssetBuffer } from '@/features/media/server';
 import { getMediaContext } from '@/features/media/server';
 import { toAssetDto } from '@/features/media/server';
+import { ensureMediaFolderPath } from '@/features/media/application/folders';
 
 /**
  * Media-library upload endpoint (multipart). Used by the media manager and
@@ -48,16 +49,36 @@ async function postMediaUpload(request: Request) {
   }
   const folderRaw = formData.get('folderId');
   const folderId = typeof folderRaw === 'string' && folderRaw.trim() ? folderRaw.trim() : null;
+  // Folder uploads carry a sanitized RELATIVE path per file ("trip/2024");
+  // the server resolves-or-creates that hierarchy beneath the destination.
+  // Client paths are never trusted structurally — every segment is
+  // sanitized server-side and capped in depth.
+  const folderPathRaw = formData.get('folderPath');
+  const folderPath = typeof folderPathRaw === 'string' ? folderPathRaw : '';
 
   const results: Array<
     | { filename: string; ok: true; asset: ReturnType<typeof toAssetDto> }
     | { filename: string; ok: false; error: string }
   > = [];
+  // Resolve the relative folder hierarchy once per request: every file of a
+  // dropped/uploaded folder shares the same base path prefix length.
+  let resolvedFolderId = folderId;
+  try {
+    if (folderPath.trim()) {
+      const resolved = await ensureMediaFolderPath(user, context, { parentId: folderId, relativePath: folderPath });
+      resolvedFolderId = resolved.id;
+    }
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : 'The folder destination could not be created.' },
+      { status: 400 },
+    );
+  }
   for (const file of files) {
     try {
       const body = Buffer.from(await file.arrayBuffer());
       const asset = await uploadAssetBuffer(user, context, {
-        folderId,
+        folderId: resolvedFolderId,
         filename: file.name,
         declaredMimeType: file.type,
         body,

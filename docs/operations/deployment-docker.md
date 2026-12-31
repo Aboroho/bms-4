@@ -182,12 +182,70 @@ Optional / deployment-shaped:
 | `APP_PORT` | `3000` | **Development only** (`compose.dev.yaml`): host port the dev server publishes on. Unused in production — no host port is published there. |
 | `APP_BIND_ADDRESS` | `0.0.0.0` | **Development only**: host bind address for the dev port. Unused in production. |
 | `NEXT_BUILD_CPUS` | empty | Build-only parallelism cap (build arg, never runtime). |
+| `MEDIA_PUBLIC_BASE_URL` | empty | Public media domain base URL, e.g. `https://images.example.com/media/public`. Empty disables anonymous public media serving AND public URL generation. See [Public media on a dedicated domain](#public-media-on-a-dedicated-domain). |
 
 Removed: the former backend-network variable no longer exists — no
 variable selects a Docker network, and no pre-created network is assumed.
 Older deployments may still define it in their environment; it is simply no
 longer read and can be deleted. Every other variable is documented in
 [`.env.example`](../../.env.example).
+
+## Public media on a dedicated domain
+
+One deployment can serve the BMS app on `bms.example.com` AND anonymous
+public images on `images.example.com` — no second application, container,
+volume or database is involved. The public images domain routes a path
+prefix into the same Next.js app, which answers `GET /media/public/{assetId}`.
+
+Manual one-time configuration:
+
+1. **DNS** — point `images.example.com` at the same server/load balancer as
+   `bms.example.com` (Dokploy-managed A record, or a CNAME to the BMS
+   domain). With Cloudflare, use DNS-only (grey cloud) or ensure the CDN
+   respects the route's short cache policy; either works.
+2. **Dokploy domain** — on the EXISTING BMS application add a second domain
+   entry: Host `images.example.com`, Path `/media`, HTTPS enabled
+   (Let's Encrypt certificate), internal port `3000`, strip-path **OFF**.
+   The app must receive the full path `/media/public/{assetId}` — stripping
+   the prefix breaks it. Leave the internal path empty and do NOT add manual
+   Traefik labels.
+3. **Environment** — set `MEDIA_PUBLIC_BASE_URL=https://images.example.com/media/public`
+   in the app environment (or root `.env`, see below), then redeploy. An
+   empty value (the default) keeps public serving fully disabled; the value
+   is validated at startup — a malformed URL fails fast rather than silently
+   falling back to the BMS domain.
+
+Compose wiring (already in `compose.yaml` / `compose.dev.yaml`): both files
+pass the root `.env` into the container via `env_file` (optional — the
+deployment also works when Dokploy injects variables another way) and
+forward `MEDIA_PUBLIC_BASE_URL: ${MEDIA_PUBLIC_BASE_URL:-}` explicitly
+(explicit `environment:` entries always override env-file values). Never
+commit a real `.env`.
+
+Verification (from a machine that can reach the domains):
+
+```bash
+# Anonymous public image (expect 200, image/*, public cache headers):
+curl -sSI https://images.example.com/media/public/<assetId>
+
+# Same request on the BMS domain must NOT serve the asset (expect 404):
+curl -sSI https://bms.example.com/media/public/<assetId>
+
+# Wrong/unknown/private/non-image asset: uniform 404 — never a distinction:
+curl -sSI https://images.example.com/media/public/does-not-exist
+
+# Private media routes still require a session (expect redirect/401):
+curl -sSI https://bms.example.com/media/some/key.png
+
+# Conditional request round-trip (expect 304):
+ETAG=$(curl -sSI https://images.example.com/media/public/<assetId> | awk 'tolower($1)=="etag:"{print $2}' | tr -d '\r')
+curl -sSI -H "If-None-Match: $ETAG" https://images.example.com/media/public/<assetId>
+```
+
+Publishing assets happens in the Media Manager (asset details → Public
+visibility). Revocation (unpublish, trash, purge) takes effect immediately
+at the origin; CDN caches keep content for at most five minutes plus
+stale-while-revalidate.
 
 ## Persistent storage (`bms_uploads` → `/app/storage`)
 

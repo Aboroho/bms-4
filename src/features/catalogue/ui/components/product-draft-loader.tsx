@@ -159,6 +159,7 @@ export function applyDraftToInitial(initial: ProductFormInitial, draft: ProductD
     attributeIds: draft.attributeIds,
     attributePriorities: draft.attributePriorities,
     attributeImages: draft.attributeImages,
+    attributeValueSelection: draft.attributeValueSelection ?? {},
     categoryAttributeValues: draft.categoryAttributeValues,
     sizeGuideOverride: draft.sizeGuideOverride as ProductFormInitial['sizeGuideOverride'],
     variants,

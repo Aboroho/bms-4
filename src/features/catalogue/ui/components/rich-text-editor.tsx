@@ -1,6 +1,6 @@
 'use client';
 import { MediaPickerDialog } from '@/features/media/ui/components/media-picker-dialog';
-import { uploadMediaFiles } from '@/features/media/ui/components/media-upload';
+import { createUploadQueue } from '@/features/media/ui/components/media-upload-queue';
 
 import * as React from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
@@ -48,13 +48,31 @@ const ProductImage = Image.extend({
 });
 
 async function uploadImage(file: File): Promise<string | null> {
-  // Uploads go through the central media library; the server enforces the
-  // configured type/size restrictions authoritatively.
-  const results = await uploadMediaFiles([file], null);
-  const result = results[0];
-  if (result?.ok && result.asset) return result.asset.url;
-  toast.error(result?.error ?? 'Upload failed.');
-  return null;
+  // Uploads go through the shared per-file upload queue (the same queue the
+  // media manager and picker use); the server enforces the configured
+  // type/size restrictions authoritatively. The editor only needs the final
+  // URL, so the one-file batch is awaited and surfaced as a toast on error.
+  return new Promise((resolve) => {
+    let url: string | null = null;
+    let failure: string | null = null;
+    const queue = createUploadQueue({
+      concurrency: 1,
+      onUpdate: (items) => {
+        for (const item of items) {
+          if (item.status === 'done' && item.asset) url = item.asset.url;
+          if (item.status === 'error' && item.error) failure = item.error;
+        }
+      },
+      onBatchComplete: () => {
+        if (url) resolve(url);
+        else {
+          toast.error(failure ?? 'Upload failed.');
+          resolve(null);
+        }
+      },
+    });
+    queue.enqueue([{ file }], null);
+  });
 }
 
 function ToolbarButton({ onClick, active, disabled, label, children }: {

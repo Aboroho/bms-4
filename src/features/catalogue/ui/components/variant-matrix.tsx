@@ -1,12 +1,15 @@
 "use client";
 import { PreviewableImage } from '@/components/shared/image-preview';
 
-import { RefreshCw, Square, SquareCheck, Trash2 } from 'lucide-react';
+import { ArchiveRestore, EyeOff, RefreshCw, Square, SquareCheck, Trash2 } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
 import { ImagePicker } from '@/components/shared/image-picker';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { MultiSelect } from '@/components/ui/multi-select';
+import { manualBarcodeFieldError } from '@/lib/barcode-format';
 import { MAX_VARIANT_COMBINATIONS, DEFAULT_VARIANT_LABEL } from '@/features/catalogue/domain/constants';
 
 import { useVariantMatrix } from '@/features/catalogue/ui/hooks/use-variant-matrix';
@@ -29,7 +32,11 @@ export function VariantMatrix({
   onChange,
   error,
   attributeImages,
-  productImage
+  productImage,
+  hiddenRows,
+  initialSelection,
+  onSelectionChange,
+  onRestoreHidden,
   }: {
 axes: AttributeOption[];
   baseSku: string;
@@ -42,6 +49,14 @@ axes: AttributeOption[];
   attributeImages?: Record<string, string>;
   /** The product's primary image, the last rung of the ladder. */
   productImage?: string | null;
+  /** Saved variants currently hidden (deselected while carrying a barcode). */
+  hiddenRows?: VariantRow[];
+  /** The persisted per-attribute value selection to restore. */
+  initialSelection?: Record<string, string[]>;
+  /** Notified on every selection change so the form persists the exact subset. */
+  onSelectionChange?: (selection: Record<string, string[]>) => void;
+  /** Notified when a hidden variant is restored into the matrix. */
+  onRestoreHidden?: (row: VariantRow) => void;
   }) {
   const api = useVariantMatrix({
     axes,
@@ -53,11 +68,17 @@ axes: AttributeOption[];
     error,
     attributeImages,
     productImage,
+    hiddenRows,
+    initialSelection,
+    onSelectionChange,
+    onRestoreHidden,
   });
   const {
     activeAxes,
     activeCount,
     allSelected,
+    hiddenRows: hidden,
+    restoreHidden,
     applyAllCost,
     applyAllPrice,
     applyImageToSelected,
@@ -74,11 +95,11 @@ axes: AttributeOption[];
     selectedRows,
     setAllActive,
     setBulkPrice,
+    setAxisSelection,
     setBulkQuantity,
     setCustomSkus,
     setSelectedRows,
     toggleRow,
-    toggleValue,
     updateRow,
   } = api;
 
@@ -99,28 +120,19 @@ axes: AttributeOption[];
               <p className="text-xs font-medium text-muted-foreground">
                 {axis.name}
               </p>
-              <div className="flex flex-wrap gap-1.5">
-                {axis.values.map((value) => {
-                  const isSelected = (selected[axis.id] ?? []).includes(
-                    value.id,
-                  );
-                  return (
-                    <button
-                      key={value.id}
-                      type="button"
-                      onClick={() => toggleValue(axis.id, value.id)}
-                      aria-pressed={isSelected}
-                      className={`rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
-                        isSelected
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "bg-background hover:bg-accent"
-                      }`}
-                    >
-                      {value.value}
-                    </button>
-                  );
-                })}
-              </div>
+              {/* Searchable multi-select: search, toggle, remove chips —
+                  replacing the old select-all-pills block. Axis selection and
+                  value selection stay separate concerns. */}
+              <MultiSelect
+                value={selected[axis.id] ?? []}
+                options={axis.values.map((value) => ({ id: value.id, label: value.value }))}
+                onChange={(next) => setAxisSelection(axis.id, next)}
+                placeholder={`Select ${axis.name.toLowerCase()} values`}
+                searchPlaceholder={`Search ${axis.name.toLowerCase()}…`}
+                noOptionsMessage="This attribute has no values yet."
+                emptyMessage="No values match that search."
+                ariaLabel={`Select values for ${axis.name}`}
+              />
             </div>
           ))
         )}
@@ -327,17 +339,25 @@ axes: AttributeOption[];
                     aria-label={`SKU for ${row.label}`}
                   />
                 </label>
-                {row.barcode ? (
-                  <div className="space-y-1">
-                    <span className="text-xs uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
-                    <p className="rounded-md border bg-muted/30 px-2.5 py-2 font-mono text-xs tabular-nums text-foreground">{row.barcode}</p>
-                  </div>
-                ) : row.id ? (
-                  <div className="space-y-1">
-                    <span className="text-xs uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
-                    <p className="text-xs text-muted-foreground">Not assigned yet (run barcode backfill).</p>
-                  </div>
-                ) : null}
+                <div className="space-y-1">
+                  <span className="text-xs uppercase tracking-wide text-muted-foreground">Barcode (EAN-13)</span>
+                  <Input
+                    value={row.barcode ?? ''}
+                    onChange={(event) => updateRow(row.key, { barcode: event.target.value.replace(/\D/g, '').slice(0, 13) })}
+                    inputMode="numeric"
+                    placeholder={row.hasBarcode ? row.barcode ?? '' : 'Auto on save'}
+                    className="font-mono text-xs tabular-nums"
+                    aria-label={`Barcode for ${row.label}`}
+                  />
+                  {row.barcode && manualBarcodeFieldError(row.barcode) ? (
+                    <p className="text-xs font-medium text-destructive" role="alert">{manualBarcodeFieldError(row.barcode)}</p>
+                  ) : null}
+                  <p className="text-xs text-muted-foreground">
+                    {row.hasBarcode
+                      ? 'Assigned — leave unchanged to keep it; changing it asks for confirmation and hides nothing.'
+                      : 'Leave blank to generate one automatically.'}
+                  </p>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <label className="block space-y-1">
                     <span className="text-xs uppercase tracking-wide text-muted-foreground">Selling price</span>
@@ -464,11 +484,17 @@ axes: AttributeOption[];
                       )}
                     </td>
                     <td className="px-3 py-2">
-                      {row.barcode ? (
-                        <span className="font-mono text-xs tabular-nums text-muted-foreground" title="Immutable internal EAN-13 barcode">{row.barcode}</span>
-                      ) : (
-                        <span className="text-xs text-muted-foreground">{row.id ? 'Pending backfill' : 'Auto on save'}</span>
-                      )}
+                      <Input
+                        value={row.barcode ?? ''}
+                        onChange={(event) => updateRow(row.key, { barcode: event.target.value.replace(/\D/g, '').slice(0, 13) })}
+                        inputMode="numeric"
+                        placeholder={row.hasBarcode ? row.barcode ?? '' : 'Auto on save'}
+                        className="h-8 w-[130px] font-mono text-xs tabular-nums"
+                        aria-label={`Barcode for ${row.label}`}
+                      />
+                      {row.barcode && manualBarcodeFieldError(row.barcode) ? (
+                        <p className="mt-0.5 text-xs font-medium text-destructive" role="alert">{manualBarcodeFieldError(row.barcode)}</p>
+                      ) : null}
                     </td>
                     <td className="px-3 py-2">
                       <Input
@@ -517,11 +543,17 @@ axes: AttributeOption[];
                         variant="ghost"
                         onClick={() => removeRow(row.key)}
                         disabled={row.protected}
-                        aria-label={row.protected ? `Cannot delete variant ${row.label}` : `Delete variant ${row.label}`}
-                        title={row.protected ? protectedVariantMessage(row) : 'Delete this variant'}
+                        aria-label={row.protected ? `Cannot delete variant ${row.label}` : row.hasBarcode ? `Hide variant ${row.label}` : `Delete variant ${row.label}`}
+                        title={
+                          row.protected
+                            ? protectedVariantMessage(row)
+                            : row.hasBarcode
+                              ? 'Hide on save — this variant has an assigned barcode, so it is kept and hidden rather than deleted'
+                              : 'Delete this variant'
+                        }
                         className="disabled:opacity-40"
                       >
-                        <Trash2 className="size-3.5" />
+                        {row.hasBarcode && !row.protected ? <EyeOff className="size-3.5" /> : <Trash2 className="size-3.5" />}
                       </Button>
                       {row.protected ? (
                         <span className="sr-only">{protectedVariantMessage(row)}</span>
@@ -534,11 +566,53 @@ axes: AttributeOption[];
           </div>
           <p className="text-xs text-muted-foreground">
             {activeCount} of {rows.length} variants active. Deleting a row only
-            removes it from this save; a saved variant with order, purchase,
+            removes it from this save: a saved variant with order, purchase,
             transfer or stock history can never be deleted — its remove action is
-            disabled and it can only be deactivated.
+            disabled and it can only be deactivated — and a variant carrying an
+            assigned barcode is hidden instead of deleted, keeping its code.
           </p>
         </div>
+      ) : null}
+
+      {hidden.length > 0 ? (
+        <Collapsible className="rounded-lg border">
+          <CollapsibleTrigger className="flex w-full items-center justify-between px-3 py-2 text-left">
+            <span className="text-sm font-medium">
+              Hidden combinations ({hidden.length})
+            </span>
+            <span className="text-xs text-muted-foreground">
+              Deselected variants that keep their barcodes — not regenerated, restorable
+            </span>
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <ul className="space-y-1.5 border-t px-3 py-2">
+              {hidden.map((row) => (
+                <li key={row.key} className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/20 px-2 py-1.5">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-medium">{row.label || DEFAULT_VARIANT_LABEL}</p>
+                    <p className="font-mono text-xs tabular-nums text-muted-foreground">
+                      {row.sku}
+                      {row.barcode ? ` · ${row.barcode}` : ''}
+                    </p>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => restoreHidden(row.key)}
+                    aria-label={`Restore variant ${row.label}`}
+                  >
+                    <ArchiveRestore className="size-3.5" /> Restore
+                  </Button>
+                </li>
+              ))}
+            </ul>
+            <p className="px-3 pb-2 text-xs text-muted-foreground">
+              Hidden variants stay in the database with their original id, barcode and stock item.
+              Restoring brings the same variant back — it never creates a new identity or barcode.
+            </p>
+          </CollapsibleContent>
+        </Collapsible>
       ) : null}
     </div>
   );

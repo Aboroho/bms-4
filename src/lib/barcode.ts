@@ -2,6 +2,8 @@ import 'server-only';
 
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { isUniqueConstraintError } from '@/lib/db-utils';
+import { ValidationError } from '@/lib/errors';
+import { buildEan13, computeEan13CheckDigit, isValidEan13, VARIANT_BARCODE_PREFIX } from './barcode-format';
 
 /**
  * Internal EAN-13 barcode generation for product variants.
@@ -15,31 +17,10 @@ import { isUniqueConstraintError } from '@/lib/db-utils';
 
 export const VARIANT_BARCODE_SEQUENCE = 'variant_ean13';
 /** 3-digit internal-use prefix (20-29 range). 12 data digits total = prefix + 9-digit sequence. */
-export const VARIANT_BARCODE_PREFIX = '200';
+export { VARIANT_BARCODE_PREFIX } from './barcode-format';
+export { computeEan13CheckDigit, buildEan13, isValidEan13 } from './barcode-format';
 
 type DbClient = Prisma.TransactionClient | PrismaClient;
-
-export function computeEan13CheckDigit(twelveDigits: string): string {
-  if (!/^\d{12}$/.test(twelveDigits)) {
-    throw new Error(`EAN-13 payload must be exactly 12 digits, got "${twelveDigits}".`);
-  }
-  let sum = 0;
-  for (let i = 0; i < 12; i += 1) {
-    const digit = Number(twelveDigits[i]);
-    sum += i % 2 === 0 ? digit : digit * 3;
-  }
-  const check = (10 - (sum % 10)) % 10;
-  return String(check);
-}
-
-export function buildEan13(twelveDigits: string): string {
-  return `${twelveDigits}${computeEan13CheckDigit(twelveDigits)}`;
-}
-
-export function isValidEan13(value: string): boolean {
-  if (!/^\d{13}$/.test(value)) return false;
-  return computeEan13CheckDigit(value.slice(0, 12)) === value[12];
-}
 
 export function assertValidEan13(value: string): void {
   if (!/^\d{13}$/.test(value)) {
@@ -86,6 +67,76 @@ export async function allocateVariantBarcode(
   }
   const payload = `${prefix}${String(counter).padStart(seqDigits, '0')}`;
   return buildEan13(payload);
+}
+
+/**
+ * The barcode-registry row for a value, when one exists.
+ *
+ * The registry is the authoritative, race-safe index of every barcode in
+ * circulation; the per-table unique constraints remain as defence in depth.
+ */
+export async function findBarcodeOwner(
+  tx: DbClient,
+  barcode: string,
+): Promise<{ stockItemId: string } | null> {
+  return tx.barcodeRegistry.findUnique({ where: { barcode }, select: { stockItemId: true } });
+}
+
+/**
+ * Claims `barcode` for the sellable identity represented by `stockItemId`.
+ *
+ * A variant and its linked stock item are ONE sellable identity and share a
+ * single registry row. Claims happen in the same transaction that writes the
+ * item, so two concurrent transactions cannot both acquire the same barcode:
+ * the primary key rejects the second insert while the first is still
+ * uncommitted, and PostgreSQL releases the block only when the first commits.
+ *
+ * Mode decides how a lost race or an already-taken value is reported:
+ *  - MANUAL (a user-typed barcode): a deterministic rejection — the caller's
+ *    user must pick another value, so a ValidationError that the outer
+ *    barcode-retry loops never retry.
+ *  - AUTO (allocated from the sequence): a retryable barcode conflict — the
+ *    create/update retry loops catch it (message contains "barcode") and
+ *    repeat with a fresh allocation.
+ */
+export async function claimSellableBarcode(
+  tx: DbClient,
+  barcode: string,
+  stockItemId: string,
+  mode: 'MANUAL' | 'AUTO',
+): Promise<void> {
+  // A replacement frees this identity's previous value first; when the value
+  // is unchanged the row is ours and the delete is a no-op.
+  await tx.barcodeRegistry.deleteMany({ where: { stockItemId, barcode: { not: barcode } } });
+  const existing = await findBarcodeOwner(tx, barcode);
+  if (existing) {
+    if (existing.stockItemId === stockItemId) return; // our own row — nothing to do
+    throw barcodeConflictError(barcode, mode);
+  }
+  try {
+    await tx.barcodeRegistry.create({ data: { barcode, stockItemId } });
+  } catch (error) {
+    // Lost a race: another transaction claimed the value between the read and
+    // the insert (its row becomes visible once it commits).
+    if (isUniqueConstraintError(error)) throw barcodeConflictError(barcode, mode);
+    throw error;
+  }
+}
+
+function barcodeConflictError(barcode: string, mode: 'MANUAL' | 'AUTO'): Error {
+  const message = `The barcode ${barcode} is already used by another item.`;
+  if (mode === 'MANUAL') {
+    return new ValidationError(message, { barcode: ['That barcode is already used by another item.'] });
+  }
+  // AUTO conflicts must be recognised by isBarcodeUniqueConflict (message
+  // contains "barcode") so the caller's retry loop allocates a fresh value.
+  return new Error(message);
+}
+
+/** True when `barcode` is free to claim for `stockItemId` (its own row counts as free). */
+export async function isBarcodeAvailable(tx: DbClient, barcode: string, selfStockItemId?: string): Promise<boolean> {
+  const owner = await findBarcodeOwner(tx, barcode);
+  return !owner || owner.stockItemId === selfStockItemId;
 }
 
 /**

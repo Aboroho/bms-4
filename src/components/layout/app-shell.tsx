@@ -12,6 +12,7 @@ import { BrandMark } from "@/components/layout/brand-mark";
 import type { DashboardBranding } from "@/lib/branding";
 import { NavIcon } from "@/components/layout/nav-icon";
 import { NavigationProgress } from "@/components/shared/navigation-progress";
+import { useIsMobile } from "@/components/shared/responsive-dialog";
 import { useVisualViewport } from "@/components/shared/use-visual-viewport";
 import { StoreSelect, Topbar } from "@/components/layout/topbar";
 import { CartBottomNavTrigger, CartDrawer } from "@/features/cart/ui/components/cart-drawer";
@@ -54,6 +55,15 @@ export function AppShell({
 }) {
   const router = useRouter();
   const pathname = usePathname();
+  /*
+   * Immersive surfaces (the media manager) render their own mobile header
+   * and own the full visual viewport: the shell hides its mobile topbar,
+   * bottom navigation and page padding for exactly that route — below md
+   * only. Desktop (md+) keeps the ordinary three-pane shell around the
+   * workspace, unchanged.
+   */
+  const belowMd = useIsMobile();
+  const immersive = pathname === "/media" && belowMd;
   const [collapsed, setCollapsed] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   /*
@@ -163,6 +173,7 @@ export function AppShell({
         />
 
         <div className="flex min-w-0 flex-1 flex-col">
+          {immersive ? null : (
           <Topbar
             user={user}
             stores={stores}
@@ -213,9 +224,13 @@ export function AppShell({
               </>
             }
           />
+          )}
           <main
             id="main-content"
-            className="flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))] pt-4 sm:px-6 sm:pt-7 md:pb-8"
+            className={cn(
+              "flex min-h-0 min-w-0 flex-1 flex-col px-4 pb-[calc(var(--mobile-bottom-nav-height)_+_var(--mobile-fab-clearance))] pt-4 sm:px-6 sm:pt-7 md:pb-8",
+              immersive && "px-0 pb-0 pt-0 sm:px-0 sm:pt-0 md:pb-8",
+            )}
           >
             {/* Bounded-height chain: the wrapper propagates <main>'s height
                 (flex-1 + min-h-0) so a page can opt into a fixed workspace
@@ -226,7 +241,9 @@ export function AppShell({
           </main>
         </div>
       </div>
-      <MobileBottomNav groups={groups} pathname={pathname} onMenuClick={() => setMobileOpen((open) => !open)} menuOpen={mobileOpen} cartEnabled={cartEnabled} />
+      {immersive ? null : (
+        <MobileBottomNav groups={groups} pathname={pathname} onMenuClick={() => setMobileOpen((open) => !open)} menuOpen={mobileOpen} cartEnabled={cartEnabled} />
+      )}
       <CartDrawer storeId={activeStoreId === "all" ? null : activeStoreId} />
     </CartProvider>
   );

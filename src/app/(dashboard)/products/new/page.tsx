@@ -30,6 +30,7 @@ export default async function NewProductPage({ searchParams }: { searchParams: P
     seoTitle: '',
     seoDescription: '',
     attributeIds: [] as string[],
+    attributeValueSelection: {},
     variants: [],
     images: [],
     // Editing a cost needs `costs.edit`; seeing it is a separate permission.

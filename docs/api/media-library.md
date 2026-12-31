@@ -57,6 +57,34 @@ are never exposed.
   before the media library (and older exports/integrations) keep resolving.
   New code must link to canonical `/media/...` URLs.
 
+### `GET|HEAD /media/public/{assetId}` — anonymous public image delivery
+
+- **Auth:** none. Every other decision below is made server-side from the
+  database; the request supplies only the asset ID and (trusted) hostname.
+- **Config gate:** served only when `MEDIA_PUBLIC_BASE_URL` is set to a valid
+  absolute URL (see [Public media configuration](#public-media-configuration)).
+  With it unset the route answers `404` — the feature is off.
+- **Host gate:** the request host (as delivered by the reverse proxy) must
+  match the configured public host exactly (case-insensitive; default ports
+  tolerated). Requests arriving on the BMS domain answer `404`, so the same
+  deployment can serve `bms.example.com` privately and `images.example.com`
+  publicly.
+- **Asset gate:** the asset must exist, be **not deleted**, be explicitly
+  `PUBLIC` (default for every asset is `PRIVATE`), and its MIME type must
+  start with `image/`. Every failing condition answers the SAME uniform
+  `404` — the route never distinguishes missing, private, deleted,
+  non-image, or disabled, so it leaks nothing about the library.
+- **Delivery:** streams through the active `StorageProvider` with
+  `Content-Type` from the stored (sniffed) MIME type, `ETag` derived from the
+  content checksum, `If-None-Match` → `304`, single-range requests, `HEAD`,
+  `X-Content-Type-Options: nosniff`, safe disposition, and SVG served with
+  the same sandboxing CSP as the authenticated routes.
+- **Cache policy:** `Cache-Control: public, max-age=300,
+  stale-while-revalidate=86400` — deliberately NOT the private routes'
+  `immutable` policy: unpublishing must take effect at the origin
+  immediately and in CDN caches within at most five minutes (stale
+  content may be served while revalidating, but never for long).
+
 ### `POST /api/media/upload` — multipart upload with per-file results
 
 - **Auth:** session + `media.write`.
@@ -139,6 +167,44 @@ log). Inputs below are the action inputs; outputs are the `data` payload.
 | `moveMediaAssetsAction` | `{ assetIds, folderId }` | Multi-file move with alias registration |
 | `copyMediaAssetsAction` | `{ assetIds, folderId }` | Separate objects and rows; zero references initially; name clashes refused |
 | `updateMediaAssetMetadataAction` | `{ assetId, altText? }` | Library-default alt text only — never touches entity-specific alt (e.g. product gallery alt) |
+| `setMediaAssetVisibilityAction` | `{ assetId, visibility: 'PUBLIC' \| 'PRIVATE' }` | Publish/unpublish for IMAGES only; the authorization and rules are enforced server-side (non-images and trashed assets are refused); every change is written to the activity log |
+
+#### Public visibility (public vs private media)
+
+- Every asset has a `visibility` of `PRIVATE` (default) or `PUBLIC`. Private
+  is the default for all uploads — nothing becomes anonymously accessible
+  unless a `media.edit` holder explicitly publishes it (Media Manager details
+  panel → *Public visibility*).
+- Only `image/*` assets can be `PUBLIC`. A deleted (trashed or purged) asset
+  is never served publicly. Library existence, product references, or
+  e-commerce API credentials never change visibility — publishing is a
+  separate, logged, permissioned decision made in the BMS UI.
+- Renames, moves, copies and provider migrations never change a public URL:
+  the public identity of an asset is its **asset ID**
+  (`https://images.example.com/media/public/{assetId}`), not its storage key
+  or filename. Unpublishing revokes anonymous access immediately at the
+  origin (CDN caches expire within the five-minute freshness window above).
+
+## Public media configuration
+
+`MEDIA_PUBLIC_BASE_URL` (e.g. `https://images.example.com/media/public`)
+controls BOTH public URL generation and anonymous serving; empty (the
+default) disables the feature entirely. The value must be an absolute URL in
+production (`https://…`), may carry a base path (`/media/public`), and must
+not contain credentials, a query string, a fragment, or a wildcard host —
+invalid values fail fast (deploy-time startup error), never a silent
+fallback to the BMS domain. The variable is independent of the media
+settings' `baseMediaUrl` (which continues to control authenticated preview
+URLs and must stay untouched).
+
+Consumers (storefronts, integrations, feeds) receive already-resolved public
+URLs from the public ecommerce API — the primary image, gallery, per-variant
+image, social image, and `<img>` sources inside the rich description/short
+description HTML are all rewritten by the media resolver for assets that are
+publishable. Managed images that are private/unresolved are emitted as null
+(or dropped from the gallery, order preserved) — an authenticated BMS URL is
+never exposed publicly. External `https://` image URLs pass through
+unchanged.
 
 ### Recycle bin — `media.delete` / `media.restore` / `media.permanent_delete`
 

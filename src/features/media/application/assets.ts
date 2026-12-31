@@ -20,6 +20,8 @@ import {
   sanitizeFilename,
   sniffContentType,
   splitStorageKey,
+  ZIP_ARCHIVE_EXTENSION,
+  ZIP_ARCHIVE_MIME,
   ZIP_OFFICE_EXTENSIONS,
 } from '../domain/keys';
 import type { MediaContext } from './context';
@@ -65,9 +67,15 @@ export function validateUploadContent(input: {
   if (!sniffed) {
     throw new DomainError('The file content could not be verified as an allowed media type.', 'MEDIA_TYPE_NOT_ALLOWED');
   }
-  // ZIP-family office formats: extension picks the exact OOXML mime.
+  // ZIP family: OOXML office formats take their exact mime from the
+  // extension; a generic .zip archive is accepted only when the settings
+  // allow-list carries application/zip. Either way the zip SIGNATURE has
+  // already been verified by the sniffer — the declared client MIME is
+  // never trusted.
   if (sniffed.mimeType === 'application/zip') {
-    const mimeType = ZIP_OFFICE_EXTENSIONS[extension];
+    const mimeType = extension === ZIP_ARCHIVE_EXTENSION
+      ? ZIP_ARCHIVE_MIME
+      : ZIP_OFFICE_EXTENSIONS[extension];
     if (!mimeType || !allowedMime.has(mimeType)) {
       throw new DomainError('This file type is not allowed.', 'MEDIA_TYPE_NOT_ALLOWED');
     }
@@ -665,5 +673,47 @@ export async function importAssetFromUrl(
     filename,
     declaredMimeType,
     body: downloaded.body,
+  });
+}
+
+export type MediaAssetVisibility = 'PRIVATE' | 'PUBLIC';
+
+/**
+ * Publishes or unpublishes one image asset. Public visibility is an
+ * explicit, per-asset decision — never implied by existence, folder or
+ * product references — and only `image/*` assets may ever become PUBLIC:
+ * documents, PDFs, audio and video stay behind BMS authentication through
+ * this mutation too. Server-side authorization lives in the caller (the
+ * `media.edit` action guard); this command enforces the media rules.
+ */
+export async function setMediaAssetVisibility(
+  user: SessionUser,
+  input: { assetId: string; visibility: MediaAssetVisibility },
+): Promise<MediaAsset> {
+  return withTransaction(async (tx) => {
+    const asset = await assetById(tx, input.assetId);
+    if (asset.visibility === input.visibility) return asset;
+    if (input.visibility === 'PUBLIC') {
+      if (asset.deletedAt) {
+        throw new DomainError('Files in the recycle bin cannot be published. Restore the file first.', 'MEDIA_TRASHED');
+      }
+      if (!asset.mimeType.toLowerCase().startsWith('image/')) {
+        throw new DomainError('Only image files can be published to the public media domain.', 'MEDIA_NOT_AN_IMAGE');
+      }
+    }
+    const updated = await tx.mediaAsset.update({
+      where: { id: asset.id },
+      data: { visibility: input.visibility, updatedById: user.id },
+    });
+    await recordActivity(tx, user, {
+      module: 'media',
+      action: 'VISIBILITY_UPDATED',
+      entityType: 'MediaAsset',
+      entityId: asset.id,
+      entityRef: asset.storageKey,
+      beforeData: { visibility: asset.visibility },
+      afterData: { visibility: updated.visibility },
+    });
+    return updated;
   });
 }

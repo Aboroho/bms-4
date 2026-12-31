@@ -559,19 +559,19 @@ export default async function ProductDetailPage({
         breadcrumbs={[{ label: 'Products', href: '/products' }, { label: product.title }]}
         actions={
           /*
-           * One three-dot menu holds every action for this product. The page used
-           * to offer two separate Edit buttons — one here, one below Add to
-           * Cart — plus Archive and Restore as standalone buttons, so the same
-           * action appeared twice and comparable actions looked unrelated. Each
-           * entry keeps the permission it already had; the server re-checks all
-           * of them, and the delete command re-counts its blockers inside its own
-           * transaction.
+           * A primary action bar (Edit, Activate/Deactivate or Restore,
+           * Duplicate) plus a three-dot menu for the secondary actions. The
+           * permissions are the ones the page already computed; the server
+           * re-checks all of them, and the delete command re-counts its
+           * blockers inside its own transaction.
            */
           <ProductDetailActions
             productId={product.id}
             productTitle={product.title}
             status={product.status}
+            userId={user.id}
             canEdit={canEdit}
+            canCreate={user.isSuperAdmin || can(user, 'products.create')}
             canEditPricing={canEditPricing}
             canEditStockPolicy={canEditStockPolicy}
             canArchive={canArchive}

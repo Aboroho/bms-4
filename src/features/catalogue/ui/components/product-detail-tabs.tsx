@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { useTabQueryParam } from '@/lib/use-tab-query-param';
 import { cn } from '@/lib/utils';
 
 export type DetailTab = { id: string; label: string; content: React.ReactNode };
@@ -24,9 +25,19 @@ export type DetailTab = { id: string; label: string; content: React.ReactNode };
  * rather than off the edge.
  */
 export function ProductDetailTabs({ tabs, defaultTab }: { tabs: DetailTab[]; defaultTab?: string }) {
-  const [active, setActive] = React.useState(
-    defaultTab && tabs.some((tab) => tab.id === defaultTab) ? defaultTab : tabs[0]?.id ?? '',
-  );
+  /*
+   * The active tab lives in the URL (`?tab=…`) and is replaced, never pushed:
+   * switching tabs must not grow the history stack, while Back after leaving
+   * the page restores both the route and the tab the user was on. `defaultTab`
+   * (for example the Inventory tab a `?variant=…` deep link opens) is the tab
+   * shown when the parameter is missing or invalid; an explicit valid `tab`
+   * parameter wins over it. All tab content arrives as props, so a switch is
+   * purely client-side — no navigation and no refetch.
+   */
+  const { value: active, setValue: setActive } = useTabQueryParam({
+    values: tabs.map((tab) => tab.id),
+    fallback: defaultTab ?? '',
+  });
   const listRef = React.useRef<HTMLDivElement | null>(null);
 
   /*

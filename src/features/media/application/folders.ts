@@ -157,6 +157,52 @@ export async function createMediaFolder(
   });
 }
 
+/**
+ * Resolves (creating as needed) a sanitized relative folder path beneath
+ * `parentId` for folder uploads and archive extraction. Every segment is
+ * sanitized independently (no traversal is expressible), missing folders
+ * are created shallow-first, and existing ones are reused. Returns the id
+ * and storage path of the deepest folder; an empty relative path returns
+ * the parent itself.
+ */
+export async function ensureMediaFolderPath(
+  user: SessionUser,
+  context: MediaContext,
+  input: { parentId: string | null; relativePath: string },
+): Promise<{ id: string | null; path: string }> {
+  const parent = input.parentId
+    ? await withTransaction(async (tx) => {
+        const folder = await folderById(tx, input.parentId as string);
+        if (folder) await assertFolderLive(tx, folder);
+        return folder;
+      })
+    : null;
+  const segments = input.relativePath
+    .split('/')
+    .map((segment) => sanitizeFolderName(segment))
+    .filter((segment): segment is string => Boolean(segment));
+  if (segments.length === 0) return { id: parent?.id ?? null, path: parent?.path ?? '' };
+  // Cap the created hierarchy: folder uploads and archives cannot exceed it.
+  if (segments.length > 16) throw new DomainError('Folder paths nest deeper than the allowed 16 levels.', 'VALIDATION');
+  let currentId = parent?.id ?? null;
+  let currentPath = parent?.path ?? '';
+  for (const segment of segments) {
+    const existing = await withTransaction(async (tx) => {
+      const folder = await tx.mediaFolder.findFirst({ where: { parentId: currentId, name: { equals: segment, mode: 'insensitive' } } });
+      return folder && !folder.deletedAt ? folder : null;
+    });
+    if (existing) {
+      currentId = existing.id;
+      currentPath = existing.path;
+      continue;
+    }
+    const created = await createMediaFolder(user, context, { name: segment, parentId: currentId });
+    currentId = created.id;
+    currentPath = created.path;
+  }
+  return { id: currentId, path: currentPath };
+}
+
 async function rewriteSubtreePaths(
   tx: Tx,
   folder: MediaFolder,
@@ -308,7 +354,10 @@ export async function copyMediaFolder(
   await context.provider.copyPrefix(source.path, destPath);
   try {
     return await withTransaction(async (tx) => {
-      const folders = await tx.mediaFolder.findMany({ where: { path: { startsWith: `${source.path}/` } } });
+      // Live descendants only: trashed folders/assets keep their keys and
+      // must never be resurrected inside a copy (and a live parent keeps its
+      // empty live subfolders in the copy).
+      const folders = await tx.mediaFolder.findMany({ where: { path: { startsWith: `${source.path}/` }, deletedAt: null } });
       const all = [source, ...folders.sort((a, b) => a.path.length - b.path.length)];
       const idMap = new Map<string, string>();
       let rootCopy: MediaFolder | null = null;
@@ -327,7 +376,7 @@ export async function copyMediaFolder(
         idMap.set(folder.id, created.id);
         if (folder.id === source.id) rootCopy = created;
       }
-      const assets = await tx.mediaAsset.findMany({ where: { storageKey: { startsWith: `${source.path}/` } } });
+      const assets = await tx.mediaAsset.findMany({ where: { storageKey: { startsWith: `${source.path}/` }, deletedAt: null } });
       for (const asset of assets) {
         const newKey = `${destPath}${asset.storageKey.slice(source.path.length)}`;
         const { folderPath: assetFolderPath } = splitStorageKey(asset.storageKey);
@@ -359,6 +408,12 @@ export async function copyMediaFolder(
     });
   } catch (error) {
     await context.provider.removePrefix(destPath).catch(() => undefined);
+    await withTransaction(async (tx) => {
+      await recordActivity(tx, user, {
+        module: 'media', action: 'FOLDER_COPY_FAILED', entityType: 'MediaFolder', entityId: source.id, entityRef: destPath,
+        afterData: { from: source.path, error: error instanceof Error ? error.message.slice(0, 300) : 'unknown' },
+      });
+    }).catch(() => undefined);
     throw error;
   }
 }

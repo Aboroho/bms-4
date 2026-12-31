@@ -5,6 +5,7 @@ import type { MediaAsset, MediaFolder, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { DomainError, NotFoundError } from '@/lib/errors';
 import { mediaUrlForKey } from '../domain/keys';
+import { publicMediaUrlForAsset } from '../domain/public-url';
 import type { MediaAssetDto, MediaContext, MediaFolderDto } from './context';
 import { isFolderTrashed } from './folders';
 import { labelReferences, type MediaReferenceLabel } from './references';
@@ -16,7 +17,7 @@ export function kindWhere(kind: MediaKindFilter): Prisma.MediaAssetWhereInput {
   if (kind === 'media') return { OR: [{ mimeType: { startsWith: 'video/' } }, { mimeType: { startsWith: 'audio/' } }] };
   if (kind === 'documents') {
     return {
-      mimeType: { in: ['application/pdf', 'text/plain', 'text/markdown', 'text/csv', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.presentationml.sheet'] },
+      mimeType: { in: ['application/pdf', 'text/plain', 'text/markdown', 'text/csv', 'application/msword', 'application/vnd.ms-excel', 'application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.presentationml.presentation', 'application/zip'] },
     };
   }
   return {};
@@ -46,6 +47,11 @@ export function toAssetDto(asset: MediaAsset, referenceCount: number, context: M
     sizeBytes: asset.sizeBytes,
     altText: asset.altText,
     url: mediaUrlForKey(asset.storageKey, context.urlConfig),
+    visibility: asset.visibility,
+    publicUrl:
+      asset.visibility === 'PUBLIC' && context.publicUrl.enabled && !asset.deletedAt
+        ? publicMediaUrlForAsset(asset.id, context.publicUrl.config)
+        : null,
     referenceCount,
     deletedAt: asset.deletedAt?.toISOString() ?? null,
     createdAt: asset.createdAt.toISOString(),
@@ -249,12 +255,27 @@ export type RecycleBinEntry = {
  * entry only — listing them again as standalone entries would duplicate
  * them and offer a restore that secretly resurrects the whole folder.
  */
-export async function listRecycleBin(context: MediaContext): Promise<RecycleBinEntry[]> {
+export async function listRecycleBin(
+  context: MediaContext,
+  options: { limit?: number; before?: string } = {},
+): Promise<{ entries: RecycleBinEntry[]; nextBefore: string | null }> {
   void context;
+  // Cursor pagination: `before` is the deletedAt timestamp of the LAST
+  // entry of the previous page, so deep bins load in bounded pages
+  // instead of a single 500-row cap.
+  const limit = Math.min(Math.max(options.limit ?? 100, 10), 200);
+  const before = options.before ? new Date(options.before) : null;
+  const pageWhere = before && !Number.isNaN(before.getTime()) ? { deletedAt: { not: null, lt: before } } : { deletedAt: { not: null } };
   const [assets, folders] = await Promise.all([
-    prisma.mediaAsset.findMany({ where: { deletedAt: { not: null } }, orderBy: { deletedAt: 'desc' }, take: 500 }),
-    prisma.mediaFolder.findMany({ where: { deletedAt: { not: null } }, orderBy: { deletedAt: 'desc' }, take: 500 }),
+    prisma.mediaAsset.findMany({ where: pageWhere, orderBy: { deletedAt: 'desc' }, take: limit }),
+    prisma.mediaFolder.findMany({ where: pageWhere, orderBy: { deletedAt: 'desc' }, take: limit }),
   ]);
+  const hasMore = assets.length === limit || folders.length === limit;
+  const nextBefore = hasMore
+    ? [...assets.map((a) => a.deletedAt!.toISOString()), ...folders.map((f) => f.deletedAt!.toISOString())]
+        .sort((a, b) => b.localeCompare(a))
+        .slice(-1)[0] ?? null
+    : null;
   // Shallowest trashed folder first: a contained asset belongs to the
   // topmost trashed ancestor so sizes/references are never double-counted
   // when nested folders were trashed independently.
@@ -301,5 +322,5 @@ export async function listRecycleBin(context: MediaContext): Promise<RecycleBinE
       referenceCount: counts.get(asset.id) ?? 0,
     });
   }
-  return entries.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+  return { entries: entries.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt)), nextBefore };
 }

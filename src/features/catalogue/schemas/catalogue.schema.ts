@@ -130,6 +130,18 @@ const productDetailsShape = {
     .optional(),
 };
 
+/**
+ * The product's persisted attribute-value selection — the exact generation
+ * subset per attribute axis, restored by the edit form and used by variant
+ * regeneration. Optional: callers that do not send it keep the previous
+ * behaviour (the subset is derived from the submitted variants on create, and
+ * stored flags are left untouched on update).
+ */
+export const attributeSelectionInputSchema = z.object({
+  attributeId: z.string().min(1),
+  valueIds: z.array(z.string().min(1)).max(100),
+});
+
 export const productBaseSchema = z.object({
   title: z.string().trim().min(2, 'Enter a product title').max(MAX_TITLE_LENGTH),
   /** Optional: left blank, the title is used. Kept as typed when provided. */
@@ -211,6 +223,8 @@ export const createProductSchema = productBaseSchema
     attributeImages: z.array(attributeImageInputSchema).max(500).optional(),
     /** Product-specific image priority for image-capable attributes. */
     attributePriorities: z.array(attributePriorityInputSchema).max(10).optional(),
+    /** The persisted per-attribute value selection (variant generation subset). */
+    attributeSelections: z.array(attributeSelectionInputSchema).max(5).optional(),
     variants: z.array(variantInputSchema).max(MAX_VARIANTS_PER_PRODUCT, `A product may not have more than ${MAX_VARIANTS_PER_PRODUCT} variants`).default([]),
     idempotencyKey: z.string().min(8).max(120).optional(),
     /**
@@ -257,6 +271,7 @@ export const updateProductSchema = productBaseSchema
     attributeIds: z.array(z.string()).max(5).default([]),
     attributeImages: z.array(attributeImageInputSchema).max(500).optional(),
     attributePriorities: z.array(attributePriorityInputSchema).max(10).optional(),
+    attributeSelections: z.array(attributeSelectionInputSchema).max(5).optional(),
   })
   .superRefine((value, ctx) => {
     if (value.discountPrice !== null && value.discountPrice !== undefined && Number(value.discountPrice) >= Number(value.sellingPrice)) {

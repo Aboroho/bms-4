@@ -14,7 +14,7 @@ import { ProductGrid, ProductStatusTabs } from '@/features/catalogue/ui/componen
 import { ProductTransferToolbar } from '@/features/catalogue/ui/components/product-transfer-toolbar';
 import { ProductDraftResume } from '@/features/catalogue/ui/components/product-draft-resume';
 import { ProductSelectionProvider } from '@/features/catalogue/ui/components/product-selection';
-import { can, requirePermission } from '@/lib/auth/authorize';
+import { can, canAny, requirePermission } from '@/lib/auth/authorize';
 
 export const metadata: Metadata = { title: 'Products' };
 
@@ -63,6 +63,9 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
 
   // Existing permission rules, unchanged.
   const canCreate = user.isSuperAdmin || can(user, 'products.create');
+  // The edit-form gate, identical to the product detail page and the edit route:
+  // any of the four partial-edit permissions opens the form.
+  const canEdit = user.isSuperAdmin || canAny(user, 'products.content.edit', 'products.pricing.edit', 'products.media.manage', 'products.stock_policy.manage');
   const canArchive = user.isSuperAdmin || can(user, 'products.archive');
   const canRestore = user.isSuperAdmin || can(user, 'products.restore');
   const canExport = user.isSuperAdmin || can(user, 'products.export');
@@ -225,6 +228,7 @@ export default async function ProductsPage({ searchParams }: { searchParams: Sea
           rows={rows}
           userId={user.id}
           canCreate={canCreate}
+          canEdit={canEdit}
           canArchive={canArchive}
           canRestore={canRestore}
           emptyTitle={
