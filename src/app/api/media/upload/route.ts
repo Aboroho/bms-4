@@ -6,7 +6,7 @@ import { getSessionUser } from '@/lib/auth/session';
 import { uploadAssetBuffer } from '@/features/media/server';
 import { getMediaContext } from '@/features/media/server';
 import { toAssetDto } from '@/features/media/server';
-import { ensureMediaFolderPath } from '@/features/media/application/folders';
+import { ensureMediaFolderPath } from '@/features/media/server';
 
 /**
  * Media-library upload endpoint (multipart). Used by the media manager and

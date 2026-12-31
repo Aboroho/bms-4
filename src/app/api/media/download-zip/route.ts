@@ -4,7 +4,7 @@ import { apiCorsPreflight, withApiCors } from '@/lib/api/cors';
 import { requireGlobalPermission } from '@/lib/auth/authorize';
 import { getSessionUser } from '@/lib/auth/session';
 import { getMediaContext } from '@/features/media/server';
-import { createZipDownloadStream } from '@/features/media/application/archive';
+import { createZipDownloadStream } from '@/features/media/server';
 
 /**
  * "Download selection as ZIP" endpoint. POST body carries the explicit

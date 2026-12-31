@@ -54,6 +54,19 @@ if (extraBrowsers) {
 
 const onlyProject = process.env.E2E_PROJECT;
 
+/**
+ * Traces, screencast frames and failure artifacts stream to disk WHILE tests
+ * run. The courier phase executes against `next dev`, whose file watcher
+ * covers the project root: artifacts written inside the repository triggered
+ * a Fast Refresh rebuild every few seconds, and a rebuild landing during a
+ * server-action redirect aborted the client navigation (the order was created
+ * but the browser never committed `/orders/<id>`), plus periodic dev-server
+ * memory-guard restarts. The orchestrator therefore points E2E_ARTIFACTS_DIR
+ * outside the watched tree; a manual `playwright test` keeps the in-repo
+ * defaults (git-ignored).
+ */
+const artifactDir = process.env.E2E_ARTIFACTS_DIR ?? 'test-results';
+
 export default defineConfig({
   testDir: './tests/e2e',
   timeout: 120_000,
@@ -63,8 +76,8 @@ export default defineConfig({
   forbidOnly: Boolean(process.env.CI),
   reporter: [
     ['list'],
-    ['html', { outputFolder: 'playwright-report', open: 'never' }],
-    ['json', { outputFile: 'test-results/results.json' }],
+    ['html', { outputFolder: `${artifactDir}/html-report`, open: 'never' }],
+    ['json', { outputFile: `${artifactDir}/results.json` }],
   ],
   use: {
     baseURL: process.env.E2E_BASE ?? 'http://127.0.0.1:3100',
@@ -74,6 +87,6 @@ export default defineConfig({
     video: 'off',
     launchOptions: chromiumLaunch,
   },
-  outputDir: 'test-results',
+  outputDir: artifactDir,
   projects: onlyProject ? projects.filter((p) => p.name === onlyProject) : projects,
 });

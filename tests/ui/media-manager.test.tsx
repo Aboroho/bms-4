@@ -106,6 +106,14 @@ beforeEach(() => {
   // View-mode persistence (localStorage) and panel prefs leak across tests
   // in the same file — every test must start from the default grid view.
   localStorage.clear();
+  // The jsdom window (and its History) is shared across tests in this file,
+  // and the manager commits navigation through the native History API —
+  // without a reset, a `?file=`/`?folder=` URL left by an earlier test
+  // leaks into the next one (the popstate handler reads the popped URL as
+  // the committed truth, exactly like the real app). The real app
+  // guarantees mount-props ⇔ URL agreement (the server renders from the
+  // URL); restore that invariant before every test.
+  window.history.replaceState({}, '', '/');
   // Mutable so rename/extraction tests can flip fields and assert the
   // post-mutation listing really shows the new state.
   assetState = { ...asset };
@@ -249,10 +257,12 @@ describe('MediaManager (desktop)', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByText('shoe.png').length).toBeGreaterThan(0);
     expect(actions.getMediaAssetAction).toHaveBeenCalledWith({ assetId: 'a1' });
-    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0]!);
     // A DIRECT deep link has no in-app history: closing REPLACES the URL
     // (no back()) instead of popping past the media root.
-    await waitFor(() => expect(routerStub.replace).toHaveBeenCalled());
+    const replaceSpy = spyHistoryReplace();
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0]!);
+    await waitFor(() => expect(currentUrl()).toBe('/?folder=f1'));
+    expect(replaceSpy).toHaveBeenCalled();
     expect(routerStub.back).not.toHaveBeenCalled();
   });
 
@@ -298,7 +308,6 @@ describe('MediaManager (mobile)', () => {
 // Helpers for the viewer / context-menu / rename regression suites
 // ---------------------------------------------------------------------------
 const pushes = () => routerStub.push.mock.calls.map((c) => c[0] as string);
-const replaces = () => routerStub.replace.mock.calls.map((c) => c[0] as string);
 
 /**
  * Counts real pushState calls during a window — the concrete signal that a
@@ -307,6 +316,19 @@ const replaces = () => routerStub.replace.mock.calls.map((c) => c[0] as string);
  */
 function spyHistoryPush() {
   return vi.spyOn(window.history, 'pushState');
+}
+
+function spyHistoryReplace() {
+  return vi.spyOn(window.history, 'replaceState');
+}
+
+/**
+ * The committed URL of the CURRENT history entry. In-app navigation commits
+ * synchronously through the native History API (Next's `__NA` passthrough),
+ * so this reflects the manager's view immediately.
+ */
+function currentUrl() {
+  return `${window.location.pathname}${window.location.search}`;
 }
 
 /** Settles the deferred menu→dialog hand-off (real popstate + fallback). */
@@ -323,38 +345,44 @@ describe('Media viewer history ownership', () => {
   }
 
   it('opens from the grid as ONE real ?file= entry without stacking a guard sentinel', async () => {
+    render(<MediaManager capabilities={full} />);
+    dblClick(await screen.findByRole('button', { name: /Open folder products/ }));
     const pushSpy = spyHistoryPush();
-    const dialog = await openPreviewFromGrid();
+    dblClick(await screen.findByRole('button', { name: /Select shoe\.png/ }));
+    const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByText('shoe.png').length).toBeGreaterThan(0);
-    expect(pushes().at(-1)).toBe('/?folder=f1&file=a1');
-    // The bypassed viewer must not push an overlay-history sentinel on top
-    // of its own URL entry (0 real pushState calls in this test).
-    expect(pushSpy).not.toHaveBeenCalled();
+    // The viewer's URL entry is committed synchronously (native pushState).
+    expect(currentUrl()).toBe('/?folder=f1&file=a1');
+    // EXACTLY one real entry above the folder view: the viewer's own — no
+    // overlay-history sentinel stacked on top of it.
+    expect(pushSpy).toHaveBeenCalledTimes(1);
   });
 
   it('opens from the list view with the same single-entry behaviour', async () => {
-    const pushSpy = spyHistoryPush();
     render(<MediaManager capabilities={full} />);
     dblClick(await screen.findByRole('button', { name: /Open folder products/ }));
     fireEvent.click(screen.getByRole('button', { name: 'List view' }));
+    const pushSpy = spyHistoryPush();
     dblClick(await screen.findByRole('button', { name: /Select shoe\.png/ }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(pushes().at(-1)).toBe('/?folder=f1&file=a1');
-    expect(pushSpy).not.toHaveBeenCalled();
+    expect(currentUrl()).toBe('/?folder=f1&file=a1');
+    expect(pushSpy).toHaveBeenCalledTimes(1);
   });
 
   it('opens from the context menu by replacing the menu barrier (never two entries)', async () => {
-    const pushSpy = spyHistoryPush();
     render(<MediaManager capabilities={full} />);
     dblClick(await screen.findByRole('button', { name: /Open folder products/ }));
+    const pushSpy = spyHistoryPush();
     // Right-click the asset card: the menu pushes ONE barrier entry.
     fireEvent.contextMenu(await screen.findByRole('button', { name: /Select shoe\.png/ }));
     expect(pushSpy).toHaveBeenCalledTimes(1);
+    const replaceSpy = spyHistoryReplace();
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Preview' }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     // The menu's barrier entry is REPLACED by the preview entry in place —
     // no second entry (viewer sentinel) stacked on top.
-    expect(replaces().at(-1)).toBe('/?folder=f1&file=a1');
+    expect(currentUrl()).toBe('/?folder=f1&file=a1');
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
     expect(pushSpy).toHaveBeenCalledTimes(1);
   });
 
@@ -366,7 +394,6 @@ describe('Media viewer history ownership', () => {
     // Same folder remains: the products breadcrumb and asset card are back.
     expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('products');
     expect(screen.getByRole('button', { name: /Select shoe\.png/ })).toBeInTheDocument();
-    expect(pushes().at(-1)).toBe('/?folder=f1&file=a1');
   });
 
   it('closes exactly once via the top-right X', async () => {
@@ -397,35 +424,42 @@ describe('Media viewer history ownership', () => {
   it('browser Back closes the preview without leaving BMS and without double navigation', async () => {
     const view = render(<MediaManager capabilities={full} initialFolderId="f1" initialFileId="a1" />);
     await screen.findByRole('dialog');
-    // The browser pops the ?file entry itself: emulate the pop, then the
-    // router delivering the restored (bare folder) view.
+    // The browser pops the ?file entry itself: a real Back changes the URL
+    // first, then the router delivers the restored (bare folder) view —
+    // emulate both steps in order.
+    window.history.replaceState({}, '', '/?folder=f1');
+    const replaceSpy = spyHistoryReplace();
     window.dispatchEvent(new PopStateEvent('popstate'));
     view.rerender(<MediaManager capabilities={full} initialFolderId="f1" />);
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('products');
     // The app must NOT issue its own back/replace on top of the pop.
     expect(routerStub.back).not.toHaveBeenCalled();
-    expect(replaces()).toHaveLength(0);
+    expect(replaceSpy).not.toHaveBeenCalled();
   });
 
   it('closing a DIRECT ?file= deep link rewrites the URL instead of exiting', async () => {
     render(<MediaManager capabilities={full} initialFolderId="f1" initialFileId="a1" />);
     const dialog = await screen.findByRole('dialog');
+    const replaceSpy = spyHistoryReplace();
     fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0]!);
-    await waitFor(() => expect(replaces().at(-1)).toBe('/?folder=f1'));
+    // The entry is rewritten in place (native replaceState): same page, no
+    // file param, and NO back that could exit the library.
+    await waitFor(() => expect(currentUrl()).toBe('/?folder=f1'));
+    expect(replaceSpy).toHaveBeenCalledTimes(1);
     expect(routerStub.back).not.toHaveBeenCalled();
     expect(screen.getByRole('navigation', { name: 'Breadcrumb' })).toHaveTextContent('products');
   });
 
   it('on mobile the viewer is a Drawer and still owns its entry alone (no sentinel)', async () => {
     stubViewport(true);
-    const pushSpy = spyHistoryPush();
     render(<MediaManager capabilities={full} />);
     fireEvent.click(await screen.findByRole('button', { name: /Open folder products/ }));
+    const pushSpy = spyHistoryPush();
     fireEvent.click(await screen.findByRole('button', { name: /Select shoe\.png/ }));
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    expect(pushes().at(-1)).toBe('/?folder=f1&file=a1');
-    expect(pushSpy).not.toHaveBeenCalled();
+    expect(currentUrl()).toBe('/?folder=f1&file=a1');
+    expect(pushSpy).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getAllByRole('button', { name: 'Close' })[0]!);
     await waitFor(() => expect(routerStub.back).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
@@ -585,5 +619,66 @@ describe('Inline rename keeps the preview visible', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
     fireEvent.keyDown(screen.getByLabelText('New name'), { key: 'Escape' });
     expect(screen.getByRole('button', { name: 'Select shoe.png' })).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Upload batch refresh follows the current folder
+// ---------------------------------------------------------------------------
+
+/**
+ * The upload queue is created ONCE for the manager's lifetime, so its
+ * batch-complete refresh must resolve `load` at CALL time. When it captured
+ * the mount-time closure instead, uploading inside a folder refetched the
+ * MOUNT view: the listing snapped back to "All files" (root folders and
+ * breadcrumbs overwriting the folder view) although the asset was uploaded
+ * into the folder, and the fresh card never appeared.
+ */
+describe('Upload batch refresh follows the current folder', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  /** Minimal XHR: completes the queue's per-file POST asynchronously. */
+  class FakeXHR {
+    upload = { onprogress: null as ((event: ProgressEvent) => void) | null };
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    onabort: (() => void) | null = null;
+    status = 200;
+    responseText = '';
+    open() {}
+    setRequestHeader() {}
+    send() {
+      setTimeout(() => {
+        this.responseText = JSON.stringify({
+          results: [{ filename: 'dropped.png', ok: true, asset: { ...assetState, filename: 'dropped.png', id: 'up1' } }],
+        });
+        this.onload?.();
+      }, 0);
+    }
+  }
+
+  it('uploading inside a folder refreshes the FOLDER listing, never the mount view', async () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXHR as unknown as typeof XMLHttpRequest);
+    render(<MediaManager capabilities={full} />);
+    // Mount at root — the queue is created HERE, so the buggy closure
+    // captured THIS render's root `load`.
+    await screen.findByRole('button', { name: /Open folder products/ });
+    // Enter the folder, then upload through the hidden chooser input.
+    dblClick(screen.getByRole('button', { name: /Open folder products/ }));
+    await screen.findByRole('button', { name: /Select shoe\.png/ });
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', {
+      value: [new File(['x'], 'dropped.png', { type: 'image/png' })],
+      configurable: true,
+    });
+    fireEvent.change(input);
+    // The batch-complete refresh must target the CURRENT folder…
+    await waitFor(() => expect(actions.listMediaFolderAction.mock.calls.at(-1)?.[0]?.folderId).toBe('f1'));
+    // …and the folder view must survive it: the folder asset card stays
+    // visible and no root folder card leaks into the grid.
+    expect(screen.getByRole('button', { name: /Select shoe\.png/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Open folder products/ })).not.toBeInTheDocument();
   });
 });

@@ -5,7 +5,7 @@ import { type EcommerceApiContext } from '@/features/ecommerce/infrastructure/cr
 import {
   collectCatalogueMediaUrls,
   resolvePublicMediaUrls,
-} from '@/features/media/application/public-media';
+} from '@/features/media/server';
 import { inventoryStores, productWhereWithSearch, requireSiteConfig } from './public-catalogue';
 
 export async function buildMetaCommerceFeed(context: EcommerceApiContext): Promise<{ body: string; fileName: string }> {

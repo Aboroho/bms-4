@@ -267,7 +267,14 @@ async function main() {
 
   if (!skipBuild || existsSync(DEV_MARKER)) {
     console.log('• building production bundle');
-    run('npm', ['run', 'build'], serverEnv);
+    /*
+     * `next build` type-checks the whole tree in a worker whose default heap
+     * (~2 GB on a 4 GB machine) is not enough for this codebase — the worker
+     * aborts mid type-check with SIGABRT ("Ineffective mark-compacts near
+     * heap limit"), deterministically. Same failure mode as the dev phase
+     * below: raise the heap for the build process tree.
+     */
+    run('npm', ['run', 'build'], { ...serverEnv, NODE_OPTIONS: '--max-old-space-size=3072' });
     rmSync(DEV_MARKER, { force: true });
   }
 
@@ -289,6 +296,16 @@ async function main() {
     E2E_DATABASE_URL: DATABASE_URL,
     E2E_CHROMIUM: CHROMIUM_PATH,
     E2E_AL_LIBS: AL_LIBS,
+    /*
+     * Playwright streams traces/screencasts/failure artifacts to disk while
+     * tests run. The courier phase runs against `next dev`, whose watcher
+     * covers the project root — in-repo artifact writes triggered Fast
+     * Refresh rebuilds every few seconds, and one landing during a
+     * server-action redirect aborted the client navigation (order created,
+     * browser stuck on /orders/new), plus dev-server memory-guard restarts.
+     * Keep the artifacts OUTSIDE the watched tree (see playwright.config.ts).
+     */
+    E2E_ARTIFACTS_DIR: '/tmp/bms-e2e-artifacts',
   };
 
   /*

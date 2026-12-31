@@ -11,7 +11,7 @@ import {
   collectCatalogueMediaUrls,
   resolvePublicMediaUrls,
   rewriteManagedImagesInHtml,
-} from '@/features/media/application/public-media';
+} from '@/features/media/server';
 
 export async function getPublicEcommerceConfig(context: EcommerceApiContext) {
   return cacheAside(
