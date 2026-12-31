@@ -22,7 +22,11 @@ describe('provider registry', () => {
     const fields = Object.fromEntries(GOOGLE_PROVIDER_DEFINITION.credentialFields.map((f) => [f.key, f]));
     expect(fields.clientId).toMatchObject({ type: 'text', secret: false, required: true });
     expect(fields.clientSecret).toMatchObject({ type: 'secret', secret: true, required: true });
-    expect(fields.apiKey).toMatchObject({ type: 'secret', required: false });
+    // The former Picker apiKey/projectNumber fields were removed with the
+    // Google Picker flow — the provider declares exactly OAuth credentials.
+    expect(fields.apiKey).toBeUndefined();
+    expect(fields.projectNumber).toBeUndefined();
+    expect(GOOGLE_PROVIDER_DEFINITION.credentialFields).toHaveLength(2);
 
     expect(GOOGLE_PROVIDER_DEFINITION.services.map((s) => s.id)).toEqual(['storage', 'spreadsheet']);
     expect(GOOGLE_PROVIDER_DEFINITION.authMethod).toBe('oauth2');
