@@ -81,7 +81,20 @@ describe('validateUploadContent type enforcement', () => {
     expect(validate('doc.pdf', pdf, 100)).toMatchObject({ mimeType: 'application/pdf' });
     const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2]);
     expect(validate('sheet.xlsx', zip, 100)).toMatchObject({ extension: 'xlsx' });
-    expect(() => validate('archive.zip', zip, 100)).toThrow(/not allowed/i);
+    // Since PR #21 a generic .zip archive is uploadable: "zip" and
+    // "application/zip" are on the default settings allow-list, so the
+    // zip signature (verified by the sniffer, never the client MIME)
+    // classifies it as application/zip.
+    expect(validate('archive.zip', zip, 100)).toMatchObject({ extension: 'zip', mimeType: 'application/zip' });
+  });
+
+  it('still rejects .zip archives when the settings allow-list does not carry them', () => {
+    const zip = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2]);
+    const noZip = settings({
+      allowedExtensions: settings().allowedExtensions.filter((ext) => ext !== 'zip'),
+      allowedMimeTypes: settings().allowedMimeTypes.filter((mime) => mime !== 'application/zip'),
+    });
+    expect(() => validate('archive.zip', zip, 100, noZip)).toThrow(/not allowed/i);
   });
 
   it('accepts text files only when the content really is text', () => {

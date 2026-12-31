@@ -165,6 +165,33 @@ function mediaUrlForView(v: NavView): string {
   const path = window.location.pathname || '/media';
   return qs ? `${path}?${qs}` : path;
 }
+
+/**
+ * Inverse of `mediaUrlForView` for the CURRENT location: a popped history
+ * entry's URL is the committed truth, so the restored view is parsed from
+ * it directly instead of waiting for the server to re-describe it (Next
+ * does not re-render the page when its URL state already matches — a
+ * same-document Back would otherwise apply nothing).
+ */
+function parseViewFromLocation(): NavView {
+  const params = new URLSearchParams(window.location.search);
+  const view = params.get('view');
+  return {
+    folderId: params.get('folder')?.slice(0, 64) ?? null,
+    recycle: view === 'recycle',
+    recent: view === 'recent',
+    fileId: params.get('file')?.slice(0, 64) ?? null,
+  };
+}
+
+function viewsEqual(a: NavView, b: NavView): boolean {
+  return (
+    (a.folderId ?? null) === (b.folderId ?? null) &&
+    Boolean(a.recycle) === Boolean(b.recycle) &&
+    Boolean(a.recent) === Boolean(b.recent) &&
+    (a.fileId ?? null) === (b.fileId ?? null)
+  );
+}
 /**
  * Overlays covered by the manager's own barrier session. Only the desktop
  * context menu keeps one: every dialog that replaces the menu is handed to
@@ -281,6 +308,18 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   // (Listing sequence guard moved into useMediaListing.)
   const mirrorRef = React.useRef<NavView[]>([{ folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent, fileId: initialFileId }]);
   const mirrorIndexRef = React.useRef(0);
+  /**
+   * The URL this component last committed to the CURRENT history entry
+   * (native commits in `navigateTo`, browser pops in the popstate handler
+   * below). Server-delivered props are only treated as authoritative when
+   * they describe THIS entry — Next's asynchronous re-renders (alignment
+   * responses for superseded navigations, Server-Action re-renders behind a
+   * not-yet-aligned canonical route) otherwise carry stale params that
+   * would revert the already-applied view.
+   */
+  const committedUrlRef = React.useRef<string>(
+    typeof window !== 'undefined' ? `${window.location.pathname}${window.location.search}` : '/',
+  );
   const currentViewRef = React.useRef<NavView>({ folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent, fileId: initialFileId });
   const lastClickRef = React.useRef<{ typedId: string; time: number } | null>(null);
   const barrierRef = React.useRef(false);
@@ -340,8 +379,42 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
       mirrorRef.current[mirrorIndexRef.current] = v;
     }
     applyView(v);
-    if (mode === 'push') router.push(mediaUrlForView(v), { scroll: false });
-    else router.replace(mediaUrlForView(v), { scroll: false });
+    /*
+     * Commit the URL SYNCHRONOUSLY through the native History API, passing
+     * Next's `__NA` state through (see barrierState/pushBarrier — native
+     * pushState/replaceState is integrated into the App Router).
+     *
+     * `router.push` commits its entry only AFTER the RSC round-trip, which
+     * produced two reproduced failure modes in real browsers:
+     *   • a Back/Escape inside that window popped the PREVIOUS entry —
+     *     closing the preview right after opening it navigated the app OUT
+     *     of the library entirely (full-page jump to /overview);
+     *   • a Server-Action re-render during the window re-applied the stale
+     *     committed params, reverting the optimistic view — an upload started
+     *     right after entering a folder landed "somewhere else" and the
+     *     listing silently fell back to the parent folder.
+     */
+    if (typeof window !== 'undefined') {
+      const url = mediaUrlForView(v);
+      if (mode === 'push') window.history.pushState(barrierState(), '', url);
+      else window.history.replaceState(barrierState(), '', url);
+      committedUrlRef.current = url;
+      /*
+       * Align Next's canonical route state with the committed entry. Native
+       * patches alone do NOT move Next's internal canonical URL (verified in
+       * a traced run: router.refresh() still fetched the pre-navigation
+       * route, and Next's HistoryUpdater then rewrote our entry back to the
+       * stale canonical URL, reverting the view). `replace` — never `push` —
+       * updates canonical/cache WITHOUT stacking a second entry on top of
+       * the one committed above. Its async re-render converges with the
+       * already-applied view, so the props-sync effect ignores it.
+       */
+      router.replace(url, { scroll: false });
+    } else if (mode === 'push') {
+      router.push(mediaUrlForView(v), { scroll: false });
+    } else {
+      router.replace(mediaUrlForView(v), { scroll: false });
+    }
     syncNavButtons();
   }, [applyView, router, syncNavButtons]);
 
@@ -440,6 +513,18 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     const incoming: NavView = { folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent, fileId: initialFileId };
     const current = currentViewRef.current;
     if (incoming.folderId === current.folderId && incoming.recycle === current.recycle && Boolean(incoming.recent) === Boolean(current.recent) && (incoming.fileId ?? null) === (current.fileId ?? null)) return;
+    // A Server-Action re-render re-delivers the page props from Next's
+    // COMMITTED route. In-app navigation commits its URL synchronously via
+    // the native History API, but Next's own re-renders (alignment for a
+    // superseded navigation, actions behind a not-yet-aligned canonical
+    // route, and Next's HistoryUpdater rewriting the entry URL) can still
+    // deliver STALE params. Only apply incoming props when they describe
+    // the URL this component last committed for the current entry — that
+    // is a real pop/restore (or the converging alignment response of the
+    // current view, which is already applied and early-returns above).
+    if (mediaUrlForView(incoming) !== committedUrlRef.current) {
+      return;
+    }
     const mirror = mirrorRef.current;
     const idx = mirrorIndexRef.current;
     const eq = (a: NavView, b: NavView) => a.folderId === b.folderId && a.recycle === b.recycle && Boolean(a.recent) === Boolean(b.recent) && (a.fileId ?? null) === (b.fileId ?? null);
@@ -462,19 +547,43 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   // the view genuinely changes (a second Back), never for this pop.
   React.useEffect(() => {
     const onPop = () => {
+      // The browser (or our own back()) restored a different entry: its URL
+      // is now the committed truth — apply the view parsed from it. This
+      // cannot wait for server props: a same-document pop (e.g. Back after
+      // a client-state folder push where Next's URL alignment was still in
+      // flight) re-delivers IDENTICAL props, so the props-driven sync
+      // effect below never fires and the view would stay stuck.
+      committedUrlRef.current = `${window.location.pathname}${window.location.search}`;
       if (barrierRef.current) {
         barrierRef.current = false;
         closeTopOverlay();
         syncNavButtons();
         return;
       }
-      // The file-preview entry was popped (Back from an open viewer): the
-      // URL-sync effect applies the restored view and closes the viewer —
-      // no extra history touch needed here.
+      // Our own router.back()/forward() pops WITHOUT pre-applying the
+      // target view, and the popped entry is then a known mirror
+      // NEIGHBOR — moving the index there is what keeps Forward/Back
+      // enablement truthful (replacing the top entry would strand the
+      // index at the abandoned position). Only a genuinely unknown
+      // entry (e.g. Next rewrote the URL mid-alignment, or a dropped
+      // navigation was popped) falls back to replacing the top entry.
+      const restored = parseViewFromLocation();
+      if (!viewsEqual(restored, currentViewRef.current)) {
+        const idx = mirrorIndexRef.current;
+        if (idx > 0 && viewsEqual(mirrorRef.current[idx - 1], restored)) {
+          mirrorIndexRef.current = idx - 1;
+        } else if (idx < mirrorRef.current.length - 1 && viewsEqual(mirrorRef.current[idx + 1], restored)) {
+          mirrorIndexRef.current = idx + 1;
+        } else {
+          mirrorRef.current[mirrorIndexRef.current] = restored;
+        }
+        applyView(restored);
+      }
+      syncNavButtons();
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, [closeTopOverlay, syncNavButtons]);
+  }, [applyView, closeTopOverlay, syncNavButtons]);
 
   React.useEffect(() => {
     const stored = readStoredMediaView();
@@ -1500,6 +1609,17 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
    * lifetime; the queue survives folder navigation while uploading.
    */
   const queueRef = React.useRef<ReturnType<typeof createUploadQueue> | null>(null);
+  /*
+   * The queue's batch-complete refresh must use the CURRENT listing
+   * params, not the ones captured when the queue was created: the queue
+   * outlives navigations, so its mount-time `load` closure refetched the
+   * MOUNT view — uploading into a folder snapped the listing back to
+   * "All files" (folders/assets/breadcrumbs overwritten by the root
+   * response) while the internal state still pointed at the folder.
+   * Latest-ref mirrors `unavailableRef` in useMediaListing.
+   */
+  const loadRef = React.useRef<() => Promise<void>>(load);
+  loadRef.current = load;
   if (!queueRef.current && typeof window !== 'undefined') {
     queueRef.current = createUploadQueue({
       concurrency: 3,
@@ -1508,7 +1628,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         if (batch.failed > 0) toast.warning(`Upload finished with ${batch.failed} failure${batch.failed === 1 ? '' : 's'} — retry below.`);
         else if (batch.cancelled > 0) toast.info('Upload cancelled.');
         else toast.success(`Uploaded ${batch.done} file${batch.done === 1 ? '' : 's'}.`);
-        void load();
+        void loadRef.current();
       },
     });
   }

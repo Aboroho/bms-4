@@ -26,9 +26,10 @@ test.describe('product create/edit', () => {
     await page.waitForURL(/\/products\/(?!new\b)[a-z0-9]+/i, { timeout: 30_000 });
     await expect(page.getByRole('heading', { name: title })).toBeVisible();
 
-    // Editing lives in the header "Actions for …" menu as a menuitem link.
-    await page.getByRole('button', { name: /Actions for/i }).click();
-    await page.getByRole('menuitem', { name: /edit product/i }).click();
+    // Editing lives in the header "Edit" link (the header actions moved out
+    // of the three-dot menu, which now keeps only secondary/destructive
+    // actions — Classification, Pricing, Stock policy, Archive, Delete).
+    await page.getByRole('link', { name: 'Edit', exact: true }).click();
     await page.waitForURL(/\/edit/, { timeout: 15_000 });
     const renamed = `${title} v2`;
     await page.locator('#title:visible').fill(renamed);

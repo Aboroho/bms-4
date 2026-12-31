@@ -117,6 +117,14 @@ export function MediaPickerDialog({
   // per-file progress, per-file cancel and retry against the ORIGINAL
   // destination) persist while the user browses folders.
   const queueRef = React.useRef<ReturnType<typeof createUploadQueue> | null>(null);
+  /*
+   * Same latest-ref contract as the manager: the queue outlives folder
+   * navigation inside the picker, so its batch-complete refresh must call
+   * the CURRENT `reload`, never the mount-time closure (which would
+   * refresh the browse-start folder instead of the one the user is in).
+   */
+  const reloadRef = React.useRef<() => Promise<void>>(reload);
+  reloadRef.current = reload;
   if (!queueRef.current) {
     queueRef.current = createUploadQueue({
       concurrency: 3,
@@ -124,7 +132,7 @@ export function MediaPickerDialog({
       onBatchComplete: (batch) => {
         if (batch.failed > 0) toast.warning(`Upload finished with ${batch.failed} failure${batch.failed === 1 ? '' : 's'} — retry below.`);
         else toast.success(`Uploaded ${batch.done} file${batch.done === 1 ? '' : 's'}.`);
-        void reload();
+        void reloadRef.current();
       },
     });
   }

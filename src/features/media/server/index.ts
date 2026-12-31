@@ -7,9 +7,9 @@ export { registerExistingMediaFiles } from '../application/register';
 export { rebuildAllMediaReferences } from '../application/references';
 
 export { uploadAssetBuffer, importAssetFromUrl } from '../application/assets';
-export { extractMediaArchive, planArchiveExtraction } from '../application/archive';
+export { extractMediaArchive, planArchiveExtraction, createZipDownloadStream } from '../application/archive';
 export { moveMediaAssets } from '../application/assets';
-export { createMediaFolder, renameMediaFolder } from '../application/folders';
+export { createMediaFolder, renameMediaFolder, ensureMediaFolderPath } from '../application/folders';
 export { renameMediaAsset } from '../application/assets';
 export {
   removeReferencesForSource,
@@ -22,7 +22,7 @@ export {
 export { migrateMediaProvider, purgeExpiredRecycleBin } from '../application/migrate';
 export { serveMediaKey, servePublicMediaAsset, getMediaPublicUrlResolution } from '../application/serving';
 export { setMediaAssetVisibility } from '../application/assets';
-export { resolvePublicMediaUrls, rewriteManagedImagesInHtml } from '../application/public-media';
+export { resolvePublicMediaUrls, rewriteManagedImagesInHtml, collectCatalogueMediaUrls } from '../application/public-media';
 export {
   publicMediaUrlForAsset,
   isPublicMediaHost,

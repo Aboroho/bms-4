@@ -188,6 +188,13 @@ async function createFolderViaUi(page: import('@playwright/test').Page, name: st
 }
 
 async function uploadViaUi(page: import('@playwright/test').Page, filename: string) {
+  // Park the cursor on a neutral spot first: the toast region overlaps the
+  // toolbar, and a toast sitting under the pointer is hover-paused by
+  // sonner (it then never auto-dismisses) — its subtree intercepts the
+  // "Upload files" click for the whole test timeout. Waiting out the toast
+  // makes the toolbar click deterministic.
+  await page.mouse.move(4, 420);
+  await page.waitForFunction(() => !document.querySelector('[data-sonner-toast]'), undefined, { timeout: 8_000 }).catch(() => undefined);
   // Go through the real Upload button + file chooser instead of
   // setInputFiles: setting files on the hidden input right after goto()
   // can beat hydration — React's root change listener is not attached
