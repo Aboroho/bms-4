@@ -74,9 +74,29 @@ function isSentinelCurrent(): boolean {
 }
 
 function pushSentinel(): void {
+  // Idempotent: an entry already carrying the marker (e.g. one handed over
+  // by `markCurrentEntryAsOverlaySentinel`) IS the sentinel — pushing a
+  // second one would cost the user an extra Back press.
+  if (isSentinelCurrent()) return;
   const inherited = currentState() ?? {};
   sentinelPath = currentPath();
   window.history.pushState({ ...inherited, [SENTINEL_KEY]: true }, '', window.location.href);
+}
+
+/**
+ * Marks the CURRENT history entry as an overlay sentinel WITHOUT pushing a
+ * new one (synchronous `replaceState`). Used to hand a same-URL barrier
+ * entry (the media manager's context-menu session) over to a replacement
+ * guard-registered dialog: the dialog then registers against THIS entry —
+ * Back closes the dialog, closing it releases the entry — with exactly one
+ * history entry per overlay and no asynchronous pop that could race the
+ * dialog's registration.
+ */
+export function markCurrentEntryAsOverlaySentinel(): void {
+  if (typeof window === 'undefined') return;
+  const inherited = currentState() ?? {};
+  sentinelPath = currentPath();
+  window.history.replaceState({ ...inherited, [SENTINEL_KEY]: true }, '', window.location.href);
 }
 
 function attachListener(): void {
@@ -180,6 +200,19 @@ export function useOverlayHistoryGuard(
     closeDisposition?: () => 'pop' | 'keep';
   },
 ): { open: boolean | undefined; onOpenChange: (open: boolean) => void } {
+  /*
+   * Bypass is resolved HERE — at the registration level — so a bypassed
+   * overlay never acquires a history slot or pushes a sentinel, no matter
+   * which root (Dialog, Drawer/Vaul) renders it. The flag is read through
+   * a ref: the hook itself must stay unconditional (stable hook order),
+   * only its registration side effects switch off. A bypassed overlay
+   * owns its history some other way (the media viewer's real `?file=`
+   * entry): one Back press then pops exactly that entry.
+   */
+  const bypassed = useOverlayHistoryBypassed();
+  const bypassedRef = React.useRef(bypassed);
+  bypassedRef.current = bypassed;
+
   const [id] = React.useState(() => `bms-overlay-${++sequence}`);
   const registeredRef = React.useRef(false);
   const onOpenChangeRef = React.useRef(onOpenChange);
@@ -194,6 +227,7 @@ export function useOverlayHistoryGuard(
   const effectiveOpen = open !== undefined ? open : internalOpen;
 
   const register = React.useCallback(() => {
+    if (bypassedRef.current) return;
     if (registeredRef.current) return;
     registeredRef.current = true;
     acquire(id, () => {
@@ -213,6 +247,9 @@ export function useOverlayHistoryGuard(
 
   const unregister = React.useCallback(
     (popSentinel: boolean) => {
+      // Bypassed overlays never register, so this is naturally a no-op for
+      // them — and it still cleans up a registration made before a bypass
+      // flip, leaving no stale history slot behind.
       if (!registeredRef.current) return;
       registeredRef.current = false;
       const shouldPop = popSentinel && closeDispositionRef.current?.() !== 'keep';

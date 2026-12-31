@@ -3,11 +3,20 @@
 import * as React from 'react';
 import { Drawer as DrawerPrimitive } from 'vaul';
 import { cn } from '@/lib/utils';
-import { useOverlayHistoryGuard } from '@/lib/overlay-history';
+import { useOverlayHistoryBypassed, useOverlayHistoryGuard } from '@/lib/overlay-history';
 
 function Drawer({ shouldScaleBackground = false, ...props }: React.ComponentProps<typeof DrawerPrimitive.Root>) {
-  /* Registered with the shared overlay-history stack (see `@/lib/overlay-history`). */
+  /*
+   * Registered with the shared overlay-history stack (see
+   * `@/lib/overlay-history`) — EXCEPT under a bypass provider: a bypassed
+   * drawer owns a REAL history entry itself (e.g. the media viewer's
+   * `?file=` URL on mobile), so it must not stack a sentinel on top. The
+   * guard hook already skips registration when bypassed; this render
+   * branch passes the caller's props through untouched, mirroring Dialog.
+   */
+  const bypassed = useOverlayHistoryBypassed();
   const guard = useOverlayHistoryGuard(props.open, props.defaultOpen, props.onOpenChange);
+  if (bypassed) return <DrawerPrimitive.Root data-slot="drawer" shouldScaleBackground={shouldScaleBackground} {...props} />;
   return <DrawerPrimitive.Root data-slot="drawer" shouldScaleBackground={shouldScaleBackground} {...props} open={guard.open} onOpenChange={guard.onOpenChange} />;
 }
 
