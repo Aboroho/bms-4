@@ -13,11 +13,6 @@ const actions = vi.hoisted(() => ({
 
 vi.mock('@/features/media/server/actions', () => actions);
 
-vi.mock('@/features/media/ui/components/media-upload', () => ({
-  uploadMediaFiles: vi.fn(async () => []),
-  uploadImagesToMedia: vi.fn(async () => []),
-}));
-
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 
 const stamp = '2026-01-01T00:00:00.000Z';

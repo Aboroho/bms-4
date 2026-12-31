@@ -7,6 +7,7 @@ export { registerExistingMediaFiles } from '../application/register';
 export { rebuildAllMediaReferences } from '../application/references';
 
 export { uploadAssetBuffer, importAssetFromUrl } from '../application/assets';
+export { extractMediaArchive, planArchiveExtraction } from '../application/archive';
 export { moveMediaAssets } from '../application/assets';
 export { createMediaFolder, renameMediaFolder } from '../application/folders';
 export { renameMediaAsset } from '../application/assets';

@@ -183,32 +183,65 @@ export class S3StorageProvider implements StorageProvider {
     }
   }
 
+  /**
+   * Staged, verified prefix move: manifest → copy every object to the
+   * destination → VERIFY every copy (HEAD, size match) → only then delete
+   * the source. Any copy/verify failure rolls back the already-copied
+   * destination keys and rethrows, so a mid-operation error can never
+   * masquerade as success or destroy the source. Nothing is removed from
+   * the source until the full destination is verified.
+   */
   async movePrefix(fromPrefix: string, toPrefix: string): Promise<void> {
-    const from = normalizeStorageKey(fromPrefix);
-    const to = normalizeStorageKey(toPrefix);
-    if (!from || !to || from === to) return;
-    const entries = await this.listPrefix(from);
-    const markerFrom = this.folderMarker(from);
-    const all = entries.map((e) => e.key);
-    if (!all.includes(markerFrom)) all.push(markerFrom);
-    for (const sourceKey of all) {
-      const destKey = `${to}${sourceKey.slice(from.length)}`;
-      await this.copy(sourceKey, destKey);
+    const manifest = await this.stagePrefix(fromPrefix, toPrefix);
+    try {
+      await this.deleteKeys(manifest.copied.map((e) => e.source));
+    } catch (error) {
+      // Source deletion failed AFTER a verified copy: roll the destination
+      // back rather than leaving both copies (a retry must be all-or-nothing).
+      await this.deleteKeys(manifest.copied.map((e) => e.dest)).catch(() => undefined);
+      throw error;
     }
-    await this.deleteKeys(all);
   }
 
   async copyPrefix(fromPrefix: string, toPrefix: string): Promise<void> {
+    await this.stagePrefix(fromPrefix, toPrefix);
+  }
+
+  /** Copies the whole prefix, verifies it, and returns the staged manifest. */
+  private async stagePrefix(fromPrefix: string, toPrefix: string): Promise<{ copied: Array<{ source: string; dest: string }> }> {
     const from = normalizeStorageKey(fromPrefix);
     const to = normalizeStorageKey(toPrefix);
-    if (!from || !to || from === to) return;
+    if (!from || !to || from === to) return { copied: [] };
     const entries = await this.listPrefix(from);
     const markerFrom = this.folderMarker(from);
     const all = entries.map((e) => e.key);
     if (!all.includes(markerFrom)) all.push(markerFrom);
-    for (const sourceKey of all) {
-      await this.copy(sourceKey, `${to}${sourceKey.slice(from.length)}`);
+    const sizes = new Map(entries.map((e) => [e.key, e.sizeBytes]));
+    const copied: Array<{ source: string; dest: string }> = [];
+    try {
+      for (const sourceKey of all) {
+        const destKey = `${to}${sourceKey.slice(from.length)}`;
+        await this.copy(sourceKey, destKey);
+        copied.push({ source: sourceKey, dest: destKey });
+      }
+    } catch (error) {
+      await this.deleteKeys(copied.map((e) => e.dest)).catch(() => undefined);
+      throw error;
     }
+    // Verify every staged object before the move commits its source delete.
+    for (const { source, dest } of copied) {
+      const meta = await this.head(dest);
+      if (!meta) {
+        await this.deleteKeys(copied.map((e) => e.dest)).catch(() => undefined);
+        throw new Error(`Prefix operation failed verification: "${dest}" is missing after copy.`);
+      }
+      const expected = sizes.get(source) ?? 0;
+      if (meta.sizeBytes !== expected) {
+        await this.deleteKeys(copied.map((e) => e.dest)).catch(() => undefined);
+        throw new Error(`Prefix operation failed verification: "${dest}" has ${meta.sizeBytes} bytes, expected ${expected}.`);
+      }
+    }
+    return { copied };
   }
 
   async listPrefix(prefix: string): Promise<PrefixListEntry[]> {

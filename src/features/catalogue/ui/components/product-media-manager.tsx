@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { isValidImageUrl } from '@/components/shared/image-picker';
 import { MediaPickerDialog } from '@/features/media/ui/components/media-picker-dialog';
-import { uploadMediaFiles } from '@/features/media/ui/components/media-upload';
+import { createUploadQueue, type QueueItem } from '@/features/media/ui/components/media-upload-queue';
 import { importMediaFromUrlAction } from '@/features/media/server/actions';
 import { MAX_IMAGES_PER_PRODUCT } from '@/features/catalogue/domain/constants';
 import { cn } from '@/lib/utils';
@@ -33,14 +33,6 @@ import { cn } from '@/lib/utils';
 
 export type GalleryImage = { url: string; alt?: string | null };
 
-type UploadItem = {
-  key: string;
-  file: File;
-  progress: number;
-  status: 'uploading' | 'error';
-  error?: string;
-};
-
 export function ProductMediaManager({
   primaryImage,
   images,
@@ -58,30 +50,36 @@ export function ProductMediaManager({
    */
   onAddUrl?: (url: string) => void;
 }) {
-  const [uploads, setUploads] = React.useState<UploadItem[]>([]);
+  // Shared per-file upload queue (same one the media manager and picker
+  // use): truthful per-file progress, bounded concurrency, per-row cancel
+  // through the picker UI, and retry against the ORIGINAL destination.
+  const [uploads, setUploads] = React.useState<QueueItem[]>([]);
+  const handledDoneRef = React.useRef<Set<string>>(new Set());
+  const queueRef = React.useRef<ReturnType<typeof createUploadQueue> | null>(null);
+  if (!queueRef.current) {
+    queueRef.current = createUploadQueue({
+      concurrency: 3,
+      onUpdate: (items) => {
+        setUploads(items);
+        // A finished upload joins the gallery and its row goes away — the
+        // behaviour the previous in-component queue had.
+        for (const item of items) {
+          if (item.status === 'done' && item.asset && !handledDoneRef.current.has(item.key)) {
+            handledDoneRef.current.add(item.key);
+            queueRef.current?.dismiss(item.key);
+            onChangeRef.current.appendImage(item.asset.url);
+          }
+        }
+      },
+    });
+  }
+  const uploadQueue = queueRef.current;
   const [urlDraft, setUrlDraft] = React.useState('');
   const [dragOver, setDragOver] = React.useState(false);
   const [dragIndex, setDragIndex] = React.useState<number | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  const remainingSlots = MAX_IMAGES_PER_PRODUCT - images.length - uploads.filter((item) => item.status === 'uploading').length;
-
-  const startUpload = React.useCallback(
-    async (item: UploadItem) => {
-      setUploads((current) => current.map((entry) => (entry.key === item.key ? { ...entry, status: 'uploading', progress: 0, error: undefined } : entry)));
-      const results = await uploadMediaFiles([item.file], null, (percent) =>
-        setUploads((current) => current.map((entry) => (entry.key === item.key ? { ...entry, progress: percent } : entry))),
-      );
-      const result = results[0];
-      if (result?.ok && result.asset) {
-        setUploads((current) => current.filter((entry) => entry.key !== item.key));
-        onChangeRef.current.appendImage(result.asset.url);
-      } else {
-        setUploads((current) => current.map((entry) => (entry.key === item.key ? { ...entry, status: 'error', error: result?.error ?? 'Upload failed.' } : entry)));
-      }
-    },
-    [],
-  );
+  const remainingSlots = MAX_IMAGES_PER_PRODUCT - images.length - uploads.filter((item) => item.status === 'queued' || item.status === 'uploading').length;
 
   const onChangeRef = React.useRef({
     appendImage: (url: string) => {
@@ -104,17 +102,16 @@ export function ProductMediaManager({
   };
 
   const addFiles = (files: File[]) => {
-    const accepted: UploadItem[] = [];
+    const accepted: File[] = [];
     for (const file of files) {
       if (accepted.length >= remainingSlots) {
         toast.error(`A product may have at most ${MAX_IMAGES_PER_PRODUCT} images.`);
         break;
       }
-      accepted.push({ key: `${file.name}-${file.size}-${Date.now()}-${Math.random().toString(36).slice(2)}`, file, progress: 0, status: 'uploading' });
+      accepted.push(file);
     }
     if (accepted.length === 0) return;
-    setUploads((current) => [...current, ...accepted]);
-    for (const item of accepted) void startUpload(item);
+    uploadQueue.enqueue(accepted.map((file) => ({ file })), null);
   };
 
   const [importingUrl, setImportingUrl] = React.useState(false);
@@ -334,21 +331,26 @@ export function ProductMediaManager({
                         </div>
                         <span className="text-[10px] tabular-nums text-muted-foreground">{item.progress}%</span>
                       </>
+                    ) : item.status === 'queued' ? (
+                      <>
+                        <Loader2 className="size-4 animate-spin text-muted-foreground" aria-hidden />
+                        <span className="text-[10px] text-muted-foreground">Queued…</span>
+                      </>
                     ) : (
                       <>
                         <p className="text-[10px] text-destructive">{item.error}</p>
                         <div className="flex gap-1">
-                          <Button type="button" variant="outline" size="icon-sm" aria-label={`Retry uploading ${item.file.name}`} onClick={() => void startUpload(item)}>
+                          <Button type="button" variant="outline" size="icon-sm" aria-label={`Retry uploading ${item.filename}`} onClick={() => uploadQueue.retry(item.key)}>
                             <RefreshCw className="size-3.5" />
                           </Button>
-                          <Button type="button" variant="ghost" size="icon-sm" aria-label={`Discard failed upload ${item.file.name}`} onClick={() => setUploads((current) => current.filter((entry) => entry.key !== item.key))}>
+                          <Button type="button" variant="ghost" size="icon-sm" aria-label={`Discard failed upload ${item.filename}`} onClick={() => uploadQueue.dismiss(item.key)}>
                             <Trash2 className="size-3.5" />
                           </Button>
                         </div>
                       </>
                     )}
                   </div>
-                  <p className="truncate text-[10px] text-muted-foreground">{item.file.name}</p>
+                  <p className="truncate text-[10px] text-muted-foreground">{item.filename}</p>
                 </li>
               ))}
             </ul>

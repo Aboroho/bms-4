@@ -20,6 +20,8 @@ import {
   sanitizeFilename,
   sniffContentType,
   splitStorageKey,
+  ZIP_ARCHIVE_EXTENSION,
+  ZIP_ARCHIVE_MIME,
   ZIP_OFFICE_EXTENSIONS,
 } from '../domain/keys';
 import type { MediaContext } from './context';
@@ -65,9 +67,15 @@ export function validateUploadContent(input: {
   if (!sniffed) {
     throw new DomainError('The file content could not be verified as an allowed media type.', 'MEDIA_TYPE_NOT_ALLOWED');
   }
-  // ZIP-family office formats: extension picks the exact OOXML mime.
+  // ZIP family: OOXML office formats take their exact mime from the
+  // extension; a generic .zip archive is accepted only when the settings
+  // allow-list carries application/zip. Either way the zip SIGNATURE has
+  // already been verified by the sniffer — the declared client MIME is
+  // never trusted.
   if (sniffed.mimeType === 'application/zip') {
-    const mimeType = ZIP_OFFICE_EXTENSIONS[extension];
+    const mimeType = extension === ZIP_ARCHIVE_EXTENSION
+      ? ZIP_ARCHIVE_MIME
+      : ZIP_OFFICE_EXTENSIONS[extension];
     if (!mimeType || !allowedMime.has(mimeType)) {
       throw new DomainError('This file type is not allowed.', 'MEDIA_TYPE_NOT_ALLOWED');
     }

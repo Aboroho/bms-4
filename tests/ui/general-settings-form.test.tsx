@@ -20,11 +20,6 @@ const mediaActions = vi.hoisted(() => ({
 
 vi.mock('@/features/media/server/actions', () => mediaActions);
 
-vi.mock('@/features/media/ui/components/media-upload', () => ({
-  uploadMediaFiles: vi.fn(async () => []),
-  uploadImagesToMedia: vi.fn(async () => []),
-}));
-
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ refresh: vi.fn() }),
   usePathname: () => '/settings/general',

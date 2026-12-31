@@ -4,7 +4,6 @@ import * as React from 'react';
 import { ImagePlus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { MediaPickerDialog } from '@/features/media/ui/components/media-picker-dialog';
-import { uploadImagesToMedia } from '@/features/media/ui/components/media-upload';
 import { cn } from '@/lib/utils';
 
 /**
@@ -29,20 +28,6 @@ export function isValidImageUrl(value: string): boolean {
   } catch {
     return false;
   }
-}
-
-/** Uploads several files into the media library, stopping at `limit` total. */
-export async function uploadImages(
-  files: FileList | null,
-  options: { current: number; limit: number },
-): Promise<string[]> {
-  if (!files || files.length === 0) return [];
-  const all = Array.from(files);
-  const room = Math.max(0, options.limit - options.current);
-  const picked = all.slice(0, room);
-  // uploadImagesToMedia accepts a FileList-shaped input internally via Array.from.
-  const urls = await uploadImagesToMedia(picked);
-  return urls;
 }
 
 export function ImagePicker({

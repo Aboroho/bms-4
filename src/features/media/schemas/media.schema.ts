@@ -77,6 +77,14 @@ export const restoreSchema = z.object({
   folderIds: z.array(z.string().trim().min(1).max(64)).default([]),
 });
 
+/** ZIP extraction destination + original-handling contract. */
+export const extractArchiveSchema = z.object({
+  assetId: z.string().trim().min(1).max(64),
+  destinationFolderId: z.string().trim().max(64).nullable().default(null),
+  mode: z.enum(['here', 'new', 'existing']),
+  keepOriginal: z.boolean().default(true),
+});
+
 export const importFromUrlSchema = z.object({
   url: z.string().trim().url().max(2000),
   folderId: z.string().trim().max(64).nullable().default(null),

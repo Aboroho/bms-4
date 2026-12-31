@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
 import { toast } from 'sonner';
+import { hasRegisteredOverlays, OverlayHistoryBypassProvider } from '@/lib/overlay-history';
 import {
   ArrowLeft,
   ArrowRight,
@@ -18,6 +19,8 @@ import {
   Folder as FolderIcon,
   FolderPlus,
   FolderTree,
+  FolderUp,
+  Archive,
   Home,
   Info,
   Eye,
@@ -73,7 +76,19 @@ import {
   updateMediaAssetMetadataAction,
 } from '../../server/actions';
 import { formatSize, MediaViewer } from './media-viewer';
-import { uploadMediaFiles, type UploadProgressItem } from './media-upload';
+import {
+  collectFilesFromDataTransfer,
+  collectFilesFromInput,
+  createUploadQueue,
+  folderUploadRoot,
+  type DroppedFile,
+  type QueueItem,
+} from './media-upload-queue';
+import {
+  extractMediaArchiveAction,
+  inspectMediaArchiveAction,
+  ensureMediaFolderPathAction,
+} from '../../server/actions';
 import {
   MediaAssetThumb,
   MediaBreadcrumbs,
@@ -105,11 +120,20 @@ import {
 export type MediaCapabilities = {
   canRead: boolean;
   canWrite: boolean;
+  /** Umbrella organize flag: any granular organize capability. */
   canEdit: boolean;
+  canRename: boolean;
+  canMove: boolean;
+  canCopy: boolean;
+  canManageFolders: boolean;
+  canManageMetadata: boolean;
+  canManageVisibility: boolean;
   canDelete: boolean;
   canRestore: boolean;
   canPermanentDelete: boolean;
   canManageSettings: boolean;
+  /** Server-side ZIP archive support is enabled in settings. */
+  zipExtractionEnabled: boolean;
   maxFileSizeBytes: number;
   maxFilesPerUpload: number;
 };
@@ -117,7 +141,7 @@ export type MediaCapabilities = {
 type SortKey = MediaSortKey;
 type KindKey = MediaKindKey;
 
-type NavView = { folderId: string | null; recycle: boolean; recent?: boolean };
+type NavView = { folderId: string | null; recycle: boolean; recent?: boolean; fileId?: string | null };
 
 /**
  * History ownership: folder/recycle navigation is real router entries
@@ -134,12 +158,15 @@ function mediaUrlForView(v: NavView): string {
   if (v.recent) params.set('view', 'recent');
   else if (v.folderId) params.set('folder', v.folderId);
   if (v.recycle) params.set('view', 'recycle');
+  // The file preview IS a history entry (?folder=X&file=Y): Back closes
+  // the preview and returns to the previous folder, Forward reopens it.
+  if (v.fileId) params.set('file', v.fileId);
   const qs = params.toString();
   const path = window.location.pathname || '/media';
   return qs ? `${path}?${qs}` : path;
 }
 /** Overlays that can own the context-menu barrier session after a swap. */
-type OverlayKind = 'menu' | 'viewer' | 'moveCopy' | 'confirmTrash';
+type OverlayKind = 'menu' | 'moveCopy' | 'confirmTrash';
 
 /**
  * The one shared desktop dropdown serves three invocation shapes: an item
@@ -153,6 +180,15 @@ type MenuState =
 type MoveCopyState = { mode: 'move' | 'copy'; typedIds: string[] } | null;
 type ConfirmState = { assetIds: string[]; folderIds: string[] } | null;
 type RecycleEntry = MediaRecycleEntry;
+/** Server-inspected archive plan for the extraction dialog. */
+type ExtractPlan = {
+  filename: string;
+  sizeBytes: number;
+  files: Array<{ path: string; sizeBytes: number }>;
+  directories: Array<{ path: string }>;
+  totalUncompressedBytes: number;
+  skipped: Array<{ path: string; reason: string }>;
+};
 const LONG_PRESS_MS = 450;
 const LONG_PRESS_MOVE_PX = 12;
 const SIDEBAR_OPEN_KEY = 'bms-media-sidebar-open';
@@ -171,7 +207,7 @@ const TREE_COLLAPSED_KEY = 'bms-media-tree-collapsed';
  * menu, dialog) pushes one hash-marked barrier entry so the first Back
  * closes the overlay before changing views.
  */
-export function MediaManager({ capabilities, initialFolderId = null, initialRecycle = false, initialRecent = false }: { capabilities: MediaCapabilities; initialFolderId?: string | null; initialRecycle?: boolean; initialRecent?: boolean }) {
+export function MediaManager({ capabilities, initialFolderId = null, initialRecycle = false, initialRecent = false, initialFileId = null }: { capabilities: MediaCapabilities; initialFolderId?: string | null; initialRecycle?: boolean; initialRecent?: boolean; initialFileId?: string | null }) {
   const router = useRouter();
   const isMobile = useIsMobile();
   const [folderId, setFolderId] = React.useState<string | null>(initialFolderId);
@@ -189,11 +225,10 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   const [selectionMode, setSelectionMode] = React.useState(false);
   const [detail, setDetail] = React.useState<{ asset: MediaAssetDto; references: Array<{ label: string; detail: string; href: string | null }>; folderPath: string } | null>(null);
   const [viewer, setViewer] = React.useState<MediaAssetDto | null>(null);
-  const [uploads, setUploads] = React.useState<UploadProgressItem[]>([]);
+  // The `file` URL param of the current view (drives the viewer resolve).
+  const [viewerFileId, setViewerFileId] = React.useState<string | null>(initialFileId);
+  const [uploads, setUploads] = React.useState<QueueItem[]>([]);
   const [editingTypedId, setEditingTypedId] = React.useState<string | null>(null);
-  const [renameDialogItem, setRenameDialogItem] = React.useState<MediaItem | null>(null);
-  const [renameDraft, setRenameDraft] = React.useState('');
-  const [renameError, setRenameError] = React.useState<string | null>(null);
   const [moveCopy, setMoveCopy] = React.useState<MoveCopyState>(null);
   const [moveCopyDest, setMoveCopyDest] = React.useState<string | null>(null);
   const [newFolderOpen, setNewFolderOpen] = React.useState(false);
@@ -202,6 +237,12 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   const [confirmDelete, setConfirmDelete] = React.useState<ConfirmState>(null);
   const [confirmPermanent, setConfirmPermanent] = React.useState<ConfirmState>(null);
   const [confirmEmptyBin, setConfirmEmptyBin] = React.useState(false);
+  // ZIP extraction dialog: the asset plus its server-inspected plan.
+  const [extractDialog, setExtractDialog] = React.useState<{ asset: MediaAssetDto; plan: ExtractPlan | null; inspecting: boolean; mode: 'here' | 'new' | 'existing'; keepOriginal: boolean; busy: boolean; error: string | null } | null>(null);
+  // "Download selection as ZIP" job (streamed, cancellable).
+  const [zipDownload, setZipDownload] = React.useState<{ busy: boolean; controller: AbortController | null }>({ busy: false, controller: null });
+  // Folder-upload pre-flight (folder input / external folder drop).
+  const [folderUpload, setFolderUpload] = React.useState<{ files: DroppedFile[]; destFolderId: string | null } | null>(null);
   const [actionsItem, setActionsItem] = React.useState<MediaItem | null>(null);
   const [menuState, setMenuState] = React.useState<MenuState | null>(null);
   const [clipboard, setClipboard] = React.useState<MediaClipboard>(null);
@@ -226,13 +267,17 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   const [canGoForward, setCanGoForward] = React.useState(false);
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const uploadFilesRef = React.useRef(new Map<string, File>());
-  const uploadAbortRef = React.useRef<AbortController | null>(null);
+  const folderInputRef = React.useRef<HTMLInputElement>(null);
+  // Destination folder the NEXT file-picker selection uploads into
+  // ("Upload into…" menu). Cleared when the chooser is dismissed without
+  // picking (the input's `cancel` event) so a later Upload never lands in
+  // a folder the user can no longer see.
+  const uploadTargetFolderRef = React.useRef<string | null>(null);
   const anchorRef = React.useRef<string | null>(null);
   // (Listing sequence guard moved into useMediaListing.)
-  const mirrorRef = React.useRef<NavView[]>([{ folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent }]);
+  const mirrorRef = React.useRef<NavView[]>([{ folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent, fileId: initialFileId }]);
   const mirrorIndexRef = React.useRef(0);
-  const currentViewRef = React.useRef<NavView>({ folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent });
+  const currentViewRef = React.useRef<NavView>({ folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent, fileId: initialFileId });
   const lastClickRef = React.useRef<{ typedId: string; time: number } | null>(null);
   const barrierRef = React.useRef(false);
   const overlayRef = React.useRef<OverlayKind | null>(null);
@@ -241,9 +286,6 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   const longPressPosRef = React.useRef<{ x: number; y: number } | null>(null);
   const longPressFiredRef = React.useRef<string | null>(null);
   const dragPayloadRef = React.useRef<string[] | null>(null);
-  // Folder an "Upload into this folder" invocation targets (consumed by
-  // the next file-picker change); null uploads to the browsed folder.
-  const uploadTargetFolderRef = React.useRef<string | null>(null);
   // The browser's own scroll region (marquee auto-scroll + item queries).
   const browserScrollRef = React.useRef<HTMLElement | null>(null);
   const marqueeRef = React.useRef<{
@@ -266,9 +308,12 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     setRecycle(v.recycle);
     setRecent(Boolean(v.recent));
     setQuery('');
+    // The viewer follows the `file` URL param (resolved by the effect
+    // below); a view without one closes any open preview.
+    setViewerFileId(v.fileId ?? null);
   }, []);
 
-  const navigateTo = React.useCallback((v: NavView, mode: 'push' | 'replace' = 'push') => {
+  const navigateTo = React.useCallback((v: NavView, mode: 'push' | 'replace' | 'replaceEntry' = 'push') => {
     // A live menu barrier belongs to the outgoing view; close the menu
     // and release it before pushing so the new entry is not stacked on
     // top of a live barrier.
@@ -277,7 +322,14 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
       overlayRef.current = null;
       setMenuState(null);
     }
-    if (mode === 'push') {
+    // A touch action sheet must never survive the navigation it started
+    // (Open folder / upload / etc.): close it as part of the move.
+    setActionsItem(null);
+    if (mode !== 'replace') {
+      // push / replaceEntry add a REAL history entry (Back returns to the
+      // previous view); replaceEntry swaps the browser entry in place —
+      // used when an overlay's temporary sentinel entry must be CONSUMED
+      // by the navigation (drawer selection) instead of stacking above it.
       mirrorRef.current = [...mirrorRef.current.slice(0, mirrorIndexRef.current + 1), v];
       mirrorIndexRef.current += 1;
     } else {
@@ -358,7 +410,6 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     const kind = overlayRef.current;
     overlayRef.current = null;
     if (kind === 'menu') setMenuState(null);
-    else if (kind === 'viewer') setViewer(null);
     else if (kind === 'moveCopy') setMoveCopy(null);
     else if (kind === 'confirmTrash') setConfirmDelete(null);
   }, []);
@@ -368,12 +419,12 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   // current view and are ignored; everything else is classified against
   // the mirror stack so Back/Forward enablement stays truthful.
   React.useEffect(() => {
-    const incoming: NavView = { folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent };
+    const incoming: NavView = { folderId: initialFolderId, recycle: initialRecycle, recent: initialRecent, fileId: initialFileId };
     const current = currentViewRef.current;
-    if (incoming.folderId === current.folderId && incoming.recycle === current.recycle && Boolean(incoming.recent) === Boolean(current.recent)) return;
+    if (incoming.folderId === current.folderId && incoming.recycle === current.recycle && Boolean(incoming.recent) === Boolean(current.recent) && (incoming.fileId ?? null) === (current.fileId ?? null)) return;
     const mirror = mirrorRef.current;
     const idx = mirrorIndexRef.current;
-    const eq = (a: NavView, b: NavView) => a.folderId === b.folderId && a.recycle === b.recycle && Boolean(a.recent) === Boolean(b.recent);
+    const eq = (a: NavView, b: NavView) => a.folderId === b.folderId && a.recycle === b.recycle && Boolean(a.recent) === Boolean(b.recent) && (a.fileId ?? null) === (b.fileId ?? null);
     if (idx > 0 && eq(mirror[idx - 1], incoming)) {
       mirrorIndexRef.current = idx - 1;
     } else if (idx < mirror.length - 1 && eq(mirror[idx + 1], incoming)) {
@@ -384,7 +435,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     }
     applyView(incoming);
     syncNavButtons();
-  }, [initialFolderId, initialRecycle, initialRecent, applyView, syncNavButtons]);
+  }, [initialFolderId, initialRecycle, initialRecent, initialFileId, applyView, syncNavButtons]);
 
   // While a barrier is live it sits directly above the host entry, so
   // the first Back (browser button or our own goBack) always lands on
@@ -397,7 +448,11 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         barrierRef.current = false;
         closeTopOverlay();
         syncNavButtons();
+        return;
       }
+      // The file-preview entry was popped (Back from an open viewer): the
+      // URL-sync effect applies the restored view and closes the viewer —
+      // no extra history touch needed here.
     };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
@@ -453,7 +508,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   // Shared listing source (the picker uses the same hook): folder/search
   // contents, tree and recycle entries with stale-response dropping.
   // `load` keeps its name so every post-mutation refresh stays one call.
-  const { folders, assets, breadcrumbs, tree, recycleEntries, loading, refreshing, error, reload: load } = useMediaListing({
+  const { folders, assets, breadcrumbs, tree, recycleEntries, loading, refreshing, error, loadMoreRecycle, loadingMoreRecycle, recycleHasMore, reload: load } = useMediaListing({
     folderId,
     kind,
     sort,
@@ -549,21 +604,80 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     anchorRef.current = typedId;
   }, [toggleTyped]);
 
+  /**
+   * Opens the file preview as a REAL history entry (`?folder=X&file=Y`):
+   * Back closes the preview and returns to the previous folder, Forward
+   * reopens it, and switching files rewrites the entry in place. Opened
+   * from the desktop context menu the live barrier entry is REPLACED by
+   * the preview entry (never two barriers for one viewer); direct opens
+   * push a fresh entry. The viewer dialog itself is rendered under the
+   * overlay-history BYPASS provider so it does not add a sentinel on top
+   * of its own URL entry.
+   */
   const openViewer = React.useCallback((asset: MediaAssetDto) => {
-    // From the context menu the barrier session carries over; opened
-    // directly (double-click/Enter) the global guard covers it alone.
-    adoptOverlay('viewer');
     setViewer(asset);
-  }, [adoptOverlay]);
+    const view = { ...currentViewRef.current, fileId: asset.id };
+    if (barrierRef.current) navigateTo(view, 'replaceEntry');
+    else navigateTo(view, 'push');
+  }, [navigateTo]);
+
+  /** Closes the preview and pops/replaces its URL entry. */
+  const closeViewer = React.useCallback(() => {
+    setViewer(null);
+    const current = mirrorRef.current[mirrorIndexRef.current];
+    if ((current?.fileId ?? null) !== null && mirrorIndexRef.current > 0) {
+      // Our own preview entry is current: pop it (Back returns to the
+      // previous folder view, whose URL-sync closes the viewer again —
+      // already null here).
+      router.back();
+      return;
+    }
+    // Direct deep link (?file= without in-app history): closing must NOT
+    // exit the app — rewrite the entry to the bare folder view instead.
+    if (currentViewRef.current.fileId) navigateTo({ ...currentViewRef.current, fileId: null }, 'replace');
+  }, [navigateTo, router]);
 
   // Previous/next stepping through the CURRENT listing (folder, search or
-  // recent) without losing the browsing context behind the viewer.
+  // recent) without losing the browsing context behind the viewer. The
+  // preview entry is rewritten in place — never duplicated.
   const viewerIndex = viewer ? assets.findIndex((a) => a.id === viewer.id) : -1;
   const stepViewer = (delta: number) => {
     if (viewerIndex < 0) return;
     const next = assets[viewerIndex + delta];
-    if (next) setViewer(next);
+    if (next) {
+      setViewer(next);
+      navigateTo({ ...currentViewRef.current, fileId: next.id }, 'replace');
+    }
   };
+
+  // Resolve the `file` URL param into a viewer asset: from the current
+  // listing when possible, otherwise a direct detail fetch (deep links to
+  // any folder). Invalid or trashed ids land back on the folder view.
+  React.useEffect(() => {
+    if (!viewerFileId) {
+      setViewer(null);
+      return;
+    }
+    if (viewer?.id === viewerFileId) return;
+    const found = assets.find((a) => a.id === viewerFileId);
+    if (found) {
+      setViewer(found);
+      return;
+    }
+    let cancelled = false;
+    void getMediaAssetAction({ assetId: viewerFileId }).then((res) => {
+      if (cancelled) return;
+      if (res.ok && !res.data.asset.deletedAt) {
+        setViewer(res.data.asset);
+      } else {
+        toast.warning('That file is no longer available.');
+        navigateTo({ ...currentViewRef.current, fileId: null }, 'replace');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewerFileId, viewer, assets, navigateTo]);
 
   const openItem = React.useCallback((item: MediaItem) => {
     if (item.kind === 'folder') navigateTo({ folderId: item.folder.id, recycle: false });
@@ -868,12 +982,9 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     // closes) stops the next click from opening the viewer over the
     // editor — the intermittent "rename does nothing" report.
     lastClickRef.current = null;
-    if (isMobile) {
-      setRenameDraft(itemName(item));
-      setRenameError(null);
-      setRenameDialogItem(item);
-      return;
-    }
+    // Inline rename EVERYWHERE (grid card, list row, tree, desktop and
+    // touch): the editor mounts in place, autofocuses with the stem
+    // selected and scrolls itself into view while the keyboard opens.
     // Invoked from the closing context menu: Radix restores focus to the
     // (invisible) menu trigger as the dropdown unmounts, which would
     // instantly blur a synchronously-mounted editor and trigger its
@@ -881,34 +992,112 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     // frames) so the editor's autofocus is the last focus change. The
     // dropdown also suppresses its focus restoration entirely (see
     // onCloseAutoFocus at the menu), so this is belt-and-braces.
+    const start = () => setEditingTypedId(item.typedId);
     if (overlayRef.current === 'menu') {
       requestAnimationFrame(() => {
-        requestAnimationFrame(() => setEditingTypedId(item.typedId));
+        requestAnimationFrame(start);
       });
       return;
     }
-    setEditingTypedId(item.typedId);
+    start();
   };
 
-  /** Clipboard paste (cut = move, copy = duplicate) into a chosen folder. */
+  /**
+   * Clipboard paste (cut = move, copy = duplicate) into a chosen folder.
+   * A CUT clipboard is cleared only AFTER the move succeeded — a failed
+   * paste keeps the cut items on the clipboard so it can be retried.
+   */
   function pasteClipboard(destFolderId: string | null = folderId): void {
     if (!clipboard) return;
+    const mode = clipboard.mode;
     const target = {
-      mode: clipboard.mode === 'cut' ? ('move' as const) : ('copy' as const),
+      mode: mode === 'cut' ? ('move' as const) : ('copy' as const),
       typedIds: clipboard.typedIds,
       destFolderId,
     };
-    if (clipboard.mode === 'cut') setClipboard(null);
-    void executeMoveCopy(target);
+    void executeMoveCopy(target).then((ok) => {
+      if (ok && mode === 'cut') setClipboard(null);
+    });
   }
 
+  /** Opens the ZIP-extraction dialog for an archive asset. */
+  const openExtractDialog = (asset: MediaAssetDto) => {
+    setExtractDialog({ asset, plan: null, inspecting: true, mode: 'here', keepOriginal: true, busy: false, error: null });
+    void inspectMediaArchiveAction({ assetId: asset.id }).then((res) => {
+      if (res.ok) {
+        setExtractDialog((prev) => (prev && prev.asset.id === asset.id ? { ...prev, plan: res.data, inspecting: false } : prev));
+      } else {
+        setExtractDialog((prev) => (prev && prev.asset.id === asset.id ? { ...prev, inspecting: false, error: res.error } : prev));
+      }
+    });
+  };
+
+  const submitExtract = async () => {
+    if (!extractDialog || extractDialog.busy) return;
+    setExtractDialog((prev) => (prev ? { ...prev, busy: true, error: null } : prev));
+    const res = await extractMediaArchiveAction({
+      assetId: extractDialog.asset.id,
+      destinationFolderId: extractDialog.mode === 'existing' ? folderId : null,
+      mode: extractDialog.mode,
+      keepOriginal: extractDialog.keepOriginal,
+    });
+    if (!res.ok) {
+      setExtractDialog((prev) => (prev ? { ...prev, busy: false, error: res.error } : prev));
+      return;
+    }
+    setExtractDialog(null);
+    toast.success(`Extracted ${res.data.created} file${res.data.created === 1 ? '' : 's'}.`);
+    if (res.data.folderId) navigateTo({ folderId: res.data.folderId, recycle: false });
+    else void load();
+  };
+
+  /** Streams the current selection (or one asset/folder) as a ZIP. */
+  const downloadSelectionAsZip = (typedIds: string[]) => {
+    if (zipDownload.busy) return;
+    const assetIds = typedIds.filter((t) => t.startsWith('asset:')).map((t) => t.slice('asset:'.length));
+    const folderIds = typedIds.filter((t) => t.startsWith('folder:')).map((t) => t.slice('folder:'.length));
+    if (assetIds.length + folderIds.length === 0) return;
+    const controller = new AbortController();
+    setZipDownload({ busy: true, controller });
+    void (async () => {
+      try {
+        const res = await fetch('/api/media/download-zip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ assetIds, folderIds, name: currentFolderLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'media' }),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error('The archive could not be created.');
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${currentFolderLabel || 'media'}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      } catch (error) {
+        if ((error as Error)?.name !== 'AbortError') toast.error(error instanceof Error ? error.message : 'Download failed.');
+      } finally {
+        setZipDownload({ busy: false, controller: null });
+      }
+    })();
+  };
+
   const itemActionDeps: MediaItemActionDeps = {
-    canEdit: capabilities.canEdit,
+    canRename: capabilities.canRename,
+    canMove: capabilities.canMove,
+    canCopy: capabilities.canCopy,
+    canManageFolders: capabilities.canManageFolders,
+    canManageMetadata: capabilities.canManageMetadata,
     canDelete: capabilities.canDelete,
     canWrite: capabilities.canWrite,
+    zipExtractionEnabled: capabilities.zipExtractionEnabled,
     currentFolderId: folderId,
     clipboard,
     onPreview: openViewer,
+    onExtractArchive: openExtractDialog,
     onOpenFolder: (folder) => navigateTo({ folderId: folder.id, recycle: false }),
     onRename: startRenameItem,
     onMoveTo: (item) => openMoveCopy('move', [item.typedId], item.kind === 'asset' ? item.asset.folderId : item.folder.parentId),
@@ -989,7 +1178,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         },
       });
     }
-    if (!recycle && capabilities.canEdit && clipboard) {
+    if (!recycle && capabilities.canMove && clipboard) {
       acts.push({
         key: 'paste',
         label: clipboard.mode === 'cut' ? 'Paste (move here)' : 'Paste (copy here)',
@@ -1031,10 +1220,10 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   // (see runMenuAction). Selection made by long-press is kept.
   React.useEffect(() => {
     if (!actionsItem) return;
-    if (viewer || renameDialogItem || moveCopy || confirmDelete || confirmPermanent || confirmEmptyBin || newFolderOpen || detailsSheetItem) {
+    if (viewer || moveCopy || confirmDelete || confirmPermanent || confirmEmptyBin || newFolderOpen || detailsSheetItem || extractDialog) {
       setActionsItem(null);
     }
-  }, [actionsItem, viewer, renameDialogItem, moveCopy, confirmDelete, confirmPermanent, confirmEmptyBin, newFolderOpen, detailsSheetItem]);
+  }, [actionsItem, viewer, moveCopy, confirmDelete, confirmPermanent, confirmEmptyBin, newFolderOpen, detailsSheetItem, extractDialog]);
 
   const renderDropdownActions = (actions: MenuAction[]) => (
     <>
@@ -1133,8 +1322,8 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     });
   };
 
-  const executeMoveCopy = async (args: { mode: 'move' | 'copy'; typedIds: string[]; destFolderId: string | null }) => {
-    if (busy) return;
+  const executeMoveCopy = async (args: { mode: 'move' | 'copy'; typedIds: string[]; destFolderId: string | null }): Promise<boolean> => {
+    if (busy) return false;
     setBusy(true);
     markPending(args.typedIds);
     const failures: Array<{ typedId: string; name: string; error: string }> = [];
@@ -1160,6 +1349,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     reportBulk(args.mode === 'move' ? 'Moved' : 'Copied', succeeded, args.typedIds.length, failures);
     await load();
     clearPending(args.typedIds);
+    return failures.length === 0;
   };
 
   const nameOfAssetId = React.useCallback((id: string): string => assets.find((a) => a.id === id)?.filename ?? 'File', [assets]);
@@ -1268,93 +1458,91 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
     return null;
   };
 
-  const submitRenameDialog = async () => {
-    if (!renameDialogItem || busy) return;
-    setBusy(true);
-    const err = await submitRename(renameDialogItem, renameDraft);
-    setBusy(false);
-    if (err) {
-      setRenameError(err);
-      return;
-    }
-    setRenameDialogItem(null);
+  /**
+   * The per-file upload queue (bounded concurrency, truthful per-file
+   * progress, per-item cancel, retry against the ORIGINAL destination —
+   * see `media-upload-queue.ts`). The manager holds one instance for its
+   * lifetime; the queue survives folder navigation while uploading.
+   */
+  const queueRef = React.useRef<ReturnType<typeof createUploadQueue> | null>(null);
+  if (!queueRef.current && typeof window !== 'undefined') {
+    queueRef.current = createUploadQueue({
+      concurrency: 3,
+      onUpdate: (items) => setUploads(items),
+      onBatchComplete: (batch) => {
+        if (batch.failed > 0) toast.warning(`Upload finished with ${batch.failed} failure${batch.failed === 1 ? '' : 's'} — retry below.`);
+        else if (batch.cancelled > 0) toast.info('Upload cancelled.');
+        else toast.success(`Uploaded ${batch.done} file${batch.done === 1 ? '' : 's'}.`);
+        void load();
+      },
+    });
+  }
+  const uploadQueue = queueRef.current;
+
+  // The file choosers fire a `cancel` event when dismissed WITHOUT a
+  // selection: the folder destination captured for "Upload into…" is
+  // stale the moment that menu context is gone — clear it so a later
+  // plain Upload never lands in an invisible folder.
+  React.useEffect(() => {
+    const clearTarget = () => { uploadTargetFolderRef.current = null; };
+    const fileInput = fileInputRef.current;
+    const folderInput = folderInputRef.current;
+    fileInput?.addEventListener('cancel', clearTarget);
+    folderInput?.addEventListener('cancel', clearTarget);
+    return () => {
+      fileInput?.removeEventListener('cancel', clearTarget);
+      folderInput?.removeEventListener('cancel', clearTarget);
+    };
+  }, [capabilities.canWrite]);
+
+  const enqueueFiles = (files: DroppedFile[], destFolderId: string | null) => {
+    if (!uploadQueue || files.length === 0 || !capabilities.canWrite) return;
+    uploadQueue.enqueue(files, destFolderId);
   };
 
-  const handleFiles = async (files: FileList | File[] | null) => {
+  /** Plain multi-file upload (file input / flat drop) into a folder. */
+  const handleFiles = (files: FileList | File[] | null, destOverride?: string | null) => {
     if (!files || files.length === 0) return;
-    const list = Array.from(files as ArrayLike<File>);
+    const list = Array.from(files as ArrayLike<File>).map((file) => ({ file, relativePath: '' }));
     // Uploads land in the browsed folder, unless invoked for a specific
-    // folder ("Upload into…") via uploadTargetFolderRef. Files are stashed
-    // by progress-key so a failed row can be RETRIED with the same File;
-    // one AbortController per batch backs the Cancel button.
-    const destFolderId = uploadTargetFolderRef.current ?? folderId;
+    // folder ("Upload into…") via uploadTargetFolderRef (consumed here or
+    // on chooser-cancel — never carried over to a later upload).
+    const dest = destOverride !== undefined ? destOverride : uploadTargetFolderRef.current ?? folderId;
     uploadTargetFolderRef.current = null;
-    const stamp = Date.now();
-    const itemsIn: UploadProgressItem[] = list.map((f, i) => {
-      const key = `${stamp}-${i}`;
-      uploadFilesRef.current.set(key, f);
-      return { key, filename: f.name, progress: 0, status: 'uploading' as const, folderId: destFolderId };
-    });
-    setUploads((prev) => [...prev, ...itemsIn]);
-    const controller = new AbortController();
-    uploadAbortRef.current = controller;
-    const results = await uploadMediaFiles(
-      list,
-      destFolderId,
-      (percent) => {
-        setUploads((prev) => prev.map((u) => (u.status === 'uploading' ? { ...u, progress: percent } : u)));
-      },
-      controller.signal,
-    );
-    setUploads((prev) => {
-      const used = new Set<number>();
-      return prev.map((u) => {
-        if (u.status !== 'uploading') return u;
-        const idx = results.findIndex((r, i) => !used.has(i) && r.filename === u.filename);
-        if (idx < 0) return u;
-        used.add(idx);
-        const match = results[idx];
-        return match.ok ? { ...u, status: 'done' as const, progress: 100, asset: match.asset } : { ...u, status: 'error' as const, error: match.error };
-      });
-    });
-    const failures = results.filter((r) => !r.ok);
-    if (failures.length > 0) {
-      if (controller.signal.aborted) toast.info('Upload cancelled.');
-      else toast.error(`${failures.length} upload${failures.length === 1 ? '' : 's'} failed.`);
-    } else toast.success('Upload complete.');
+    enqueueFiles(list, dest);
+  };
+
+  /**
+   * Folder upload (picker input or external folder drop): a pre-flight
+   * shows counts/size/structure BEFORE anything uploads; the dropped
+   * folder keeps its name BENEATH the destination. Empty directories are
+   * materialized through the folder-path service so they are kept.
+   */
+  const requestFolderUpload = (files: DroppedFile[], destFolderId: string | null) => {
+    if (files.length === 0 || !capabilities.canWrite) return;
+    setFolderUpload({ files, destFolderId });
+  };
+
+  const confirmFolderUpload = async () => {
+    if (!folderUpload) return;
+    const { files, destFolderId } = folderUpload;
+    setFolderUpload(null);
+    // Empty directories inside the dropped tree are created up front so
+    // they survive the upload (files alone would leave them missing).
+    const root = folderUploadRoot(files);
+    const emptyDirs = collectEmptyDirectories(files);
+    if (emptyDirs.length > 0 && capabilities.canManageFolders) {
+      for (const dir of emptyDirs) {
+        await ensureMediaFolderPathAction({ parentId: destFolderId, relativePath: root ? `${root}/${dir}` : dir });
+      }
+    }
+    enqueueFiles(files, destFolderId);
     void load();
   };
 
-  /** Retries one failed/cancelled upload row with its stashed File. */
-  const retryUpload = async (item: UploadProgressItem) => {
-    const file = uploadFilesRef.current.get(item.key);
-    if (!file) return;
-    setUploads((prev) => prev.map((u) => (u.key === item.key ? { ...u, status: 'uploading' as const, progress: 0, error: undefined } : u)));
-    const controller = new AbortController();
-    uploadAbortRef.current = controller;
-    const [result] = await uploadMediaFiles(
-      [file],
-      item.folderId ?? folderId,
-      (percent) => {
-        setUploads((prev) => prev.map((u) => (u.key === item.key && u.status === 'uploading' ? { ...u, progress: percent } : u)));
-      },
-      controller.signal,
-    );
-    setUploads((prev) =>
-      prev.map((u) =>
-        u.key === item.key
-          ? result.ok
-            ? { ...u, status: 'done' as const, progress: 100, asset: result.asset }
-            : { ...u, status: 'error' as const, error: result.error }
-          : u,
-      ),
-    );
-    if (result.ok) {
-      toast.success('Upload complete.');
-      void load();
-    } else if (result.error !== 'Upload cancelled.') {
-      toast.error(result.error ?? 'Upload failed.');
-    }
+  /** Retries one failed/cancelled queue row with its ORIGINAL destination. */
+  const retryUpload = (item: QueueItem) => {
+    uploadQueue?.retry(item.key);
   };
 
   const doCreateFolder = async () => {
@@ -1392,10 +1580,13 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   }, [tree]);
 
   const dragStart = (item: MediaItem) => (e: React.DragEvent) => {
-    if (isMobile || editingTypedId === item.typedId) {
+    if (isMobile || editingTypedId === item.typedId || !capabilities.canMove) {
       e.preventDefault();
       return;
     }
+    // Internal payload marker: folder drops can tell library rows apart
+    // from OS files (an internal drag is never an upload).
+    e.dataTransfer.setData('application/x-bms-media', '1');
     const payload = selected.has(item.typedId) ? [...selected] : [item.typedId];
     if (!selected.has(item.typedId)) {
       setSelected(new Set([item.typedId]));
@@ -1413,21 +1604,41 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
 
   const folderDropHandlers = (folder: MediaFolderDto) => ({
     onDragOver: (e: React.DragEvent) => {
-      if (!dragPayloadRef.current || !isValidDropTarget(folder)) return;
+      // Library rows (internal move) accept only when dragging is allowed
+      // and the target is valid; OS file drops accept only with write
+      // access. Both mark the folder as the active drop target.
+      const internal = Boolean(dragPayloadRef.current) && isValidDropTarget(folder);
+      const external = !dragPayloadRef.current && capabilities.canWrite && e.dataTransfer.types.includes('Files');
+      if (!internal && !external) return;
       e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
+      e.dataTransfer.dropEffect = internal ? 'move' : 'copy';
       setDragOverFolderId(folder.id);
     },
     onDragLeave: () => setDragOverFolderId((cur) => (cur === folder.id ? null : cur)),
     onDrop: (e: React.DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
       const payload = dragPayloadRef.current;
       setDragOverFolderId(null);
       dragPayloadRef.current = null;
-      if (payload && isValidDropTarget(folder, payload)) {
-        void executeMoveCopy({ mode: 'move', typedIds: payload, destFolderId: folder.id });
+      if (payload) {
+        // Internal move: only valid targets consume the drop.
+        if (isValidDropTarget(folder, payload)) {
+          e.preventDefault();
+          e.stopPropagation();
+          void executeMoveCopy({ mode: 'move', typedIds: payload, destFolderId: folder.id });
+        }
+        return;
       }
+      // External OS drop onto a folder: upload the dropped tree INTO this
+      // folder (paths preserved, dropped folder keeps its name beneath).
+      // Without write access the drop is refused — never accepted-and-ignored.
+      if (!capabilities.canWrite || !e.dataTransfer.types.includes('Files')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      void collectFilesFromDataTransfer(e.dataTransfer).then((collected) => {
+        if (collected.internal) return;
+        if (collected.files.length > 0) requestFolderUpload(collected.files, folder.id);
+        else if (collected.emptyDirectories.length > 0) requestFolderUpload([], folder.id);
+      });
     },
   });
 
@@ -1443,7 +1654,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   // timestamp survives listener ordering regardless of phase.
   const lastOverlayClosedAtRef = React.useRef(0);
   const overlayWasOpenRef = React.useRef(false);
-  const anyOverlayOpen = !!(menuState || actionsItem || viewer || moveCopy || confirmDelete || confirmPermanent || confirmEmptyBin || renameDialogItem || newFolderOpen);
+  const anyOverlayOpen = !!(menuState || actionsItem || viewer || moveCopy || confirmDelete || confirmPermanent || confirmEmptyBin || newFolderOpen || extractDialog || folderUpload);
   // Stamped during render (not a passive effect) so the timestamp is
   // already set when our document listener runs after Radix's close.
   if (overlayWasOpenRef.current && !anyOverlayOpen) {
@@ -1451,7 +1662,11 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   }
   overlayWasOpenRef.current = anyOverlayOpen;
   keyHandlerRef.current = (e: KeyboardEvent) => {
-    if (overlayRef.current) return;
+    // ANY open overlay — this component's own dialogs AND any Radix
+    // sheet/dialog registered app-wide — suspends every explorer
+    // shortcut. Radix handles Escape itself; nothing below may run.
+    if (overlayRef.current || hasRegisteredOverlays()) return;
+    if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
     const editable = !!target?.closest?.('input, textarea, select, [contenteditable="true"]');
     if (e.key === 'Escape') {
@@ -1461,11 +1676,17 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
       // closures still reflect the pre-close render, so any open overlay
       // surface counts as "Escape consumed" here; selection clearing is
       // only for a bare explorer with nothing above it.
-      if (menuState || actionsItem || viewer || moveCopy || confirmDelete || confirmPermanent || confirmEmptyBin || renameDialogItem || newFolderOpen) return;
+      if (menuState || actionsItem || viewer || moveCopy || confirmDelete || confirmPermanent || confirmEmptyBin || newFolderOpen || extractDialog || folderUpload) return;
       if (Date.now() - lastOverlayClosedAtRef.current < 750) return;
       if (editingTypedId) {
         setEditingTypedId(null);
         lastClickRef.current = null;
+        return;
+      }
+      if (!editable && clipboard) {
+        // Escape (one layer at a time): with nothing else to close, a
+        // cut/copy clipboard is cleared first, selection second.
+        setClipboard(null);
         return;
       }
       if (!editable && selected.size > 0) {
@@ -1492,6 +1713,21 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
       goForward();
       return;
     }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedItems.length > 0) {
+      e.preventDefault();
+      itemActionDeps.onCopyItems(selectedItems.map((i) => i.typedId));
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'x' && selectedItems.length > 0) {
+      e.preventDefault();
+      itemActionDeps.onCutItems(selectedItems.map((i) => i.typedId));
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && clipboard) {
+      e.preventDefault();
+      pasteClipboard();
+      return;
+    }
     if (e.key === 'Delete' && capabilities.canDelete && selectedItems.length > 0) {
       e.preventDefault();
       if (!recycle) {
@@ -1501,12 +1737,22 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
       }
       return;
     }
-    if (e.key === 'F2' && capabilities.canEdit && singleSelectedItem) {
+    if (e.key === 'F2' && capabilities.canRename && singleSelectedItem) {
       e.preventDefault();
       startRenameItem(singleSelectedItem);
       return;
     }
-    if (e.key === 'Backspace' && selected.size === 0 && !editingTypedId) {
+    // Backspace walks UP one level only from the bare explorer: never
+    // while a toolbar button/link holds focus (Backspace must not navigate
+    // up from toolbar focus) and never while editing.
+    if (
+      e.key === 'Backspace' &&
+      selected.size === 0 &&
+      !editingTypedId &&
+      !(target instanceof HTMLButtonElement) &&
+      !(target instanceof HTMLAnchorElement) &&
+      !target?.closest?.('button, a, [role="toolbar"]')
+    ) {
       e.preventDefault();
       navigateUp();
       return;
@@ -1691,7 +1937,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
             isPending && 'pointer-events-none opacity-50',
             isCut && 'opacity-60',
           )}
-          draggable={!isMobile && !isEditing}
+          draggable={!isMobile && !isEditing && capabilities.canMove}
           onDragStart={dragStart(item)}
           onDragEnd={dragEnd}
           {...(item.kind === 'folder' ? folderDropHandlers(item.folder) : {})}
@@ -1757,7 +2003,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
           isPending && 'pointer-events-none opacity-50',
           isCut && 'opacity-60',
         )}
-        draggable={!isMobile && !isEditing}
+        draggable={!isMobile && !isEditing && capabilities.canMove}
         onDragStart={dragStart(item)}
         onDragEnd={dragEnd}
         {...(item.kind === 'folder' ? folderDropHandlers(item.folder) : {})}
@@ -1999,6 +2245,19 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
           {visibleRecycleEntries.map(recycleListRow)}
         </ul>
       )}
+      {recycleHasMore ? (
+        <div className="pt-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={loadingMoreRecycle}
+            onClick={() => void loadMoreRecycle()}
+          >
+            {loadingMoreRecycle ? 'Loading…' : 'Load more'}
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 
@@ -2083,52 +2342,101 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
       <Button type="button" variant="ghost" size="icon-sm" onClick={() => void load()} disabled={loading || refreshing} aria-label="Refresh"><RefreshCw className={cn('size-4', (loading || refreshing) && 'animate-spin')} /></Button>
       {capabilities.canWrite ? (
         <>
-          <input ref={fileInputRef} type="file" multiple className="sr-only" aria-hidden tabIndex={-1} onChange={(e) => { void handleFiles(e.currentTarget.files); e.currentTarget.value = ''; }} />
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="sr-only"
+            aria-hidden
+            tabIndex={-1}
+            onChange={(e) => {
+              const dest = uploadTargetFolderRef.current;
+              uploadTargetFolderRef.current = null;
+              handleFiles(e.currentTarget.files, dest ?? undefined);
+              e.currentTarget.value = '';
+            }}
+          />
+          <input
+            ref={folderInputRef}
+            type="file"
+            className="sr-only"
+            aria-hidden
+            tabIndex={-1}
+            // Recursive folder selection (webkitdirectory). The chosen
+            // root folder keeps its name beneath the destination.
+            {...({ webkitdirectory: 'true', directory: 'true' } as Record<string, string>)}
+            onChange={(e) => {
+              const collected = collectFilesFromInput(e.currentTarget.files);
+              if (collected.length > 0) requestFolderUpload(collected, uploadTargetFolderRef.current ?? folderId);
+              uploadTargetFolderRef.current = null;
+              e.currentTarget.value = '';
+            }}
+          />
           <Button type="button" size="sm" className="h-11 lg:h-9" aria-label="Upload files" onClick={() => { uploadTargetFolderRef.current = null; fileInputRef.current?.click(); }}><UploadCloud className="size-4" /> <span className="hidden sm:inline">Upload</span></Button>
-          <Button type="button" variant="outline" size="sm" className="h-11 lg:h-9" aria-label="New folder" onClick={() => { setNewFolderParentId(folderId); setNewFolderError(null); setNewFolderOpen(true); }}><FolderPlus className="size-4" /> <span className="hidden sm:inline">New folder</span></Button>
+          <Button type="button" variant="outline" size="sm" className="h-11 lg:h-9" aria-label="Upload folder" onClick={() => { uploadTargetFolderRef.current = null; folderInputRef.current?.click(); }} title="Upload a whole folder"><FolderUp className="size-4" /> <span className="hidden sm:inline">Folder</span></Button>
+          {capabilities.canManageFolders ? (
+            <Button type="button" variant="outline" size="sm" className="h-11 lg:h-9" aria-label="New folder" onClick={() => { setNewFolderParentId(folderId); setNewFolderError(null); setNewFolderOpen(true); }}><FolderPlus className="size-4" /> <span className="hidden sm:inline">New folder</span></Button>
+          ) : null}
         </>
       ) : null}
     </div>
   );
 
+  // Per-file upload rows: progress is per XHR (one request per file), so
+  // the numbers here are truthful per row — never a batch aggregate
+  // applied to every row. Retry keeps the row's ORIGINAL destination.
   const uploadsBar = uploads.length > 0 ? (
     <div className="max-h-44 shrink-0 space-y-2 overflow-y-auto" aria-label="Upload progress">
       <div className="flex items-center justify-between">
         <span className="text-xs font-medium text-muted-foreground">Uploads</span>
-        {uploads.some((u) => u.status === 'uploading') ? (
-          <Button type="button" variant="ghost" size="sm" onClick={() => uploadAbortRef.current?.abort()}>Cancel uploads</Button>
-        ) : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setUploads([]);
-              uploadFilesRef.current.clear();
-            }}
-          >
-            Clear
-          </Button>
-        )}
+        <div className="flex items-center gap-1">
+          {uploads.some((u) => u.status === 'error') ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => { for (const u of uploads) if (u.status === 'error') uploadQueue?.retry(u.key); }}>
+              Retry failed
+            </Button>
+          ) : null}
+          {uploads.some((u) => u.status === 'uploading' || u.status === 'queued') ? (
+            <Button type="button" variant="ghost" size="sm" onClick={() => { for (const u of uploads) if (u.status === 'uploading' || u.status === 'queued') uploadQueue?.cancel(u.key); }}>
+              Cancel uploads
+            </Button>
+          ) : (
+            <Button type="button" variant="ghost" size="sm" onClick={() => uploadQueue?.clearFinished()}>
+              Clear
+            </Button>
+          )}
+        </div>
       </div>
       {uploads.map((item) => (
-        <div key={item.key} className="flex items-center gap-3 rounded-lg border p-2 text-sm">
-          <span className="min-w-0 flex-1 truncate">{item.filename}</span>
-          {item.status === 'uploading' ? (
+        <div key={item.key} className="flex items-center gap-3 rounded-lg border p-2 text-sm" data-upload-item={item.key} data-status={item.status}>
+          <span className="min-w-0 flex-1 truncate">
+            {item.filename}
+            {item.relativePath && item.relativePath.includes('/') ? <span className="block truncate text-xs text-muted-foreground">{item.relativePath.split('/').slice(0, -1).join('/')}</span> : null}
+          </span>
+          {item.status === 'uploading' || item.status === 'queued' ? (
             <>
-              <span className="h-2 w-28 shrink-0 overflow-hidden rounded bg-muted"><span className="block h-full bg-primary" style={{ width: `${item.progress}%` }} /></span>
-              <span className="text-xs text-muted-foreground">{item.progress}%</span>
+              <span className="h-2 w-28 shrink-0 overflow-hidden rounded bg-muted"><span className="block h-full bg-primary transition-[width]" style={{ width: `${item.status === 'queued' ? 0 : item.progress}%` }} /></span>
+              <span className="w-10 text-right text-xs text-muted-foreground">{item.status === 'queued' ? '…' : `${item.progress}%`}</span>
+              <Button type="button" variant="ghost" size="icon-sm" aria-label={`Cancel ${item.filename}`} onClick={() => uploadQueue?.cancel(item.key)}>
+                <X className="size-4" />
+              </Button>
             </>
           ) : item.status === 'done' ? (
             <span className="text-xs font-medium text-emerald-600">Done</span>
+          ) : item.status === 'cancelled' ? (
+            <span className="text-xs text-muted-foreground">Cancelled</span>
           ) : (
             <>
               <span className="min-w-0 truncate text-xs text-destructive">{item.error}</span>
-              <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={() => void retryUpload(item)}>
+              <Button type="button" variant="outline" size="sm" className="shrink-0" onClick={() => retryUpload(item)}>
                 Retry
               </Button>
             </>
           )}
+          {item.status !== 'uploading' && item.status !== 'queued' ? (
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={`Dismiss ${item.filename}`} onClick={() => uploadQueue?.dismiss(item.key)}>
+              <X className="size-4" />
+            </Button>
+          ) : null}
         </div>
       ))}
     </div>
@@ -2150,8 +2458,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         </span>
       </span>
       <Button type="button" variant="outline" size="sm" onClick={selectAllVisible}>Select all</Button>
-      {capabilities.canEdit ? (
-        <>
+      {capabilities.canMove ? (
           <Button
             type="button"
             variant="outline"
@@ -2160,6 +2467,8 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
           >
             <Scissors className="size-4" /> Cut
           </Button>
+      ) : null}
+      {capabilities.canCopy ? (
           <Button
             type="button"
             variant="outline"
@@ -2168,14 +2477,31 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
           >
             <Copy className="size-4" /> Copy
           </Button>
-          {clipboard ? (
+      ) : null}
+      {clipboard && capabilities.canMove ? (
             <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => pasteClipboard()}>
               <ClipboardPaste className="size-4" /> Paste
             </Button>
-          ) : null}
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => openSelectionMoveCopy('move')}><MoveRight className="size-4" /> Move to…</Button>
-          <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => openSelectionMoveCopy('copy')}><Copy className="size-4" /> Copy to…</Button>
-        </>
+      ) : null}
+      {capabilities.canMove ? (
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => openSelectionMoveCopy('move')}><MoveRight className="size-4" /> Move to…</Button>
+      ) : null}
+      {capabilities.canCopy ? (
+        <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => openSelectionMoveCopy('copy')}><Copy className="size-4" /> Copy to…</Button>
+      ) : null}
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={zipDownload.busy}
+        onClick={() => downloadSelectionAsZip(selectedItems.map((i) => i.typedId))}
+      >
+        <Archive className="size-4" /> {zipDownload.busy ? 'Zipping…' : 'Download ZIP'}
+      </Button>
+      {zipDownload.busy ? (
+        <Button type="button" variant="ghost" size="sm" onClick={() => zipDownload.controller?.abort()}>
+          Cancel
+        </Button>
       ) : null}
       {capabilities.canDelete ? (
         <Button type="button" variant="outline" size="sm" disabled={busy} className="text-destructive hover:text-destructive" onClick={requestTrashSelection}>
@@ -2236,9 +2562,14 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
   }, [folderDrawerOpen]);
   const navigateTree = (v: NavView) => {
     if (folderDrawerOpen) {
+      // Drawer selection: the drawer's temporary sentinel entry is
+      // CONSUMED by the navigation ('keep' disposition + router replace
+      // below swap it in place), while the mirror still PUSHES the new
+      // view — so folder B is a real history entry and Back returns to
+      // folder A, with no duplicate sentinel left behind.
       drawerNavigatingRef.current = true;
       setFolderDrawerOpen(false);
-      navigateTo(v, 'replace');
+      navigateTo(v, 'replaceEntry');
     } else {
       navigateTo(v);
     }
@@ -2393,19 +2724,19 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
       ) : detailData ? (
         <p className="text-xs text-muted-foreground">Not referenced anywhere yet.</p>
       ) : null}
-      {capabilities.canEdit ? (
-        <>
-          <VisibilityControl asset={asset} onSaved={() => void load()} />
-          <AltTextEditor asset={asset} onSaved={() => void load()} />
-        </>
+      {capabilities.canManageVisibility ? (
+        <VisibilityControl asset={asset} onSaved={() => void load()} />
       ) : (
-        <>
-          <VisibilityControl asset={asset} onSaved={() => void load()} />
-          {asset.altText ? (
-            <div><h3 className="text-xs font-medium text-muted-foreground">Default alt text</h3><p className="text-sm">{asset.altText}</p></div>
-          ) : null}
-        </>
+        <div>
+          <h3 className="text-xs font-medium text-muted-foreground">Visibility</h3>
+          <p className="text-sm">{asset.visibility === 'PUBLIC' ? 'Public' : 'Private'}</p>
+        </div>
       )}
+      {capabilities.canManageMetadata ? (
+        <AltTextEditor asset={asset} onSaved={() => void load()} />
+      ) : asset.altText ? (
+        <div><h3 className="text-xs font-medium text-muted-foreground">Default alt text</h3><p className="text-sm">{asset.altText}</p></div>
+      ) : null}
       {renderButtonActions(assetMenuActions(asset))}
     </div>
   );
@@ -2458,13 +2789,18 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
 
   const dialogs = (
     <>
-      <MediaViewer
-        asset={viewer}
-        onClose={() => { setViewer(null); }}
-        onPrev={viewerIndex > 0 ? () => stepViewer(-1) : undefined}
-        onNext={viewerIndex >= 0 && viewerIndex < assets.length - 1 ? () => stepViewer(1) : undefined}
-        positionLabel={viewerIndex >= 0 ? `${viewerIndex + 1} of ${assets.length}` : undefined}
-      />
+      {/* The viewer owns a real history entry (?file=…) — bypass the
+          overlay-history sentinel so ONE Back press pops the URL entry
+          itself (Back closes preview → previous folder; Forward reopens). */}
+      <OverlayHistoryBypassProvider value={!!viewer}>
+        <MediaViewer
+          asset={viewer}
+          onClose={closeViewer}
+          onPrev={viewerIndex > 0 ? () => stepViewer(-1) : undefined}
+          onNext={viewerIndex >= 0 && viewerIndex < assets.length - 1 ? () => stepViewer(1) : undefined}
+          positionLabel={viewerIndex >= 0 ? `${viewerIndex + 1} of ${assets.length}` : undefined}
+        />
+      </OverlayHistoryBypassProvider>
 
       {/* Single shared dropdown (desktop): anchored at the invoking button
           or at the right-click point; one barrier entry covers it. */}
@@ -2564,36 +2900,108 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
         ) : null}
       </DraggableBottomSheet>
 
-      {/* Rename (touch / small screens use the dialog; desktop renames inline) */}
+      {/* ZIP extraction: plan preview (entries, size, structure, unsafe
+          entries) → destination choice → extract. Original kept or trashed
+          after success; a failed extraction leaves nothing partial
+          (server-side two-phase flow). */}
       <ResponsiveDialog
-        mobileDefaultHeight={0.55}
-        open={!!renameDialogItem}
-        onOpenChange={(open) => { if (!open) { setRenameDialogItem(null); } }}
-        title={renameDialogItem?.kind === 'folder' ? 'Rename folder' : 'Rename file'}
-        description="Records that reference this item are updated to the new name; the old address keeps working through a redirect."
+        mobileDefaultHeight={0.7}
+        open={!!extractDialog}
+        onOpenChange={(open) => { if (!open && !extractDialog?.busy) setExtractDialog(null); }}
+        title={`Extract “${extractDialog?.asset.filename ?? ''}”`}
+        description="The archive is inspected and validated server-side before anything is written. Unsafe entries (path traversal, absolute paths, special files) are rejected."
         footer={
           <>
-            <Button type="button" variant="ghost" size="sm" onClick={() => { setRenameDialogItem(null); }}>Cancel</Button>
-            <Button type="button" size="sm" onClick={() => void submitRenameDialog()} disabled={busy || !renameDraft.trim()}>Rename</Button>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setExtractDialog(null)} disabled={!extractDialog || extractDialog.busy}>Cancel</Button>
+            <Button type="button" size="sm" onClick={() => void submitExtract()} disabled={!extractDialog?.plan || extractDialog?.busy || !!extractDialog?.error}>
+              {extractDialog?.busy ? <Loader2 className="size-4 animate-spin" /> : <Archive className="size-4" />} Extract here
+            </Button>
           </>
         }
       >
-        <div className="space-y-2">
-          <Label htmlFor="media-rename">New name</Label>
-          <Input
-            id="media-rename"
-            value={renameDraft}
-            onChange={(e) => { setRenameDraft(e.target.value); setRenameError(null); }}
-            autoFocus
-            disabled={busy}
-            aria-invalid={!!renameError}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !busy) void submitRenameDialog(); }}
-          />
-          {renameDialogItem?.kind === 'asset' ? (
-            <p className="text-xs text-muted-foreground">Leave the extension off to keep the current one. It can only change between equivalent formats (for example .jpg ↔ .jpeg) — the file type itself cannot change.</p>
+        <div className="space-y-3">
+          {extractDialog?.inspecting ? (
+            <p className="flex items-center gap-2 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin" /> Inspecting the archive…</p>
           ) : null}
-          {renameError ? <p role="alert" className="text-sm text-destructive">{renameError}</p> : null}
+          {extractDialog?.plan ? (
+            <div className="space-y-2 text-sm">
+              <p>
+                <span className="font-medium">{extractDialog.plan.files.length}</span> file{extractDialog.plan.files.length === 1 ? '' : 's'} and{' '}
+                <span className="font-medium">{extractDialog.plan.directories.length}</span> folder{extractDialog.plan.directories.length === 1 ? '' : 's'} ·{' '}
+                {formatSize(extractDialog.plan.totalUncompressedBytes)} extracted
+              </p>
+              <ul className="max-h-40 space-y-1 overflow-y-auto rounded-lg border p-2 text-xs text-muted-foreground" aria-label="Archive structure">
+                {extractDialog.plan.files.slice(0, 30).map((f) => (
+                  <li key={f.path} className="truncate">{f.path} <span className="text-muted-foreground/70">({formatSize(f.sizeBytes)})</span></li>
+                ))}
+                {extractDialog.plan.files.length > 30 ? <li>…and {extractDialog.plan.files.length - 30} more files</li> : null}
+              </ul>
+              {extractDialog.plan.skipped.length > 0 ? (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-2 text-xs" role="alert">
+                  <p className="font-medium text-destructive">{extractDialog.plan.skipped.length} unsafe entr{extractDialog.plan.skipped.length === 1 ? 'y' : 'ies'} will be skipped:</p>
+                  <ul className="mt-1 space-y-0.5 text-muted-foreground">
+                    {extractDialog.plan.skipped.slice(0, 4).map((sk) => <li key={sk.path} className="truncate">{sk.path} — {sk.reason}</li>)}
+                  </ul>
+                </div>
+              ) : null}
+              <fieldset className="space-y-1.5">
+                <legend className="text-xs font-medium text-muted-foreground">Destination</legend>
+                {([['here', `Into this folder (“${breadcrumbs[breadcrumbs.length - 1]?.name ?? 'All files'}”)`], ['new', 'Into a new subfolder named after the archive'], ['existing', `Into “${breadcrumbs[breadcrumbs.length - 1]?.name ?? 'the current folder'}”`]] as const).map(([value, label]) => (
+                  <label key={value} className="flex min-h-9 items-center gap-2 rounded-md border px-2 py-1.5 text-sm has-[[data-state=checked]]:border-primary">
+                    <input
+                      type="radio"
+                      name="media-extract-mode"
+                      value={value}
+                      checked={extractDialog.mode === value}
+                      onChange={() => setExtractDialog((prev) => (prev ? { ...prev, mode: value } : prev))}
+                      disabled={extractDialog.busy}
+                      className="accent-primary"
+                    />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
+              <label className="flex min-h-9 items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={extractDialog.keepOriginal}
+                  onChange={(e) => setExtractDialog((prev) => (prev ? { ...prev, keepOriginal: e.target.checked } : prev))}
+                  disabled={extractDialog.busy}
+                  className="accent-primary"
+                />
+                Keep the original archive after extraction
+              </label>
+            </div>
+          ) : null}
+          {extractDialog?.error ? <p role="alert" className="text-sm text-destructive">{extractDialog.error}</p> : null}
         </div>
+      </ResponsiveDialog>
+      {/* Folder-upload pre-flight: counts, size and structure shown BEFORE
+          anything uploads; cancelling uploads nothing. */}
+      <ResponsiveDialog
+        mobileDefaultHeight={0.55}
+        open={!!folderUpload}
+        onOpenChange={(open) => { if (!open) setFolderUpload(null); }}
+        title="Upload folder"
+        description="The folder structure is recreated beneath the destination; empty folders are kept."
+        footer={
+          <>
+            <Button type="button" variant="ghost" size="sm" onClick={() => setFolderUpload(null)}>Cancel</Button>
+            <Button type="button" size="sm" onClick={() => void confirmFolderUpload()}>Upload {folderUpload ? folderUpload.files.length : 0} files</Button>
+          </>
+        }
+      >
+        {folderUpload ? (
+          <div className="space-y-2 text-sm" data-testid="folder-upload-preflight">
+            <p><span className="font-medium">{folderUpload.files.length}</span> file{folderUpload.files.length === 1 ? '' : 's'} · {formatSize(folderUpload.files.reduce((sum, f) => sum + f.file.size, 0))}</p>
+            <ul className="max-h-40 space-y-1 overflow-y-auto rounded-lg border p-2 text-xs text-muted-foreground" aria-label="Folder structure">
+              {folderUpload.files.slice(0, 30).map(({ file, relativePath }) => (
+                <li key={`${relativePath}-${file.name}`} className="truncate">{relativePath || file.name}</li>
+              ))}
+              {folderUpload.files.length > 30 ? <li>…and {folderUpload.files.length - 30} more</li> : null}
+            </ul>
+          </div>
+        ) : null}
       </ResponsiveDialog>
 
       {/* Move / copy destination picker */}
@@ -2734,7 +3142,21 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
           region (the page wrapper cancels <main>'s padding) and the
           border appears at lg. */}
       <div data-media-workspace className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background lg:rounded-xl lg:border lg:shadow-sm">
-      <div className="flex shrink-0 items-center gap-2 border-b px-3 py-2">
+      <div className="flex shrink-0 items-center gap-2 border-b px-3 pt-[max(0.5rem,env(safe-area-inset-top))] pb-2">
+        {/* At the library ROOT the internal Back stack is exhausted: the
+            first header button becomes the app EXIT — router.back() to the
+            route the user came from (the immersive surface has no shell
+            chrome of its own). */}
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="size-11 shrink-0 lg:hidden"
+          aria-label="Leave media library"
+          onClick={() => router.back()}
+        >
+          <ArrowLeft className="size-4" />
+        </Button>
         {navButtons}
         <Button
           type="button"
@@ -2815,7 +3237,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
           ) : (
             <div
               onDragOver={(e) => {
-                if (e.dataTransfer.types.includes('Files')) {
+                if (e.dataTransfer.types.includes('Files') && capabilities.canWrite) {
                   e.preventDefault();
                   setContainerDrag(true);
                 }
@@ -2823,9 +3245,20 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
               onDragLeave={() => setContainerDrag(false)}
               onDrop={(e) => {
                 setContainerDrag(false);
-                if (e.dataTransfer.files.length > 0) {
+                if (!capabilities.canWrite || dragPayloadRef.current) return;
+                // External drop (folders included) onto the background:
+                // recursive collection keeps structure; a flat file drop
+                // uploads straight into the browsed folder.
+                if (e.dataTransfer.types.includes('Files')) {
                   e.preventDefault();
-                  void handleFiles(e.dataTransfer.files);
+                  const dest = uploadTargetFolderRef.current ?? folderId;
+                  uploadTargetFolderRef.current = null;
+                  void collectFilesFromDataTransfer(e.dataTransfer).then((collected) => {
+                    if (collected.internal) return;
+                    const deep = collected.files.some((f) => f.relativePath.includes('/'));
+                    if (deep) requestFolderUpload(collected.files, dest);
+                    else if (collected.files.length > 0) enqueueFiles(collected.files, dest);
+                  });
                 }
               }}
               className={cn(
@@ -2875,7 +3308,7 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
           second click of a double-click). On phones it docks above the
           app bottom navigation; on desktop it centers as a pill. */}
       {activeSelectionBar !== null ? (
-        <div className="fixed inset-x-3 bottom-[calc(var(--mobile-bottom-nav-height,3.75rem)+0.5rem+env(safe-area-inset-bottom))] z-30 lg:inset-x-auto lg:right-auto lg:bottom-6 lg:left-1/2 lg:-translate-x-1/2">
+        <div className="fixed inset-x-3 bottom-[calc(0.5rem+env(safe-area-inset-bottom))] z-30 lg:inset-x-auto lg:right-auto lg:bottom-6 lg:left-1/2 lg:-translate-x-1/2">
           <div className="mx-auto w-fit max-w-full rounded-lg border bg-background/95 px-3 py-2 shadow-lg backdrop-blur">
             {activeSelectionBar}
           </div>
@@ -2885,6 +3318,27 @@ export function MediaManager({ capabilities, initialFolderId = null, initialRecy
       {dialogs}
     </div>
   );
+}
+
+/**
+ * Directory prefixes that contain no files at all (from a recursive
+ * external drop). Input: relative file paths.
+ */
+function collectEmptyDirectories(files: DroppedFile[]): string[] {
+  const allDirs = new Set<string>();
+  const dirsContainingFiles = new Set<string>();
+  for (const { relativePath } of files) {
+    const segments = relativePath.split('/');
+    segments.pop();
+    let acc = '';
+    for (const segment of segments) {
+      const parent = acc;
+      acc = acc ? `${acc}/${segment}` : segment;
+      allDirs.add(acc);
+      if (parent) dirsContainingFiles.add(parent);
+    }
+  }
+  return [...allDirs].filter((d) => !dirsContainingFiles.has(d) && !files.some((f) => f.relativePath.startsWith(`${d}/`)));
 }
 
 function LoadingRow() {
@@ -2930,6 +3384,10 @@ function InlineRenameInput({
   React.useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
+    // Keep the edited row visible while the on-screen keyboard opens
+    // (mobile): bring the editor into the scroll viewport first, then
+    // focus and preselect the stem (extension preserved by the server).
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     el.focus();
     const dot = initialName.lastIndexOf('.');
     const end = dot > 0 ? dot : initialName.length;
@@ -3015,6 +3473,9 @@ function InlineRenameInput({
           }}
           onKeyDown={(e) => {
             e.stopPropagation();
+            // IME composition: Enter confirms the candidate word — never
+            // submit the rename while composing.
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               void commit();

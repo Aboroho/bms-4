@@ -46,11 +46,6 @@ vi.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams(),
 }));
 
-vi.mock('@/features/media/ui/components/media-upload', () => ({
-  uploadMediaFiles: vi.fn(async () => []),
-  uploadImagesToMedia: vi.fn(async () => []),
-}));
-
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
 
 const stamp = '2026-01-01T00:00:00.000Z';
@@ -69,8 +64,20 @@ const asset: MediaAssetDto = {
 };
 
 const full: MediaCapabilities = {
-  canRead: true, canWrite: true, canEdit: true, canDelete: true,
-  canRestore: true, canPermanentDelete: true, canManageSettings: false,
+  canRead: true, canWrite: true, canEdit: true,
+  canRename: true, canMove: true, canCopy: true,
+  canManageFolders: true, canManageMetadata: true, canManageVisibility: true,
+  canDelete: true, canRestore: true, canPermanentDelete: true, canManageSettings: false,
+  zipExtractionEnabled: true,
+  maxFileSizeBytes: 10_000_000, maxFilesPerUpload: 20,
+};
+
+const readOnly: MediaCapabilities = {
+  canRead: true, canWrite: false, canEdit: false,
+  canRename: false, canMove: false, canCopy: false,
+  canManageFolders: false, canManageMetadata: false, canManageVisibility: false,
+  canDelete: false, canRestore: true, canPermanentDelete: true, canManageSettings: false,
+  zipExtractionEnabled: false,
   maxFileSizeBytes: 10_000_000, maxFilesPerUpload: 20,
 };
 
@@ -205,6 +212,53 @@ describe('MediaManager (desktop)', () => {
     actions.listMediaFolderAction.mockResolvedValue({ ok: false, error: 'Library unavailable' });
     render(<MediaManager capabilities={full} />);
     expect(await screen.findByRole('alert')).toHaveTextContent('Library unavailable');
+  });
+
+  it('gates drag-to-move behind media.move (bug B)', async () => {
+    render(<MediaManager capabilities={readOnly} />);
+    await screen.findByRole('button', { name: /Open folder products/ });
+    expect(screen.queryByRole('button', { name: /^Upload$/ })).not.toBeInTheDocument();
+    // The folder card in a read-only surface is not a drag source.
+    const card = document.querySelector('[data-media-item="folder:f1"]');
+    expect(card).not.toBeNull();
+    expect(card!.getAttribute('draggable')).toBe('false');
+  });
+
+  it('deep-links ?file= into the preview and closing stays in the app (no exit)', async () => {
+    render(<MediaManager capabilities={full} initialFolderId="f1" initialFileId="a1" />);
+    // The viewer resolves the deep-linked asset through the detail action.
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getAllByText('shoe.png').length).toBeGreaterThan(0);
+    expect(actions.getMediaAssetAction).toHaveBeenCalledWith({ assetId: 'a1' });
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0]!);
+    // A DIRECT deep link has no in-app history: closing REPLACES the URL
+    // (no back()) instead of popping past the media root.
+    await waitFor(() => expect(routerStub.replace).toHaveBeenCalled());
+    expect(routerStub.back).not.toHaveBeenCalled();
+  });
+
+  it('suspends explorer shortcuts while any overlay is open (bug I)', async () => {
+    const first = render(<MediaManager capabilities={full} initialFolderId="f1" />);
+    first.unmount();
+    render(<MediaManager capabilities={full} initialFolderId="f1" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Select shoe\.png/ }));
+    // Open the viewer (an overlay): the Delete shortcut must NOT open the
+    // trash confirmation underneath it.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Preview' })[0]!);
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.keyDown(window, { key: 'Delete' });
+    expect(screen.queryByText('Move to recycle bin?')).not.toBeInTheDocument();
+    // Closing the preview pops its history entry (?file=): the close is a
+    // real router.back(), never an app exit.
+    fireEvent.click(within(dialog).getAllByRole('button', { name: 'Close' })[0]!);
+    await waitFor(() => expect(routerStub.back).toHaveBeenCalled());
+  });
+
+  it('Delete works with no overlay open (control for the suspension test)', async () => {
+    render(<MediaManager capabilities={full} initialFolderId="f1" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Select shoe\.png/ }));
+    fireEvent.keyDown(window, { key: 'Delete' });
+    expect(await screen.findByText('Move to recycle bin?')).toBeInTheDocument();
   });
 });
 

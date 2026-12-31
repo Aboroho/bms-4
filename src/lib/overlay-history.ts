@@ -141,6 +141,30 @@ function release(id: string, popSentinel: boolean): void {
  * callback ALWAYS forwards to the caller's `onOpenChange` unchanged, so
  * existing dismissal handling is preserved exactly.
  */
+/**
+ * True while ANY overlay (dialog/sheet/drawer/alert, app-wide) is
+ * registered with the history guard. The media manager's global keyboard
+ * handler uses this to suspend every explorer shortcut while any overlay
+ * is on screen — including Radix sheets it does not itself track.
+ */
+export function hasRegisteredOverlays(): boolean {
+  return registry.length > 0;
+}
+
+/**
+ * Bypass context: a Dialog rendered beneath this provider does NOT
+ * register with the history guard. Used by overlays that OWN a real
+ * history entry themselves (the media viewer's `?file=` URL entry) so a
+ * single Back press is never split between a sentinel and the entry.
+ */
+const OverlayHistoryBypassContext = React.createContext(false);
+
+export function useOverlayHistoryBypassed(): boolean {
+  return React.useContext(OverlayHistoryBypassContext);
+}
+
+export const OverlayHistoryBypassProvider = OverlayHistoryBypassContext.Provider;
+
 export function useOverlayHistoryGuard(
   open: boolean | undefined,
   defaultOpen: boolean | undefined,

@@ -1,5 +1,6 @@
 import * as React from 'react';
 import {
+  Archive,
   ClipboardPaste,
   Copy,
   Download,
@@ -24,6 +25,10 @@ import { toAssetItem, toFolderItem, type MediaItem } from './media-explorer';
  * decides which actions exist for a file/folder and which permission
  * gates each. The picker imports none of this: selection surfaces expose
  * no management actions.
+ *
+ * Permissions are the granular keys (server re-checks each action). The
+ * legacy `media.edit` umbrella satisfies every one of them through the
+ * catalogue's dependency closure, so existing roles keep their menus.
  */
 
 export type MenuAction =
@@ -33,9 +38,15 @@ export type MenuAction =
 export type MediaClipboard = { mode: 'cut' | 'copy'; typedIds: string[] } | null;
 
 export type MediaItemActionDeps = {
-  canEdit: boolean;
+  canRename: boolean;
+  canMove: boolean;
+  canCopy: boolean;
+  canManageFolders: boolean;
+  canManageMetadata: boolean;
   canDelete: boolean;
   canWrite?: boolean;
+  /** ZIP archive support enabled in settings (server-enforced again). */
+  zipExtractionEnabled?: boolean;
   /** Folder currently being browsed (for folder-target paste labelling). */
   currentFolderId?: string | null;
   clipboard: MediaClipboard;
@@ -50,6 +61,8 @@ export type MediaItemActionDeps = {
   onCopyUrl: (asset: MediaAssetDto) => void;
   onTrashAsset: (asset: MediaAssetDto) => void;
   onTrashFolder: (folder: MediaFolderDto) => void;
+  /** ZIP archives: extract this .zip asset into a folder. */
+  onExtractArchive?: (asset: MediaAssetDto) => void;
   /** Optional folder-background actions (tree / folder context menus). */
   onUploadIntoFolder?: (folder: MediaFolderDto) => void;
   onNewSubfolder?: (folder: MediaFolderDto) => void;
@@ -57,24 +70,30 @@ export type MediaItemActionDeps = {
 };
 
 function editActions(item: MediaItem, deps: MediaItemActionDeps): MenuAction[] {
-  if (!deps.canEdit) return [];
+  const canRename = deps.canRename;
+  const canMove = deps.canMove;
+  const canCopy = deps.canCopy;
   return [
-    { key: 'rename', label: 'Rename', icon: <Pencil className="size-4" />, onClick: () => deps.onRename(item) },
-    { key: 'cut', label: 'Cut', icon: <Scissors className="size-4" />, onClick: () => deps.onCutItems([item.typedId]) },
-    { key: 'copy', label: 'Copy', icon: <Copy className="size-4" />, onClick: () => deps.onCopyItems([item.typedId]) },
-    ...(deps.clipboard
+    ...(canRename ? [{ key: 'rename', label: 'Rename', icon: <Pencil className="size-4" />, onClick: () => deps.onRename(item) } as MenuAction] : []),
+    ...(canMove ? [{ key: 'cut', label: 'Cut', icon: <Scissors className="size-4" />, onClick: () => deps.onCutItems([item.typedId]) } as MenuAction] : []),
+    ...(canCopy ? [{ key: 'copy', label: 'Copy', icon: <Copy className="size-4" />, onClick: () => deps.onCopyItems([item.typedId]) } as MenuAction] : []),
+    ...(deps.clipboard && deps.canMove
       ? [{ key: 'paste', label: 'Paste', icon: <ClipboardPaste className="size-4" />, onClick: deps.onPaste } as MenuAction]
       : []),
-    { key: 'move', label: 'Move to folder…', icon: <MoveRight className="size-4" />, onClick: () => deps.onMoveTo(item) },
-    { key: 'copy-to', label: 'Copy to folder…', icon: <Copy className="size-4" />, onClick: () => deps.onCopyTo(item) },
+    ...(canMove ? [{ key: 'move', label: 'Move to folder…', icon: <MoveRight className="size-4" />, onClick: () => deps.onMoveTo(item) } as MenuAction] : []),
+    ...(canCopy ? [{ key: 'copy-to', label: 'Copy to folder…', icon: <Copy className="size-4" />, onClick: () => deps.onCopyTo(item) } as MenuAction] : []),
   ];
 }
 
 export function buildAssetMenuActions(asset: MediaAssetDto, deps: MediaItemActionDeps): MenuAction[] {
   const item = toAssetItem(asset);
+  const isZip = asset.mimeType === 'application/zip' && Boolean(deps.zipExtractionEnabled) && Boolean(deps.canWrite);
   return [
     { key: 'preview', label: 'Preview', icon: <Eye className="size-4" />, onClick: () => deps.onPreview(asset) },
     ...editActions(item, deps),
+    ...(isZip && deps.onExtractArchive
+      ? [{ key: 'extract', label: 'Extract archive…', icon: <Archive className="size-4" />, onClick: () => deps.onExtractArchive?.(asset) } as MenuAction]
+      : []),
     { key: 'copy-url', label: 'Copy URL', icon: <Link2 className="size-4" />, onClick: () => deps.onCopyUrl(asset) },
     { key: 'download', label: 'Download', icon: <Download className="size-4" />, href: asset.url, downloadName: asset.filename },
     ...(deps.canDelete
@@ -97,10 +116,10 @@ export function buildFolderMenuActions(folder: MediaFolderDto, deps: MediaItemAc
   if (deps.canWrite && deps.onUploadIntoFolder) {
     folderExtras.push({ key: 'upload-into', label: `Upload into “${folder.name}”`, icon: <UploadCloud className="size-4" />, onClick: () => deps.onUploadIntoFolder?.(folder) });
   }
-  if (deps.canWrite && deps.onNewSubfolder) {
+  if (deps.canManageFolders && deps.onNewSubfolder) {
     folderExtras.push({ key: 'new-subfolder', label: 'New subfolder', icon: <FolderPlus className="size-4" />, onClick: () => deps.onNewSubfolder?.(folder) });
   }
-  if (deps.canEdit && deps.clipboard && deps.onPasteIntoFolder && deps.currentFolderId !== folder.id) {
+  if (deps.canMove && deps.clipboard && deps.onPasteIntoFolder && deps.currentFolderId !== folder.id) {
     folderExtras.push({ key: 'paste-into', label: `Paste into “${folder.name}”`, icon: <ClipboardPaste className="size-4" />, onClick: () => deps.onPasteIntoFolder?.(folder.id) });
   }
   return [

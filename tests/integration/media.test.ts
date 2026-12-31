@@ -39,6 +39,8 @@ import { getMediaAssetDetail, listMediaFolder, listRecentMedia, listRecycleBin, 
 import { registerExistingMediaFiles } from '@/features/media/application/register';
 import { migrateMediaProvider } from '@/features/media/application/migrate';
 import { mediaUrlForKey } from '@/features/media/domain/keys';
+import { buildZipBuffer } from '@/features/media/application/zip';
+import { extractMediaArchive } from '@/features/media/application/archive';
 import { resolveMediaPublicBaseUrl } from '@/features/media/domain/public-url';
 import { servePublicMediaAsset, getMediaPublicUrlResolution } from '@/features/media/application/serving';
 
@@ -327,6 +329,73 @@ describe('media library — local provider', () => {
     expect(copiedAssets[0].storageKey).toBe(`${copy.path}/b/pic.png`);
     const refs = await prisma.mediaReference.count({ where: { assetId: copiedAssets[0].id } });
     expect(refs).toBe(0);
+  });
+
+  it('extracts a zip archive into a new folder and refuses traversal entries', async () => {
+    const ctx = localContext({
+      allowedExtensions: [...DEFAULT_SETTINGS.media.allowedExtensions, 'zip'],
+      allowedMimeTypes: [...DEFAULT_SETTINGS.media.allowedMimeTypes, 'application/zip'],
+    });
+    const zipBytes = buildZipBuffer([
+      { path: 'archive/', isDirectory: true },
+      { path: 'archive/inner/', isDirectory: true },
+      { path: 'archive/inner/pic.png', content: PNG_BYTES },
+      { path: 'archive/empty/', isDirectory: true },
+      { path: '../escape.png', content: PNG_BYTES },
+    ]);
+    const zipAsset = await uploadAssetBuffer(admin, ctx, {
+      folderId: null,
+      filename: 'bundle.zip',
+      declaredMimeType: 'application/zip',
+      body: zipBytes,
+    });
+    expect(zipAsset.mimeType).toBe('application/zip');
+    // 'new' mode: extraction lands beneath "<name> extracted"; the unsafe
+    // entry is skipped, the empty folder is kept, the original can be kept.
+    const result = await extractMediaArchive(admin, ctx, {
+      assetId: zipAsset.id,
+      destinationFolderId: null,
+      mode: 'new',
+      keepOriginal: true,
+    });
+    expect(result.created).toBe(1);
+    expect(result.keptOriginal).toBe(true);
+    const root = await prisma.mediaFolder.findUniqueOrThrow({ where: { id: result.folderId! } });
+    // The service slugs the sibling name (spaces → dashes).
+    expect(root.name).toBe('bundle-extracted');
+    const files = await prisma.mediaAsset.findMany({ where: { storageKey: { startsWith: `${root.path}/` } } });
+    expect(files.map((f) => f.filename)).toEqual(['pic.png']);
+    const dirs = await prisma.mediaFolder.findMany({ where: { path: { startsWith: `${root.path}/` } } });
+    // The zip's own top-level 'archive' folder is preserved (never flattened).
+    expect(dirs.map((d) => d.name).sort()).toEqual(['archive', 'empty', 'inner']);
+    expect(files[0].storageKey).toBe(`${root.path}/archive/inner/pic.png`);
+    expect(existsSync(path.join(tmpRoot, root.path, 'archive', 'inner', 'pic.png'))).toBe(true);
+    expect(existsSync(path.join(tmpRoot, root.path, 'archive', 'empty'))).toBe(true);
+    // No traversal file ever escaped the extraction root.
+    expect(existsSync(path.join(tmpRoot, 'escape.png'))).toBe(false);
+  });
+
+  it('copies only LIVE descendants — trashed children are not resurrected (bug K)', async () => {
+    const ctx = localContext();
+    const src = await createMediaFolder(admin, ctx, { name: 'srccopy', parentId: null });
+    const child = await createMediaFolder(admin, ctx, { name: 'child', parentId: src.id });
+    const live = await uploadPng(ctx, 'live.png', src.id);
+    const dead = await uploadPng(ctx, 'dead.png', child.id);
+    const deadChildAsset = await uploadPng(ctx, 'child-dead.png', child.id);
+    // Trash one asset in the root of the copy source and one child asset,
+    // then trash the CHILD FOLDER itself.
+    await trashMediaAssets(admin, [dead.id, deadChildAsset.id]);
+    await trashMediaFolder(admin, { folderId: child.id });
+    const copy = await copyMediaFolder(admin, ctx, { folderId: src.id, parentId: null });
+    const copiedAssets = await prisma.mediaAsset.findMany({ where: { storageKey: { startsWith: `${copy.path}/` } } });
+    // Only the live asset copies; the trashed one and the trashed child
+    // folder (with its contents) are not resurrected.
+    expect(copiedAssets.map((a) => a.filename)).toEqual(['live.png']);
+    const copiedFolders = await prisma.mediaFolder.findMany({ where: { path: { startsWith: `${copy.path}/` } } });
+    expect(copiedFolders).toHaveLength(0);
+    // Live ids are untouched and the source still holds its trashed rows.
+    expect((await prisma.mediaAsset.findUnique({ where: { id: live.id } }))?.deletedAt).toBeNull();
+    expect((await prisma.mediaAsset.findUnique({ where: { id: dead.id } }))?.deletedAt).not.toBeNull();
   });
 
   it('renames folders and rewrites keys with aliases', async () => {
@@ -635,7 +704,7 @@ describe('media manager correctness — rename, collisions, recycle bin', () => 
     const inside = await uploadPng(ctx, 'inside.png', folder.id);
     await trashMediaAssets(admin, [inside.id]);
     await trashMediaFolder(admin, { folderId: folder.id });
-    const entries = await listRecycleBin(ctx);
+    const { entries } = await listRecycleBin(ctx);
     const folderEntries = entries.filter((e) => e.kind === 'folder');
     const assetEntries = entries.filter((e) => e.kind === 'asset');
     expect(folderEntries.map((e) => e.name)).toEqual(['bin']);
