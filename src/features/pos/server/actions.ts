@@ -19,6 +19,7 @@ import { getPrintDocumentSettings } from '@/features/pos/application/queries';
 import { resetPrintingDocumentSettings, savePrintingDocumentSettings } from '@/features/pos/application/commands';
 import { scanBarcode } from '@/features/pos/application/queries/barcode';
 import { searchPriceTagVariants, type PriceTagVariantRow } from '@/features/pos/application/queries/price-tags';
+import { searchVariantLabelVariants, type VariantLabelVariantRow } from '@/features/pos/application/queries/variant-labels';
 import { storeAction } from '@/lib/action-guard';
 
 /**
@@ -45,6 +46,8 @@ export const savePrintSettingsAction = storeAction({
     revalidatePath('/print/orders/[id]/courier-label');
     revalidatePath('/orders');
     revalidatePath('/price-tags');
+    revalidatePath('/inventory/rack-labels');
+    revalidatePath('/variant-labels');
     return result;
   },
 );
@@ -63,6 +66,8 @@ export const resetPrintSettingsAction = storeAction({
     revalidatePath('/print/orders/[id]/invoice');
     revalidatePath('/print/orders/[id]/courier-label');
     revalidatePath('/price-tags');
+    revalidatePath('/inventory/rack-labels');
+    revalidatePath('/variant-labels');
     return result;
   },
 );
@@ -152,4 +157,10 @@ const priceTagSearchSchema = z.object({
 
 export const searchPriceTagVariantsAction = storeAction({ permissions: ['price_tags.print'], schema: priceTagSearchSchema, module: 'products', action: 'PRICE_TAG_SEARCH', entityType: 'StockItem' },
   async ({ input }) => searchPriceTagVariants(input),
+);
+
+export type { VariantLabelVariantRow };
+
+export const searchVariantLabelVariantsAction = storeAction({ permissions: ['price_tags.print'], schema: priceTagSearchSchema, module: 'products', action: 'VARIANT_LABEL_SEARCH', entityType: 'StockItem' },
+  async ({ input }) => searchVariantLabelVariants(input),
 );

@@ -167,3 +167,64 @@ describe('printing settings persistence', () => {
     expect(after.changed).not.toContain('brandName');
   });
 });
+
+describe('text-row label documents persistence', () => {
+  it('saves and reloads the rack label and variant label configurations', async () => {
+    await savePrintingDocumentSettings(admin, {
+      document: 'rack-label',
+      settings: { ...DEFAULT_PRINTING_SETTINGS.rackLabel, labelWidthMm: 60, row: { ...DEFAULT_PRINTING_SETTINGS.rackLabel.row, fontSizePt: 12, textColor: '#112233' } },
+    });
+    await savePrintingDocumentSettings(admin, {
+      document: 'variant-label',
+      settings: { ...DEFAULT_PRINTING_SETTINGS.variantLabel, labelHeightMm: 30, row1: { ...DEFAULT_PRINTING_SETTINGS.variantLabel.row1, fontSizePt: 8 }, row2: { ...DEFAULT_PRINTING_SETTINGS.variantLabel.row2, textTransform: 'uppercase' } },
+    });
+
+    const rack = await getPrintDocumentSettings('rack-label');
+    expect(rack.labelWidthMm).toBe(60);
+    expect(rack.row.fontSizePt).toBe(12);
+    expect(rack.row.textColor).toBe('#112233');
+
+    const variant = await getPrintDocumentSettings('variant-label');
+    expect(variant.labelHeightMm).toBe(30);
+    expect(variant.row1.fontSizePt).toBe(8);
+    expect(variant.row2.textTransform).toBe('uppercase');
+
+    const all = await getPrintingSettings();
+    expect(all.rackLabel).toEqual(rack);
+    expect(all.variantLabel).toEqual(variant);
+    // Older documents stay untouched by the new keys.
+    expect(all.priceTag).toEqual(DEFAULT_PRINTING_SETTINGS.priceTag);
+  });
+
+  it('resets a text-row document to its defaults without touching the other', async () => {
+    await savePrintingDocumentSettings(admin, {
+      document: 'rack-label',
+      settings: { ...DEFAULT_PRINTING_SETTINGS.rackLabel, labelWidthMm: 80, labelsPerRow: 2, row: { ...DEFAULT_PRINTING_SETTINGS.rackLabel.row, fontSizePt: 14 } },
+    });
+    await savePrintingDocumentSettings(admin, {
+      document: 'variant-label',
+      settings: { ...DEFAULT_PRINTING_SETTINGS.variantLabel, labelHeightMm: 32 },
+    });
+
+    await resetPrintingDocumentSettings(admin, 'rack-label');
+
+    expect(await getPrintDocumentSettings('rack-label')).toEqual(DEFAULT_PRINTING_SETTINGS.rackLabel);
+    expect((await getPrintDocumentSettings('variant-label')).labelHeightMm).toBe(32);
+  });
+
+  it('rejects invalid row formatting and keeps the previous configuration', async () => {
+    await savePrintingDocumentSettings(admin, {
+      document: 'rack-label',
+      settings: { ...DEFAULT_PRINTING_SETTINGS.rackLabel, row: { ...DEFAULT_PRINTING_SETTINGS.rackLabel.row, fontSizePt: 11 } },
+    });
+
+    await expect(
+      savePrintingDocumentSettings(admin, {
+        document: 'rack-label',
+        settings: { ...DEFAULT_PRINTING_SETTINGS.rackLabel, row: { ...DEFAULT_PRINTING_SETTINGS.rackLabel.row, fontSizePt: 99 } },
+      }),
+    ).rejects.toBeInstanceOf(Error);
+
+    expect((await getPrintDocumentSettings('rack-label')).row.fontSizePt).toBe(11);
+  });
+});

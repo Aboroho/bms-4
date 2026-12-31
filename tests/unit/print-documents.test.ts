@@ -7,10 +7,10 @@ import {
   mmToPx,
   normalPageSize,
   pageSizeCaption,
-  paginatePriceTags,
+  labelSheetLabelsPerPage,
+  labelSheetPageSize,
+  paginateLabelSheet,
   paperSizeMm,
-  priceTagLabelsPerPage,
-  priceTagPageSize,
   printPageCss,
   pxToMm,
   thermalPageSize,
@@ -69,9 +69,9 @@ describe('physical page sizes', () => {
 
   it('rotates the price-tag sheet but keeps roll pages at label size', () => {
     const tag = defaultPrintDocumentSettings('price-tag');
-    expect(priceTagPageSize(tag)).toEqual({ widthMm: 210, heightMm: 297 });
-    expect(priceTagPageSize({ ...tag, pageOrientation: 'landscape' })).toEqual({ widthMm: 297, heightMm: 210 });
-    expect(priceTagPageSize({ ...tag, layoutMode: 'roll' })).toEqual({
+    expect(labelSheetPageSize(tag)).toEqual({ widthMm: 210, heightMm: 297 });
+    expect(labelSheetPageSize({ ...tag, pageOrientation: 'landscape' })).toEqual({ widthMm: 297, heightMm: 210 });
+    expect(labelSheetPageSize({ ...tag, layoutMode: 'roll' })).toEqual({
       widthMm: tag.labelWidthMm,
       heightMm: tag.labelHeightMm,
     });
@@ -88,9 +88,9 @@ describe('price tag pagination', () => {
 
   it('fills a sheet row by row before starting a new page', () => {
     const tag = defaultPrintDocumentSettings('price-tag');
-    expect(priceTagLabelsPerPage(tag)).toBe(24);
+    expect(labelSheetLabelsPerPage(tag)).toBe(24);
 
-    const pages = paginatePriceTags(labels, tag);
+    const pages = paginateLabelSheet(labels, tag);
     expect(pages).toHaveLength(2);
     expect(pages[0]).toHaveLength(24);
     expect(pages[1]).toHaveLength(6);
@@ -100,20 +100,20 @@ describe('price tag pagination', () => {
 
   it('prints one label per page in roll mode', () => {
     const tag = { ...defaultPrintDocumentSettings('price-tag'), layoutMode: 'roll' as const };
-    expect(priceTagLabelsPerPage(tag)).toBe(1);
-    const pages = paginatePriceTags(labels.slice(0, 3), tag);
+    expect(labelSheetLabelsPerPage(tag)).toBe(1);
+    const pages = paginateLabelSheet(labels.slice(0, 3), tag);
     expect(pages).toHaveLength(3);
     expect(pages.every((page) => page.length === 1)).toBe(true);
   });
 
   it('honours the configured rows and columns', () => {
     const tag = { ...defaultPrintDocumentSettings('price-tag'), labelsPerRow: 2, labelsPerColumn: 2 };
-    expect(priceTagLabelsPerPage(tag)).toBe(4);
-    expect(paginatePriceTags(labels.slice(0, 10), tag).map((page) => page.length)).toEqual([4, 4, 2]);
+    expect(labelSheetLabelsPerPage(tag)).toBe(4);
+    expect(paginateLabelSheet(labels.slice(0, 10), tag).map((page) => page.length)).toEqual([4, 4, 2]);
   });
 
   it('returns a single empty page when nothing is selected', () => {
-    expect(paginatePriceTags([], defaultPrintDocumentSettings('price-tag'))).toEqual([[]]);
+    expect(paginateLabelSheet([], defaultPrintDocumentSettings('price-tag'))).toEqual([[]]);
   });
 });
 

@@ -5,8 +5,10 @@ import { createProduct } from '@/features/catalogue/server';
 import { applyMovements } from '@/features/inventory/server';
 import { applyRackOutPlan, applyRackTask, createRack, deleteRack, renumberRack, transferRackStock } from '@/features/inventory/server';
 import { createRackOutPlan, listRackPage, listRackVariantPage } from '@/features/inventory/server';
+import { listAllRackLabelRacks, searchRackLabelRacks } from '@/features/inventory/server';
 import { createTransfer } from '@/features/inventory/server';
 import { canInStore } from '@/lib/auth/authorize';
+import { ForbiddenError } from '@/lib/errors';
 import { withTransaction } from '@/lib/db-utils';
 import { createTestClient } from './setup';
 
@@ -642,5 +644,63 @@ describe('rack error messages contain no database IDs', () => {
     const message = String(shortageError.message);
     expect(message).toContain('remain in the source rack');
     expect(message).not.toContain(stockItemId);
+  });
+});
+
+describe('rack label printing queries', () => {
+  it('lists racks from EVERY authorized store, not just one, with search and pagination', async () => {
+    for (const number of [1, 2, 3]) {
+      await createRack(actor, { storeId, number, idempotencyKey: unique('rack-label-a') });
+    }
+    await createRack(actor, { storeId: otherStoreId, number: 10, idempotencyKey: unique('rack-label-b') });
+
+    const superAdminResult = await searchRackLabelRacks(actor, { page: 1 });
+    expect(superAdminResult.total).toBe(4);
+    expect(superAdminResult.rows.map((row) => row.number)).toEqual([1, 2, 3, 10]);
+    expect(new Set(superAdminResult.rows.map((row) => row.storeName)).size).toBe(2);
+
+    const filtered = await searchRackLabelRacks(actor, { q: '1', page: 1 });
+    expect(filtered.rows.map((row) => row.number)).toEqual([1, 10]);
+
+    const paginated = await searchRackLabelRacks(actor, { page: 2, pageSize: 2 });
+    expect(paginated.pageCount).toBe(2);
+    expect(paginated.rows.map((row) => row.number)).toEqual([3, 10]);
+  });
+
+  it('narrows results to the stores the caller holds inventory.racks.view in', async () => {
+    await createRack(actor, { storeId, number: 1, idempotencyKey: unique('rack-label-scope') });
+    await createRack(actor, { storeId: otherStoreId, number: 2, idempotencyKey: unique('rack-label-scope-2') });
+
+    const viewer = await createUserContext(prisma, { storePermissions: ['inventory.racks.view'], storeIds: [storeId] });
+    const visible = await searchRackLabelRacks(viewer, { page: 1 });
+    expect(visible.total).toBe(1);
+    expect(visible.rows[0]).toMatchObject({ number: 1, storeName: visible.rows[0].storeName });
+
+    // A store filter outside the caller's authorized set is refused outright.
+    const outside = await searchRackLabelRacks(viewer, { page: 1, storeId: otherStoreId }).catch((error) => error);
+    expect(outside).toBeInstanceOf(ForbiddenError);
+
+    // Without rack-view in any store the module is unreachable.
+    const member = await createUserContext(prisma, { storePermissions: ['inventory.view'], storeIds: [storeId] });
+    const denied = await searchRackLabelRacks(member, { page: 1 }).catch((error) => error);
+    expect(denied).toBeInstanceOf(ForbiddenError);
+  });
+
+  it('resolves the ENTIRE matching set for Select All — beyond one page', async () => {
+    for (let number = 1; number <= 30; number += 1) {
+      await createRack(actor, { storeId, number, idempotencyKey: unique('rack-label-all') });
+    }
+    const page = await searchRackLabelRacks(actor, { page: 1, pageSize: 24 });
+    expect(page.rows).toHaveLength(24);
+    expect(page.total).toBe(30);
+
+    const all = await listAllRackLabelRacks(actor, {});
+    expect(all.racks).toHaveLength(30);
+    expect(all.racks[0]).toMatchObject({ number: 1 });
+    expect(all.racks.map((rack) => rack.number)).toEqual([...Array.from({ length: 30 }, (_, index) => index + 1)]);
+
+    // The search narrows the Select All set the same way it narrows the page.
+    const filtered = await listAllRackLabelRacks(actor, { q: '2' });
+    expect(filtered.racks.map((rack) => rack.number)).toEqual([2, 12, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
   });
 });

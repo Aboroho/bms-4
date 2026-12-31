@@ -13,8 +13,8 @@ import { formatMoney } from '@/lib/money';
 import { searchPriceTagVariantsAction, type PriceTagVariantRow } from '@/features/pos/server/actions';
 import type { PriceTagDocumentSettings } from '@/features/pos/schemas/printing-settings.schema';
 import {
-  paginatePriceTags,
-  priceTagLabelsPerPage,
+  labelSheetLabelsPerPage,
+  paginateLabelSheet,
   printPageCss,
 } from '@/features/pos/domain/print-documents';
 import {
@@ -287,9 +287,9 @@ export function PriceTagsClient({ settings }: { settings: PriceTagDocumentSettin
             {printLabels.length > PREVIEW_LABEL_LIMIT ? (
               <p className="mt-3 text-center text-xs text-muted-foreground">
                 Showing {PREVIEW_LABEL_LIMIT} of {printLabels.length} labels · all labels print on{' '}
-                {paginatePriceTags(printLabels, settings).length} page
-                {paginatePriceTags(printLabels, settings).length === 1 ? '' : 's'} of{' '}
-                {priceTagLabelsPerPage(settings)} label{priceTagLabelsPerPage(settings) === 1 ? '' : 's'} each.
+                {paginateLabelSheet(printLabels, settings).length} page
+                {paginateLabelSheet(printLabels, settings).length === 1 ? '' : 's'} of{' '}
+                {labelSheetLabelsPerPage(settings)} label{labelSheetLabelsPerPage(settings) === 1 ? '' : 's'} each.
               </p>
             ) : null}
           </div>

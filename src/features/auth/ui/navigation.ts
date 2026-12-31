@@ -51,6 +51,7 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: 'Products', href: '/products', icon: 'Package', permission: 'products.view', exact: true },
       { label: 'Catalogue Settings', href: '/catalogue/setting', icon: 'Tags', permission: ['catalog.categories.manage', 'catalog.brands.manage', 'catalog.attributes.manage'], exact: true },
       { label: 'Price Tags', href: '/price-tags', icon: 'Printer', permission: 'price_tags.print' },
+      { label: 'Variant labels', href: '/variant-labels', icon: 'Tags', permission: 'price_tags.print' },
       { label: 'Stock', href: '/stock', icon: 'PackageSearch', permission: 'inventory.stock.view', exact: true, aggregateRead: true },
       { label: 'Inventory', href: '/inventory', icon: 'Boxes', permission: 'inventory.view', exact: true, aggregateRead: true },
       { label: 'Transfers', href: '/transfers', icon: 'ArrowLeftRight', permission: 'transfers.view' },
@@ -60,6 +61,7 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Racks',
     items: [
+      { label: 'Rack labels', href: '/inventory/rack-labels', icon: 'Printer', permission: 'inventory.racks.view', exact: true },
       { label: 'Rack list', href: '/inventory/racks', icon: 'Boxes', permission: ['inventory.racks.view', 'inventory.racks.manage'], exact: true },
       { label: 'Rack transfer', href: '/inventory/racks/transfer', icon: 'ArrowLeftRight', permission: 'inventory.racks.transfer', exact: true },
       { label: 'Pending rack assign', href: '/inventory/racks/pending', icon: 'Package', permission: ['inventory.racks.view', 'inventory.racks.in', 'inventory.racks.out'], exact: true },
