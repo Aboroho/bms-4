@@ -99,6 +99,11 @@ describe('public Ecommerce product catalogue cache policy', () => {
       .mockResolvedValueOnce([])
       .mockResolvedValueOnce([catalogueRow({ withVariant: false })] as never);
     vi.spyOn(ecommercePrisma.product, 'count').mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    // Media mapping reads media settings through `getSettings` since the
+    // public-media visibility work; this unit test must stay hermetic (its
+    // DATABASE_URL deliberately points nowhere), so the settings read is
+    // mocked to defaults.
+    vi.spyOn(ecommercePrisma.appSetting, 'findMany').mockResolvedValue([] as never);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     try {
@@ -142,6 +147,7 @@ describe('public Ecommerce product catalogue cache policy', () => {
     } as never;
     const productFind = vi.spyOn(ecommercePrisma.product, 'findMany').mockResolvedValue([catalogueRow()] as never);
     vi.spyOn(ecommercePrisma.product, 'count').mockResolvedValue(1);
+    vi.spyOn(ecommercePrisma.appSetting, 'findMany').mockResolvedValue([] as never);
     const balanceFind = vi.spyOn(ecommercePrisma.inventoryBalance, 'findMany').mockResolvedValue([{
       id: 'balance-1', stockItemId: 'stock-1', storeId: 'store-1', bucket: 'AVAILABLE', quantity: 3,
     }] as never);
