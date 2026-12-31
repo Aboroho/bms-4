@@ -183,9 +183,13 @@ test('double-submitting the create form yields exactly one order @orders @idempo
   // Two clicks as fast as the browser will take them, without either one waiting
   // for the navigation it triggers: waiting here deadlocks the mobile layout,
   // where the fixed action bar detaches while the form submits. The second click
-  // must still be a no-op (same idempotency key).
-  await submit.click({ noWaitAfter: true }).catch(() => undefined);
-  await submit.click({ noWaitAfter: true }).catch(() => undefined);
+  // must still be a no-op (same idempotency key). The clicks stay BOUNDED: a
+  // lingering Radix portal over the action bar fails actionability forever and
+  // .catch would otherwise swallow the error but not the whole test budget
+  // (CI: 240 s test timeout); a blocked click surfaces via the URL assert
+  // below, which names the state it observed.
+  await submit.click({ noWaitAfter: true, timeout: 10_000 }).catch(() => undefined);
+  await submit.click({ noWaitAfter: true, timeout: 10_000 }).catch(() => undefined);
   try {
     /*
      * `toHaveURL` polls the address bar. `waitForURL(..., waitUntil: 'commit')`

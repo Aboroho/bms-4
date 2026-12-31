@@ -152,9 +152,11 @@ for (const { phase, results } of phases) {
     emit('```');
     const slug = f.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
     // Directory names are "<file>-<title-slug>-<project>", with each segment
-    // truncated by Playwright — match on a shared prefix of the title slug.
-    // With a single failure in the phase, attach it outright.
-    const snapshot = snapshots.find((s) => s.test.includes(slug)) ?? (snapshots.length === 1 ? snapshots[0] : undefined);
+    // truncated and hashed by Playwright — match on a shared prefix of the
+    // title slug. Fallback: with exactly one failure in the phase, attach its
+    // snapshots outright (the slugger's truncation defeats prefix matching).
+    const matching = snapshots.filter((s) => s.test.includes(slug));
+    const snapshot = matching[0] ?? (snapshots.length > 0 && failures.length === 1 ? snapshots[0] : undefined);
     if (snapshot) {
       emit('<details><summary>Page snapshot at failure</summary>');
       emit('');
