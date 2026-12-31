@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogPortal, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DraggableBottomSheet } from '@/components/shared/draggable-bottom-sheet';
 import { cn } from '@/lib/utils';
 
@@ -18,23 +18,19 @@ export function useIsMobile(query = '(max-width: 767px)'): boolean {
   return isMobile;
 }
 
-/** Radix DismissableLayer event shape (structural — no extra dependency). */
-type RadixPointerDownOutsideEvent = CustomEvent<{ originalEvent: PointerEvent }>;
-
 /**
  * One dialog definition, two presentations. Mobile forms use the shared
  * Draggable Bottom Sheet: each instance supplies its own default height, only
  * the fixed handle resizes it, and content scrolls independently. Field focus
  * expands the sheet to the visual viewport; header and actions stay in the scroll flow.
  *
- * `modal={false}` opts ONE dialog out of the Radix modal machinery (body
- * pointer lock, focus trap, scroll lock, overlay). It exists for dialogs
- * that host third-party overlays appended to `document.body` — e.g. the
- * Google Picker iframe — which a modal dialog would make unclickable (body
- * `pointer-events: none`), steal focus from (trapped FocusScope), and
- * dismiss on the first outside pointerdown. Non-modal instances render
- * their own dim overlay and lock body scrolling explicitly, so nothing else
- * about their presentation changes.
+ * Sizing is instance-specific: `className` keeps its existing shared
+ * presentation role, while `desktopClassName` (applied ONLY to the desktop
+ * dialog panel, LAST so tailwind-merge lets it override the generic
+ * `max-w-lg`/`max-h` defaults) and `mobileSheetClassName` (applied ONLY to
+ * the mobile sheet panel) let ONE dialog take over the viewport without
+ * changing any other dialog's defaults. `mobileFullHeightRatio` scales the
+ * mobile sheet's "full" resting height (1 = full viewport, the default).
  */
 export function ResponsiveDialog({
   open,
@@ -45,9 +41,10 @@ export function ResponsiveDialog({
   footer,
   className,
   contentClassName,
+  desktopClassName,
+  mobileSheetClassName,
+  mobileFullHeightRatio = 1,
   maxWidth = 'max-w-lg',
-  modal = true,
-  onPointerDownOutside,
   mobilePresentation = 'bottom-sheet',
   mobileDefaultHeight,
   mobileDefaultMode,
@@ -60,10 +57,13 @@ export function ResponsiveDialog({
   footer?: React.ReactNode;
   className?: string;
   contentClassName?: string;
+  /** Applied only to the DESKTOP dialog panel, after the generic defaults. */
+  desktopClassName?: string;
+  /** Applied only to the MOBILE sheet panel, after the generic defaults. */
+  mobileSheetClassName?: string;
+  /** Mobile "full" mode resting height as a fraction of the viewport (≤ 1). */
+  mobileFullHeightRatio?: number;
   maxWidth?: string;
-  /** Set false only for dialogs that must stay interactive beside foreign overlays (Google Picker). */
-  modal?: boolean;
-  onPointerDownOutside?: (event: RadixPointerDownOutsideEvent) => void;
   mobilePresentation?: 'bottom-sheet' | 'dialog';
   /** Manually selected viewport-height ratio for this instance's mobile sheet. */
   mobileDefaultHeight: number;
@@ -71,17 +71,6 @@ export function ResponsiveDialog({
   mobileDefaultMode?: 'default' | 'full';
 }) {
   const isMobile = useIsMobile();
-
-  // Non-modal Radix dialogs lock no scrolling: keep body scrolling behind
-  // the dialog disabled explicitly for the same behavior as modal.
-  React.useEffect(() => {
-    if (isMobile || modal || !open) return;
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [isMobile, modal, open]);
 
   if (isMobile) {
     return (
@@ -92,8 +81,8 @@ export function ResponsiveDialog({
         description={description}
         defaultHeight={mobileDefaultHeight}
         defaultMode={mobileDefaultMode}
-        modal={modal}
-        className={cn(mobilePresentation === 'dialog' && 'rounded-t-2xl', className)}
+        fullHeightRatio={mobileFullHeightRatio}
+        className={cn(mobilePresentation === 'dialog' && 'rounded-t-2xl', className, mobileSheetClassName)}
         scrollClassName={cn('px-4', mobilePresentation === 'dialog' && 'pt-3', contentClassName)}
       >
         <div className="space-y-4">
@@ -109,28 +98,8 @@ export function ResponsiveDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange} modal={modal}>
-      {!modal && open ? (
-        <DialogPortal>
-          {/*
-            Radix renders no overlay for non-modal dialogs. This dim restores
-            the familiar backdrop WITHOUT reintroducing the modal machinery:
-            it is a plain div (no pointer lock, no focus trap), sits below the
-            dialog content (z-40 vs z-50) and far below the Google Picker
-            iframe, and clicking it closes the dialog like a modal backdrop.
-          */}
-          <div
-            data-bms-non-modal-dim=""
-            className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[3px] dark:bg-black/65"
-            aria-hidden="true"
-            onClick={() => onOpenChange(false)}
-          />
-        </DialogPortal>
-      ) : null}
-      <DialogContent
-        className={cn(maxWidth, 'flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden p-0', className)}
-        onPointerDownOutside={onPointerDownOutside}
-      >
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className={cn(maxWidth, 'flex max-h-[calc(100dvh-3rem)] flex-col gap-0 overflow-hidden p-0', className, desktopClassName)}>
         <DialogHeader className="shrink-0 border-b px-5 py-3 pr-12 text-left">
           <DialogTitle>{title}</DialogTitle>
           {description ? <DialogDescription className="text-xs">{description}</DialogDescription> : null}

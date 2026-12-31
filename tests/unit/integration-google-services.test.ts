@@ -74,8 +74,10 @@ describe('Google OAuth protocol', () => {
     }));
     const scopes = (url.searchParams.get('scope') ?? '').split(' ');
     expect(scopes).toContain('https://www.googleapis.com/auth/spreadsheets');
-    // Picker support: the narrow drive.file scope is included, never unrestricted drive.
-    expect(scopes).toContain('https://www.googleapis.com/auth/drive.file');
+    // `drive.file` was only needed by the removed Google Picker flow: new
+    // Sheets authorizations must NOT request it again (the sync writes
+    // through the `spreadsheets` scope; listing needs metadata only).
+    expect(scopes).not.toContain('https://www.googleapis.com/auth/drive.file');
     // Native listing support: read-only account-wide metadata (a RESTRICTED
     // scope — requested deliberately, documented in the sync docs).
     expect(scopes).toContain('https://www.googleapis.com/auth/drive.metadata.readonly');

@@ -68,7 +68,6 @@ export const workbookWorksheetsSchema = z.object({
   headerRow: z.number().int().min(1).max(1_000_000).optional(),
 });
 
-export const pickerConfigSchema = z.object({ storeId, connectionId });
 
 /**
  * Native spreadsheet listing (Method B): search text, cursor and page size

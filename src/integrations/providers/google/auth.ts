@@ -16,7 +16,7 @@ export const GOOGLE_USERINFO_URL = 'https://openidconnect.googleapis.com/v1/user
  * connected independently, so authorization requests only that service's API
  * scope on top of the identity scopes — never both APIs at once, and never
  * the unrestricted `drive` scope (`drive.file` covers only files this app
- * creates/opens; broader files are granted through Google Picker).
+ * creates/opens; it is requested only by the Drive Storage service).
  */
 export const GOOGLE_IDENTITY_SCOPES = ['openid', 'email', 'profile'] as const;
 
@@ -31,8 +31,8 @@ export const GOOGLE_STORAGE_SCOPES = [
  * contents). Google classifies this scope as RESTRICTED: production use
  * requires restricted-scope OAuth app verification plus an annual
  * third-party security assessment (CASA via the App Defense Alliance).
- * `drive.file` (Picker) and `spreadsheets` stay non-sensitive/restricted
- * only in the Sheets sense — see docs/integrations/order-spreadsheet-sync.md.
+ * `drive.file` (Drive Storage) and `spreadsheets` stay non-sensitive —
+ * see docs/integrations/order-spreadsheet-sync.md.
  */
 export const GOOGLE_DRIVE_METADATA_READONLY_SCOPE =
   'https://www.googleapis.com/auth/drive.metadata.readonly' as const;
@@ -40,13 +40,13 @@ export const GOOGLE_DRIVE_METADATA_READONLY_SCOPE =
 export const GOOGLE_SPREADSHEET_SCOPES = [
   ...GOOGLE_IDENTITY_SCOPES,
   'https://www.googleapis.com/auth/spreadsheets',
-  // Narrow Drive scope so the Google Picker file-selection workflow can run
-  // under this connection's own account. `drive.file` only covers files the
-  // app creates/opens/picks — never unrestricted Drive access.
-  'https://www.googleapis.com/auth/drive.file',
   // Read-only, account-wide metadata so the native spreadsheet selector can
   // list sheet names/dates through the server. Read-only by design; never
   // downloads contents; never broadened to `drive`/`drive.readonly`.
+  // `drive.file` is deliberately NOT requested here: it existed only for the
+  // removed Google Picker flow, and the Sheets sync writes through the
+  // `spreadsheets` scope alone. The independent Drive Storage service keeps
+  // its own `drive.file`-only scope set.
   GOOGLE_DRIVE_METADATA_READONLY_SCOPE,
 ] as const;
 

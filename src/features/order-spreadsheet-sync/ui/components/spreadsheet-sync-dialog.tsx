@@ -38,7 +38,6 @@ import {
   testSpreadsheetDestinationAction,
   triggerHistoricalSyncAction,
 } from '@/features/order-spreadsheet-sync/server/actions';
-import { isGooglePickerSessionActive } from '../hooks/use-google-picker';
 import type {
   SpreadsheetDestinationView,
   SpreadsheetManagerData,
@@ -74,6 +73,15 @@ export function SpreadsheetSyncDialog(props: {
   const [historicalCount, setHistoricalCount] = React.useState<number | null>(null);
   const [historicalBusy, setHistoricalBusy] = React.useState(false);
   const [historicalConfirmOpen, setHistoricalConfirmOpen] = React.useState(false);
+  /*
+   * "Sync existing" on a destination card selects that destination in the
+   * historical-sync section below and brings it into view — it NEVER starts
+   * the sync itself (the count-before-confirmation flow is preserved). The
+   * highlight makes the hand-off obvious and fades on the next interaction.
+   */
+  const [highlightedDestinationId, setHighlightedDestinationId] = React.useState<string | null>(null);
+  const historicalSectionRef = React.useRef<HTMLDivElement | null>(null);
+  const highlightTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const loadStores = React.useCallback(async () => {
     const response = await listManageableSpreadsheetStoresAction();
@@ -120,6 +128,10 @@ export function SpreadsheetSyncDialog(props: {
   React.useEffect(() => {
     if (open && storeId) void reload();
   }, [open, storeId, reload]);
+
+  React.useEffect(() => () => {
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+  }, []);
 
   const handleOpenChange = (next: boolean) => {
     onOpenChange(next);
@@ -287,6 +299,15 @@ export function SpreadsheetSyncDialog(props: {
 
   const selectedStore = stores.find((store) => store.id === storeId);
 
+  const focusHistoricalDestination = (destinationId: string) => {
+    setHistoricalDestinationId(destinationId);
+    setHistoricalCount(null);
+    setHighlightedDestinationId(destinationId);
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => setHighlightedDestinationId(null), 6000);
+    historicalSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
   return (
     <>
       <ResponsiveDialog
@@ -297,23 +318,16 @@ export function SpreadsheetSyncDialog(props: {
         /*
          * Nearly full screen (97vw × 96dvh, centered with a small margin):
          * the destination editor, mapping table and sync history need the
-         * room. Sizing lands on THIS dialog only via className overrides.
+         * room. The sizing lands on THIS dialog only — `desktopClassName` is
+         * applied last to the desktop panel (overriding the generic
+         * max-w-lg/max-h defaults), `mobileSheetClassName` +
+         * `mobileFullHeightRatio` only to this instance's mobile sheet
+         * (96dvh "full" instead of 100dvh, ~97vw wide, centered). Every
+         * other dialog keeps its default size.
          */
-        className="h-[96dvh] max-h-[96dvh] w-[97vw] max-w-[97vw]"
-        /*
-         * The destination editor hosts the Google Picker, whose iframe is
-         * appended to document.body OUTSIDE this dialog: Radix's modal
-         * machinery (body pointer lock + focus trap + outside-dismiss)
-         * would make the Picker unclickable and steal focus from it. The
-         * non-modal presentation renders its own dim and keeps body
-         * scrolling locked; the handler below keeps the dialog open —
-         * with all destination/mapping state intact — while a Picker
-         * session is initializing or on screen.
-         */
-        modal={false}
-        onPointerDownOutside={(event) => {
-          if (isGooglePickerSessionActive()) event.preventDefault();
-        }}
+        desktopClassName="h-[96dvh] max-h-[96dvh] w-[97vw] max-w-[97vw] sm:max-w-[97vw]"
+        mobileSheetClassName="mx-auto max-w-[97vw] border-x"
+        mobileFullHeightRatio={0.96}
         mobileDefaultHeight={0.8}
         mobileDefaultMode="full"
         footer={
@@ -536,7 +550,8 @@ export function SpreadsheetSyncDialog(props: {
                             size="sm"
                             variant="outline"
                             className="h-8"
-                            onClick={() => setHistoricalDestinationId(destination.id)}
+                            onClick={() => focusHistoricalDestination(destination.id)}
+                            aria-label={`Select ${destination.worksheetTitle} for syncing existing orders`}
                           >
                             <Send className="size-3.5" /> Sync existing
                           </Button>
@@ -568,16 +583,32 @@ export function SpreadsheetSyncDialog(props: {
                   )}
                 </section>
 
-                <section aria-label="Sync existing orders" className="space-y-2 rounded-lg border p-3">
+                <section
+                  aria-label="Sync existing orders"
+                  ref={historicalSectionRef}
+                  className={cn(
+                    'space-y-2 scroll-mt-3 rounded-lg border p-3 transition-shadow',
+                    highlightedDestinationId && 'border-primary ring-2 ring-primary/30',
+                  )}
+                >
                   <h3 className="text-sm font-semibold">Sync existing orders</h3>
                   <p className="text-xs text-muted-foreground">
                     Queues orders that already exist so they appear in the chosen worksheet(s). Rows are matched by
                     order code — running this twice never creates duplicates.
                   </p>
+                  {highlightedDestinationId ? (
+                    <p className="text-xs font-medium text-primary" role="status">
+                      Selected in the destination selector below:{' '}
+                      {highlightedDestinationId === 'ALL'
+                        ? 'All enabled destinations'
+                        : data.destinations.find((d) => d.id === highlightedDestinationId)?.worksheetTitle}
+                      . Count the orders, then confirm — nothing is queued automatically.
+                    </p>
+                  ) : null}
                   <div className="grid gap-2 sm:grid-cols-3">
                     <div className="space-y-1.5">
                       <Label htmlFor="historical-destination">Destination</Label>
-                      <Select value={historicalDestinationId} onValueChange={(value) => { setHistoricalDestinationId(value); setHistoricalCount(null); }}>
+                      <Select value={historicalDestinationId} onValueChange={(value) => { setHistoricalDestinationId(value); setHistoricalCount(null); setHighlightedDestinationId(null); }}>
                         <SelectTrigger id="historical-destination" className="w-full">
                           <SelectValue />
                         </SelectTrigger>

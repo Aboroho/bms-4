@@ -97,6 +97,26 @@ export function resolveDefaultHeight(defaultHeight: number): number {
 }
 
 /**
+ * Opt-in resting height of 'full' mode as a fraction of the viewport. The
+ * default (1) keeps full mode at the full layout viewport height; values
+ * below 1 let ONE sheet stop just short of full-screen (e.g. 0.96) so the
+ * page beneath stays visibly anchored. Misconfiguration is clamped, never
+ * thrown (same policy as `resolveDefaultHeight`).
+ */
+export function resolveFullHeightRatio(fullHeightRatio: number): number {
+  if (!Number.isFinite(fullHeightRatio)) return 1;
+  if (fullHeightRatio < 0.5 || fullHeightRatio > 1) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.warn(
+        `DraggableBottomSheet fullHeightRatio ${fullHeightRatio} is outside 0.5–1; clamping.`,
+      );
+    }
+    return Math.min(1, Math.max(0.5, fullHeightRatio));
+  }
+  return fullHeightRatio;
+}
+
+/**
  * A reusable mobile Draggable Bottom Sheet with exactly three resting states:
  * a manually configured default height, full viewport height, and hidden.
  * Only the fixed handle resizes the sheet; content below it scrolls independently.
@@ -111,7 +131,7 @@ export function DraggableBottomSheet({
   children,
   className,
   scrollClassName,
-  modal = true,
+  fullHeightRatio = 1,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -129,14 +149,14 @@ export function DraggableBottomSheet({
   className?: string;
   scrollClassName?: string;
   /**
-   * Set false only for sheets that must stay interactive beside foreign
-   * overlays appended to document.body (Google Picker): vaul then skips its
-   * modal focus trap, body pointer lock and outside-dismiss, and this
-   * component renders its own dim overlay to keep the visual.
+   * Resting height of 'full' mode as a viewport fraction (0.5–1, default 1).
+   * Opt in per sheet (e.g. 0.96) to stop just short of the full viewport;
+   * every other sheet keeps its existing full-screen behavior.
    */
-  modal?: boolean;
+  fullHeightRatio?: number;
 }) {
   const defaultHeightRatio = resolveDefaultHeight(defaultHeight);
+  const fullRatio = resolveFullHeightRatio(fullHeightRatio);
   const [mode, setMode] = React.useState<SheetMode>(defaultMode);
   const [sheetElement, setSheetElement] = React.useState<HTMLDivElement | null>(null);
   const sheetRef = React.useRef<HTMLDivElement>(null);
@@ -162,9 +182,9 @@ export function DraggableBottomSheet({
    * settles the sheet back to its mode height.
    */
   const heightForMode = React.useCallback((nextMode: SheetMode, viewport: Viewport, overlap = 0) => {
-    const base = nextMode === 'full' ? viewport.layoutHeight : viewport.layoutHeight * defaultHeightRatio;
+    const base = nextMode === 'full' ? viewport.layoutHeight * fullRatio : viewport.layoutHeight * defaultHeightRatio;
     return Math.min(viewport.layoutHeight, base + overlap);
-  }, [defaultHeightRatio]);
+  }, [defaultHeightRatio, fullRatio]);
 
   const writeHeight = React.useCallback((
     height: number,
@@ -651,21 +671,10 @@ export function DraggableBottomSheet({
       handleOnly
       autoFocus
       repositionInputs={false}
-      modal={modal}
     >
       <DrawerContent
         ref={attachSheet}
         showHandle={false}
-        overlay={
-          modal ? undefined : (
-            <div
-              data-bms-non-modal-dim=""
-              className="fixed inset-0 z-40 bg-black/40 backdrop-blur-[2px] dark:bg-black/65"
-              aria-hidden="true"
-              onClick={() => handleOpenChange(false)}
-            />
-          )
-        }
         data-draggable-bottom-sheet=""
         data-draggable-bottom-sheet-state={mode}
         className={cn(
@@ -673,7 +682,7 @@ export function DraggableBottomSheet({
           className,
         )}
         style={{
-          height: defaultMode === 'full' ? '100dvh' : `${defaultHeightRatio * 100}dvh`,
+          height: defaultMode === 'full' ? `${fullRatio * 100}dvh` : `${defaultHeightRatio * 100}dvh`,
           maxHeight: '100dvh',
           touchAction: 'pan-y',
         }}

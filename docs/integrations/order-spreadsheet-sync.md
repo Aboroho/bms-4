@@ -92,22 +92,17 @@ Orders → Spreadsheet → *Add destination*:
    All-Stores mode (only stores you may manage are listed).
 2. **Connection** — one of your usable Google Sheets connections. Sheets and
    Drive stay separate services; syncing never uses Drive connections.
-3. **Workbooks** — two selection methods feed the SAME workbook list
-   (deduplicated by spreadsheet ID, removable at any time, same worksheet
-   selection and mapping editor afterwards):
-   - **Browse Google Drive** opens the Google Picker under the selected
-     connection’s Google account (multiple workbooks per pick). Requires
-     the `drive.file` grant, the operator API key, and the numeric project
-     number (see *Google platform setup*).
-   - **Select spreadsheet** opens a native BMS search panel: name search
-     (debounced), cursor pagination (“Load more”, 20 per page), name +
-     last-modified date per row, Shared Drives included where the account
-     supports them, trashed and non-Sheets files excluded. Listing runs
-     **entirely server-side** through the selected connection — the browser
-     never calls Google and never sees tokens. Requires the read-only
-     `drive.metadata.readonly` grant (connections authorized before it
-     show a reauthorization prompt; *Browse Google Drive* keeps working
-     meanwhile).
+3. **Workbooks** — **Select spreadsheet** opens the native BMS search panel:
+   name search (debounced), cursor pagination (“Load more”, 20 per page),
+   name + last-modified date per row, several workbooks can be added (each
+   removable at any time), Shared Drives included where the account supports
+   them, trashed and non-Sheets files excluded. Listing runs **entirely
+   server-side** through the selected connection — the browser never calls
+   Google and never sees tokens. Requires the read-only
+   `drive.metadata.readonly` grant (connections authorized before it show a
+   reauthorization prompt). Changing the connection clears the workbook
+   selection, so a workbook picked under one Google account can never be
+   saved through another.
    Only workbook/worksheet IDs are stored. Saved destinations are
    re-validated server-side on every save (the workbook must be reachable
    through the SELECTED connection and must be a Google Sheets file —
@@ -189,14 +184,16 @@ store isolation, active-store checks, and connection usability on each call.
 
 ## Google platform setup
 
-- **APIs**: Google Sheets API, Google Drive API, and the **Picker API**
-  must be enabled on the Google Cloud project.
+- **APIs**: Google Sheets API and Google Drive API must be enabled on the
+  Google Cloud project. (The Picker API was only needed by the removed
+  Google Picker flow.)
 - **Scopes** (Google Sheets service): `openid email profile`,
-  `.../auth/spreadsheets` (sync reads/writes), `.../auth/drive.file`
-  (non-sensitive — Picker file selection), and
+  `.../auth/spreadsheets` (sync reads/writes), and
   `.../auth/drive.metadata.readonly` (native listing). **Never** `drive` or
-  `drive.readonly`; the separate Google Drive Storage service keeps its own
-  `drive.file`-only scope set.
+  `drive.readonly`; `drive.file` is no longer requested for Sheets
+  connections (it existed only for the removed Google Picker flow — new
+  authorizations grant Sheets + metadata only), while the separate Google
+  Drive Storage service keeps its own `drive.file`-only scope set.
   - **`drive.metadata.readonly` is a RESTRICTED scope** (verified against
     Google’s current scope classifications): apps using it in production
     must pass restricted-scope OAuth app verification **plus an annual
@@ -206,74 +203,44 @@ store isolation, active-store checks, and connection usability on each call.
     files — names, dates, structure — never contents. Until that
     verification is complete for your Cloud project, Google may show an
     unverified-app warning for NEW authorizations. BMS treats the scope as
-    strictly optional: without it, only the native listing is unavailable
-    (clear reauthorization state in the UI), Picker selection and all
-    synchronization keep working, and BMS never silently substitutes a
-    broader scope.
+    strictly optional: without it, only the workbook LISTING is unavailable
+    (clear reauthorization state in the UI); all synchronization keeps
+    working, and BMS never silently substitutes a broader scope.
 - **Reauthorization of existing connections**: connections authorized
-  before `drive.file` / `drive.metadata.readonly` lack those grants. Both
-  selection methods detect the missing grant and show a reauthorization
-  prompt; reauthorizing uses the normal Integrations OAuth flow with the
-  connection id retained — the connection record, its service, its store
-  association, and every destination/mapping are preserved, and the
-  existing refresh token is kept when Google does not return a replacement.
-  Background synchronization is never affected by a missing Picker/metadata
-  scope: it only needs `spreadsheets`.
-- **Picker project number**: Google requires `PickerBuilder.setAppId` with
-  the **numeric** Google Cloud project number (Cloud Console → Dashboard;
-  not the project-ID slug) whenever the token was granted the narrow
-  `drive.file` scope. Configure it as the Google provider’s
-  `projectNumber` platform credential (Settings → Integrations → Google).
-  When missing or non-numeric, workbook picking stops with a clear
-  “project number is missing” message instead of a cryptic Picker failure;
-  already-saved destinations keep syncing (sync does not need the Picker).
-- **Picker developer key**: the Picker also needs the operator’s Google
-  browser API key (public by design — it is not a secret). Configure it as
-  the Google provider’s `apiKey` platform credential, and restrict it in
-  Google Cloud Console to your BMS origin(s) (HTTP referrer restriction) and
-  the Picker/Sheets APIs. If no key is configured, workbook picking is
-  unavailable and the dialog says so honestly; destinations already saved
-  keep syncing.
-- **Tokens**: a short-lived access token is fetched per picker session via a
-  narrow server action. It is never persisted, logged, stored in browser
-  storage, or placed in URLs. Refresh tokens and the OAuth client secret
-  never leave the server; the native listing runs fully server-side and
-  returns only safe metadata (id, name, modified date).
+  before `drive.metadata.readonly` was added lack that grant; the listing
+  detects the missing grant and shows a reauthorization prompt instead of a
+  silent failure. Connections authorized during the Picker era additionally
+  hold `drive.file` — that extra grant is harmless (never used) and
+  disappears on the next reauthorization. Reauthorizing uses the normal
+  Integrations OAuth flow with the connection id retained — the connection
+  record, its service, its store association, and every destination/mapping
+  are preserved, and the existing refresh token is kept when Google does
+  not return a replacement. Background synchronization is never affected by
+  a missing metadata scope: it only needs `spreadsheets`.
+- **Tokens**: the native listing runs fully server-side and returns only
+  safe metadata (id, name, modified date). Refresh tokens and the OAuth
+  client secret never leave the server, and no Google access token is ever
+  sent to the browser.
 
 ## Content Security Policy
 
 The CSP is configured once in `next.config.ts` (applied to every route).
-Google Picker needs exactly one addition to the baseline policy:
-
-```text
-script-src 'self' 'unsafe-inline' https://apis.google.com
-```
-
-(`'unsafe-eval'` remains dev-only.) The Picker’s iframe
-(`https://docs.google.com`, `https://accounts.google.com`) is covered by the
-existing `frame-src 'self' https:`, its API calls by
-`connect-src 'self' https:`, and Google-hosted thumbnails by
-`img-src 'self' data: blob: https:` — no further Google origins are allowed,
-no wildcards, and the rest of the policy is unchanged. `tests/unit/csp-google-picker.test.ts`
-asserts this configuration. If you deploy a stricter CSP elsewhere (reverse
-proxy), allow the same single origin in `script-src`.
+Since the Google Picker was removed, no Google script origin is allowed at
+all: `script-src` stays at `'self' 'unsafe-inline'` (`'unsafe-eval'`
+remains dev-only), and no browser-side Google library is loaded anywhere.
+Google Sheets reads/writes run entirely server-side. `tests/unit/csp.test.ts`
+asserts this configuration — including that `apis.google.com` never creeps
+back into the policy. If a stricter reverse-proxy CSP is deployed, no
+Google origin needs to be added for this feature.
 
 ## Troubleshooting
 
 | Symptom | Cause / fix |
 | --- | --- |
-| Picker script blocked by CSP | `https://apis.google.com` missing from `script-src` — see above. |
-| “project number is missing” | The `projectNumber` platform credential is unset or non-numeric (Cloud Console → Dashboard). |
-| Picker opens but errors immediately | Picker API not enabled on the project, or the API key invalid/restricted to other APIs. |
-| “This connection was authorized before…” (picking) | The connection lacks `drive.file` — reauthorize under Integrations. |
-| “Reauthorize it under Integrations…” (listing) | The connection lacks `drive.metadata.readonly` — reauthorize, or keep using Browse Google Drive. |
+| “Reauthorize it under Integrations…” (listing) | The connection lacks `drive.metadata.readonly` — reauthorize the Google Sheets connection under Integrations to grant read-only spreadsheet metadata access, then search again. |
 | Listing empty for an account that has sheets | Search only matches names; Shared Drives need the account to have access — the panel shows an explicit note when Google reports incomplete search coverage. |
 | “results may be incomplete” | Google could not apply the query to every Shared Drive — narrow the search or browse My Drive directly. |
-| Picker uses the wrong Google account | Picker always runs under the SELECTED BMS connection’s account; pick the right connection in the editor first. |
-| Picker “hangs” (button spins forever, nothing opens) | Script/module load failed silently — now fixed with finite timeouts and retry; the button toast shows the exact reason (network blocked, CSP, missing `gapi`, missing `google.picker`). Click Browse again to retry. |
-| Picker iframe unclickable or BMS dialog closes on first Picker click | The dialog must be non-modal so the Google iframe (appended to `document.body`) can receive clicks and focus — the spreadsheet dialog already opts out of Radix modal mode; do not switch it back. |
-| Picker opens but the search field cannot be typed in | A parent MODAL dialog traps focus — same root cause as above; the dialog must stay non-modal. |
-| Picker blank / console CSP frame violation | Reverse proxy or CDN overriding the CSP `frame-src https:` — check the EFFECTIVE response header (`curl -sI https://YOUR-BMS-ORIGIN/orders | grep -i content-security-policy`) for an infrastructure layer replacing the app header. |
+| Selected workbooks vanish when switching the connection | By design: a workbook selected under one Google account must never be saved through another. Pick the workbook again under the connection you will actually sync with. |
 | Orders never appear in the sheet | Run `npm run diagnose:order-spreadsheet-sync`: missing triggers/migrations, no enabled destination, no scheduler calling the endpoint, parked rows, or authorization failures are each reported with the fix. |
 
 ## Worker cron (Dokploy / any scheduler)
@@ -356,9 +323,10 @@ repository does NOT mean the production database has applied them.
 | --- | --- | --- |
 | `ORDER_SPREADSHEET_SYNC_CRON_SECRET` | for syncing | ≥32-byte bearer secret for the cron endpoint. Wired in `.env.example` and `compose.yaml` (runtime only). |
 
-No other new env vars are needed: Google OAuth/client credentials, the
-Picker API key, and the Picker project number live in the existing
-encrypted integrations platform credentials.
+No other new env vars are needed: Google OAuth/client credentials live in
+the existing encrypted integrations platform credentials. (The former
+Picker API key and project number credentials are no longer used or asked
+for anywhere.)
 
 ## Data model
 

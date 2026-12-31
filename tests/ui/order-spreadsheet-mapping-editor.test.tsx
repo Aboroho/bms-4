@@ -9,7 +9,6 @@ import type { SpreadsheetDestinationView } from '@/features/order-spreadsheet-sy
 const actions = vi.hoisted(() => ({
   getOrderPreviewAction: vi.fn(),
   getWorkbookWorksheetsAction: vi.fn(),
-  getSpreadsheetPickerConfigAction: vi.fn(),
   saveSpreadsheetDestinationAction: vi.fn(),
   listConnectionSpreadsheetsAction: vi.fn(),
 }));
@@ -307,7 +306,7 @@ describe('destination editor spreadsheet selection (native method + shared workb
     renderEditor();
     fireEvent.click(screen.getByRole('button', { name: /Select spreadsheet/i }));
     const panel = await screen.findByTestId('spreadsheet-list-panel', {}, { timeout: 4000 });
-    await waitFor(() => expect(panel).toHaveTextContent(/Reauthorize it under Integrations/i), { timeout: 4000 });
+    await waitFor(() => expect(panel).toHaveTextContent(/Reauthorize the connection under Integrations/i), { timeout: 4000 });
     expect(screen.queryByTestId('spreadsheet-list-results')).not.toBeInTheDocument();
   });
 

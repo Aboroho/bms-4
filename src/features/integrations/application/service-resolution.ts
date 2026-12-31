@@ -21,7 +21,6 @@ import { loadConnection } from './connection-store';
 import { assertCanUseConnection } from './authorize-connection';
 import { createTokenProvider } from './token-service';
 import { decryptConnectionBundle, readConnectionEmail } from './credential-bundles';
-import { loadPlatformCredentialBundle } from './credentials';
 import { fetchGoogleHttp, type GoogleHttpClient } from '@/integrations/providers/google';
 
 /**
@@ -203,8 +202,6 @@ export async function getSpreadsheetServiceForSystem(input: {
   return buildSpreadsheetService(connection, input.http);
 }
 
-export const GOOGLE_PICKER_DRIVE_FILE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
-
 /**
  * Read-only, account-wide Drive metadata scope required by the native
  * spreadsheet listing. Google classifies it as a RESTRICTED scope (see the
@@ -236,15 +233,16 @@ function connectionHoldsScope(connection: IntegrationConnection, scope: string):
 }
 
 /**
- * Server-side spreadsheet listing for the native selector (Method B of the
- * order spreadsheet destination editor). Resolves the connection exactly
- * like service resolution (provider/service/active/store-scope/`use`
- * permission), additionally requires the read-only
- * `drive.metadata.readonly` grant — connections authorized before that
- * scope existed get a reauthorization-required error, never a silent
- * broadening — and then lists spreadsheets through the SAME provider
- * adapter used for everything else. Returns only safe metadata (id, name,
- * modified date); no contents, no storage paths, no tokens.
+ * Server-side spreadsheet listing for the native selector (the one workbook
+ * selection method of the order spreadsheet destination editor). Resolves
+ * the connection exactly like service resolution
+ * (provider/service/active/store-scope/`use` permission), additionally
+ * requires the read-only `drive.metadata.readonly` grant — connections
+ * authorized before that scope existed get a reauthorization-required
+ * error, never a silent broadening — and then lists spreadsheets through
+ * the SAME provider adapter used for everything else. Returns only safe
+ * metadata (id, name, modified date); no contents, no storage paths, no
+ * tokens.
  */
 export async function listConnectionSpreadsheets(
   user: SessionUser,
@@ -253,7 +251,7 @@ export async function listConnectionSpreadsheets(
   const connection = await resolveUsableConnection(user, { ...input, service: 'spreadsheet' });
   if (!connectionHoldsScope(connection, GOOGLE_DRIVE_METADATA_READONLY_SCOPE)) {
     throw new IntegrationDomainError(
-      'This Google Sheets connection was authorized before account-wide spreadsheet listing was enabled. Reauthorize the connection (Integrations) to grant read-only metadata access, or use “Browse Google Drive” instead.',
+      'This Google Sheets connection was authorized before account-wide spreadsheet listing was enabled. Reauthorize the connection under Integrations to grant read-only spreadsheet metadata access, then search again.',
       'METADATA_SCOPE_REAUTHORIZATION_REQUIRED',
     );
   }
@@ -267,66 +265,4 @@ export async function listConnectionSpreadsheets(
     pageToken: input.pageToken ?? null,
     pageSize: input.pageSize,
   });
-}
-
-export type SpreadsheetPickerSession = {
-  /** Short-lived OAuth access token for the Picker; never a refresh token. */
-  accessToken: string;
-  /** Public browser developer key when configured (not an OAuth secret). */
-  apiKey: string | null;
-  /** Numeric Google Cloud project number for PickerBuilder.setAppId, or null when unconfigured/invalid. */
-  projectNumber: string | null;
-  email: string | null;
-};
-
-/**
- * Narrow, authenticated Picker session for ONE already-authorized Sheets
- * connection. Re-validates provider/service/active/scope/`use` permission
- * exactly like service resolution, additionally requires the narrow
- * `drive.file` grant (existing connections authorized before Picker support
- * are told to reauthorize), and returns only a short-lived access token
- * (through the existing refresh lifecycle) plus the optional public API
- * key. Refresh tokens and OAuth secrets never leave the server.
- */
-export async function getSpreadsheetPickerSession(
-  user: SessionUser,
-  input: { connectionId: string; storeId: string | null; http?: GoogleHttpClient },
-): Promise<SpreadsheetPickerSession> {
-  const connection = await resolveUsableConnection(user, { ...input, service: 'spreadsheet' });
-  const granted = new Set((connection.grantedScopes ?? '').split(/\s+/).filter(Boolean));
-  try {
-    const bundleScopes = decryptConnectionBundle(connection.encryptedCredentials).grantedScopes ?? '';
-    for (const scope of bundleScopes.split(/\s+/).filter(Boolean)) granted.add(scope);
-  } catch {
-    // A malformed bundle fails closed below via the token call; scope
-    // inference from the row alone is enough to decide reauthorization.
-  }
-  if (!granted.has(GOOGLE_PICKER_DRIVE_FILE_SCOPE)) {
-    throw new IntegrationDomainError(
-      'This Google Sheets connection was authorized before spreadsheet picking was enabled. Reauthorize the connection (Integrations) to grant file-selection access, then try again.',
-      'PICKER_REAUTHORIZATION_REQUIRED',
-    );
-  }
-  const http = input.http ?? fetchGoogleHttp;
-  const tokens = createTokenProvider(connection, http);
-  const accessToken = await tokens.getAccessToken();
-  let apiKey: string | null = null;
-  let projectNumber: string | null = null;
-  try {
-    const platform = await loadPlatformCredentialBundle(connection.provider);
-    apiKey = platform.apiKey?.trim() ? platform.apiKey.trim() : null;
-    const configuredProjectNumber = platform.projectNumber?.trim() ?? '';
-    // setAppId requires the numeric project number; anything else (blank,
-    // a project ID slug) is reported as missing so the UI can say so clearly.
-    projectNumber = /^\d+$/.test(configuredProjectNumber) ? configuredProjectNumber : null;
-  } catch {
-    apiKey = null;
-    projectNumber = null;
-  }
-  return {
-    accessToken,
-    apiKey,
-    projectNumber,
-    email: readConnectionEmail(connection.encryptedCredentials),
-  };
 }

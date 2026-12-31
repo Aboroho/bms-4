@@ -6,29 +6,33 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatDate } from '@/lib/dates';
 import { listConnectionSpreadsheetsAction } from '../../server/actions';
-import type { SpreadsheetListItem } from '../../shared';
-import type { PickedWorkbook } from '../hooks/use-google-picker';
+import type { SelectedWorkbook, SpreadsheetListItem } from '../../shared';
 
 const PAGE_SIZE = 20;
 const SEARCH_DEBOUNCE_MS = 400;
+/** Maximum height of the results region: long lists scroll INSIDE it, so the editor never grows unbounded. */
+const RESULTS_MAX_HEIGHT_CLASS = 'max-h-72';
 
 /**
- * Native BMS spreadsheet selector (Method B). Searches the spreadsheets of
- * the SELECTED Google Sheets connection through the BMS server — the browser
- * never talks to Google directly and never sees tokens. Lists only Google
- * Sheets files excluding trashed items, includes Shared Drives where the
- * account supports them, paginates by cursor, and reports incomplete search
- * coverage instead of pretending the list was exhaustive.
+ * Native BMS spreadsheet selector — the one workbook selection method for
+ * order destinations. Searches the spreadsheets of the SELECTED Google
+ * Sheets connection through the BMS server — the browser never talks to
+ * Google directly and never sees tokens. Lists only Google Sheets files
+ * excluding trashed items, includes Shared Drives where the account supports
+ * them, paginates by cursor, and reports incomplete search coverage instead
+ * of pretending the list was exhaustive.
  */
 export function SpreadsheetListPanel(props: {
   storeId: string;
   connectionId: string;
-  /** Spreadsheet ids already added through either selection method. */
+  /** Spreadsheet ids already added to the destination selection. */
   selectedIds: string[];
-  onAdd: (workbook: PickedWorkbook) => void;
+  onAdd: (workbook: SelectedWorkbook) => void;
   disabled?: boolean;
+  /** DOM id for the panel so the toggle can point at it via aria-controls. */
+  panelId?: string;
 }) {
-  const { storeId, connectionId, selectedIds, onAdd, disabled } = props;
+  const { storeId, connectionId, selectedIds, onAdd, disabled, panelId = 'spreadsheet-list-panel' } = props;
 
   const [searchInput, setSearchInput] = React.useState('');
   const [search, setSearch] = React.useState('');
@@ -110,17 +114,18 @@ export function SpreadsheetListPanel(props: {
 
   if (reauthorizationNeeded) {
     return (
-      <div className="space-y-2 rounded-md border bg-muted/30 p-3" data-testid="spreadsheet-list-panel">
+      <div className="space-y-2 rounded-md border bg-muted/30 p-3" data-testid="spreadsheet-list-panel" id={panelId}>
         <p className="rounded-md bg-warning/15 px-3 py-2 text-sm text-warning-foreground" role="alert">
-          This connection was authorized before account-wide spreadsheet listing existed. Reauthorize it under
-          Integrations to grant read-only metadata access, or use “Browse Google Drive” instead.
+          This connection was authorized before account-wide spreadsheet listing existed, so BMS cannot list its
+          spreadsheets. Reauthorize the connection under Integrations to grant read-only spreadsheet metadata
+          access, then search again.
         </p>
       </div>
     );
   }
 
   return (
-    <div className="space-y-2 rounded-md border bg-muted/30 p-3" data-testid="spreadsheet-list-panel">
+    <div className="space-y-2 rounded-md border bg-muted/30 p-3" data-testid="spreadsheet-list-panel" id={panelId}>
       <div className="relative">
         <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
         <Input
@@ -153,7 +158,16 @@ export function SpreadsheetListPanel(props: {
           {search ? 'No spreadsheets match this search.' : 'No spreadsheets are visible to this connection.'}
         </p>
       ) : (
-        <ul className="space-y-1" data-testid="spreadsheet-list-results">
+        /*
+         * The results scroll INSIDE this bounded region (min-w-0 keeps the
+         * row content from pushing it wider): twenty hits plus more pages
+         * never stretch the editor, and the search box and pagination
+         * controls stay visible outside the scroll area.
+         */
+        <ul
+          className={`min-w-0 space-y-1 overflow-y-auto overscroll-contain pr-0.5 ${RESULTS_MAX_HEIGHT_CLASS}`}
+          data-testid="spreadsheet-list-results"
+        >
           {results.map((item) => {
             const added = selectedIds.includes(item.spreadsheetId);
             return (
@@ -205,8 +219,8 @@ export function SpreadsheetListPanel(props: {
       ) : null}
 
       <p className="text-xs text-muted-foreground">
-        Listed through BMS under the selected connection’s Google account. Adding a workbook here uses the same
-        worksheet/mapping configuration as Google Picker.
+        Listed through BMS under the selected connection’s Google account — names and dates only, never file
+        contents. Add one or several workbooks, then choose a worksheet below.
       </p>
     </div>
   );

@@ -37,6 +37,8 @@ export type { SpreadsheetDestinationView, SpreadsheetManagerData } from './appli
 export type { WorkbookWorksheetView, WorkbookWorksheetsView } from './application/queries/get-worksheets';
 export type { OrderPreviewRow } from './application/queries/get-order-preview';
 export type { SpreadsheetSyncLogView, SpreadsheetSyncStatus } from './application/queries/get-sync-history';
+/** One workbook added to the destination's selection (either add path). */
+export type SelectedWorkbook = { id: string; name: string };
 export type {
   AvailableConnection,
   SpreadsheetListItem,
