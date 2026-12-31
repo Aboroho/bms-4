@@ -3,7 +3,7 @@
 import { toActionResult, type ActionResult } from '@/lib/errors';
 import { getPermittedUser } from '@/lib/auth/session';
 import { storeAction } from '@/lib/action-guard';
-import { getSpreadsheetPickerSession, listConnectionSpreadsheets } from '@/features/integrations/server';
+import { listConnectionSpreadsheets } from '@/features/integrations/server';
 import {
   removeDestination,
   saveDestination,
@@ -22,7 +22,6 @@ import {
   historicalSyncSchema,
   managerDataSchema,
   orderPreviewSchema,
-  pickerConfigSchema,
   removeDestinationSchema,
   spreadsheetListSchema,
   retrySyncSchema,
@@ -49,11 +48,6 @@ export const getSpreadsheetSyncManagerDataAction = storeAction(
 export const getWorkbookWorksheetsAction = storeAction(
   { permissions: ['orders.spreadsheet.manage'], schema: workbookWorksheetsSchema, module: 'orders', action: 'SPREADSHEET_WORKSHEETS_VIEW', entityType: 'OrderSpreadsheetDestination' },
   async ({ input, user }) => getWorkbookWorksheets(user, input),
-);
-
-export const getSpreadsheetPickerConfigAction = storeAction(
-  { permissions: ['orders.spreadsheet.manage'], schema: pickerConfigSchema, module: 'orders', action: 'SPREADSHEET_PICKER_CONFIG', entityType: 'OrderSpreadsheetDestination' },
-  async ({ input, user }) => getSpreadsheetPickerSession(user, input),
 );
 
 /**

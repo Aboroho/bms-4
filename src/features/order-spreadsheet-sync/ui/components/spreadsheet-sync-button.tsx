@@ -11,8 +11,8 @@ import {
 } from '@/features/order-spreadsheet-sync/server/actions';
 import dynamic from 'next/dynamic';
 
-// The dialog (with the Google Picker integration) is loaded on demand so
-// its code stays out of the Orders overview bundle for every user.
+// The dialog is loaded on demand so its code stays out of the Orders
+// overview bundle for every user.
 const SpreadsheetSyncDialog = dynamic(
   () => import('./spreadsheet-sync-dialog').then((module) => module.SpreadsheetSyncDialog),
   { ssr: false },
@@ -67,6 +67,7 @@ export function SpreadsheetSyncButton({ initialStoreId }: { initialStoreId: stri
         className="h-9 gap-1.5 px-3"
         onClick={() => setOpen(true)}
         title="Manage order spreadsheet sync"
+        aria-label="Manage order spreadsheet sync"
       >
         <Table2 className="size-4" aria-hidden />
         <span className="hidden sm:inline">Spreadsheet</span>

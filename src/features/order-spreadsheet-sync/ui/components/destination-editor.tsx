@@ -2,14 +2,13 @@
 
 import * as React from 'react';
 import { toast } from 'sonner';
-import { ArrowLeft, FileSpreadsheet, FolderOpen, ListPlus, Loader2, X } from 'lucide-react';
+import { ArrowLeft, FileSpreadsheet, ListPlus, Loader2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   getOrderPreviewAction,
-  getSpreadsheetPickerConfigAction,
   getWorkbookWorksheetsAction,
   saveSpreadsheetDestinationAction,
 } from '@/features/order-spreadsheet-sync/server/actions';
@@ -20,11 +19,11 @@ import {
   validateTemplate,
   ORDER_CODE_FIELD_PATH,
   type AvailableConnection,
+  type SelectedWorkbook,
   type SpreadsheetColumnMapping,
   type SpreadsheetDestinationView,
   type WorkbookWorksheetView,
 } from '../../shared';
-import { useGooglePicker, type PickedWorkbook } from '../hooks/use-google-picker';
 import { MappingEditor, type MappingEditorColumn } from './mapping-editor';
 import { SpreadsheetListPanel } from './spreadsheet-list-panel';
 
@@ -38,6 +37,7 @@ type SelectedWorksheet = {
 };
 
 const MIN_INITIAL_COLUMNS = 4;
+const LIST_PANEL_ID = 'spreadsheet-list-panel';
 
 function buildColumns(
   headers: string[],
@@ -66,6 +66,11 @@ function buildColumns(
   return columns;
 }
 
+/** Renders spreadsheet cell text exactly as it will land: newlines become line breaks. */
+function CellText({ value, className }: { value: string; className?: string }) {
+  return <span className={`whitespace-pre-line break-words ${className ?? ''}`}>{value}</span>;
+}
+
 export function DestinationEditor(props: {
   storeId: string;
   connections: AvailableConnection[];
@@ -76,18 +81,12 @@ export function DestinationEditor(props: {
 }) {
   const { storeId, connections, recentOrders, initial, onSaved, onCancel } = props;
   const isEdit = Boolean(initial);
-  const { openPicker, closePicker } = useGooglePicker();
 
   const [connectionId, setConnectionId] = React.useState(initial?.connectionId ?? (connections.length === 1 ? connections[0]!.id : ''));
-  const [workbooks, setWorkbooks] = React.useState<PickedWorkbook[]>([]);
+  const [workbooks, setWorkbooks] = React.useState<SelectedWorkbook[]>([]);
   const [worksheetsByWorkbook, setWorksheetsByWorkbook] = React.useState<Record<string, WorkbookWorksheetView[]>>({});
   const [loadingWorkbookId, setLoadingWorkbookId] = React.useState<string | null>(null);
-  // `pickerBusy` covers INITIALIZATION only (script load + module init +
-  // open). The hook resolves `openPicker` the moment the Picker window is
-  // visible, so the spinner never keeps spinning while the user selects.
-  const [pickerBusy, setPickerBusy] = React.useState(false);
   const [listOpen, setListOpen] = React.useState(false);
-  const [reauthorizationNeeded, setReauthorizationNeeded] = React.useState(false);
 
   const [selected, setSelected] = React.useState<SelectedWorksheet | null>(
     initial
@@ -109,12 +108,26 @@ export function DestinationEditor(props: {
   const [saving, setSaving] = React.useState(false);
   const [headersLoadedFor, setHeadersLoadedFor] = React.useState<string | null>(null);
 
-  // The Picker's access token belongs to the selected connection: switching
-  // connections (or the editor mounting with no connection) ends any live
-  // session so it can never run under a stale token.
+  // A workbook selected under one Google account must never be saved through
+  // another connection: changing the connection clears EVERY
+  // connection-specific selection (workbooks, worksheets cache, selected
+  // worksheet, loaded headers, preview). The editor's own mount state (edit
+  // mode) is untouched, and the FIRST connection selection when creating a
+  // destination starts the workflow — only an actual switch clears.
+  const prevConnectionId = React.useRef<string | null>(connectionId);
   React.useEffect(() => {
-    closePicker();
-  }, [connectionId, closePicker]);
+    const previous = prevConnectionId.current;
+    prevConnectionId.current = connectionId;
+    if (!previous || previous === connectionId) return;
+    setWorkbooks([]);
+    setWorksheetsByWorkbook({});
+    setLoadingWorkbookId(null);
+    setSelected(null);
+    setColumns([]);
+    setHeadersLoadedFor(null);
+    setPreviewError(null);
+    setSaveErrors([]);
+  }, [connectionId]);
 
   const mappings = React.useMemo<SpreadsheetColumnMapping[]>(
     () =>
@@ -198,14 +211,19 @@ export function DestinationEditor(props: {
   );
 
   // Refresh displayed headers when the header row changes (templates stay put).
+  // A sequence ref keeps a slower OLDER response from overwriting a newer
+  // selection when the user adjusts the row while a request is in flight.
   const headerRowTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const headerRequestSequence = React.useRef(0);
   React.useEffect(() => {
     if (!selected || headersLoadedFor === null) return;
     const key = `${selected.spreadsheetId}:${selected.worksheetId}:${headerRow}`;
     if (key === headersLoadedFor) return;
     if (headerRowTimer.current) clearTimeout(headerRowTimer.current);
     headerRowTimer.current = setTimeout(async () => {
+      const requestId = ++headerRequestSequence.current;
       const data = await loadWorksheets(selected.spreadsheetId, headerRow);
+      if (headerRequestSequence.current !== requestId) return;
       if (!data) return;
       const worksheet = data.worksheets.find((w) => w.sheetId === selected.worksheetId);
       if (!worksheet) return;
@@ -236,20 +254,25 @@ export function DestinationEditor(props: {
     [],
   );
 
-  // Live preview against a real sample order (debounced, read-only).
+  // Live preview against a real sample order (debounced, read-only). The
+  // sequence ref guarantees the LAST requested preview always wins: an older
+  // in-flight response can never overwrite a newer mapping/sample choice.
   const previewSignature = React.useMemo(
     () => JSON.stringify({ mappings, matchingColumnIndex, sampleOrderId }),
     [mappings, matchingColumnIndex, sampleOrderId],
   );
+  const previewRequestSequence = React.useRef(0);
   React.useEffect(() => {
     if (!selected || !sampleOrderId || mappings.length === 0) return;
     const timer = setTimeout(async () => {
+      const requestId = ++previewRequestSequence.current;
       const response = await getOrderPreviewAction({
         storeId,
         orderId: sampleOrderId,
         mappings,
         matchingColumnIndex,
       });
+      if (previewRequestSequence.current !== requestId) return;
       if (!response.ok) {
         setPreviewError(response.error);
         return;
@@ -269,11 +292,11 @@ export function DestinationEditor(props: {
     return () => clearTimeout(timer);
   }, [previewSignature, mappings, matchingColumnIndex, sampleOrderId, storeId, selected]);
 
-  // Shared workbook collection for BOTH selection methods: Google Picker
-  // and the native selector add into the same list, dedupe by spreadsheet
-  // id, then load worksheets through the same BMS server action.
+  // Shared workbook collection for the native selector: multiple workbooks,
+  // deduplicated by spreadsheet id, worksheets loaded through the same BMS
+  // server action. Only ids/titles are stored.
   const addWorkbooks = React.useCallback(
-    (picked: PickedWorkbook[]) => {
+    (picked: SelectedWorkbook[]) => {
       setWorkbooks((current) => {
         const merged = [...current];
         for (const workbook of picked) {
@@ -308,46 +331,8 @@ export function DestinationEditor(props: {
     }
   };
 
-  const pickWorkbooks = async () => {
-    if (!connectionId) {
-      toast.error('Choose a Google Sheets connection first.');
-      return;
-    }
-    setPickerBusy(true);
-    setReauthorizationNeeded(false);
-    try {
-      const session = await getSpreadsheetPickerConfigAction({ storeId, connectionId });
-      if (!session.ok) {
-        if (session.code === 'PICKER_REAUTHORIZATION_REQUIRED') setReauthorizationNeeded(true);
-        throw new Error(session.error);
-      }
-      if (!session.data.projectNumber) {
-        toast.error('Google Picker is not configured: the Google Cloud project number is missing. Ask an administrator to set it in Settings \u2192 Integrations \u2192 Google (numeric project number, not the project ID).');
-        return;
-      }
-      if (!session.data.apiKey) {
-        toast.error('Workbook picking needs a Google browser API key configured by the operator. Ask an administrator to add the Sheets developer key, then try again.');
-        return;
-      }
-      // Resolves as soon as the Picker window is visible (or throws with an
-      // actionable message if loading/initialization failed or timed out).
-      // Selection happens in the callback below; `finally` then stops the
-      // initialization spinner — the Picker itself owns the user's time.
-      await openPicker({
-        apiKey: session.data.apiKey,
-        accessToken: session.data.accessToken,
-        projectNumber: session.data.projectNumber,
-        onPicked: (picked) => addWorkbooks(picked),
-      });
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Workbook picking could not start.');
-    } finally {
-      setPickerBusy(false);
-    }
-  };
-
   const save = async () => {
-    if (!selected) return;
+    if (!selected || saving) return;
     if (validationErrors.length > 0) {
       setSaveErrors(validationErrors);
       return;
@@ -421,46 +406,39 @@ export function DestinationEditor(props: {
                 </Select>
               )}
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button type="button" onClick={() => void pickWorkbooks()} disabled={pickerBusy || connections.length === 0}>
-                {pickerBusy ? <Loader2 className="size-4 animate-spin" /> : <FolderOpen className="size-4" />}
-                Browse Google Drive
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => {
-                  if (!connectionId) {
-                    toast.error('Choose a Google Sheets connection first.');
-                    return;
-                  }
-                  setListOpen((open) => !open);
-                }}
-                disabled={connections.length === 0}
-              >
-                <ListPlus className="size-4" />
-                Select spreadsheet
-              </Button>
-            </div>
+            <Button
+              type="button"
+              variant={listOpen ? 'outline' : 'default'}
+              onClick={() => {
+                if (!connectionId) {
+                  toast.error('Choose a Google Sheets connection first.');
+                  return;
+                }
+                setListOpen((open) => !open);
+              }}
+              disabled={connections.length === 0}
+              aria-expanded={listOpen}
+              aria-controls={LIST_PANEL_ID}
+            >
+              <ListPlus className="size-4" />
+              {listOpen ? 'Hide spreadsheet list' : 'Select spreadsheet'}
+            </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Both options run under the selected connection’s Google account — select several workbooks in any
-            combination. Only the workbook and worksheet references are saved; BMS lists names only and never
-            downloads your files.
+            The list runs under the selected connection’s Google account — search by name and add one or several
+            workbooks. Only the workbook and worksheet references are saved; BMS lists names only and never
+            downloads your files. Changing the connection clears the selection so a workbook is never saved under
+            the wrong Google account.
           </p>
-          {reauthorizationNeeded ? (
-            <p className="rounded-md bg-warning/15 px-3 py-2 text-sm text-warning-foreground" role="alert">
-              This connection was authorized before workbook picking existed. Reauthorize it under Integrations to
-              grant file-selection access, then pick again.
-            </p>
-          ) : null}
 
           {listOpen && connectionId ? (
             <SpreadsheetListPanel
+              key={connectionId}
               storeId={storeId}
               connectionId={connectionId}
               selectedIds={workbooks.map((w) => w.id)}
               onAdd={(workbook) => addWorkbooks([workbook])}
+              panelId={LIST_PANEL_ID}
             />
           ) : null}
 
@@ -590,7 +568,12 @@ export function DestinationEditor(props: {
             </ul>
           ) : null}
 
-          <div className="overflow-x-auto rounded-lg border" data-testid="sheet-preview-table">
+          {/* Sample preview. Multi-line values (one order line item per line)
+              render with real line breaks so alignment can be checked.
+              Desktop: the full table. Mobile: compact per-column cards — no
+              nested horizontal scrolling, and the dialog never grows wider
+              than the viewport. */}
+          <div className="hidden overflow-x-auto rounded-lg border sm:block" data-testid="sheet-preview-table">
             <table className="w-full min-w-[34rem] text-left text-xs">
               <thead>
                 <tr className="border-b bg-muted/50 text-muted-foreground">
@@ -605,9 +588,15 @@ export function DestinationEditor(props: {
                 {columns.map((column) => (
                   <tr key={column.index} className="border-b last:border-0">
                     <td className="px-2.5 py-1.5 font-semibold">{columnIndexToLetter(column.index)}</td>
-                    <td className="max-w-40 truncate px-2.5 py-1.5">{column.header || '—'}</td>
-                    <td className="max-w-56 truncate px-2.5 py-1.5 font-mono">{column.template || '—'}</td>
-                    <td className="max-w-56 truncate px-2.5 py-1.5">{column.preview || '—'}</td>
+                    <td className="max-w-44 px-2.5 py-1.5">
+                      <CellText value={column.header || '—'} />
+                    </td>
+                    <td className="max-w-56 px-2.5 py-1.5 font-mono">
+                      <CellText value={column.template || '—'} />
+                    </td>
+                    <td className="max-w-56 px-2.5 py-1.5" data-testid={`preview-value-${column.index}`}>
+                      <CellText value={column.preview || '—'} />
+                    </td>
                     <td className="px-2.5 py-1.5">
                       {column.index === matchingColumnIndex ? (
                         <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">Matching</span>
@@ -624,6 +613,28 @@ export function DestinationEditor(props: {
               </tbody>
             </table>
           </div>
+          <ul className="space-y-2 sm:hidden" data-testid="sheet-preview-cards">
+            {columns.map((column) => (
+              <li key={column.index} className="rounded-lg border p-2.5 text-xs">
+                <p className="flex items-center gap-1.5 font-semibold">
+                  {columnIndexToLetter(column.index)}
+                  {column.index === matchingColumnIndex ? (
+                    <span className="rounded-full bg-primary px-1.5 py-0.5 text-[10px] font-semibold text-primary-foreground">Matching</span>
+                  ) : null}
+                  {!column.template ? <span className="font-normal text-muted-foreground">Unmapped — never written</span> : null}
+                </p>
+                <p className="mt-1 text-muted-foreground">
+                  Header: <CellText value={column.header || '—'} />
+                </p>
+                <p className="mt-0.5 font-mono">
+                  Template: <CellText value={column.template || '—'} />
+                </p>
+                <p className="mt-0.5" data-testid={`preview-card-value-${column.index}`}>
+                  Sample: <CellText value={column.preview || '—'} />
+                </p>
+              </li>
+            ))}
+          </ul>
 
           {saveErrors.length > 0 ? (
             <ul className="space-y-0.5 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
@@ -632,8 +643,24 @@ export function DestinationEditor(props: {
               ))}
             </ul>
           ) : null}
+          {validationErrors.length > 0 ? (
+            <p className="text-xs text-muted-foreground">
+              Fix the highlighted issues to save: {validationErrors[0]}
+            </p>
+          ) : null}
 
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-3">
+          {/*
+            Sticky action bar: Cancel/Save stay reachable on a LONG editor
+            without scrolling to the end. It is part of the scroll flow (it
+            never hides the last field — scrolling reveals content above it),
+            disables both controls while a save is in flight, and keeps the
+            save validation unchanged. The dialog's own close control is
+            unaffected.
+          */}
+          <div
+            data-testid="destination-editor-actions"
+            className="sticky bottom-0 z-10 mt-4 flex flex-wrap items-center justify-end gap-2 rounded-b-lg border-t bg-background/95 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur"
+          >
             <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
               Cancel
             </Button>
@@ -642,11 +669,6 @@ export function DestinationEditor(props: {
               {isEdit ? 'Save mapping' : 'Save destination'}
             </Button>
           </div>
-          {validationErrors.length > 0 ? (
-            <p className="text-right text-xs text-muted-foreground">
-              Fix the highlighted issues to save: {validationErrors[0]}
-            </p>
-          ) : null}
         </div>
       ) : (
         <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">

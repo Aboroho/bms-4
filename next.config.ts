@@ -20,20 +20,17 @@ const buildCpus = ((): number | undefined => {
  * Baseline security headers for every response. The CSP is deliberately
  * scoped to what this app actually loads: same-origin scripts/styles (Next's
  * inline bootstrap requires `'unsafe-inline'`; `'unsafe-eval'` is dev-only),
- * the Google Picker library (`apis.google.com` — loaded lazily only when a
- * user opens workbook picking), images/media from the media library or S3
- * (`https:`), fonts/data/blob where the UI needs them, and no framing of
- * this app by other origins. The Picker's iframe (`docs.google.com`), its
- * API calls, and any Google-hosted thumbnails are already covered by the
- * existing `frame-src/connect-src/img-src https:` allowances below, so no
- * further Google origins are added. Media file responses additionally set
- * their own restrictive `sandbox` CSP in
+ * images/media from the media library or S3 (`https:`), fonts/data/blob
+ * where the UI needs them, and no framing of this app by other origins.
+ * No Google script origin is allowed: the Google Picker was removed, so no
+ * browser-side Google library is loaded anywhere. Media file responses
+ * additionally set their own restrictive `sandbox` CSP in
  * `src/features/media/application/serving.ts`.
  */
 const isProduction = process.env.NODE_ENV === 'production';
 const contentSecurityPolicy = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline' https://apis.google.com${isProduction ? '' : " 'unsafe-eval'"}`,
+  `script-src 'self' 'unsafe-inline'${isProduction ? '' : " 'unsafe-eval'"}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob: https:",
   "media-src 'self' blob: https:",
