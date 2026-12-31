@@ -153,7 +153,9 @@ export async function addProductViaPicker(page: Page, search: string): Promise<v
     await page.waitForTimeout(500);
   }
   await expect(addButton, `picker Add button for "${search}"`).toBeVisible({ timeout: 25_000 });
-  await addButton.click();
+  // Bounded: a search re-render can detach the button mid-click; retrying
+  // unbounded would wait out the whole test budget.
+  await addButton.click({ timeout: 10_000 });
 
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();

@@ -174,7 +174,10 @@ test('double-submitting the create form yields exactly one order @orders @idempo
   await selectStore(page, main.name);
   await fillShippingCustomer(page, { phone });
   await addProductViaPicker(page, product.sku);
-  await page.getByLabel(`Quantity for ${product.sku}`).locator('visible=true').first().fill('1');
+  // Bounded: if the picker added the wrong product (the mis-add the helper
+  // warns about), the quantity label never renders — fail fast with the SKU
+  // named instead of waiting out the whole test budget (CI: 240 s timeout).
+  await page.getByLabel(`Quantity for ${product.sku}`).locator('visible=true').first().fill('1', { timeout: 15_000 });
 
   const submit = page.getByRole('button', { name: 'Create order' }).first();
   // Two clicks as fast as the browser will take them, without either one waiting

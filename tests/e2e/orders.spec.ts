@@ -10,8 +10,11 @@ test.describe('orders', () => {
   test('the create form shows stages, validation and the customer panel', async ({ page }) => {
     await page.goto('/orders/new');
     await expect(page.getByRole('navigation', { name: 'Form sections' })).toBeVisible();
-    await expect(page.getByText('1. Order setup')).toBeVisible();
-    await expect(page.getByText('Still needed:')).toBeVisible();
+    // Scoped to the main landmark: streaming SSR briefly renders the form twice
+    // (the duplicate sits outside #main-content until hydration resolves it)
+    // and an unscoped getByText then trips strict mode on its first poll (CI).
+    await expect(page.locator('#main-content').getByText('1. Order setup')).toBeVisible();
+    await expect(page.locator('#main-content').getByText('Still needed:')).toBeVisible();
 
     // Submitting empty must surface field errors, not navigate away.
     await page.getByRole('button', { name: 'Create order' }).first().click();
@@ -29,8 +32,9 @@ test.describe('orders', () => {
     // probes until the option is really there, then asserts the selection.
     await fillShippingCustomer(page, { customerName: 'E2E Customer', phone: '01712345678' });
     await expect(page.locator('#customerName:visible')).toHaveValue('E2E Customer');
-    // The stage rail must reflect the completed customer stage.
-    await expect(page.getByText('Still needed:')).toBeVisible();
+    // The stage rail must reflect the completed customer stage. Scoped like
+    // above: the streaming duplicate sits outside #main-content.
+    await expect(page.locator('#main-content').getByText('Still needed:')).toBeVisible();
   });
 
   test('list renders with search, status chips and no error boundary', async ({ page }) => {

@@ -150,9 +150,10 @@ for (const { phase, results } of phases) {
     emit('```');
     emit(stripAnsi(f.error).slice(0, 2000));
     emit('```');
-    const slug = f.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);
-    // Directory names are "<file>-<title-slug>-<project>"; the title slug is a
-    // substring. With a single failure in the phase, attach it outright.
+    const slug = f.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+    // Directory names are "<file>-<title-slug>-<project>", with each segment
+    // truncated by Playwright — match on a shared prefix of the title slug.
+    // With a single failure in the phase, attach it outright.
     const snapshot = snapshots.find((s) => s.test.includes(slug)) ?? (snapshots.length === 1 ? snapshots[0] : undefined);
     if (snapshot) {
       emit('<details><summary>Page snapshot at failure</summary>');
