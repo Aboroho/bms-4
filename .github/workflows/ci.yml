@@ -200,10 +200,18 @@ jobs:
           if-no-files-found: ignore
       # Surface per-phase pass/fail counts and each failed test's first error
       # as job summary + check-run annotations, so a red run is diagnosable
-      # from the API even where the raw step logs cannot be downloaded.
+      # from the API even where the raw step logs cannot be downloaded. The
+      # full text is also posted as a PR comment.
       - name: Summarise E2E results
         if: always()
-        run: node scripts/e2e-summary.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          E2E_SUMMARY_FILE: /tmp/e2e-summary.md
+        run: |
+          node scripts/e2e-summary.mjs
+          if [ -n "${{ github.event.pull_request.number }}" ] && [ -s /tmp/e2e-summary.md ]; then
+            gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/e2e-summary.md || true
+          fi
 
   # Runtime dependency audit: high/critical findings in PRODUCTION
   # dependencies fail the build. Dev-only transitive findings are reported

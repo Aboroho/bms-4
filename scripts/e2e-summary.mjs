@@ -10,6 +10,10 @@
  * Output channels:
  *  - $GITHUB_STEP_SUMMARY: a markdown table plus the failure details, visible
  *    on the job page.
+ *  - $E2E_SUMMARY_FILE (set by ci.yml): the same markdown, which the workflow
+ *    then posts as a PR comment — readable via the API even where the raw
+ *    step logs and artifacts cannot be downloaded from the runner's blob
+ *    storage.
  *  - `::error` / `::notice` workflow commands: check-run annotations, which
  *    stay readable through the API even when the raw step logs cannot be
  *    downloaded from the runner's blob storage.
@@ -55,14 +59,36 @@ function collectFailures(suites, failures) {
   }
 }
 
-function firstLine(message, max = 220) {
-  const line = String(message).split('\n').find((l) => l.trim()) ?? '';
-  return line.length > max ? `${line.slice(0, max)}…` : line;
+function stripAnsi(message) {
+  return String(message).replace(/\x1b\[[0-9;]*m/g, '');
+}
+
+/**
+ * Compact multi-line error for an annotation: the Playwright message's first
+ * line names the assertion, and the lines after "Call log:" name the locator
+ * that was actually polled — without them a failure cannot be pinpointed.
+ * Kept under GitHub's ~1 KB annotation message limit.
+ */
+function compactError(message, maxChars = 180) {
+  const lines = stripAnsi(message).split('\n').map((l) => l.trim()).filter((l) => l);
+  const chosen = [];
+  if (lines[0]) chosen.push(lines[0]);
+  const locatorIndex = lines.findIndex((l) => /^locator:/i.test(l));
+  if (locatorIndex >= 0) chosen.push(lines[locatorIndex]);
+  const callIndex = lines.findIndex((l) => /^call log:/i.test(l));
+  if (callIndex >= 0) chosen.push(lines[callIndex], lines[callIndex + 1] ?? '');
+  if (chosen.length === 0) chosen.push(...lines.slice(0, 4));
+  return chosen
+    .filter((l) => l)
+    .map((l) => (l.length > maxChars ? `${l.slice(0, maxChars)}…` : l))
+    .join(' | ')
+    .slice(0, 950);
 }
 
 function emit(line) {
   console.log(line);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n`);
+  if (process.env.E2E_SUMMARY_FILE) appendFileSync(process.env.E2E_SUMMARY_FILE, `${line}\n`);
 }
 
 function annotate(level, message) {
@@ -99,9 +125,9 @@ for (const { phase, results } of phases) {
     emit('');
     emit(`**FAILED** \`${f.file}\` — ${f.title}`);
     emit('```');
-    emit(firstLine(f.error));
+    emit(stripAnsi(f.error).slice(0, 2000));
     emit('```');
-    annotate('error', `${phase}: ${f.title} — ${firstLine(f.error)}`);
+    annotate('error', `${phase}: ${f.title} — ${compactError(f.error)}`);
   }
   if (failures.length > MAX_ANNOTATIONS) {
     annotate('error', `${phase}: ${failures.length} tests failed in total (only first ${MAX_ANNOTATIONS} annotated)`);
