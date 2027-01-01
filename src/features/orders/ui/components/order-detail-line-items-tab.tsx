@@ -5,11 +5,34 @@ import Link from 'next/link';
 import { ArrowRight, PackageSearch } from 'lucide-react';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { cn } from '@/lib/utils';
 import { Badge } from '@/components/ui/badge';
 import { TabsContent } from '@/components/ui/tabs';
 import { dec, formatMoney } from '@/lib/money';
 import { OrderLineEditor } from '@/features/orders/ui/components//order-line-editor';
 import { OrderActivityTimeline } from '@/features/orders/ui/components//order-activity-timeline';
+
+/**
+ * The SKU of an order item, linked to its base product when the relationship
+ * is available and the viewer may open the catalogue. The link target is the
+ * canonical `/products/<productId>` page — a variant SKU navigates to its
+ * PARENT product, and every line of the same product lands on the same page.
+ * The displayed text stays the historical SKU; the treatment is a subtle
+ * hover underline plus the shared focus ring, keyboard-accessible as a real
+ * link. Without the relationship or the permission the SKU stays plain text.
+ */
+function ItemSku({ sku, productHref, className }: { sku: string; productHref: string | null | undefined; className: string }) {
+  const size = cn('break-all font-mono font-semibold text-foreground', className);
+  if (!productHref) return <p className={size}>{sku}</p>;
+  return (
+    <Link
+      href={productHref}
+      className={cn(size, 'rounded-sm underline-offset-2 hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring')}
+    >
+      {sku}
+    </Link>
+  );
+}
 
 /**
  * One item inside the Exchange relationship section, on either side. The SKU is
@@ -19,7 +42,7 @@ import { OrderActivityTimeline } from '@/features/orders/ui/components//order-ac
  * from the historical snapshot. The underlying exchange links and their
  * lifecycle records are untouched — only this presentation is compact.
  */
-function ExchangeRelationshipItemRow({ item }: { item: ExchangeRelationshipItem }) {
+function ExchangeRelationshipItemRow({ item, productHref }: { item: ExchangeRelationshipItem; productHref?: string }) {
   return (
     <li className="rounded-md border bg-muted/20 px-2.5 py-2">
       <div className="flex items-start gap-2.5">
@@ -31,7 +54,7 @@ function ExchangeRelationshipItemRow({ item }: { item: ExchangeRelationshipItem 
         />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
-            <p className="min-w-0 break-all font-mono text-xs font-semibold text-foreground">{item.sku}</p>
+            <ItemSku sku={item.sku} productHref={productHref} className="text-xs" />
             <StatusBadge status={item.status} />
           </div>
           <dl className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-[11px] text-muted-foreground">
@@ -56,6 +79,8 @@ function ExchangeRelationshipItemRow({ item }: { item: ExchangeRelationshipItem 
 
 export function OrderDetailLineItemsTab({
   order,
+  canViewProducts,
+  productHrefByLineId,
   requiresEditReason,
   canEditLineItems,
   orderEditorLines,
@@ -119,7 +144,7 @@ export function OrderDetailLineItemsTab({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0">
-                            <p className="break-all font-mono text-sm font-semibold text-foreground">{line.sku}</p>
+                            <ItemSku sku={line.sku} productHref={canViewProducts ? productHrefByLineId?.[line.id] : null} className="text-sm" />
                             {line.variantLabel ? <p className="mt-0.5 break-words text-xs text-muted-foreground lg:hidden">{line.variantLabel}</p> : null}
                             {line.splitFromPosition ? <p className="mt-1 text-xs text-muted-foreground">Split from line {line.splitFromPosition}</p> : null}
                           </div>
@@ -211,7 +236,7 @@ export function OrderDetailLineItemsTab({
                             <p className="mt-1.5 text-xs text-muted-foreground">No line items.</p>
                           ) : (
                             <ul className="mt-1.5 space-y-1.5">
-                              {block.left.items.map((item) => <ExchangeRelationshipItemRow key={item.id} item={item} />)}
+                              {block.left.items.map((item) => <ExchangeRelationshipItemRow key={item.id} item={item} productHref={canViewProducts ? productHrefByLineId?.[item.id] : undefined} />)}
                             </ul>
                           )}
                         </div>
@@ -241,7 +266,7 @@ export function OrderDetailLineItemsTab({
                             <p className="mt-1.5 text-xs text-muted-foreground">No line items.</p>
                           ) : (
                             <ul className="mt-1.5 space-y-1.5">
-                              {block.right.items.map((item) => <ExchangeRelationshipItemRow key={item.id} item={item} />)}
+                              {block.right.items.map((item) => <ExchangeRelationshipItemRow key={item.id} item={item} productHref={canViewProducts ? productHrefByLineId?.[item.id] : undefined} />)}
                             </ul>
                           )}
                         </div>

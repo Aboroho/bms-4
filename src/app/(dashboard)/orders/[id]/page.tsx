@@ -32,6 +32,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     showCosts,
     canChangeStatus,
     permittedStatusTargets,
+    canViewProducts,
+    productHrefByLineId,
     canOverride,
     canManageCourier,
     canDispatch,
@@ -273,6 +275,8 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
       <OrderDetailTabs
         user={user}
         order={order}
+        canViewProducts={canViewProducts}
+        productHrefByLineId={productHrefByLineId}
         isCancelledExchange={isCancelledExchange}
         showCosts={showCosts}
         canManageCourier={canManageCourier}

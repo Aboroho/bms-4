@@ -67,7 +67,17 @@ export function ImagePreview({ src, alt, children, className }: { src: string | 
   );
 }
 
-/** Standalone photo block with placeholder, sized by the caller's className. */
+/**
+ * Standalone photo block with placeholder, sized by the caller's className.
+ *
+ * A missing URL shows the placeholder; so does a URL that FAILS to load —
+ * `onError` swaps the broken image for the same placeholder inside the same
+ * box (no layout shift, no broken-image icon), and the preview can no longer
+ * open because the usable source is gone. The failure state resets when the
+ * caller supplies a different URL, so a re-pointed image gets a fresh attempt
+ * without a retry loop: the failed <img> is removed from the tree the moment
+ * it errors, so the error handler runs at most once per source.
+ */
 export function PreviewableImage({
   src,
   alt,
@@ -80,14 +90,24 @@ export function PreviewableImage({
   className?: string;
   placeholder?: React.ReactNode;
 }) {
+  const [failed, setFailed] = React.useState(false);
+  // A new source is a new image: clear the previous failure so it can load.
+  React.useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  const usable = Boolean(src) && !failed;
   const box = cn('shrink-0 overflow-hidden rounded-md border', className);
+  const placeholderNode = (
+    <span className={cn('flex size-full items-center justify-center bg-muted text-muted-foreground')}>{placeholder}</span>
+  );
   return (
-    <ImagePreview src={src} alt={alt} className={box}>
-      {src ? (
+    <ImagePreview src={usable ? src : null} alt={alt} className={box}>
+      {usable ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img loading="lazy" decoding="async" src={src} alt="" className="size-full object-cover" />
+        <img loading="lazy" decoding="async" src={src!} alt="" onError={() => setFailed(true)} className="size-full object-cover" />
       ) : (
-        <span className={cn('flex size-full items-center justify-center bg-muted text-muted-foreground')}>{placeholder}</span>
+        placeholderNode
       )}
     </ImagePreview>
   );

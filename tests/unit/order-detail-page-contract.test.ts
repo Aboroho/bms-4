@@ -127,3 +127,47 @@ describe('courier panel keeps its safeguards without owning dispatch', () => {
     expect(tab).not.toContain('canDispatch');
   });
 });
+
+describe('order line image fallback and SKU navigation', () => {
+  const MODEL = 'src/features/orders/application/queries/order-detail-page.ts';
+  const FALLBACK = 'src/features/orders/domain/line-image-fallback.ts';
+
+  it('fills missing historical line images from the current StockItem projection, outside the cached aggregate', () => {
+    const model = read(MODEL);
+    // The fallback runs in the PAGE loader, after the cache-backed
+    // `getOrderDetail` — so it applies equally when the aggregate comes from
+    // Redis, and the cached payload itself is neither expanded nor written.
+    const loadStart = model.indexOf('export async function loadOrderDetailPage');
+    const fallbackAt = model.indexOf('stockItemIdsNeedingImageFallback(order.lines)');
+    expect(loadStart).toBeGreaterThan(-1);
+    expect(fallbackAt).toBeGreaterThan(loadStart);
+    expect(model).toContain('order = { ...order, lines: applyOrderLineImageFallback(order.lines, liveImageByStockItemId) };');
+    // The pure helpers own the rules; the loader never re-implements them.
+    expect(model).not.toMatch(/imageUrl.*\?\?.*imageUrl.*trim/);
+    const helper = read(FALLBACK);
+    expect(helper).toContain('if (usableImage(line.imageUrl)) return line;');
+  });
+
+  it('issues ONE batched stock-item read, and none at all when no line needs a fallback', () => {
+    const model = read(MODEL);
+    // The read is guarded by the deduplicated id list — a query for every
+    // line (N+1) must not appear.
+    expect(model).toContain('if (fallbackStockItemIds.length > 0) {');
+    expect(model).toContain('where: { id: { in: fallbackStockItemIds } },');
+    expect(model.match(/prisma\.stockItem\.findMany/g) ?? []).toHaveLength(1);
+    const helper = read(FALLBACK);
+    expect(helper).toContain('const ids = new Set<string>();');
+  });
+
+  it('links SKUs to the canonical product route, permission-gated, from the aggregate\'s stock-item relationship', () => {
+    const model = read(MODEL);
+    expect(model).toContain('productHrefByLineId[line.id] = `/products/${productId}`;');
+    // products.view is the catalogue permission; the link list itself is
+    // built regardless and the UI gates rendering on the permission flag.
+    expect(model).toContain("const canViewProducts = user.isSuperAdmin || can(user, 'products.view');");
+    const tab = read('src/features/orders/ui/components/order-detail-line-items-tab.tsx');
+    expect(tab).toContain('canViewProducts ? productHrefByLineId?.[line.id] : null');
+    // The SKU text is preserved — the link never replaces the displayed SKU.
+    expect(tab).toContain('{sku}');
+  });
+});

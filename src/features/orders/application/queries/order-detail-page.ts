@@ -21,6 +21,7 @@ import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-l
 import { RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
 import { permissionForTransition } from '@/features/orders/domain/status';
+import { applyOrderLineImageFallback, stockItemIdsNeedingImageFallback } from '@/features/orders/domain/line-image-fallback';
 import type { OrderStatus } from '@prisma/client';
 import { can, canAny, canInStore, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
 import { canEditOrderWithPermissions, orderEditRestrictions } from '@/features/orders/domain/order-editability';
@@ -223,6 +224,31 @@ export async function loadOrderDetailPage(id: string) {
     throw error;
   }
   /*
+   * Line-image fallback (presentation only, outside the cached aggregate):
+   * a line whose HISTORICAL image snapshot is missing shows the product's
+   * CURRENT StockItem.imageUrl — the projection that already carries variant
+   * and attribute image inheritance. One batched read over the deduped
+   * stock-item ids, skipped entirely when every line has a snapshot, so the
+   * common order pays nothing. The result is applied to this response copy;
+   * the Redis-cached payload is neither expanded nor invalidated, and a valid
+   * historical image is never replaced.
+   */
+  const fallbackStockItemIds = stockItemIdsNeedingImageFallback(order.lines);
+  if (fallbackStockItemIds.length > 0) {
+    const stockItems = await prisma.stockItem.findMany({
+      where: { id: { in: fallbackStockItemIds } },
+      select: { id: true, imageUrl: true },
+    });
+    const liveImageByStockItemId = new Map(
+      stockItems
+        .filter((item): item is { id: string; imageUrl: string } => Boolean(item.imageUrl && item.imageUrl.trim().length > 0))
+        .map((item) => [item.id, item.imageUrl] as const),
+    );
+    if (liveImageByStockItemId.size > 0) {
+      order = { ...order, lines: applyOrderLineImageFallback(order.lines, liveImageByStockItemId) };
+    }
+  }
+  /*
    * One logical status event can be persisted twice by two writer paths (for
    * example a user-attributed record next to its system-stamped twin). Only
    * provably identical records are collapsed before display — see
@@ -283,6 +309,23 @@ export async function loadOrderDetailPage(id: string) {
   const orderStoreId = order.store.id;
   const userCan = (permission: PermissionKey) => canInStore(user, orderStoreId, permission);
   const canManageOrderLabels = userCan('orders.labels.manage');
+  /*
+   * SKU → base-product navigation. The cached aggregate already carries the
+   * catalogue identity behind each line's stock item (`stockItem.productId`,
+   * read batched with the line — no per-line query). The canonical product
+   * route is `/products/<productId>`: a variant SKU navigates to its PARENT
+   * product, and every line of the same product lands on the same page.
+   * Old cache entries written before the additive select simply lack the
+   * relationship and degrade to plain-text SKUs, exactly like the editor.
+   * Links render only for users who may actually open the catalogue
+   * (`products.view` is GLOBAL — the catalogue is not store-scoped).
+   */
+  const productHrefByLineId: Record<string, string> = {};
+  for (const line of order.lines) {
+    const productId = (line as { stockItem?: { productId?: string | null } | null }).stockItem?.productId;
+    if (productId) productHrefByLineId[line.id] = `/products/${productId}`;
+  }
+  const canViewProducts = user.isSuperAdmin || can(user, 'products.view');
   const orderLabels: OrderLabelDisplay[] = order.labels.map((label) => ({
     id: label.id,
     text: label.text,
@@ -941,6 +984,8 @@ export async function loadOrderDetailPage(id: string) {
     showCosts,
     canChangeStatus,
     permittedStatusTargets,
+    canViewProducts,
+    productHrefByLineId,
     canOverride,
     canManageCourier,
     canDispatch,
