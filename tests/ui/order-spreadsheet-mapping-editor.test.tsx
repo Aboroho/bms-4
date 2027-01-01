@@ -174,6 +174,8 @@ describe('destination editor preview', () => {
       headerRow: 1,
       dataStartRow: 2,
       matchingColumnIndex: 0,
+  keyColumnIndex: null,
+  rowGeneration: null,
       mappings: [
         { columnIndex: 0, template: '{{order.code}}' },
         { columnIndex: 1, template: '{{customer.name}}' },

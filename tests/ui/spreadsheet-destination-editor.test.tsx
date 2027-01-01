@@ -191,6 +191,8 @@ describe('multi-line sample preview (one spreadsheet line per order line item)',
           headerRow: 1,
           dataStartRow: 2,
           matchingColumnIndex: 0,
+  keyColumnIndex: null,
+  rowGeneration: null,
           mappings: [
             { columnIndex: 0, template: '{{order.code}}' },
             { columnIndex: 1, template: '{{items.names}}' },
@@ -237,7 +239,7 @@ describe('multi-line sample preview (one spreadsheet line per order line item)',
         recentOrders={[{ id: 'order-1', code: 'ORD-1001', orderDate: '2026-12-20T00:00:00.000Z' }]}
         initial={{
           id: 'dest-1', connectionId: 'conn-1', spreadsheetId: 'wb-1', spreadsheetTitle: 'Order Log',
-          worksheetId: 0, worksheetTitle: 'Orders', headerRow: 1, dataStartRow: 2, matchingColumnIndex: 0,
+          worksheetId: 0, worksheetTitle: 'Orders', headerRow: 1, dataStartRow: 2, matchingColumnIndex: 0, keyColumnIndex: null, rowGeneration: null,
           mappings: [{ columnIndex: 0, template: '{{order.code}}' }], isEnabled: true, configVersion: 3,
           syncedOrders: 0, failedOrders: 0, lastSyncedAt: null, lastError: null, lastErrorAt: null,
         }}
@@ -284,7 +286,7 @@ describe('asynchronous preview request ordering', () => {
         ]}
         initial={{
           id: 'dest-1', connectionId: 'conn-1', spreadsheetId: 'wb-1', spreadsheetTitle: 'Order Log',
-          worksheetId: 0, worksheetTitle: 'Orders', headerRow: 1, dataStartRow: 2, matchingColumnIndex: 0,
+          worksheetId: 0, worksheetTitle: 'Orders', headerRow: 1, dataStartRow: 2, matchingColumnIndex: 0, keyColumnIndex: null, rowGeneration: null,
           mappings: [{ columnIndex: 0, template: '{{order.code}}' }], isEnabled: true, configVersion: 3,
           syncedOrders: 0, failedOrders: 0, lastSyncedAt: null, lastError: null, lastErrorAt: null,
         }}
@@ -333,7 +335,7 @@ describe('asynchronous preview request ordering', () => {
           recentOrders={[]}
           initial={{
             id: 'dest-1', connectionId: 'conn-1', spreadsheetId: 'wb-1', spreadsheetTitle: 'Order Log',
-            worksheetId: 0, worksheetTitle: 'Orders', headerRow: 1, dataStartRow: 2, matchingColumnIndex: 0,
+            worksheetId: 0, worksheetTitle: 'Orders', headerRow: 1, dataStartRow: 2, matchingColumnIndex: 0, keyColumnIndex: null, rowGeneration: null,
             mappings: [{ columnIndex: 0, template: '{{order.code}}' }], isEnabled: true, configVersion: 3,
             syncedOrders: 0, failedOrders: 0, lastSyncedAt: null, lastError: null, lastErrorAt: null,
           }}

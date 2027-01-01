@@ -8,9 +8,9 @@ import { cn } from '@/lib/utils';
 import {
   ORDER_SPREADSHEET_FIELDS,
   SPREADSHEET_FIELD_CATEGORIES,
+  SPREADSHEET_FUNCTIONS,
   columnIndexToLetter,
   templateFieldToken,
-  type SpreadsheetFieldDefinition,
 } from '../../shared';
 
 export type MappingEditorColumn = {
@@ -49,14 +49,45 @@ function insertFieldAtCursor(
   return { template: next, caret: start + token.length };
 }
 
+/** A field-like chip: legacy registry entries, engine item fields, or functions. */
+export type MappingFieldGroup = {
+  category: string;
+  fields: ReadonlyArray<{
+    path: string;
+    label: string;
+    description: string;
+    internal?: boolean;
+    example?: string;
+  }>;
+};
+
+/** Inserts raw text (e.g. a function call skeleton) at the caret of the focused column input. */
+function insertTextAtCursor(
+  input: HTMLInputElement | null | undefined,
+  template: string,
+  text: string,
+): { template: string; caret: number } {
+  const start = input?.selectionStart ?? template.length;
+  const end = input?.selectionEnd ?? template.length;
+  const next = `${template.slice(0, start)}${text}${template.slice(end)}`;
+  return { template: next, caret: start + text.length };
+}
+
 export function MappingEditor(props: {
   columns: MappingEditorColumn[];
   onChange: (columns: MappingEditorColumn[]) => void;
   onSetMatching: (columnIndex: number) => void;
   matchingColumnIndex: number;
   disabled?: boolean;
+  /**
+   * Extra field groups appended after the standard ones — e.g. the per-item
+   * fields of a collection-sourced row template.
+   */
+  extraFieldGroups?: readonly MappingFieldGroup[];
+  /** Show the engine's function catalogue (insert call skeletons). */
+  showFunctions?: boolean;
 }) {
-  const { columns, onChange, onSetMatching, matchingColumnIndex, disabled } = props;
+  const { columns, onChange, onSetMatching, matchingColumnIndex, disabled, extraFieldGroups, showFunctions } = props;
   const [query, setQuery] = React.useState('');
   const [dragOverIndex, setDragOverIndex] = React.useState<number | null>(null);
   // Mobile/touch + keyboard flow: tap a field chip, then tap a column box.
@@ -76,19 +107,34 @@ export function MappingEditor(props: {
 
   const visibleFields = React.useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const pool = needle
-      ? ORDER_SPREADSHEET_FIELDS.filter(
-          (field) =>
-            field.label.toLowerCase().includes(needle) ||
-            field.path.toLowerCase().includes(needle) ||
-            field.description.toLowerCase().includes(needle),
-        )
-      : ORDER_SPREADSHEET_FIELDS;
-    return SPREADSHEET_FIELD_CATEGORIES.map((category) => ({
+    const matches = (field: { path: string; label: string; description: string }) =>
+      !needle ||
+      field.label.toLowerCase().includes(needle) ||
+      field.path.toLowerCase().includes(needle) ||
+      field.description.toLowerCase().includes(needle);
+    const groups: MappingFieldGroup[] = SPREADSHEET_FIELD_CATEGORIES.map((category) => ({
       category,
-      fields: pool.filter((field) => field.category === category),
-    })).filter((group) => group.fields.length > 0);
-  }, [query]);
+      fields: ORDER_SPREADSHEET_FIELDS.filter((field) => field.category === category && matches(field)),
+    }));
+    for (const group of extraFieldGroups ?? []) {
+      groups.push({ category: group.category, fields: group.fields.filter(matches) });
+    }
+    if (showFunctions) {
+      groups.push({
+        category: 'Functions',
+        fields: SPREADSHEET_FUNCTIONS.map((fn) => ({
+          path: fn.name,
+          label: fn.label,
+          description: `${fn.description} Signature: ${fn.signature}. Example: {{${fn.example}}} → ${fn.exampleResult}`,
+          example: fn.example,
+        })).filter(matches),
+      });
+    }
+    return groups.filter((group) => group.fields.length > 0);
+  }, [query, extraFieldGroups, showFunctions]);
+
+  const activeInputIndex = (input: HTMLInputElement): number =>
+    columns.find((c) => inputRefs.current.get(c.index) === input)?.index ?? -1;
 
   const insertIntoColumn = React.useCallback(
     (columnIndex: number, fieldPath: string, mode: 'cursor' | 'append') => {
@@ -149,11 +195,14 @@ export function MappingEditor(props: {
             <div key={group.category}>
               <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{group.category}</p>
               <div className="flex flex-wrap gap-1.5">
-                {group.fields.map((field: SpreadsheetFieldDefinition) => (
+                {group.fields.map((field) => {
+                  const isFunction = group.category === 'Functions';
+                  const functionToken = `{{${field.path} }}`;
+                  return (
                   <button
                     key={field.path}
                     type="button"
-                    draggable={!disabled}
+                    draggable={!disabled && !isFunction}
                     disabled={disabled}
                     onDragStart={(event) => {
                       event.dataTransfer.setData(FIELD_DRAG_TYPE, field.path);
@@ -161,28 +210,43 @@ export function MappingEditor(props: {
                       event.dataTransfer.effectAllowed = 'copy';
                     }}
                     onClick={() => {
-                      const activeInput = columns.find(
-                        (c) => inputRefs.current.get(c.index) === document.activeElement,
-                      );
-                      if (activeInput) {
-                        insertIntoColumn(activeInput.index, field.path, 'cursor');
+                      const focused = document.activeElement;
+                      const columnIndex = focused instanceof HTMLInputElement ? activeInputIndex(focused) : -1;
+                      if (columnIndex >= 0) {
+                        const column = columns.find((c) => c.index === columnIndex);
+                        if (!column) return;
+                        if (isFunction) {
+                          const result = insertTextAtCursor(inputRefs.current.get(columnIndex), column.template, functionToken);
+                          pendingCaret.current = { index: columnIndex, caret: result.caret - 2 };
+                          onChange(
+                            columns.map((c) => (c.index === columnIndex ? { ...c, template: result.template } : c)),
+                          );
+                        } else {
+                          insertIntoColumn(columnIndex, field.path, 'cursor');
+                        }
                         setPendingFieldPath(null);
                       } else {
                         setPendingFieldPath((current) => (current === field.path ? null : field.path));
                       }
                     }}
-                    title={`${field.description}${field.internal ? ' (internal field)' : ''}`}
+                    title={
+                      isFunction
+                        ? `${field.description}\nExample: ${'{{' + field.path + ' …}}'} — tap, then type the value inside.`
+                        : `${field.description}${field.internal ? ' (internal field)' : ''}`
+                    }
                     aria-pressed={pendingFieldPath === field.path}
                     className={cn(
                       'inline-flex cursor-grab items-center gap-1 rounded-full border border-input bg-background px-2.5 py-1 text-xs font-medium shadow-xs transition-colors hover:border-primary/50 hover:bg-accent active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-50',
                       pendingFieldPath === field.path && 'border-primary bg-primary/10',
+                      isFunction && 'font-mono',
                     )}
                   >
-                    <GripVertical className="size-3 text-muted-foreground" aria-hidden />
+                    {!isFunction ? <GripVertical className="size-3 text-muted-foreground" aria-hidden /> : null}
                     {field.label}
                     {field.internal ? <span className="text-[10px] text-muted-foreground">(internal)</span> : null}
                   </button>
-                ))}
+                  );
+                })}
               </div>
             </div>
           ))}
