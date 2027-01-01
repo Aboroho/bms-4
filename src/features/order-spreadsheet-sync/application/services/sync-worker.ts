@@ -709,15 +709,19 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
       const resolvable: Array<{ destination: DestinationRow; title: string }> = [];
       for (const destination of group) {
         // Defensive re-validation of the stored mapping (config may have
-        // been edited by hand in the database).
-        const templateErrors = destination.mappings.flatMap((m) => validateTemplate(m.template));
-        if (destination.mappings.length === 0 || templateErrors.length > 0) {
-          await failDestination(
-            destination,
-            { kind: 'PERMANENT', code: 'INVALID_MAPPING', message: 'This destination\u2019s column mapping is invalid. Edit the destination to fix it.' },
-            'UPDATE',
-          );
-          continue;
+        // been edited by hand in the database). Engine-managed destinations
+        // carry a row-generation configuration instead of flat mappings and
+        // are validated by the engine itself.
+        if (!isEngineDestination(destination)) {
+          const templateErrors = destination.mappings.flatMap((m) => validateTemplate(m.template));
+          if (destination.mappings.length === 0 || templateErrors.length > 0) {
+            await failDestination(
+              destination,
+              { kind: 'PERMANENT', code: 'INVALID_MAPPING', message: 'This destination\u2019s column mapping is invalid. Edit the destination to fix it.' },
+              'UPDATE',
+            );
+            continue;
+          }
         }
         const title = titleByWorksheetId.get(destination.worksheetId);
         if (!title) {

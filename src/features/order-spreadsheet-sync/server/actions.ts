@@ -17,6 +17,7 @@ import { countHistoricalOrders, triggerHistoricalSync } from '../application/com
 import { getSpreadsheetSyncManagerData, listManageableSpreadsheetStores } from '../application/queries/get-profile';
 import { getWorkbookWorksheets } from '../application/queries/get-worksheets';
 import { getOrderPreview } from '../application/queries/get-order-preview';
+import { previewEngineWorksheet } from '../application/queries/preview-engine-worksheet';
 import { getSpreadsheetSyncStatus, getSyncHistory } from '../application/queries/get-sync-history';
 import {
   historicalSyncSchema,
@@ -26,6 +27,8 @@ import {
   spreadsheetListSchema,
   retrySyncSchema,
   saveDestinationSchema,
+  enginePreviewSchema,
+  normalizeRowGenerationInput,
   setDestinationEnabledSchema,
   setProfileEnabledSchema,
   syncHistorySchema,
@@ -71,6 +74,12 @@ export const listConnectionSpreadsheetsAction = storeAction(
 export const getOrderPreviewAction = storeAction(
   { permissions: ['orders.spreadsheet.manage'], schema: orderPreviewSchema, module: 'orders', action: 'SPREADSHEET_PREVIEW', entityType: 'Order' },
   async ({ input, user }) => getOrderPreview(user, input),
+);
+
+export const previewEngineWorksheetAction = storeAction(
+  { permissions: ['orders.spreadsheet.manage'], schema: enginePreviewSchema, module: 'orders', action: 'SPREADSHEET_PREVIEW', entityType: 'Order' },
+  async ({ input, user }) =>
+    previewEngineWorksheet(user, { ...input, rowGeneration: normalizeRowGenerationInput(input.rowGeneration) }),
 );
 
 export const saveSpreadsheetDestinationAction = storeAction(

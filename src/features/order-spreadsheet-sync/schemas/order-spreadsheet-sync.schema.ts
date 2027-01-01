@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MAX_COLUMN_INDEX, MAX_MAPPINGS_PER_WORKSHEET } from '../domain/mapping-policy';
+import type { WorksheetRowGeneration } from '@/features/spreadsheet-automation/domain/worksheet-config';
 
 const storeId = z.string().trim().min(1, 'Select a store.').max(60);
 const connectionId = z.string().trim().min(1, 'Select a Google Sheets connection.').max(60);
@@ -9,7 +10,43 @@ export const mappingSchema = z.object({
   template: z.string().max(4000),
 });
 
-const mappings = z.array(mappingSchema).min(1).max(MAX_MAPPINGS_PER_WORKSHEET);
+export const rowTemplateSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/),
+  label: z.string().trim().min(1).max(80),
+  sourceKind: z.enum(['record', 'collection']),
+  collectionPath: z.string().trim().max(100).optional().nullable(),
+  unitExpression: z.string().max(600).optional().nullable(),
+  mappings: z.array(mappingSchema).max(MAX_MAPPINGS_PER_WORKSHEET),
+});
+
+export const rowGenerationSchema = z.object({
+  mode: z.enum(['RECORD', 'ITEMS', 'UNITS', 'CUSTOM']),
+  templates: z.array(rowTemplateSchema).min(1).max(10),
+});
+
+export type RowTemplateInput = z.infer<typeof rowTemplateSchema>;
+export type RowGenerationInput = z.infer<typeof rowGenerationSchema>;
+
+/**
+ * Converts the wire shape (sourceKind + collectionPath) into the engine's
+ * canonical row-generation configuration. Pure; shared by the save command
+ * and the preview query.
+ */
+export function normalizeRowGenerationInput(raw: RowGenerationInput): WorksheetRowGeneration {
+  return {
+    mode: raw.mode,
+    templates: raw.templates.map((template) => ({
+      id: template.id,
+      label: template.label,
+      source:
+        template.sourceKind === 'collection'
+          ? { kind: 'collection', path: template.collectionPath ?? '' }
+          : { kind: 'record' },
+      unitExpression: template.unitExpression && template.unitExpression.trim() !== '' ? template.unitExpression : null,
+      mappings: template.mappings,
+    })),
+  };
+}
 
 export const saveDestinationSchema = z.object({
   storeId,
@@ -20,7 +57,9 @@ export const saveDestinationSchema = z.object({
   headerRow: z.number().int().min(0).max(1_000_000),
   dataStartRow: z.number().int().min(1).max(1_000_000),
   matchingColumnIndex: z.number().int().min(0).max(MAX_COLUMN_INDEX),
-  mappings,
+  mappings: z.array(mappingSchema).max(MAX_MAPPINGS_PER_WORKSHEET),
+  keyColumnIndex: z.number().int().min(0).max(MAX_COLUMN_INDEX).optional().nullable(),
+  rowGeneration: rowGenerationSchema.optional().nullable(),
   isEnabled: z.boolean().optional(),
 });
 
@@ -87,4 +126,17 @@ export const orderPreviewSchema = z.object({
   orderId: z.string().trim().min(1).max(60),
   mappings: z.array(mappingSchema).max(MAX_MAPPINGS_PER_WORKSHEET),
   matchingColumnIndex: z.number().int().min(0).max(MAX_COLUMN_INDEX),
+});
+
+export const enginePreviewSchema = z.object({
+  storeId,
+  connectionId,
+  spreadsheetId: z.string().trim().min(1).max(200),
+  worksheetId: z.number().int(),
+  headerRow: z.number().int().min(0).max(1_000_000),
+  dataStartRow: z.number().int().min(1).max(1_000_000),
+  matchingColumnIndex: z.number().int().min(0).max(MAX_COLUMN_INDEX),
+  keyColumnIndex: z.number().int().min(0).max(MAX_COLUMN_INDEX),
+  rowGeneration: rowGenerationSchema,
+  sampleOrderId: z.string().trim().min(1).max(60).optional().nullable(),
 });

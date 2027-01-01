@@ -13,6 +13,13 @@ import {
   type SpreadsheetColumnMapping,
 } from '../../domain/mapping-policy';
 import { reviveParkedSpreadsheetSyncWork } from '../../infrastructure/sync-outbox';
+import {
+  validateWorksheetConfig,
+  type WorksheetPlanConfig,
+  type WorksheetRowGeneration,
+} from '@/features/spreadsheet-automation/domain/worksheet-config';
+import { normalizeRowGenerationInput, type RowGenerationInput } from '../../schemas/order-spreadsheet-sync.schema';
+import { ORDERS_SPREADSHEET_ADAPTER } from '../../domain/orders-adapter';
 
 const OWNERSHIP_MESSAGE =
   'That worksheet is already configured for another BMS store. A Google worksheet can belong to only one store \u2014 choose a different worksheet.';
@@ -31,6 +38,13 @@ export type SaveDestinationInput = {
   dataStartRow: number;
   matchingColumnIndex: number;
   mappings: SpreadsheetColumnMapping[];
+  /**
+   * Engine mode: the reserved hidden key column. Null/absent = legacy
+   * one-row-per-order mode (mappings only, unchanged behavior).
+   */
+  keyColumnIndex?: number | null;
+  /** Engine row-generation configuration (wire shape); required when keyColumnIndex is set. */
+  rowGeneration?: RowGenerationInput | null;
   /** Present when editing an existing destination. */
   destinationId?: string | null;
   isEnabled?: boolean;
@@ -71,14 +85,42 @@ export async function saveDestination(
   requireStorePermission(user, input.storeId, 'orders.spreadsheet.manage');
   await requireActiveStoreRow(input.storeId);
 
-  const mappingErrors = validateDestinationMapping({
-    mappings: input.mappings,
-    matchingColumnIndex: input.matchingColumnIndex,
-    headerRow: input.headerRow,
-    dataStartRow: input.dataStartRow,
-  });
-  if (mappingErrors.length > 0) {
-    throw new ValidationError(mappingErrors.join(' '));
+  const engineMode = input.keyColumnIndex != null;
+  let rowGenerationJson: WorksheetRowGeneration | null = null;
+  if (engineMode) {
+    // Engine mode: the worksheet configuration is validated against the
+    // module adapter (unknown fields/functions, loop context, matching
+    // column identity, duplicate columns, geometry, row bounds) BEFORE any
+    // write. The legacy per-mapping validation does not apply here.
+    const generation = input.rowGeneration;
+    if (!generation || !Array.isArray(generation.templates) || generation.templates.length === 0) {
+      throw new ValidationError('Add at least one row template before saving.');
+    }
+    const normalizedGeneration = normalizeRowGenerationInput(generation);
+    const planConfig: WorksheetPlanConfig = {
+      worksheetId: input.worksheetId,
+      worksheetTitle: '',
+      headerRow: input.headerRow,
+      dataStartRow: input.dataStartRow,
+      matchingColumnIndex: input.matchingColumnIndex,
+      keyColumnIndex: input.keyColumnIndex!,
+      rowGeneration: normalizedGeneration,
+    };
+    const issues = validateWorksheetConfig(planConfig, ORDERS_SPREADSHEET_ADAPTER);
+    if (issues.length > 0) {
+      throw new ValidationError(issues.join(' '));
+    }
+    rowGenerationJson = normalizedGeneration;
+  } else {
+    const mappingErrors = validateDestinationMapping({
+      mappings: input.mappings,
+      matchingColumnIndex: input.matchingColumnIndex,
+      headerRow: input.headerRow,
+      dataStartRow: input.dataStartRow,
+    });
+    if (mappingErrors.length > 0) {
+      throw new ValidationError(mappingErrors.join(' '));
+    }
   }
 
   const service =
@@ -133,6 +175,8 @@ export async function saveDestination(
             headerRow: true,
             dataStartRow: true,
             mappings: true,
+            keyColumnIndex: true,
+            rowGeneration: true,
             isEnabled: true,
           },
         })
@@ -149,7 +193,9 @@ export async function saveDestination(
       existing.worksheetId !== input.worksheetId ||
       existing.matchingColumnIndex !== input.matchingColumnIndex ||
       existing.headerRow !== input.headerRow ||
-      existing.dataStartRow !== input.dataStartRow;
+      existing.dataStartRow !== input.dataStartRow ||
+      (existing.keyColumnIndex ?? null) !== (input.keyColumnIndex ?? null) ||
+      JSON.stringify(existing.rowGeneration ?? null) !== JSON.stringify(rowGenerationJson);
 
     const data = {
       connectionId: input.connectionId,
@@ -161,6 +207,10 @@ export async function saveDestination(
       dataStartRow: input.dataStartRow,
       matchingColumnIndex: input.matchingColumnIndex,
       mappings: sortedMappings,
+      keyColumnIndex: input.keyColumnIndex ?? null,
+      rowGeneration: rowGenerationJson
+        ? (rowGenerationJson as Prisma.InputJsonValue)
+        : Prisma.JsonNull,
       isEnabled: input.isEnabled ?? existing?.isEnabled ?? true,
     };
 

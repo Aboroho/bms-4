@@ -154,6 +154,37 @@ function isBlankRow(row: WorksheetSnapshotRow, columns: number[]): boolean {
 
 const ENGINE_READ_ROW_LIMIT = 10_000;
 
+/**
+ * Reads the given columns of one worksheet from `dataStartRow` down as
+ * single-column ranges (one batchGet) and returns dense snapshot rows. Rows
+ * are NOT trimmed — callers decide how to treat trailing blanks. Bounded to
+ * ENGINE_READ_ROW_LIMIT grid rows.
+ */
+export async function readWorksheetColumns(
+  service: SpreadsheetService,
+  input: { spreadsheetId: string; worksheetTitle: string; columns: number[]; dataStartRow: number },
+): Promise<WorksheetSnapshotRow[]> {
+  const { spreadsheetId, worksheetTitle, columns, dataStartRow } = input;
+  const title = quotedTitle(worksheetTitle);
+  const sorted = [...new Set(columns)].sort((a, b) => a - b);
+  const results = await service.readRanges({
+    spreadsheetId,
+    ranges: sorted.map((column) => `${title}!${columnLetterFor(column)}${dataStartRow}:${columnLetterFor(column)}`),
+  });
+  const columnValues = results.map((result) => result.values.map((row) => row[0] ?? null));
+  const maxColumn = sorted[sorted.length - 1] ?? 0;
+  const spanLength = Math.min(ENGINE_READ_ROW_LIMIT, Math.max(0, ...columnValues.map((values) => values.length)));
+  const rows: WorksheetSnapshotRow[] = [];
+  for (let index = 0; index < spanLength; index += 1) {
+    const cells: (CellValue | null)[] = new Array(maxColumn + 1).fill(null);
+    sorted.forEach((column, columnIndex) => {
+      cells[column] = columnValues[columnIndex]?.[index] ?? null;
+    });
+    rows.push({ rowNumber: dataStartRow + index, cells });
+  }
+  return rows;
+}
+
 export async function syncDestinationWithEngine(input: {
   service: SpreadsheetService;
   spreadsheetId: string;
@@ -190,29 +221,15 @@ export async function syncDestinationWithEngine(input: {
     (a, b) => a - b,
   );
   const readColumns = [...new Set([...involvedColumns, keyColumnIndex])].sort((a, b) => a - b);
-  const maxColumn = readColumns[readColumns.length - 1] ?? 0;
 
   // 3. Read the current content of the involved columns: one narrow
   //    single-column range each, fetched with a single batchGet.
-  const readResults = await service.readRanges({
+  const snapshotRows = await readWorksheetColumns(service, {
     spreadsheetId,
-    ranges: readColumns.map(
-      (column) => `${title}!${columnLetterFor(column)}${dataStartRow}:${columnLetterFor(column)}`,
-    ),
+    worksheetTitle,
+    columns: readColumns,
+    dataStartRow,
   });
-  const columnValues = readResults.map((result) => result.values.map((row) => row[0] ?? null));
-  const spanLength = Math.min(
-    ENGINE_READ_ROW_LIMIT,
-    Math.max(0, ...columnValues.map((values) => values.length)),
-  );
-  const snapshotRows: WorksheetSnapshotRow[] = [];
-  for (let index = 0; index < spanLength; index += 1) {
-    const cells: (CellValue | null)[] = new Array(maxColumn + 1).fill(null);
-    readColumns.forEach((column, columnIndex) => {
-      cells[column] = columnValues[columnIndex]?.[index] ?? null;
-    });
-    snapshotRows.push({ rowNumber: dataStartRow + index, cells });
-  }
   // Reconciliation span: trailing fully-blank rows are ignored so the plan
   // never grows the sheet with rows below stale blanks. The RAW span is kept
   // for the claim and blank-adoption passes — a trailing blank row can be a
