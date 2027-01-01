@@ -10,14 +10,28 @@ export const mappingSchema = z.object({
   template: z.string().max(4000),
 });
 
-export const rowTemplateSchema = z.object({
-  id: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/),
-  label: z.string().trim().min(1).max(80),
-  sourceKind: z.enum(['record', 'collection']),
-  collectionPath: z.string().trim().max(100).optional().nullable(),
-  unitExpression: z.string().max(600).optional().nullable(),
-  mappings: z.array(mappingSchema).max(MAX_MAPPINGS_PER_WORKSHEET),
-});
+export const rowTemplateSchema = z
+  .object({
+    id: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]{0,39}$/),
+    label: z.string().trim().min(1).max(80),
+    // Canonical source shape — what the engine, the DB and the UI editor
+    // use end to end.
+    source: z
+      .discriminatedUnion('kind', [
+        z.object({ kind: z.literal('record') }),
+        z.object({ kind: z.literal('collection'), path: z.string().trim().min(1).max(100) }),
+      ])
+      .optional(),
+    // Legacy wire shape (sourceKind + collectionPath) — still accepted so
+    // callers built against the original contract keep working.
+    sourceKind: z.enum(['record', 'collection']).optional(),
+    collectionPath: z.string().trim().max(100).optional().nullable(),
+    unitExpression: z.string().max(600).optional().nullable(),
+    mappings: z.array(mappingSchema).max(MAX_MAPPINGS_PER_WORKSHEET),
+  })
+  .refine((template) => template.source !== undefined || template.sourceKind != null, {
+    message: 'Row template needs a source.',
+  });
 
 export const rowGenerationSchema = z.object({
   mode: z.enum(['RECORD', 'ITEMS', 'UNITS', 'CUSTOM']),
@@ -38,8 +52,12 @@ export function normalizeRowGenerationInput(raw: RowGenerationInput): WorksheetR
     templates: raw.templates.map((template) => ({
       id: template.id,
       label: template.label,
-      source:
-        template.sourceKind === 'collection'
+      // Canonical `source` passes through; the legacy wire shape converts.
+      source: template.source
+        ? template.source.kind === 'collection'
+          ? { kind: 'collection', path: template.source.path }
+          : { kind: 'record' }
+        : template.sourceKind === 'collection'
           ? { kind: 'collection', path: template.collectionPath ?? '' }
           : { kind: 'record' },
       unitExpression: template.unitExpression && template.unitExpression.trim() !== '' ? template.unitExpression : null,
