@@ -369,3 +369,91 @@ describe('edit items modal and image previews', () => {
     expect(within(bagLine).queryByRole('button', { name: /Preview image/ })).toBeNull();
   });
 });
+
+describe('SKU → base-product navigation', () => {
+  function withProductLinks(overrides: { canViewProducts?: boolean; productHrefByLineId?: Record<string, string> } = {}) {
+    const props = tabProps();
+    return {
+      ...props,
+      canViewProducts: overrides.canViewProducts ?? true,
+      productHrefByLineId: overrides.productHrefByLineId ?? {
+        // Both lines are variants of DIFFERENT products; a third line sharing
+        // the shoe's product id would land on the same page.
+        'line-1': '/products/prod-shoe',
+        'line-2': '/products/prod-bag',
+        'prev-line-1': '/products/prod-bag',
+        'created-link-1': '/products/prod-shoe',
+      },
+    };
+  }
+
+  it('links the line SKU to its base product with the canonical product route', () => {
+    renderTab(withProductLinks());
+    const shoeSku = screen.getAllByText('SHOE-RED-42')[0]!;
+    expect(shoeSku.closest('a')).toHaveAttribute('href', '/products/prod-shoe');
+    // The SKU text and its mono/semibold presentation stay intact — only the
+    // link treatment is added.
+    expect(shoeSku).toHaveTextContent('SHOE-RED-42');
+    expect(shoeSku.className).toContain('font-mono');
+    expect(shoeSku.className).toContain('font-semibold');
+    expect(shoeSku.className).toContain('hover:underline');
+    expect(shoeSku.className).toContain('hover:text-primary');
+    expect(shoeSku.className).toContain('focus-visible:ring-2');
+  });
+
+  it('a variant SKU navigates to the PARENT product — every line of the same product shares one destination', () => {
+    const props = withProductLinks();
+    props.productHrefByLineId = {
+      ...props.productHrefByLineId,
+      // A second line of the SAME base product (another variant or a split line).
+      'line-3': '/products/prod-shoe',
+    };
+    props.order.lines = [
+      ...props.order.lines,
+      { ...props.order.lines[0], id: 'line-3', sku: 'SHOE-RED-40', variantLabel: 'Red · 40', splitFromPosition: null },
+    ];
+    renderTab(props);
+    const shoeLinks = screen.getAllByText('SHOE-RED-42').concat(screen.getAllByText('SHOE-RED-40'))
+      .map((node) => node.closest('a'))
+      .filter((link): link is HTMLAnchorElement => link !== null)
+      .map((link) => link.getAttribute('href'));
+    expect(shoeLinks).toContain('/products/prod-shoe');
+    expect(new Set(shoeLinks)).toEqual(new Set(['/products/prod-shoe']));
+    // The bag variant navigates to its own product, not the shoe's.
+    const bagSku = screen.getAllByText('BAG-BLK-01')[0]!;
+    expect(bagSku.closest('a')).toHaveAttribute('href', '/products/prod-bag');
+  });
+
+  it('users without product-view permission get plain-text SKUs, never a misleading link', () => {
+    renderTab(withProductLinks({ canViewProducts: false }));
+    for (const sku of screen.getAllByText('SHOE-RED-42')) {
+      expect(sku.closest('a')).toBeNull();
+    }
+    for (const sku of screen.getAllByText('BAG-BLK-01')) {
+      expect(sku.closest('a')).toBeNull();
+    }
+    expect(screen.queryByRole('link', { name: /SHOE-RED-42/ })).toBeNull();
+  });
+
+  it('links only where the base-product relationship is available (current-order lines)', () => {
+    renderTab(withProductLinks());
+    const section = screen.getByTestId('exchange-relationship');
+    // Current-order lines in the exchange blocks carry the link…
+    const linked = within(section).getAllByRole('link', { name: 'BAG-BLK-01' });
+    expect(linked.length).toBeGreaterThan(0);
+    expect(linked[0]).toHaveAttribute('href', '/products/prod-bag');
+    expect(within(section).getByRole('link', { name: 'SHOE-RED-42' })).toHaveAttribute('href', '/products/prod-shoe');
+    // …while historical lines of OTHER orders (no relationship in this read
+    // model) stay plain text.
+    const unlinked = within(section).getAllByText('SHOE-RED-42').filter((node) => node.closest('a') === null);
+    expect(unlinked.length).toBeGreaterThan(0);
+  });
+
+  it('omitting the map entirely (older callers) keeps every SKU plain text', () => {
+    const props = withProductLinks();
+    delete (props as { productHrefByLineId?: Record<string, string> }).productHrefByLineId;
+    renderTab(props);
+    expect(screen.queryByRole('link', { name: /SHOE-RED-42/ })).toBeNull();
+    expect(screen.getAllByText('SHOE-RED-42').length).toBeGreaterThan(0);
+  });
+});
