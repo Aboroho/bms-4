@@ -379,7 +379,10 @@ export function DestinationEditor(props: {
         headerRow,
         dataStartRow,
         matchingColumnIndex,
-        mappings,
+        // Engine destinations persist no legacy per-column mappings — the
+        // row-generation templates own every cell. Keeping the stale legacy
+        // list would resurface dead templates if the mode is switched back.
+        mappings: engineMode ? [] : mappings,
         keyColumnIndex: engineMode ? keyColumnIndex : null,
         rowGeneration: engineMode ? rowGeneration : null,
         isEnabled: initial?.isEnabled ?? true,
@@ -584,6 +587,15 @@ export function DestinationEditor(props: {
             </div>
           </div>
 
+          {/* Mode picker — always visible. RECORD (= null) keeps the
+              legacy per-column editor; any row mode swaps it for the
+              template editor + key column + engine preview. */}
+          <RowGenerationEditor
+            matchingColumnIndex={matchingColumnIndex}
+            rowGeneration={rowGeneration}
+            onChange={setRowGeneration}
+            headers={columns.map((column) => column.header)}
+          />
           {engineMode ? (
             <div className="space-y-3">
               <div className="space-y-1.5">
@@ -613,12 +625,6 @@ export function DestinationEditor(props: {
                   else may live there.
                 </p>
               </div>
-              <RowGenerationEditor
-                matchingColumnIndex={matchingColumnIndex}
-                rowGeneration={rowGeneration}
-                onChange={setRowGeneration}
-                headers={columns.map((column) => column.header)}
-              />
               {selected && keyColumnIndex !== null && connectionId ? (
                 <EnginePreviewPanel
                   storeId={storeId}

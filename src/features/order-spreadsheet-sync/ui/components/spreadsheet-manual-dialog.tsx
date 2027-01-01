@@ -96,7 +96,7 @@ export function SpreadsheetManualDialog(props: { storeName?: string }) {
         title="Spreadsheet sync guide"
         description="How order syncing works, what each setting does, and what BMS never touches."
         desktopClassName="h-[92dvh] max-h-[92dvh] w-[92vw] max-w-[92vw] sm:max-w-3xl"
-        mobileDefaultHeight={0.94}
+        mobileDefaultHeight={0.8}
       >
         <div ref={scrollRef} className="space-y-6 text-sm" data-testid="spreadsheet-manual">
           <Section id="getting-started" title="Getting started">
