@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/button';
 import { ReceiveForm } from '@/features/purchases/ui/components//receive-form';
 import { getPurchaseDetail } from '@/features/purchases/server';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
+import { availableToDraftOf } from '@/features/purchases/shared';
 import { toDateInputValue } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 import { can, requirePermission } from '@/lib/auth/authorize';
@@ -25,10 +26,12 @@ export async function generateMetadata({ params }: { params: Promise<{ id: strin
 }
 
 /**
- * Dedicated receiving page (policy §3.2). A purchase can arrive in several
- * shipments, so this is a workspace to revisit: every line shows ordered,
- * already received, lost and remaining, and the receipt moves units from In air
- * to the purchase's own store in one transaction. There is no store picker.
+ * Dedicated receiving page (policy §3.2) — stage 1 of the receipt lifecycle.
+ * A purchase can arrive in several shipments, so this is a workspace to
+ * revisit: every line shows ordered, confirmed received, lost, draft-reserved
+ * and the quantity still receivable, and saving creates a DRAFT receipt in the
+ * purchase's own store. Confirming the draft on the purchase page is what
+ * moves the units from In air into Available. There is no store picker.
  */
 export default async function ReceivePurchasePage({ params }: { params: Promise<{ id: string }> }) {
   const user = await requirePermission('purchases.receive');
@@ -41,13 +44,32 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
 
   const showCosts = user.isSuperAdmin || can(user, 'costs.view');
   const vendorName = purchase.vendor?.name ?? purchase.vendorName ?? 'the vendor';
-  const anyPending = purchase.lines.some((line) => line.orderedQuantity - line.receivedQuantity - line.lostQuantity > 0);
+
+  // Active draft receipts reserve part of the remaining receivable quantity —
+  // the same calculation the receiving command validates with.
+  const draftReserved = new Map<string, number>();
+  for (const receipt of purchase.receipts) {
+    if (receipt.deletedAt || receipt.confirmedAt) continue;
+    for (const line of receipt.lines) {
+      if (line.deletedAt || line.quantity <= 0) continue;
+      draftReserved.set(line.purchaseLineId, (draftReserved.get(line.purchaseLineId) ?? 0) + line.quantity);
+    }
+  }
+  const receivableLines = purchase.lines.map((line) => {
+    const draftReservedQuantity = draftReserved.get(line.id) ?? 0;
+    return {
+      line,
+      draftReservedQuantity,
+      receivableQuantity: Math.max(availableToDraftOf(line, draftReservedQuantity), 0),
+    };
+  });
+  const anyReceivable = receivableLines.some((entry) => entry.receivableQuantity > 0);
 
   return (
     <div className="space-y-5">
       <PageHeader
         title={`Receive ${purchase.code}`}
-        description={`Record what actually arrived from ${vendorName}. Units move out of In air and into ${purchase.store.name}.`}
+        description={`Record what actually arrived from ${vendorName}. The receipt is saved as a draft; confirming it moves the units from In air into ${purchase.store.name}.`}
         breadcrumbs={[
           { label: 'Purchases', href: '/purchases' },
           { label: purchase.code, href: `/purchases/${purchase.id}` },
@@ -65,19 +87,19 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
         }
       />
 
-      {!anyPending ? (
+      {!anyReceivable ? (
         <p className="rounded-lg border bg-muted/30 p-4 text-sm text-muted-foreground">
-          Every line has been received or written off. Complete the purchase from its detail page to close it.
+          Every line has been received, written off, or is already reserved by draft receipts awaiting confirmation.
+          Confirm those drafts on the purchase page, or complete the purchase there.
         </p>
       ) : (
         <ReceiveForm
           purchaseId={purchase.id}
-          purchaseCode={purchase.code}
           vendorName={vendorName}
           storeName={purchase.store.name}
           showCosts={showCosts}
           receivedAtDefault={toDateInputValue(new Date())}
-          lines={purchase.lines.map((line) => ({
+          lines={receivableLines.map(({ line, draftReservedQuantity, receivableQuantity }) => ({
             id: line.id,
             productId: line.stockItem.productId,
             snapshotSku: line.snapshotSku,
@@ -97,7 +119,13 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
             chips: line.stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
             quantity: line.orderedQuantity,
             receivedQuantity: line.receivedQuantity,
-            reportedUnitCost: showCosts && line.unitCost !== null ? String(line.unitCost) : null,
+            lostQuantity: line.lostQuantity,
+            draftReservedQuantity,
+            receivableQuantity,
+            // A non-null purchase-order cost is THE cost: shown read-only. A
+            // null cost is entered here by a cost-visible user.
+            lockedUnitCost: showCosts && line.unitCost !== null ? String(line.unitCost) : null,
+            reportedUnitCost: null,
           }))}
         />
       )}

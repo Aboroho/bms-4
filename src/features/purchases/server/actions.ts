@@ -6,6 +6,7 @@ import { revalidatePath } from 'next/cache';
 import {
   cancelPurchaseSchema,
   completePurchaseSchema,
+  confirmPurchaseReceiptSchema,
   correctReceiptSchema,
   deletePurchaseReceiptSchema,
   editPurchaseReceiptSchema,
@@ -20,7 +21,7 @@ import { cancelPurchase, completePurchase } from '@/features/purchases/applicati
 import { correctPurchaseReceipt, deletePurchaseReceipt, editPurchaseReceipt, recordExtraReceived } from '@/features/purchases/application/commands/receipt-corrections';
 import { createPurchase } from '@/features/purchases/application/commands/create-purchase';
 import { editPurchase, updatePurchase, updatePurchaseEdit } from '@/features/purchases/application/commands/update-purchase';
-import { receivePurchase } from '@/features/purchases/application/commands/receive-purchase';
+import { confirmPurchaseReceipt, receivePurchase } from '@/features/purchases/application/commands/receive-purchase';
 import { resourceStoreAction, storeAction } from '@/lib/action-guard';
 import { prisma } from '@/lib/db';
 
@@ -49,6 +50,7 @@ export const updatePurchaseAction = resourceStoreAction({ permissions: ['purchas
   },
 );
 
+/** Stage 1: saving a receipt creates a DRAFT — no stock moves until confirmation. */
 export const receivePurchaseAction = resourceStoreAction({ permissions: ['purchases.receive'], schema: receivePurchaseSchema, module: 'purchases', action: 'RECEIVE', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await receivePurchase(user, input);
@@ -147,7 +149,7 @@ export const correctReceiptAction = resourceStoreAction({ permissions: ['purchas
   },
 );
 
-/** Item edits preserve receipt costs and append ledger movements/reversals. */
+/** Item edits of a DRAFT receipt: no ledger effect; a confirmed receipt is refused. */
 export const editPurchaseReceiptAction = resourceStoreAction({ permissions: ['purchases.receive'], schema: editPurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_ITEMS_EDIT', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await editPurchaseReceipt(user, input);
@@ -159,7 +161,22 @@ export const editPurchaseReceiptAction = resourceStoreAction({ permissions: ['pu
   },
 );
 
-/** Soft-deletes a receipt and compensates its active movements atomically. */
+/**
+ * Stage 2: confirming a draft receipt posts its inventory movements and
+ * received quantities atomically, then the receipt is immutable.
+ */
+export const confirmPurchaseReceiptAction = resourceStoreAction({ permissions: ['purchases.receive'], schema: confirmPurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_CONFIRM', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
+  async ({ input, user }) => {
+    const result = await confirmPurchaseReceipt(user, input);
+    revalidatePath('/purchases');
+    revalidatePath(`/purchases/${input.purchaseId}`);
+    revalidatePath('/inventory');
+    revalidatePath('/products');
+    return result;
+  },
+);
+
+/** Soft-deletes a DRAFT receipt; a draft never moved stock, so nothing is reversed. */
 export const deletePurchaseReceiptAction = resourceStoreAction({ permissions: ['purchases.receive'], schema: deletePurchaseReceiptSchema, module: 'purchases', action: 'RECEIPT_DELETE', entityType: 'Purchase', resourceStoreFromInput: purchaseStoreFromInput },
   async ({ input, user }) => {
     const result = await deletePurchaseReceipt(user, input);

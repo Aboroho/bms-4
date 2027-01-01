@@ -2,13 +2,13 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { Pencil, Save, Trash2, X } from 'lucide-react';
+import { BadgeCheck, Pencil, Save, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { ConfirmDialog } from '@/components/shared/confirm-dialog';
-import { deletePurchaseReceiptAction, editPurchaseReceiptAction } from '@/features/purchases/server/actions';
+import { confirmPurchaseReceiptAction, deletePurchaseReceiptAction, editPurchaseReceiptAction } from '@/features/purchases/server/actions';
 
 type ReceiptPurchaseLine = {
   id: string;
@@ -17,6 +17,11 @@ type ReceiptPurchaseLine = {
   orderedQuantity: number;
   receivedQuantity: number;
   lostQuantity: number;
+  /** Units this line already has on active draft receipts. */
+  draftReservedQuantity: number;
+  /** ordered − confirmed received − lost − draft-reserved, from the server. */
+  receivableQuantity: number;
+  /** The purchase-order cost snapshot when the line carries one (fixed). */
   unitCost: string | null;
 };
 
@@ -28,6 +33,11 @@ type ReceiptItem = {
   deletedAt: Date | null;
 };
 
+/**
+ * Edits one DRAFT receipt's items. Quantities are validated against the same
+ * available-to-draft quantity the server enforces, and a line's unit cost is
+ * editable only when the purchase line carries no purchase-order cost.
+ */
 export function ReceiptItemEditor({
   purchaseId,
   receiptId,
@@ -57,13 +67,12 @@ export function ReceiptItemEditor({
   const createInitialValues = React.useCallback(
     () => Object.fromEntries(purchaseLines.map((line) => {
       const existing = existingByLine.get(line.id);
-      const historical = historyByLine.get(line.id);
       return [line.id, {
         quantity: existing ? String(existing.quantity) : '0',
-        unitCost: historical?.unitCost ?? line.unitCost ?? '',
+        unitCost: existing?.unitCost || (line.unitCost ?? ''),
       }];
     })),
-    [purchaseLines, existingByLine, historyByLine],
+    [purchaseLines, existingByLine],
   );
   const [values, setValues] = React.useState<Record<string, { quantity: string; unitCost: string }>>(createInitialValues);
 
@@ -96,17 +105,21 @@ export function ReceiptItemEditor({
       .map((line) => {
         const entry = values[line.id] ?? { quantity: '0', unitCost: line.unitCost ?? '' };
         const quantity = Number(entry.quantity);
+        const onDraft = historyByLine.has(line.id);
+        // A line without a purchase-order cost may carry a cost; a line with
+        // one sends nothing — the stored purchase-order cost always wins.
+        const costAllowed = !onDraft && showCosts && line.unitCost === null && entry.unitCost !== '';
         return quantity > 0
           ? {
               purchaseLineId: line.id,
               quantity,
-              ...(!historyByLine.has(line.id) && showCosts && entry.unitCost !== '' ? { unitCost: entry.unitCost } : {}),
+              ...(costAllowed ? { unitCost: entry.unitCost } : {}),
             }
           : null;
       })
       .filter((line): line is NonNullable<typeof line> => line !== null);
     if (lines.length === 0) {
-      setError('Keep at least one item. Use Remove receipt to remove the whole receipt.');
+      setError('Keep at least one item. Use Remove draft to remove the whole receipt.');
       return;
     }
 
@@ -119,7 +132,7 @@ export function ReceiptItemEditor({
         idempotencyKey: `receipt-edit-${receiptId}-${Date.now()}`,
       });
       if (result.ok) {
-        toast.success(`Receipt ${receiptCode} updated · ${result.data.changedLines} item(s) changed.`);
+        toast.success(`Draft ${receiptCode} updated · ${result.data.changedLines} item(s) changed.`);
         setOpen(false);
         setReason('');
         router.refresh();
@@ -132,20 +145,25 @@ export function ReceiptItemEditor({
   return (
     <form onSubmit={submit} className="space-y-3 border-t bg-muted/20 p-3">
       <p className="text-xs text-muted-foreground">
-        Set an item to zero to remove it from this receipt. Added quantities cannot exceed the purchase line&apos;s Pending amount. Existing receipt costs are historical.
+        This receipt is still a draft — editing it moves no stock. Set an item to zero to remove it from the draft.
+        Added quantities cannot exceed what is still receivable on the purchase line (other drafts count too). Items
+        with a purchase-order cost keep that cost.
       </p>
       <div className="space-y-2">
         {purchaseLines.map((line) => {
           const entry = values[line.id] ?? { quantity: '0', unitCost: line.unitCost ?? '' };
           const existing = existingByLine.get(line.id);
-          const historical = historyByLine.get(line.id);
-          const pendingQuantity = line.orderedQuantity - line.receivedQuantity - line.lostQuantity;
-          const max = (existing?.quantity ?? 0) + Math.max(0, pendingQuantity);
+          // Available to this draft = the purchase's receivable quantity plus
+          // whatever this draft already reserves on the line.
+          const max = (existing?.quantity ?? 0) + Math.max(0, line.receivableQuantity);
           return (
             <div key={line.id} className="grid gap-2 rounded-md border bg-background p-2 sm:grid-cols-[minmax(0,1fr)_7rem_9rem] sm:items-center">
               <div className="min-w-0">
                 <p className="truncate text-sm">{line.title}</p>
-                <p className="font-mono text-xs text-muted-foreground">{line.sku} · received {line.receivedQuantity} · pending {pendingQuantity}</p>
+                <p className="font-mono text-xs text-muted-foreground">
+                  {line.sku} · confirmed {line.receivedQuantity} · receivable {line.receivableQuantity}
+                  {line.draftReservedQuantity > 0 ? ` · in draft ${line.draftReservedQuantity}` : ''}
+                </p>
               </div>
               <div className="space-y-1">
                 <Label className="text-xs" htmlFor={`receipt-qty-${receiptId}-${line.id}`}>Quantity</Label>
@@ -165,11 +183,13 @@ export function ReceiptItemEditor({
               </div>
               {showCosts ? (
                 <div className="space-y-1">
-                  <Label className="text-xs" htmlFor={`receipt-cost-${receiptId}-${line.id}`}>Unit cost</Label>
+                  <Label className="text-xs" htmlFor={`receipt-cost-${receiptId}-${line.id}`}>
+                    {line.unitCost !== null ? 'Unit cost (PO)' : 'Unit cost'}
+                  </Label>
                   <Input
                     id={`receipt-cost-${receiptId}-${line.id}`}
                     value={entry.unitCost}
-                    disabled={pending || Boolean(historical)}
+                    disabled={pending || line.unitCost !== null}
                     onChange={(event) => setValues((current) => ({
                       ...current,
                       [line.id]: { ...entry, unitCost: event.target.value },
@@ -206,6 +226,7 @@ export function ReceiptItemEditor({
   );
 }
 
+/** Deletes a DRAFT receipt: no stock has moved, so nothing is reversed. */
 export function DeleteReceiptButton({
   purchaseId,
   receiptId,
@@ -222,15 +243,15 @@ export function DeleteReceiptButton({
   return (
     <>
       <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => setOpen(true)}>
-        <Trash2 className="size-4" /> Remove receipt
+        <Trash2 className="size-4" /> Remove draft
       </Button>
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={`Remove ${receiptCode}?`}
-        description="This keeps the receipt and its movement history, but removes it from active received quantities. Its active stock quantities will be reversed."
-        effects={<p className="text-xs">The action fails without changing anything if the store no longer has enough Available stock to reverse this receipt.</p>}
-        confirmLabel="Remove receipt"
+        title={`Remove draft ${receiptCode}?`}
+        description="The draft receipt is kept as audit history but removed from this purchase. It never moved stock, so no balance changes and no quantity is reversed. The purchase keeps its receipt history and cannot be cancelled afterwards."
+        effects={<p className="text-xs">Receiving the units later means creating a fresh draft.</p>}
+        confirmLabel="Remove draft"
         requireReason
         reasonLabel="Reason for removal"
         loading={pending}
@@ -243,7 +264,73 @@ export function DeleteReceiptButton({
               idempotencyKey: `receipt-delete-${receiptId}-${Date.now()}`,
             });
             if (result.ok) {
-              toast.success(result.data.alreadyDeleted ? 'Receipt was already removed.' : `Receipt ${receiptCode} removed.`);
+              toast.success(result.data.alreadyDeleted ? 'Receipt was already removed.' : `Draft ${receiptCode} removed.`);
+              setOpen(false);
+              router.refresh();
+            } else {
+              toast.error(result.error);
+            }
+          })
+        }
+      />
+    </>
+  );
+}
+
+/**
+ * Stage 2: confirms a DRAFT receipt. Confirmation posts the receipt's
+ * inventory movements (In air → Available, or Null → Available for extra
+ * received), increments the received quantities and makes the receipt
+ * immutable. The action is refused server-side for anything that is not an
+ * active draft of an open purchase.
+ */
+export function ConfirmReceiptButton({
+  purchaseId,
+  receiptId,
+  receiptCode,
+  unitCount,
+  hasExtra,
+}: {
+  purchaseId: string;
+  receiptId: string;
+  receiptCode: string;
+  unitCount: number;
+  hasExtra: boolean;
+}) {
+  const router = useRouter();
+  const [open, setOpen] = React.useState(false);
+  const [pending, startTransition] = React.useTransition();
+
+  return (
+    <>
+      <Button variant="outline" size="sm" onClick={() => setOpen(true)}>
+        <BadgeCheck className="size-4" /> Confirm receipt
+      </Button>
+      <ConfirmDialog
+        open={open}
+        onOpenChange={setOpen}
+        title={`Confirm ${receiptCode}?`}
+        description={`Confirms the ${unitCount} received unit(s) on this receipt and makes them immutable.`}
+        effects={
+          <ul className="list-disc space-y-1 pl-4 text-xs">
+            <li>{hasExtra ? 'Extra units move from Null into Available.' : 'Units move from In air into Available stock.'}</li>
+            <li>The purchase line&rsquo;s received quantities increase now.</li>
+            <li>The receipt becomes immutable — no edits or deletion afterwards.</li>
+          </ul>
+        }
+        confirmLabel="Confirm receipt"
+        cancelLabel="Keep as draft"
+        tone="default"
+        loading={pending}
+        onConfirm={() =>
+          startTransition(async () => {
+            const result = await confirmPurchaseReceiptAction({
+              purchaseId,
+              receiptId,
+              idempotencyKey: `receipt-confirm-${receiptId}-${Date.now()}`,
+            });
+            if (result.ok) {
+              toast.success(`Receipt ${result.data.code} confirmed · stock updated.`);
               setOpen(false);
               router.refresh();
             } else {

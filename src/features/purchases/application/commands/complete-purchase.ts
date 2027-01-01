@@ -9,6 +9,7 @@ import type { MovementInput } from '@/features/inventory/shared';
 
 import { pendingOf } from '../../domain/purchase-rules';
 import { lockPurchaseRow } from './update-purchase';
+import { purchaseHasReceiptHistory } from './receipt-corrections-shared';
 import { PURCHASE_MOVEMENT_SELECT, PurchaseMovement, reversalInput } from './receipt-corrections';
 import { ensurePurchaseInAir } from './receive-purchase';
 import { canInStore } from '@/lib/auth/authorize';
@@ -42,6 +43,21 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
       await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.complete');
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
       return { lost: 0, alreadyComplete: true };
+    }
+
+    /*
+     * Completion writes every still-pending unit off as Lost in air. While an
+     * active draft receipt is awaiting confirmation those units are promised,
+     * not abandoned: completing now would write them off AND let the draft
+     * later confirm into stock that no longer exists. The user confirms or
+     * deletes the drafts first; completion never does it for them.
+     */
+    const draftReceipts = await tx.purchaseReceipt.count({ where: { purchaseId: purchase.id, deletedAt: null, confirmedAt: null } });
+    if (draftReceipts > 0) {
+      throw new DomainError(
+        `This purchase has ${draftReceipts} draft receipt(s) awaiting confirmation. Confirm or remove them before completing.`,
+        'PURCHASE_HAS_DRAFT_RECEIPTS',
+      );
     }
 
     await ensurePurchaseInAir(tx, purchase);
@@ -94,15 +110,14 @@ export async function completePurchase(user: SessionUser, input: { purchaseId: s
 }
 
 /**
- * Cancels an open purchase (§3.7).
+ * Cancels an open purchase (§3.7) that has NEVER had receipt history.
  *
- * Every stock movement the purchase ever wrote is reversed, in the policy's
- * order: extra received, prior receipt corrections, received and lost units,
- * then the remaining In air.
- * The document, its receipts and its history stay; nothing is deleted. The
- * cancellation is refused when Available no longer holds the units the reversal
- * would take back (they were sold), because a source bucket may never go
- * negative (§6).
+ * A purchase with any receipt record — draft, confirmed or soft-deleted — or
+ * any recorded received/extra quantity is refused outright
+ * (PURCHASE_HAS_RECEIPT_HISTORY); its received stock is never reversed to make
+ * cancelling possible. For an untouched purchase every ordered unit is still
+ * In air, so cancellation takes the order back out of In air to Null. The
+ * document and any history stay; nothing is deleted.
  */
 export async function cancelPurchase(user: SessionUser, input: { purchaseId: string; reason: string; idempotencyKey?: string | null }): Promise<{ reversed: number }> {
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
@@ -126,6 +141,21 @@ export async function cancelPurchase(user: SessionUser, input: { purchaseId: str
       await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.cancel');
       if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: purchase.id } });
       return { reversed: 0 };
+    }
+
+    /*
+     * ANY receipt history makes a purchase uncancellable: an active draft, a
+     * confirmed receipt, a soft-deleted receipt, or recorded received/extra
+     * quantities — creating the first draft starts the history, and deleting
+     * a draft never erases it. The check runs inside the locked transaction
+     * before any reversal is planned, so a refused cancellation changes
+     * nothing; the command never un-receives stock to make cancelling work.
+     */
+    if (await purchaseHasReceiptHistory(tx, purchase.id)) {
+      throw new DomainError(
+        'This purchase has receipt history (a receipt — draft or confirmed — or recorded received quantities) and can no longer be cancelled.',
+        'PURCHASE_HAS_RECEIPT_HISTORY',
+      );
     }
 
     const movements = await tx.inventoryMovement.findMany({

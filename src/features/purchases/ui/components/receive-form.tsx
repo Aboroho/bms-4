@@ -8,7 +8,7 @@ import {
   AlertTriangle,
   ChevronDown,
   ChevronRight,
-  PackageCheck,
+  ClipboardCheck,
   PackageSearch,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -29,8 +29,21 @@ type ReceivableLine = {
   snapshotVariantLabel: string | null;
   imageUrl: string | null;
   chips: string[];
+  /** Ordered quantity. */
   quantity: number;
+  /** CONFIRMED received so far. */
   receivedQuantity: number;
+  /** Written off as lost in air. */
+  lostQuantity: number;
+  /** Units held by active draft receipts (including this none yet). */
+  draftReservedQuantity: number;
+  /**
+   * Available to draft now: ordered − confirmed received − lost − draft
+   * reservations — the exact quantity the server validates against.
+   */
+  receivableQuantity: number;
+  /** The purchase-order cost snapshot when the line carries one (fixed). */
+  lockedUnitCost: string | null;
   reportedUnitCost: string | null;
 };
 
@@ -42,20 +55,21 @@ type ReceivableProduct = {
 };
 
 /**
- * Full-page receiving workspace (spec 5.5).
+ * Full-page receiving workspace — stage 1 of the receipt lifecycle.
  *
  * A purchase can arrive in several shipments, so this page is built to be
- * revisited: each line shows ordered / already received / remaining, defaults
- * the quantity to the remainder, and lets staff record what actually arrived
- * plus what it actually cost. The receiving store is the purchase's own store
- * and is not a choice (policy §3.2); quantity beyond Pending is extra received
- * and is recorded from the purchase page instead (policy §3.3.2). Nothing is
- * written until the whole form is submitted, so a half-filled page is safe to
- * abandon.
+ * revisited: each line shows ordered / confirmed received / lost / draft-
+ * reserved, defaults the quantity to what is still receivable, and lets a
+ * cost-visible user record the actual unit cost when the purchase line carries
+ * none. Saving creates a DRAFT receipt: nothing moves in the warehouse until
+ * the receipt is explicitly confirmed on the purchase page. The receiving
+ * store is the purchase's own store and is not a choice (policy §3.2);
+ * quantity beyond what is receivable is extra received and is recorded from
+ * the purchase page instead (policy §3.3.2). Nothing is written until the
+ * whole form is submitted, so a half-filled page is safe to abandon.
  */
 export function ReceiveForm({
   purchaseId,
-  purchaseCode,
   vendorName,
   storeName,
   lines,
@@ -63,7 +77,6 @@ export function ReceiveForm({
   receivedAtDefault,
 }: {
   purchaseId: string;
-  purchaseCode: string;
   vendorName: string;
   storeName: string;
   lines: ReceivableLine[];
@@ -75,6 +88,8 @@ export function ReceiveForm({
   const [note, setNote] = React.useState("");
   const [receivedAt, setReceivedAt] = React.useState(receivedAtDefault);
   const [error, setError] = React.useState<string | null>(null);
+  const [bulkCost, setBulkCost] = React.useState("");
+  const [bulkCostError, setBulkCostError] = React.useState<string | null>(null);
   // Receiving mirrors the purchase: base products first, variants on expand.
   const grouped = React.useMemo<ReceivableProduct[]>(() => {
     const map = new Map<string, ReceivableProduct>();
@@ -104,8 +119,9 @@ export function ReceiveForm({
       lines.map((line) => [
         line.id,
         {
-          quantity: String(Math.max(line.quantity - line.receivedQuantity, 0)),
-          cost: line.reportedUnitCost ?? "",
+          quantity: String(Math.max(line.receivableQuantity, 0)),
+          // The purchase-order cost is the cost; nothing else may fill it.
+          cost: line.lockedUnitCost ?? line.reportedUnitCost ?? "",
         },
       ]),
     ),
@@ -114,7 +130,7 @@ export function ReceiveForm({
   const rows = lines.map((line) => {
     const entry = entries[line.id] ?? { quantity: "0", cost: "" };
     const requested = Number(entry.quantity) || 0;
-    const remaining = line.quantity - line.receivedQuantity;
+    const remaining = line.receivableQuantity;
     return {
       ...line,
       remaining,
@@ -122,7 +138,10 @@ export function ReceiveForm({
       over: Math.max(0, requested - remaining),
       cost: entry.cost,
       costError:
-        showCosts && entry.cost !== "" && !/^\d+(\.\d{1,2})?$/.test(entry.cost),
+        showCosts &&
+        !line.lockedUnitCost &&
+        entry.cost !== "" &&
+        !/^\d+(\.\d{1,2})?$/.test(entry.cost),
     };
   });
 
@@ -158,13 +177,35 @@ export function ReceiveForm({
           line.id,
           {
             ...(current[line.id] ?? { quantity: "0", cost: "" }),
-            quantity: String(
-              Math.max(line.quantity - line.receivedQuantity, 0),
-            ),
+            quantity: String(Math.max(line.receivableQuantity, 0)),
           },
         ]),
       ),
     );
+
+  /*
+   * Bulk cost: fills every line currently being received that has no
+   * purchase-order cost. Lines with a purchase-order cost keep their stored
+   * value — the server enforces that precedence regardless of what the browser
+   * sends — and the goods value recalculates from the individual entries.
+   */
+  const applyBulkCost = () => {
+    setBulkCostError(null);
+    const value = bulkCost.trim();
+    if (value === "" || !/^\d+(\.\d{1,2})?$/.test(value)) {
+      setBulkCostError("Enter a valid amount like 1234.50.");
+      return;
+    }
+    const eligible = rows.filter((row) => !row.lockedUnitCost);
+    if (eligible.length === 0) {
+      setBulkCostError("Every item already carries the purchase-order cost.");
+      return;
+    }
+    setEntries((current) => ({
+      ...current,
+      ...Object.fromEntries(eligible.map((row) => [row.id, { ...(current[row.id] ?? { quantity: "0", cost: "" }), cost: value }])),
+    }));
+  };
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -174,15 +215,19 @@ export function ReceiveForm({
       return;
     }
     if (hasOver) {
-      // Policy §3.2: a receipt can never exceed Pending. Surplus is extra received.
+      // Policy §3.2: a receipt can never exceed what is still receivable.
+      // Surplus is extra received.
       setError(
-        "A receipt cannot exceed the pending quantity. Record the surplus as extra received on the purchase page.",
+        "A receipt cannot exceed the quantity still awaiting receipt. Record the surplus as extra received on the purchase page.",
       );
       return;
     }
-    if (showCosts && rows.some((row) => row.requested > 0 && row.cost === "")) {
+    if (
+      showCosts &&
+      rows.some((row) => row.requested > 0 && !row.lockedUnitCost && row.cost === "")
+    ) {
       setError(
-        "Enter the actual unit cost for every line you are receiving. Costs set the stock value.",
+        "Enter the unit cost for every line without a purchase-order cost. Costs set the stock value.",
       );
       return;
     }
@@ -198,12 +243,14 @@ export function ReceiveForm({
           .map((row) => ({
             purchaseLineId: row.id,
             quantity: row.requested,
-            ...(showCosts ? { unitCost: row.cost || row.reportedUnitCost || "0" } : {}),
+            // Lines with a purchase-order cost send no cost: the stored value
+            // always wins, whatever the browser says.
+            ...(!row.lockedUnitCost && showCosts ? { unitCost: row.cost || "0" } : {}),
           })),
       });
       if (result.ok) {
         toast.success(
-          `Goods received against ${purchaseCode} at ${storeName}. Stock and cost recorded.`,
+          `Receipt ${result.data.code} saved as a draft. It moves stock into ${storeName} once it is confirmed.`,
         );
         router.push(`/purchases/${purchaseId}`);
         router.refresh();
@@ -230,7 +277,7 @@ export function ReceiveForm({
     {
       id: "stage-review",
       label: "Review",
-      hint: "Confirm & receive",
+      hint: "Save draft",
       done: false,
       error: Boolean(error),
     },
@@ -280,7 +327,7 @@ export function ReceiveForm({
       </Card>
 
       <Card id="stage-quantity" className="scroll-mt-32">
-        <CardHeader className="flex-row items-center justify-between">
+        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
           <CardTitle className="text-base">2. What arrived</CardTitle>
           <Button
             type="button"
@@ -296,6 +343,39 @@ export function ReceiveForm({
             <p className="text-sm text-muted-foreground">
               This purchase has no lines.
             </p>
+          ) : null}
+          {showCosts ? (
+            <div className="flex flex-wrap items-end gap-2 rounded-lg border bg-muted/20 p-3">
+              <label className="space-y-1 text-xs font-medium text-muted-foreground">
+                Common unit cost
+                <Input
+                  id="bulk-cost"
+                  inputMode="decimal"
+                  className="w-28 tabular-nums"
+                  value={bulkCost}
+                  placeholder="0.00"
+                  aria-invalid={Boolean(bulkCostError) || undefined}
+                  onChange={(event) => {
+                    setBulkCost(event.target.value.replace(/[^\d.]/g, ""));
+                    setBulkCostError(null);
+                  }}
+                />
+              </label>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={applyBulkCost}
+              >
+                Apply to eligible items
+              </Button>
+              <p className="w-full text-xs text-muted-foreground sm:w-auto sm:flex-1">
+                Fills every item being received that has no purchase-order cost. Items with a purchase-order cost keep it.
+              </p>
+              {bulkCostError ? (
+                <p className="w-full text-xs text-destructive">{bulkCostError}</p>
+              ) : null}
+            </div>
           ) : null}
           <div className="flex justify-end">
             <Button
@@ -318,8 +398,7 @@ export function ReceiveForm({
           {grouped.map((product) => {
             const isOpen = expanded.includes(product.productId);
             const remainingUnits = product.lines.reduce(
-              (total, line) =>
-                total + Math.max(line.quantity - line.receivedQuantity, 0),
+              (total, line) => total + Math.max(line.receivableQuantity, 0),
               0,
             );
             const receivingNow = product.lines.reduce(
@@ -411,7 +490,9 @@ export function ReceiveForm({
                             </p>
                             <p className="font-mono text-xs text-muted-foreground">
                               {line.snapshotSku} · ordered {line.quantity} ·
-                              already {line.receivedQuantity}
+                              confirmed {line.receivedQuantity}
+                              {line.lostQuantity > 0 ? ` · lost ${line.lostQuantity}` : ""}
+                              {line.draftReservedQuantity > 0 ? ` · in draft ${line.draftReservedQuantity}` : ""}
                             </p>
                           </div>
                           <div className="flex flex-wrap items-end gap-2">
@@ -435,12 +516,14 @@ export function ReceiveForm({
                             </label>
                             {showCosts ? (
                               <label className="space-y-1 text-xs font-medium text-muted-foreground">
-                                Unit cost
+                                {line.lockedUnitCost ? "Unit cost (PO)" : "Unit cost"}
                                 <Input
                                   id={`cost-${line.id}`}
                                   inputMode="decimal"
                                   className="w-24 tabular-nums"
                                   value={entries[line.id]?.cost ?? ""}
+                                  readOnly={Boolean(line.lockedUnitCost)}
+                                  aria-readonly={Boolean(line.lockedUnitCost) || undefined}
                                   onChange={(event) =>
                                     setEntry(line.id, {
                                       cost: event.target.value.replace(
@@ -492,11 +575,11 @@ export function ReceiveForm({
         {hasOver ? (
           <Alert variant="warning">
             <AlertTriangle className="size-4" />
-            <AlertTitle>More than the pending quantity</AlertTitle>
+            <AlertTitle>More than the receivable quantity</AlertTitle>
             <AlertDescription>
               <p>
-                A receipt can only bring in what is still pending. If the vendor shipped a surplus, receive the
-                pending quantity here and record the rest as extra received on the purchase page.
+                A receipt can only reserve what is still awaiting receipt. If the vendor shipped a surplus, record the
+                rest as extra received on the purchase page.
               </p>
             </AlertDescription>
           </Alert>
@@ -508,6 +591,15 @@ export function ReceiveForm({
             <AlertDescription>{error}</AlertDescription>
           </Alert>
         ) : null}
+
+        <Alert>
+          <ClipboardCheck className="size-4" />
+          <AlertTitle>Saved as a draft awaiting confirmation</AlertTitle>
+          <AlertDescription>
+            Saving records the receipt only — stock stays where it is and received quantities do not change until you
+            confirm the receipt on the purchase page.
+          </AlertDescription>
+        </Alert>
 
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 px-4 py-3">
           <div className="text-sm">
@@ -535,8 +627,8 @@ export function ReceiveForm({
               loading={pending}
               disabled={invalid || totalQuantity <= 0}
             >
-              {pending ? null : <PackageCheck className="size-4" />}{" "}
-              {pending ? "Receiving…" : "Receive goods"}
+              {pending ? null : <ClipboardCheck className="size-4" />}{" "}
+              {pending ? "Saving…" : "Save draft receipt"}
             </Button>
           </div>
         </div>

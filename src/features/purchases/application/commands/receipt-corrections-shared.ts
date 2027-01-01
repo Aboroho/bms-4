@@ -1,5 +1,6 @@
 import 'server-only';
 import { DomainError } from '@/lib/errors';
+import type { Tx } from '@/lib/db';
 import type { BucketName, MovementInput } from '@/features/inventory/shared';
 
 /**
@@ -95,4 +96,49 @@ export function planReceiptReversals(
     throw new DomainError('The receipt item has no remaining movement quantity to reverse.', 'RECEIPT_ALREADY_REVERSED');
   }
   return planned;
+}
+
+/**
+ * Active draft-receipt reservations per purchase line, inside the caller's
+ * transaction. A draft (unconfirmed, not deleted) receipt reserves part of the
+ * remaining receivable quantity without touching any ledger bucket or received
+ * counter; these sums are the draft side of
+ *
+ *   available to draft = ordered − confirmed received − lost − draft reserved
+ *
+ * Ordinary and extra receipts are tracked separately: ordinary reservations
+ * compete for the ordered quantity, extra receipts sit outside it.
+ */
+export async function draftReservationsByLine(
+  tx: Tx,
+  purchaseId: string,
+): Promise<Map<string, { ordinary: number; extra: number }>> {
+  const rows = await tx.purchaseReceiptLine.findMany({
+    where: {
+      deletedAt: null,
+      quantity: { gt: 0 },
+      receipt: { is: { purchaseId, deletedAt: null, confirmedAt: null } },
+    },
+    select: { purchaseLineId: true, quantity: true, isExtraReceived: true },
+  });
+  const reservations = new Map<string, { ordinary: number; extra: number }>();
+  for (const row of rows) {
+    const current = reservations.get(row.purchaseLineId) ?? { ordinary: 0, extra: 0 };
+    if (row.isExtraReceived) current.extra += row.quantity;
+    else current.ordinary += row.quantity;
+    reservations.set(row.purchaseLineId, current);
+  }
+  return reservations;
+}
+
+/** Receipt history blocks cancellation the moment any receipt record exists —
+ * active or deleted, draft or confirmed — or any received quantity stands. */
+export async function purchaseHasReceiptHistory(tx: Tx, purchaseId: string): Promise<boolean> {
+  const receiptCount = await tx.purchaseReceipt.count({ where: { purchaseId } });
+  if (receiptCount > 0) return true;
+  const lines = await tx.purchaseLine.findMany({
+    where: { purchaseId },
+    select: { receivedQuantity: true, extraReceivedQuantity: true },
+  });
+  return lines.some((line) => line.receivedQuantity > 0 || line.extraReceivedQuantity > 0);
 }

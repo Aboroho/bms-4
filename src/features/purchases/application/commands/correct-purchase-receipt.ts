@@ -4,7 +4,6 @@ import { withTransaction } from '@/lib/db-utils';
 import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/lib/errors';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
-import { lineAmount } from '@/lib/money';
 import { reverseMovements, validateMovements } from '@/features/inventory/server';
 
 import { lockPurchaseRow, refreshPurchaseStatus } from './update-purchase';
@@ -13,10 +12,16 @@ import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
- * Replaces the active items on one receipt. Existing item costs remain historical;
- * only their quantities may change. Each delta is posted as a new movement or a
- * compensating reversal, while the receipt line itself reflects its active
- * quantity. Omitted items are soft-deleted, never physically removed.
+ * Receipt correction (§3.5) — an APPEND-ONLY adjustment of a CONFIRMED receipt.
+ *
+ * Units that were confirmed received but did not stay (sent back to the
+ * vendor) go back Available → In air, so the line is pending again, and the
+ * purchase's confirmed received quantity decrements. The confirmed receipt and
+ * its lines are NEVER mutated, rewritten or deleted: the compensating reversal
+ * rows, linked to the original movements and receipt lines, are the audited
+ * adjustment. The ledger refuses a correction larger than the sellable
+ * Available balance. Draft receipts have no ledger presence — they are edited,
+ * not corrected. Not available once the purchase is Complete or Cancelled.
  */
 export async function correctPurchaseReceipt(
   user: SessionUser,
@@ -62,7 +67,7 @@ export async function correctPurchaseReceipt(
         stockItemId: true,
         snapshotSku: true,
         unitCost: true,
-        receipt: { select: { code: true } },
+        receipt: { select: { code: true, confirmedAt: true } },
         purchaseLine: { select: { id: true, stockItemId: true, receivedQuantity: true, snapshotSku: true } },
         inventoryMovements: { select: PURCHASE_MOVEMENT_SELECT },
       },
@@ -74,21 +79,19 @@ export async function correctPurchaseReceipt(
 
     const correctionsByPurchaseLine = new Map<string, number>();
     const toReverse: PurchaseMovement[] = [];
-    const receiptLineChanges: Array<{ id: string; purchaseLineId: string; sku: string; previousQuantity: number; quantity: number }> = [];
 
     for (const request of requested) {
       const receiptLine = receiptLinesById.get(request.receiptLineId)!;
       if (receiptLine.isExtraReceived) {
-        throw new DomainError('Extra-received quantities are corrected from the Extra received action.', 'EXTRA_RECEIPT_CORRECTION');
+        throw new DomainError('Extra-received quantities are adjusted from the Extra received action.', 'EXTRA_RECEIPT_CORRECTION');
+      }
+      if (!receiptLine.receipt.confirmedAt) {
+        throw new DomainError(
+          `Receipt ${receiptLine.receipt.code} is still a draft. Edit the draft instead — corrections apply to confirmed receipts.`,
+          'RECEIPT_NOT_CONFIRMED',
+        );
       }
       if (request.quantity > receiptLine.quantity) {
-        const originalQuantity = receiptLine.inventoryMovements
-          .filter((movement) => movement.reversesMovementId === null && movement.sourceBucket === 'IN_AIR' && movement.destinationBucket === 'AVAILABLE')
-          .reduce((sum, movement) => sum + movement.quantity, 0);
-        const alreadyCorrected = originalQuantity - receiptLine.quantity;
-        if (alreadyCorrected > 0) {
-          throw new DomainError(`${receiptLine.snapshotSku}: the requested correction exceeds the remaining eligible receipt quantity.`, 'RECEIPT_ALREADY_REVERSED');
-        }
         throw new DomainError('The correction exceeds the quantity recorded on this receipt line.', 'INVALID_QUANTITY');
       }
       if (receiptLine.purchaseLine.stockItemId !== receiptLine.stockItemId) {
@@ -98,19 +101,14 @@ export async function correctPurchaseReceipt(
         receiptLine.purchaseLineId,
         (correctionsByPurchaseLine.get(receiptLine.purchaseLineId) ?? 0) + request.quantity,
       );
+      // Appends reversal rows against the un-reversed original movements; the
+      // receipt line keeps its confirmed quantity untouched.
       toReverse.push(...planReceiptReversals(
         receiptLine.inventoryMovements as unknown as PurchaseMovement[],
         request.quantity,
         'IN_AIR',
         'AVAILABLE',
       ));
-      receiptLineChanges.push({
-        id: receiptLine.id,
-        purchaseLineId: receiptLine.purchaseLineId,
-        sku: receiptLine.snapshotSku,
-        previousQuantity: receiptLine.quantity,
-        quantity: receiptLine.quantity - request.quantity,
-      });
     }
 
     for (const [purchaseLineId, quantity] of correctionsByPurchaseLine) {
@@ -134,21 +132,6 @@ export async function correctPurchaseReceipt(
       { reason: movementReason, type: 'REVERSAL', operationId },
       { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
     );
-    const now = new Date();
-    for (const change of receiptLineChanges) {
-      await tx.purchaseReceiptLine.update({
-        where: { id: change.id },
-        data: {
-          quantity: change.quantity,
-          lineTotal: lineAmount(change.quantity, receiptLinesById.get(change.id)!.unitCost),
-          deletedAt: change.quantity === 0 ? now : null,
-          deletedById: change.quantity === 0 ? user.id : null,
-          deletedByName: change.quantity === 0 ? user.name : null,
-          deleteReason: change.quantity === 0 ? input.reason : null,
-          updatedAt: now,
-        },
-      });
-    }
     for (const [purchaseLineId, quantity] of correctionsByPurchaseLine) {
       await tx.purchaseLine.update({ where: { id: purchaseLineId }, data: { receivedQuantity: { decrement: quantity } } });
     }
@@ -162,10 +145,11 @@ export async function correctPurchaseReceipt(
       entityRef: purchase.code,
       storeId: purchase.storeId,
       reason: input.reason,
-      beforeData: receiptLineChanges.map((line) => ({ sku: line.sku, quantity: line.previousQuantity })),
+      beforeData: requested.map((line) => ({ receiptLineId: line.receiptLineId, quantity: line.quantity })),
       afterData: {
         total: requested.reduce((sum, line) => sum + line.quantity, 0),
-        lines: receiptLineChanges.map((line) => ({ sku: line.sku, quantity: line.quantity, corrected: line.previousQuantity - line.quantity })),
+        // The source receipts are immutable; this adjustment is ledger-only.
+        sourceReceiptsUnchanged: true,
         receipts: requested.map((line) => ({ receiptLineId: line.receiptLineId, receipt: receiptLinesById.get(line.receiptLineId)?.receipt.code })),
       },
     });

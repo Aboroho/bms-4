@@ -11,10 +11,11 @@ import { cancelPurchaseAction, completePurchaseAction } from '@/features/purchas
 /**
  * The two ways a purchase closes (policy §3.5, §3.7).
  *
- * Completing records every unit that never arrived as Lost in air — the only
- * honest way out of In air. Cancelling reverses every movement the purchase
- * wrote, so it is the path for an order that was placed by mistake; it is
- * refused once the received stock has left Available.
+ * Completing records every unit that never arrived as Lost in air — refused
+ * while draft receipts are still awaiting confirmation. Cancelling is only for
+ * a purchase that never had receipt history: the first receipt (even a draft)
+ * starts that history and makes the purchase uncancellable, and the server
+ * refuses the command authoritatively.
  */
 export function PurchaseActions({
   purchaseId,
@@ -23,7 +24,7 @@ export function PurchaseActions({
   pendingUnits,
   canComplete,
   canCancel,
-  receivedUnits,
+  hasReceiptHistory,
 }: {
   purchaseId: string;
   purchaseCode: string;
@@ -31,7 +32,8 @@ export function PurchaseActions({
   pendingUnits: number;
   canComplete: boolean;
   canCancel: boolean;
-  receivedUnits: number;
+  /** The purchase has receipts or received quantities — cancellation is impossible. */
+  hasReceiptHistory: boolean;
 }) {
   const router = useRouter();
   const [completeOpen, setCompleteOpen] = React.useState(false);
@@ -63,9 +65,10 @@ export function PurchaseActions({
         }
         effects={
           <ul className="list-disc space-y-1 pl-4 text-xs">
+            <li>Draft receipts must be confirmed or removed first.</li>
             <li>Pending order lines stop being expected.</li>
             <li>Unreceived units leave In air and land in Lost in air.</li>
-            <li>Extra received can still be corrected; nothing else can change.</li>
+            <li>Extra received can still be adjusted; nothing else can change.</li>
           </ul>
         }
         confirmLabel="Complete purchase"
@@ -90,14 +93,10 @@ export function PurchaseActions({
         open={cancelOpen}
         onOpenChange={setCancelOpen}
         title={`Cancel ${purchaseCode}?`}
-        description={
-          receivedUnits > 0
-            ? `Every movement this purchase wrote is reversed, including the ${receivedUnits} received unit(s) that currently sit on the shelf. If any of them were already sold, the cancellation is refused.`
-            : 'Nothing has been received, so the ordered units simply leave In air again.'
-        }
+        description="Nothing has been received on this purchase — no receipt was ever created — so the ordered units simply leave In air again."
         effects={
           <ul className="list-disc space-y-1 pl-4 text-xs">
-            <li>Extra received, receipts, losses and the remaining order are reversed in that order.</li>
+            <li>A purchase with any receipt history can never be cancelled; this one has none.</li>
             <li>All movements stay in the history; the document is never deleted.</li>
             <li>A cancelled purchase counts as zero in every In air and Lost-in-air total.</li>
           </ul>
@@ -121,6 +120,9 @@ export function PurchaseActions({
           })
         }
       />
+      {hasReceiptHistory ? (
+        <p className="text-xs text-muted-foreground">This purchase has receipt history, so it can no longer be cancelled.</p>
+      ) : null}
     </>
   );
 }

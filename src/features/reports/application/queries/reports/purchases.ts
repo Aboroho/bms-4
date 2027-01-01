@@ -157,6 +157,9 @@ export async function purchaseCosts(filters: ReportFilters, range: ReportRange):
     where: {
       receivedAt: { gte: start, lte: end },
       deletedAt: null,
+      // Draft receipts have not received anything yet — only confirmed
+      // receipts are received cost history.
+      confirmedAt: { not: null },
       ...(filters.storeIds ? { storeId: { in: filters.storeIds } } : {}),
       ...(filters.supplierId ? { purchase: { vendorId: filters.supplierId } } : {}),
     },

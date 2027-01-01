@@ -13,7 +13,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { PurchaseActions } from '@/features/purchases/ui/components//purchase-actions';
 import { ExtraReceivedForm } from '@/features/purchases/ui/components//extra-received-form';
 import { ReceiptCorrectionForm } from '@/features/purchases/ui/components//receipt-correction-form';
-import { DeleteReceiptButton, ReceiptItemEditor } from '@/features/purchases/ui/components//receipt-management';
+import { ConfirmReceiptButton, DeleteReceiptButton, ReceiptItemEditor } from '@/features/purchases/ui/components//receipt-management';
 import { getPurchaseDetail, loadPurchaseDetailPage } from '@/features/purchases/server';
 import { pendingOf } from '@/features/purchases/shared';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
@@ -47,6 +47,9 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
     canCorrectReceipt,
     extraUnits,
     hasExtra,
+    hasReceiptHistory,
+    hasDraftReceipts,
+    draftReservedUnits,
     correctionLines,
     receivedValue,
     orderedUnits,
@@ -68,6 +71,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
             <span className="text-muted-foreground">
               · {receivedUnits}/{orderedUnits} received{lostUnits > 0 ? ` · ${lostUnits} lost` : ''}
               {hasExtra ? ` · ${extraUnits} extra received` : ''}
+              {draftReservedUnits > 0 ? ` · ${draftReservedUnits} in draft` : ''}
             </span>
           </span>
         }
@@ -95,7 +99,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
               pendingUnits={pendingUnits}
               canComplete={canComplete}
               canCancel={canCancel}
-              receivedUnits={receivedUnits}
+              hasReceiptHistory={hasReceiptHistory}
             />
           </>
         }
@@ -133,6 +137,7 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                     <TableHead className="text-right">Received</TableHead>
                     <TableHead className="text-right">Lost</TableHead>
                     <TableHead className="text-right">Pending</TableHead>
+                    <TableHead className="text-right">In draft</TableHead>
                     <TableHead className="text-right">Extra</TableHead>
                     {showCosts ? <TableHead className="text-right">Unit cost</TableHead> : null}
                   </TableRow>
@@ -180,6 +185,12 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                         </TableCell>
                         <TableCell className="text-right tabular-nums">{pending}</TableCell>
                         <TableCell className="text-right tabular-nums">
+                          {(() => {
+                            const inDraft = receiptPurchaseLines.find((candidate) => candidate.id === line.id)?.draftReservedQuantity ?? 0;
+                            return inDraft > 0 ? <Badge variant="info">{inDraft}</Badge> : '—';
+                          })()}
+                        </TableCell>
+                        <TableCell className="text-right tabular-nums">
                           {line.extraReceivedQuantity !== 0 ? <span className="text-amber-600">{line.extraReceivedQuantity}</span> : '—'}
                         </TableCell>
                         {showCosts ? <TableCell className="text-right tabular-nums">{line.unitCost ? formatMoney(line.unitCost) : '—'}</TableCell> : null}
@@ -196,20 +207,40 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
               <CardTitle className="text-base">Receipts</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3">
+              {hasDraftReceipts ? (
+                <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-900 dark:bg-amber-950 dark:text-amber-300">
+                  One or more receipts are drafts awaiting confirmation. Their quantities have not entered Available yet — confirm each receipt below (or remove it) to settle them.
+                </p>
+              ) : null}
               {purchase.receipts.length === 0 ? (
-                <EmptyState icon={Truck} title="Nothing received yet" description="Units sit in In air until a receipt moves them into the store's Available balance." />
+                <EmptyState icon={Truck} title="Nothing received yet" description="Receipts are saved as drafts and their stock enters Available only when the receipt is confirmed." />
               ) : (
-                purchase.receipts.map((receipt) => (
+                purchase.receipts.map((receipt) => {
+                  const isDraft = !receipt.deletedAt && !receipt.confirmedAt;
+                  const isConfirmed = !receipt.deletedAt && receipt.confirmedAt;
+                  return (
                   <div key={receipt.id} className="rounded-lg border">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-3 py-2">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="font-mono text-sm font-medium">{receipt.code}</p>
+                          {isDraft ? <Badge variant="warning">Draft · awaiting confirmation</Badge> : null}
+                          {isConfirmed ? <Badge variant="success">Confirmed</Badge> : null}
                           {receipt.deletedAt ? <Badge variant="destructive">Removed</Badge> : null}
                         </div>
                         <p className="text-xs text-muted-foreground">
                           {formatDateTime(receipt.receivedAt)} · {receipt.receivedByName ?? 'Unknown'} · {receipt.store.name}
                         </p>
+                        {isConfirmed ? (
+                          <p className="mt-1 text-xs text-muted-foreground">
+                            Confirmed {formatDateTime(receipt.confirmedAt!)} by {receipt.confirmedByName ?? 'Unknown'} — immutable.
+                          </p>
+                        ) : null}
+                        {isDraft ? (
+                          <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                            Awaiting confirmation — stock has not entered Available yet. Confirm the receipt to move it.
+                          </p>
+                        ) : null}
                         {receipt.deletedAt ? (
                           <p className="mt-1 text-xs text-destructive">
                             Removed {formatDateTime(receipt.deletedAt)} by {receipt.deletedByName ?? 'Unknown'}
@@ -217,8 +248,15 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                           </p>
                         ) : null}
                       </div>
-                      {canReceive && !receipt.deletedAt ? (
+                      {canReceive && !receipt.deletedAt && isDraft ? (
                         <div className="flex flex-wrap items-center gap-1">
+                          <ConfirmReceiptButton
+                            purchaseId={purchase.id}
+                            receiptId={receipt.id}
+                            receiptCode={receipt.code}
+                            unitCount={receipt.lines.filter((line) => !line.deletedAt).reduce((total, line) => total + line.quantity, 0)}
+                            hasExtra={receipt.lines.some((line) => !line.deletedAt && line.isExtraReceived)}
+                          />
                           <ReceiptItemEditor
                             purchaseId={purchase.id}
                             receiptId={receipt.id}
@@ -274,7 +312,8 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                     </div>
                     {receipt.note ? <p className="border-t px-3 py-2 text-xs text-muted-foreground">Note: {receipt.note}</p> : null}
                   </div>
-                ))
+                  );
+                })
               )}
             </CardContent>
           </Card>

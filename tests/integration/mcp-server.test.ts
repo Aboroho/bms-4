@@ -1027,6 +1027,9 @@ describe('recommendation accuracy', () => {
         purchaseId: purchase.id,
         storeId: storeA,
         receivedAt: new Date(purchasedAt.getTime() + 10 * 86_400_000),
+        // Seeded as already confirmed: lead-time statistics count confirmed receipts only.
+        confirmedAt: new Date(purchasedAt.getTime() + 10 * 86_400_000),
+        confirmedByName: 'Seed Receiver',
         lines: {
           create: [
             {

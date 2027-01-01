@@ -11,6 +11,7 @@ import type { MovementInput } from '@/features/inventory/shared';
 
 import type { PurchaseEditInput, PurchaseHeaderInput } from '@/features/purchases/schemas/purchases.schema';
 import { derivePurchaseStatus, pendingOf } from '../../domain/purchase-rules';
+import { draftReservationsByLine } from './receipt-corrections-shared';
 import { canViewCosts } from './create-purchase';
 import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
@@ -29,10 +30,12 @@ export async function updatePurchase(user: SessionUser, input: PurchaseHeaderInp
 /**
  * Line and quantity edit (§3.7).
  *
- * Ordered quantities may change while the purchase is open, but never below what
- * was already received or written off. The difference posts between Null and In
- * air, so In air keeps matching Pending exactly. A line's variant cannot change —
- * remove it and add another instead. Adding a line orders it (Null → In air).
+ * Ordered quantities may change while the purchase is open, but never below the
+ * protected quantity — confirmed received + lost + quantities reserved by active
+ * draft receipts. The difference posts between Null and In air, so In air keeps
+ * matching Pending exactly. A line's variant cannot change — remove it and add
+ * another instead. Adding a line orders it (Null → In air). A line referenced by
+ * an active draft receipt cannot be removed.
  */
 export async function editPurchase(user: SessionUser, input: PurchaseEditInput): Promise<void> {
   await withTransaction(async (tx) => {
@@ -135,6 +138,14 @@ async function editPurchaseLinesTx(tx: Tx, user: SessionUser, input: PurchaseEdi
       throw new DomainError('A completed purchase cannot be edited. Correct extra received instead.', 'INVALID_STATUS');
     }
 
+    // Active draft receipts reserve part of the ordered quantity; both the
+    // removal and the reduction checks below count them.
+    const reservations = await draftReservationsByLine(tx, purchase.id);
+    const reservedOf = (lineId: string) => {
+      const reserved = reservations.get(lineId);
+      return (reserved?.ordinary ?? 0) + (reserved?.extra ?? 0);
+    };
+
     const keepIds = new Set(input.lines.map((line) => line.id).filter((id): id is string => Boolean(id)));
     const removed = purchase.lines.filter((line) => !keepIds.has(line.id));
     for (const line of removed) {
@@ -142,6 +153,12 @@ async function editPurchaseLinesTx(tx: Tx, user: SessionUser, input: PurchaseEdi
         throw new DomainError(
           `${line.snapshotSku} already has received, lost or extra quantity and cannot be removed. Set its ordered quantity to at least received + lost instead.`,
           'LINE_HAS_HISTORY',
+        );
+      }
+      if (reservedOf(line.id) > 0) {
+        throw new DomainError(
+          `${line.snapshotSku} is referenced by an active draft receipt (${reservedOf(line.id)} unit(s) awaiting confirmation) and cannot be removed.`,
+          'LINE_HAS_DRAFT_RECEIPT',
         );
       }
     }
@@ -165,9 +182,16 @@ async function editPurchaseLinesTx(tx: Tx, user: SessionUser, input: PurchaseEdi
         if (existing.stockItemId !== line.stockItemId) {
           throw new DomainError('A line\'s variant cannot be changed. Remove it and add a new line.', 'LINE_VARIANT_LOCKED');
         }
-        if (line.quantity < existing.receivedQuantity + existing.lostQuantity) {
+        /*
+         * Protected quantity = confirmed received + lost + active draft
+         * reservations. Draft receipts are promises of arriving units, so the
+         * ordered quantity can never fall below what they hold.
+         */
+        const protectedQuantity = existing.receivedQuantity + existing.lostQuantity + reservedOf(existing.id);
+        if (line.quantity < protectedQuantity) {
+          const reserved = reservedOf(existing.id);
           throw new DomainError(
-            `${existing.snapshotSku}: ordered quantity cannot fall below received + lost (${existing.receivedQuantity + existing.lostQuantity}).`,
+            `${existing.snapshotSku}: ordered quantity cannot fall below received + lost${reserved > 0 ? ` + draft-reserved (${existing.receivedQuantity + existing.lostQuantity} confirmed, ${reserved} awaiting confirmation)` : ` (${existing.receivedQuantity + existing.lostQuantity})`}.`,
             'ORDERED_BELOW_HISTORY',
           );
         }

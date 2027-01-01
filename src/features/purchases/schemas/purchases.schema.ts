@@ -138,13 +138,18 @@ export const correctReceiptSchema = z.object({
   idempotencyKey,
 });
 
-/** Item-level receipt edit. Omitted active lines are soft-deleted; an empty
- * receipt is removed with the separate receipt-delete action. Existing costs
- * stay historical, while unitCost may be supplied for a newly-added item. */
+/** Item-level edit of a DRAFT receipt. Omitted active lines are soft-deleted;
+ * an empty receipt is removed with the separate receipt-delete action. Unit
+ * costs follow the purchase-cost rules server-side: a line with a purchase-order
+ * cost keeps it regardless of any submitted value, a line without one may carry
+ * a cost entered by a cost-visible user. The receiving date and note are
+ * editable too; a confirmed receipt is refused by the command. */
 export const editPurchaseReceiptSchema = z.object({
   purchaseId: z.string().min(1),
   receiptId: z.string().min(1),
   reason: z.string().trim().min(5, 'Describe the reason (5+ characters)').max(500),
+  receivedAt: dateInput.optional(),
+  note: optionalText(500).optional(),
   lines: z.array(z.object({
     purchaseLineId: z.string().min(1),
     quantity: positiveInt.refine((quantity) => quantity <= 100000, 'Quantity is too large'),
@@ -154,6 +159,14 @@ export const editPurchaseReceiptSchema = z.object({
 }).refine((input) => new Set(input.lines.map((line) => line.purchaseLineId)).size === input.lines.length, {
   message: 'A purchase line may appear only once in a receipt',
   path: ['lines'],
+});
+
+/** Confirm a draft receipt: posts its movements and received quantities once,
+ * immutably. A repeated confirmation is refused before any write. */
+export const confirmPurchaseReceiptSchema = z.object({
+  purchaseId: z.string().min(1),
+  receiptId: z.string().min(1),
+  idempotencyKey,
 });
 
 export const deletePurchaseReceiptSchema = z.object({
@@ -180,3 +193,4 @@ export type PurchaseInput = z.infer<typeof purchaseSchema>;
 export type ReceivePurchaseInput = z.infer<typeof receivePurchaseSchema>;
 export type EditPurchaseReceiptInput = z.infer<typeof editPurchaseReceiptSchema>;
 export type DeletePurchaseReceiptInput = z.infer<typeof deletePurchaseReceiptSchema>;
+export type ConfirmPurchaseReceiptInput = z.infer<typeof confirmPurchaseReceiptSchema>;

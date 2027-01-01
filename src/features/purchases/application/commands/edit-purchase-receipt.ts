@@ -5,27 +5,37 @@ import { DomainError, ForbiddenError, NotFoundError, ValidationError } from '@/l
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec } from '@/lib/money';
-import { applyMovements, reverseMovements, validateMovements } from '@/features/inventory/server';
-import type { MovementInput } from '@/features/inventory/shared';
+import { parseBusinessDate } from '@/lib/dates';
 
 import type { EditPurchaseReceiptInput } from '@/features/purchases/schemas/purchases.schema';
-import { pendingOf } from '../../domain/purchase-rules';
+import { availableToDraftOf } from '../../domain/purchase-rules';
 import { canViewCosts } from './create-purchase';
-import { lockPurchaseRow, refreshPurchaseStatus } from './update-purchase';
-import { PURCHASE_MOVEMENT_SELECT, reversalInput, planReceiptReversals, type PurchaseMovement } from './receipt-corrections-shared';
+import { lockPurchaseRow } from './update-purchase';
+import { draftReservationsByLine } from './receipt-corrections-shared';
 import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
- * Replaces the active items on one receipt. Existing item costs remain historical;
- * only their quantities may change. Each delta is posted as a new movement or a
- * compensating reversal, while the receipt line itself reflects its active
- * quantity. Omitted items are soft-deleted, never physically removed.
+ * Stage-1 editing: replaces the active items on one DRAFT receipt and updates
+ * its receiving date, note and item unit costs.
+ *
+ * A draft has no ledger presence, so an edit posts no inventory movement,
+ * reverses nothing, and changes no received quantity or purchase status. The
+ * edit revalidates every quantity against the CURRENT reservations (this
+ * draft's own reservation moves with the edit) inside the purchase-row-locked
+ * transaction. Omitted items are soft-deleted with the acting user and reason
+ * as audit history — receipt rows are never physically removed. Line totals
+ * are recalculated from quantity × unit cost.
+ *
+ * Unit costs follow the purchase-cost rules: a line with a purchase-order cost
+ * keeps that exact value (the server ignores any browser value), while a line
+ * without one may carry a cost entered by a user with cost visibility. A
+ * CONFIRMED receipt is immutable and is refused here.
  */
 export async function editPurchaseReceipt(
   user: SessionUser,
   input: EditPurchaseReceiptInput,
-): Promise<{ changedLines: number; receivedDelta: number }> {
+): Promise<{ changedLines: number }> {
   if (input.reason.trim().length < 5) throw new ValidationError('Describe the reason (at least 5 characters).', { reason: ['Too short'] });
   if (input.lines.length === 0 || input.lines.some((line) => !Number.isInteger(line.quantity) || line.quantity <= 0)) {
     throw new ValidationError('Every active receipt item must have a whole quantity greater than zero.');
@@ -70,6 +80,7 @@ export async function editPurchaseReceipt(
         code: true,
         storeId: true,
         deletedAt: true,
+        confirmedAt: true,
         lines: {
           select: {
             id: true,
@@ -82,12 +93,16 @@ export async function editPurchaseReceipt(
             snapshotTitle: true,
             snapshotSku: true,
             deletedAt: true,
-            inventoryMovements: { select: PURCHASE_MOVEMENT_SELECT },
           },
         },
       },
     });
     if (!receipt || receipt.deletedAt) throw new NotFoundError('Active purchase receipt');
+    if (receipt.confirmedAt) {
+      // Immutability is enforced server-side: a stale browser request or a
+      // direct action call cannot mutate a confirmed receipt.
+      throw new DomainError(`Receipt ${receipt.code} is confirmed and immutable. Create a correction instead.`, 'RECEIPT_CONFIRMED_IMMUTABLE');
+    }
     if (receipt.storeId !== purchase.storeId) {
       throw new DomainError('The receipt store must match its purchase store.', 'RECEIPT_STORE_MISMATCH');
     }
@@ -98,18 +113,19 @@ export async function editPurchaseReceipt(
     const purchaseLines = new Map(purchase.lines.map((line) => [line.id, line]));
     const receiptLines = new Map(receipt.lines.map((line) => [line.purchaseLineId, line]));
     const requestedLines = new Map(input.lines.map((line) => [line.purchaseLineId, line]));
-    const reverseRows: PurchaseMovement[] = [];
-    const addMovements: MovementInput[] = [];
-    const changes: Array<{
-      purchaseLineId: string;
-      sku: string;
-      previousQuantity: number;
-      quantity: number;
-      delta: number;
-      action: 'added' | 'updated' | 'removed';
-    }> = [];
+    const showCosts = canViewCosts(user);
+
+    // Reservations include this draft itself; the available head-room for a
+    // line is the ordered remainder minus every OTHER draft's reservation.
+    const reservations = await draftReservationsByLine(tx, purchase.id);
+    const ownReservedByLine = new Map<string, number>();
+    for (const line of receipt.lines) {
+      if (line.deletedAt) continue;
+      ownReservedByLine.set(line.purchaseLineId, (ownReservedByLine.get(line.purchaseLineId) ?? 0) + line.quantity);
+    }
+
+    const changes: Array<{ purchaseLineId: string; sku: string; previousQuantity: number; quantity: number; action: 'added' | 'updated' | 'removed' }> = [];
     const itemWrites: Array<() => Promise<void>> = [];
-    const operationId = randomUUID();
     const now = new Date();
 
     for (const requested of input.lines) {
@@ -120,22 +136,35 @@ export async function editPurchaseReceipt(
         throw new DomainError('A receipt item variant must match its purchase line.', 'RECEIPT_VARIANT_MISMATCH');
       }
       const previousQuantity = existing && !existing.deletedAt ? existing.quantity : 0;
-      const delta = requested.quantity - previousQuantity;
-      if (delta > pendingOf(purchaseLine)) {
+      const otherReserved = (reservations.get(purchaseLine.id)?.ordinary ?? 0) - (ownReservedByLine.get(purchaseLine.id) ?? 0);
+      const receivable = availableToDraftOf(purchaseLine, Math.max(0, otherReserved));
+      if (requested.quantity > receivable) {
         throw new DomainError(
-          `You can add at most the ${pendingOf(purchaseLine)} unit(s) still pending on ${purchaseLine.snapshotSku}.`,
+          `You can reserve at most the ${receivable} unit(s) still awaiting receipt on ${purchaseLine.snapshotSku}.`,
           'OVER_RECEIPT',
         );
       }
-      if (canViewCosts(user) && existing && requested.unitCost !== undefined && requested.unitCost !== null &&
-          !dec(requested.unitCost).equals(existing.unitCost)) {
-        throw new DomainError('A receipt item\'s unit cost is historical and cannot be edited.', 'RECEIPT_COST_HISTORICAL');
+
+      /*
+       * Cost rules: the purchase-order cost snapshot wins whenever it exists —
+       * a submitted browser value is ignored, not trusted. Without a purchase
+       * order cost, a cost-visible user may set or change the draft's planned
+       * cost; anyone else keeps whatever the draft already carries.
+       */
+      let unitCost: ReturnType<typeof dec>;
+      if (purchaseLine.unitCost !== null) {
+        unitCost = purchaseLine.unitCost;
+      } else if (showCosts && requested.unitCost !== undefined && requested.unitCost !== null) {
+        unitCost = dec(requested.unitCost);
+        if (unitCost.lessThan(0)) throw new ValidationError('Unit cost cannot be negative.');
+      } else if (existing) {
+        unitCost = existing.unitCost;
+      } else {
+        unitCost = dec(0);
       }
 
       const receiptLineId = existing?.id ?? randomUUID();
       if (!existing) {
-        const unitCost = canViewCosts(user) && requested.unitCost ? dec(requested.unitCost) : (purchaseLine.unitCost ?? dec(0));
-        if (unitCost.lessThan(0)) throw new ValidationError('Unit cost cannot be negative.');
         itemWrites.push(async () => {
           await tx.purchaseReceiptLine.create({
             data: {
@@ -153,13 +182,13 @@ export async function editPurchaseReceipt(
             },
           });
         });
-      } else if (delta !== 0 || existing.deletedAt) {
-        const unitCost = existing.unitCost;
+      } else if (requested.quantity !== previousQuantity || existing.deletedAt || !unitCost.equals(existing.unitCost)) {
         itemWrites.push(async () => {
           await tx.purchaseReceiptLine.update({
             where: { id: existing.id },
             data: {
               quantity: requested.quantity,
+              unitCost,
               lineTotal: lineAmount(requested.quantity, unitCost),
               deletedAt: null,
               deletedById: null,
@@ -171,37 +200,12 @@ export async function editPurchaseReceipt(
         });
       }
 
-      if (delta < 0) {
-        if (!existing) throw new DomainError('A new receipt item cannot have a negative quantity change.', 'RECEIPT_QUANTITY_CONFLICT');
-        const movements = existing.inventoryMovements as unknown as PurchaseMovement[];
-        reverseRows.push(...planReceiptReversals(movements, -delta, 'IN_AIR', 'AVAILABLE'));
-      } else if (delta > 0) {
-        if (!receiptLineId) throw new DomainError('A receipt item was not created.', 'RECEIPT_LINE_MISSING');
-        addMovements.push({
-          stockItemId: purchaseLine.stockItemId,
-          sourceBucket: 'IN_AIR',
-          destinationBucket: 'AVAILABLE',
-          sourceStoreId: purchase.storeId,
-          destinationStoreId: purchase.storeId,
-          quantity: delta,
-          type: 'PURCHASE_RECEIPT',
-          referenceType: 'PURCHASE',
-          referenceId: purchase.id,
-          referenceNumber: purchase.code,
-          purchaseLineId: purchaseLine.id,
-          receiptLineId,
-          operationId,
-          reason: `Receipt ${receipt.code} item edited: ${input.reason}`.slice(0, 500),
-        });
-      }
-
-      if (delta !== 0) {
+      if (previousQuantity !== requested.quantity) {
         changes.push({
           purchaseLineId: purchaseLine.id,
           sku: purchaseLine.snapshotSku,
           previousQuantity,
           quantity: requested.quantity,
-          delta,
           action: previousQuantity === 0 ? 'added' : 'updated',
         });
       }
@@ -213,21 +217,12 @@ export async function editPurchaseReceipt(
       if (!purchaseLine || purchaseLine.stockItemId !== existing.stockItemId) {
         throw new DomainError('A receipt item no longer matches its purchase line.', 'RECEIPT_VARIANT_MISMATCH');
       }
-      if (existing.quantity > purchaseLine.receivedQuantity) {
-        throw new DomainError('The receipt item quantity exceeds the purchase line received quantity.', 'RECEIPT_QUANTITY_CONFLICT');
-      }
-      reverseRows.push(...planReceiptReversals(
-        existing.inventoryMovements as unknown as PurchaseMovement[],
-        existing.quantity,
-        'IN_AIR',
-        'AVAILABLE',
-      ));
+      // Removed from the draft: keep the row as audit history (soft delete).
       itemWrites.push(async () => {
         await tx.purchaseReceiptLine.update({
           where: { id: existing.id },
           data: {
-            quantity: 0,
-            lineTotal: dec(0),
+            quantity: existing.quantity,
             deletedAt: now,
             deletedById: user.id,
             deletedByName: user.name,
@@ -241,63 +236,38 @@ export async function editPurchaseReceipt(
         sku: purchaseLine.snapshotSku,
         previousQuantity: existing.quantity,
         quantity: 0,
-        delta: -existing.quantity,
         action: 'removed',
       });
     }
 
-    if (changes.length === 0) throw new ValidationError('Change at least one receipt item quantity.');
-    const movementReason = `Receipt ${receipt.code} items edited: ${input.reason}`.slice(0, 500);
-    await validateMovements(
-      tx,
-      [...reverseRows.map((movement) => reversalInput(movement, movementReason, operationId)), ...addMovements],
-      { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
-    );
+    if (changes.length === 0 && input.receivedAt === undefined && input.note === undefined) {
+      throw new ValidationError('Change at least one receipt item quantity, date or note.');
+    }
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.receipt_edit');
     for (const write of itemWrites) await write();
 
-    if (reverseRows.length > 0) {
-      await reverseMovements(
-        tx,
-        reverseRows,
-        { reason: movementReason, type: 'REVERSAL', operationId },
-        { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
-      );
-    }
-    if (addMovements.length > 0) {
-      await applyMovements(tx, addMovements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
-    }
-
-    for (const change of changes) {
-      if (change.delta !== 0) {
-        await tx.purchaseLine.update({
-          where: { id: change.purchaseLineId },
-          data: { receivedQuantity: { increment: change.delta } },
-        });
-      }
-    }
-    await tx.purchaseReceipt.update({ where: { id: receipt.id }, data: { updatedAt: now } });
-    await refreshPurchaseStatus(tx, purchase.id);
+    await tx.purchaseReceipt.update({
+      where: { id: receipt.id },
+      data: {
+        receivedAt: input.receivedAt !== undefined && input.receivedAt !== '' ? parseBusinessDate(input.receivedAt) : undefined,
+        note: input.note === undefined ? undefined : input.note,
+        updatedAt: now,
+      },
+    });
     if (input.idempotencyKey) {
       await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: receipt.id } });
     }
     await recordActivity(tx, user, {
       module: 'purchases',
-      action: 'PURCHASE_RECEIPT_ITEMS_EDITED',
+      action: 'PURCHASE_RECEIPT_DRAFT_EDITED',
       entityType: 'PurchaseReceipt',
       entityId: receipt.id,
       entityRef: receipt.code,
       storeId: purchase.storeId,
       reason: input.reason,
       beforeData: changes.map((change) => ({ sku: change.sku, quantity: change.previousQuantity })),
-      afterData: { lines: changes.map(({ sku, quantity, delta, action }) => ({ sku, quantity, delta, action })) },
+      afterData: { lines: changes.map(({ sku, quantity, action }) => ({ sku, quantity, action })) },
     });
-    return {
-      changedLines: changes.length,
-      receivedDelta: changes.reduce((total, change) => total + change.delta, 0),
-    };
+    return { changedLines: changes.length };
   });
 }
-
-/** Soft-deletes an entire receipt and reverses only its still-active quantities.
- * The receipt, its items and every original/reversal movement remain in history. */

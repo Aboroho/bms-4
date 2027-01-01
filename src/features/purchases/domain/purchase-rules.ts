@@ -14,6 +14,34 @@ export function pendingOf(line: { orderedQuantity: number; receivedQuantity: num
   return line.orderedQuantity - line.receivedQuantity - line.lostQuantity;
 }
 
+/*
+ * Draft receipts reserve part of the remaining receivable quantity without
+ * touching any ledger bucket or received counter. Every UI and command uses
+ * this one calculation so the receiving form, the purchase editor and the
+ * authoritative server validations agree:
+ *
+ *   available to draft = ordered − confirmed received − lost − active draft
+ *
+ * `receivedQuantity` and `extraReceivedQuantity` mean CONFIRMED quantities
+ * only; draft receipts are tracked separately through their reservations.
+ */
+
+/** The quantity a line's active draft receipts reserve (ordinary + extra). */
+export type DraftReservation = number;
+
+/**
+ * Quantity still receivable by a NEW draft: what is ordered but neither
+ * confirmed received, written off as lost, nor already reserved by active
+ * draft receipts. `pendingOf` stays the confirmed-only remainder; this adds
+ * the draft reservations on top of it.
+ */
+export function availableToDraftOf(
+  line: { orderedQuantity: number; receivedQuantity: number; lostQuantity: number },
+  draftReserved: number,
+): number {
+  return pendingOf(line) - draftReserved;
+}
+
 /** Purchase status is derived from quantities; only Complete and Cancel are manual (§3.4). */
 export function derivePurchaseStatus(
   lines: Array<{ orderedQuantity: number; receivedQuantity: number; lostQuantity: number }>,
@@ -25,13 +53,18 @@ export function derivePurchaseStatus(
   return 'PARTIALLY_RECEIVED';
 }
 
-/** Sum of active receipt line totals — soft-deleted headers and items are history only. */
+/**
+ * Sum of CONFIRMED, active receipt line totals. Draft receipts have not moved
+ * any stock yet — their cost is intent, not recorded received value — and
+ * soft-deleted receipts/lines are history only, so neither contributes.
+ */
 export function receivedValueOf(receipts: Array<{
+  confirmedAt?: Date | null;
   deletedAt?: Date | null;
   lines: Array<{ lineTotal: Prisma.Decimal; deletedAt?: Date | null }>;
 }>): Prisma.Decimal {
   return receipts.reduce(
-    (total, receipt) => receipt.deletedAt
+    (total, receipt) => (receipt.deletedAt || !receipt.confirmedAt)
       ? total
       : total.add(receipt.lines
           .filter((line) => !line.deletedAt)
