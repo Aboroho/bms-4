@@ -117,7 +117,8 @@ const CHANNEL_LABELS: Record<string, string> = {
   OTHER: 'Other',
 };
 
-function moneyNumber(value: unknown): number {
+/** Numeric money value for template contexts (engine-compatible number). */
+export function moneyNumber(value: unknown): number {
   return dec(value as Parameters<typeof dec>[0]).toNumber();
 }
 
@@ -252,4 +253,12 @@ export async function loadOrderSnapshot(
     values: buildOrderSnapshotValues(order),
     updatedAt,
   };
+}
+
+/** Loads the raw order aggregate (the engine context needs the line items). */
+export async function loadOrderAggregate(
+  client: SnapshotClient,
+  orderId: string,
+): Promise<OrderSnapshotAggregate | null> {
+  return client.order.findUnique({ where: { id: orderId }, select: ORDER_SNAPSHOT_SELECT });
 }

@@ -17,15 +17,22 @@ import {
   templateFieldToken,
   validateDestinationMapping,
   validateTemplate,
+  validateWorksheetConfig,
+  ENGINE_MAX_COLUMN_INDEX,
   ORDER_CODE_FIELD_PATH,
   type AvailableConnection,
   type SelectedWorkbook,
   type SpreadsheetColumnMapping,
   type SpreadsheetDestinationView,
   type WorkbookWorksheetView,
+  type WorksheetRowGeneration,
 } from '../../shared';
 import { MappingEditor, type MappingEditorColumn } from './mapping-editor';
+import { RowGenerationEditor } from './row-generation-editor';
+import { EnginePreviewPanel } from './engine-preview-panel';
+import { SpreadsheetManualDialog } from './spreadsheet-manual-dialog';
 import { SpreadsheetListPanel } from './spreadsheet-list-panel';
+import { ORDERS_SPREADSHEET_ADAPTER } from '../../shared';
 
 type RecentOrder = { id: string; code: string; orderDate: string };
 
@@ -101,6 +108,8 @@ export function DestinationEditor(props: {
   const [headerRow, setHeaderRow] = React.useState(initial?.headerRow ?? 1);
   const [dataStartRow, setDataStartRow] = React.useState(initial?.dataStartRow ?? 2);
   const [matchingColumnIndex, setMatchingColumnIndex] = React.useState(initial?.matchingColumnIndex ?? 0);
+  const [rowGeneration, setRowGeneration] = React.useState<WorksheetRowGeneration | null>(initial?.rowGeneration ?? null);
+  const [keyColumnIndex, setKeyColumnIndex] = React.useState<number | null>(initial?.keyColumnIndex ?? null);
   const [columns, setColumns] = React.useState<MappingEditorColumn[]>([]);
   const [sampleOrderId, setSampleOrderId] = React.useState(recentOrders[0]?.id ?? '');
   const [previewError, setPreviewError] = React.useState<string | null>(null);
@@ -127,6 +136,8 @@ export function DestinationEditor(props: {
     setHeadersLoadedFor(null);
     setPreviewError(null);
     setSaveErrors([]);
+    setRowGeneration(null);
+    setKeyColumnIndex(null);
   }, [connectionId]);
 
   const mappings = React.useMemo<SpreadsheetColumnMapping[]>(
@@ -138,11 +149,30 @@ export function DestinationEditor(props: {
     [columns],
   );
 
+  const engineMode = rowGeneration !== null;
+
   const validationErrors = React.useMemo(() => {
     if (!selected) return [];
-    const errors = validateDestinationMapping({ mappings, matchingColumnIndex, headerRow, dataStartRow });
-    return errors;
-  }, [mappings, matchingColumnIndex, headerRow, dataStartRow, selected]);
+    if (!engineMode) {
+      return validateDestinationMapping({ mappings, matchingColumnIndex, headerRow, dataStartRow });
+    }
+    if (keyColumnIndex === null) return ['Choose the hidden key column for this worksheet.'];
+    const issues = validateWorksheetConfig(
+      {
+        worksheetId: selected.worksheetId,
+        worksheetTitle: selected.worksheetTitle,
+        headerRow,
+        dataStartRow,
+        matchingColumnIndex,
+        keyColumnIndex,
+        rowGeneration,
+      },
+      // The Orders adapter is available client-side by design; validation
+      // here mirrors exactly what the server re-runs before saving.
+      ORDERS_SPREADSHEET_ADAPTER,
+    );
+    return issues;
+  }, [engineMode, mappings, matchingColumnIndex, headerRow, dataStartRow, keyColumnIndex, rowGeneration, selected]);
 
   const loadWorksheets = React.useCallback(
     async (spreadsheetId: string, atHeaderRow: number) => {
@@ -263,7 +293,7 @@ export function DestinationEditor(props: {
   );
   const previewRequestSequence = React.useRef(0);
   React.useEffect(() => {
-    if (!selected || !sampleOrderId || mappings.length === 0) return;
+    if (!selected || !sampleOrderId || mappings.length === 0 || engineMode) return;
     const timer = setTimeout(async () => {
       const requestId = ++previewRequestSequence.current;
       const response = await getOrderPreviewAction({
@@ -290,7 +320,7 @@ export function DestinationEditor(props: {
       );
     }, 500);
     return () => clearTimeout(timer);
-  }, [previewSignature, mappings, matchingColumnIndex, sampleOrderId, storeId, selected]);
+  }, [previewSignature, mappings, matchingColumnIndex, sampleOrderId, storeId, selected, engineMode]);
 
   // Shared workbook collection for the native selector: multiple workbooks,
   // deduplicated by spreadsheet id, worksheets loaded through the same BMS
@@ -349,13 +379,20 @@ export function DestinationEditor(props: {
         headerRow,
         dataStartRow,
         matchingColumnIndex,
-        mappings,
+        // Engine destinations persist no legacy per-column mappings — the
+        // row-generation templates own every cell. Keeping the stale legacy
+        // list would resurface dead templates if the mode is switched back.
+        mappings: engineMode ? [] : mappings,
+        keyColumnIndex: engineMode ? keyColumnIndex : null,
+        rowGeneration: engineMode ? rowGeneration : null,
         isEnabled: initial?.isEnabled ?? true,
       });
       if (!response.ok) throw new Error(response.error);
       toast.success(
         isEdit
-          ? 'Mapping saved. Changed orders will re-sync to this worksheet.'
+          ? engineMode
+            ? 'Row layout saved. Changed orders will re-sync to this worksheet with the new layout.'
+            : 'Mapping saved. Changed orders will re-sync to this worksheet.'
           : `“${selected.worksheetTitle}” will now receive this store’s orders.`,
       );
       onSaved();
@@ -366,9 +403,11 @@ export function DestinationEditor(props: {
     }
   };
 
-  const columnTemplateErrors = columns.flatMap((column) =>
-    validateTemplate(column.template).map((issue) => `Column ${columnIndexToLetter(column.index)}: ${issue}`),
-  );
+  const columnTemplateErrors = engineMode
+    ? []
+    : columns.flatMap((column) =>
+        validateTemplate(column.template).map((issue) => `Column ${columnIndexToLetter(column.index)}: ${issue}`),
+      );
 
   return (
     <div className="space-y-4">
@@ -548,12 +587,67 @@ export function DestinationEditor(props: {
             </div>
           </div>
 
-          <MappingEditor
-            columns={columns}
-            onChange={setColumns}
-            onSetMatching={handleSetMatching}
+          {/* Mode picker — always visible. RECORD (= null) keeps the
+              legacy per-column editor; any row mode swaps it for the
+              template editor + key column + engine preview. */}
+          <RowGenerationEditor
             matchingColumnIndex={matchingColumnIndex}
+            rowGeneration={rowGeneration}
+            onChange={setRowGeneration}
+            headers={columns.map((column) => column.header)}
           />
+          {engineMode ? (
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="sheet-key-column">Hidden key column</Label>
+                <Select
+                  value={keyColumnIndex === null ? undefined : String(keyColumnIndex)}
+                  onValueChange={(value) => setKeyColumnIndex(Number(value))}
+                >
+                  <SelectTrigger id="sheet-key-column" className="w-full sm:max-w-xs">
+                    <SelectValue placeholder="Choose a column" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {Array.from({ length: Math.min(ENGINE_MAX_COLUMN_INDEX + 1, 26) }, (_, index) => ({
+                      index,
+                      letter: columnIndexToLetter(index),
+                    }))
+                      .filter((column) => column.index !== matchingColumnIndex)
+                      .map((column) => (
+                        <SelectItem key={column.index} value={String(column.index)}>
+                          Column {column.letter} — reserved for BMS row identity
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  A column BMS uses to remember which rows it wrote. Pick one this worksheet does not use for data — nothing
+                  else may live there.
+                </p>
+              </div>
+              {selected && keyColumnIndex !== null && connectionId ? (
+                <EnginePreviewPanel
+                  storeId={storeId}
+                  connectionId={initial?.connectionId ?? connectionId}
+                  spreadsheetId={selected.spreadsheetId}
+                  worksheetId={selected.worksheetId}
+                  headerRow={headerRow}
+                  dataStartRow={dataStartRow}
+                  matchingColumnIndex={matchingColumnIndex}
+                  keyColumnIndex={keyColumnIndex}
+                  rowGeneration={rowGeneration}
+                  preferredSampleId={sampleOrderId || null}
+                />
+              ) : null}
+            </div>
+          ) : (
+            <MappingEditor
+              columns={columns}
+              onChange={setColumns}
+              onSetMatching={handleSetMatching}
+              matchingColumnIndex={matchingColumnIndex}
+            />
+          )}
 
           {previewError ? (
             <p className="text-sm text-destructive" role="alert">
@@ -572,7 +666,10 @@ export function DestinationEditor(props: {
               render with real line breaks so alignment can be checked.
               Desktop: the full table. Mobile: compact per-column cards — no
               nested horizontal scrolling, and the dialog never grows wider
-              than the viewport. */}
+              than the viewport. Engine mode renders the spreadsheet-like
+              preview above instead. */}
+          {!engineMode ? (
+          <>
           <div className="hidden overflow-x-auto rounded-lg border sm:block" data-testid="sheet-preview-table">
             <table className="w-full min-w-[34rem] text-left text-xs">
               <thead>
@@ -635,6 +732,8 @@ export function DestinationEditor(props: {
               </li>
             ))}
           </ul>
+          </>
+          ) : null}
 
           {saveErrors.length > 0 ? (
             <ul className="space-y-0.5 rounded-md bg-destructive/10 px-3 py-2 text-sm text-destructive" role="alert">
@@ -661,12 +760,13 @@ export function DestinationEditor(props: {
             data-testid="destination-editor-actions"
             className="sticky bottom-0 z-10 mt-4 flex flex-wrap items-center justify-end gap-2 rounded-b-lg border-t bg-background/95 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-3 backdrop-blur"
           >
+            <SpreadsheetManualDialog />
             <Button type="button" variant="outline" onClick={onCancel} disabled={saving}>
               Cancel
             </Button>
             <Button type="button" onClick={() => void save()} disabled={saving || validationErrors.length > 0}>
               {saving ? <Loader2 className="size-4 animate-spin" /> : null}
-              {isEdit ? 'Save mapping' : 'Save destination'}
+              {isEdit ? (engineMode ? 'Save row layout' : 'Save mapping') : 'Save destination'}
             </Button>
           </div>
         </div>

@@ -126,6 +126,17 @@ export function createGoogleSheetsService({ client }: { client: GoogleApiClient 
     return data;
   };
 
+  /** One spreadsheet-level batchUpdate for structural grid operations. */
+  const applyGridBatch = (
+    spreadsheetId: string,
+    gridRequests: Array<Record<string, unknown>>,
+  ): Promise<unknown> =>
+    client.requestJson<unknown>({
+      method: 'POST',
+      url: `${SHEETS_BASE_URL}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+      body: JSON.stringify({ requests: gridRequests }),
+    });
+
   return {
     listWorksheets,
 
@@ -230,6 +241,37 @@ export function createGoogleSheetsService({ client }: { client: GoogleApiClient 
           }),
         });
       }
+    },
+
+    async insertRows(request) {
+      // All insertions of one workbook go out as ONE spreadsheet-level
+      // batchUpdate (requests ordered as given; Google executes them in
+      // order, so callers plan indices against the pre-call grid).
+      if (request.insertions.length === 0) return;
+      await applyGridBatch(request.spreadsheetId, request.insertions.map((insertion) => ({
+        insertDimension: {
+          range: {
+            sheetId: insertion.worksheetId,
+            dimension: 'ROWS',
+            startIndex: insertion.startRowIndex,
+            endIndex: insertion.startRowIndex + insertion.rowCount,
+          },
+        },
+      })));
+    },
+
+    async deleteRows(request) {
+      if (request.deletions.length === 0) return;
+      await applyGridBatch(request.spreadsheetId, request.deletions.map((deletion) => ({
+        deleteDimension: {
+          range: {
+            sheetId: deletion.worksheetId,
+            dimension: 'ROWS',
+            startIndex: deletion.rowIndex,
+            endIndex: deletion.rowIndex + deletion.rowCount,
+          },
+        },
+      })));
     },
 
     async clearRange(request) {

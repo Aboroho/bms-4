@@ -24,6 +24,13 @@ export type TextRowLabelData = {
   /** Stable key for the print list row. */
   id: string;
   rows: string[];
+  /**
+   * Millimetres of vertical space above each row (index-aligned, first entry
+   * unused). Omitted or missing entries mean no extra space. Composed by the
+   * printing page together with the rows, so omitted optional rows leave no
+   * gap behind.
+   */
+  gapsBefore?: number[];
 };
 
 /** Expands per-item quantities into individual labels (clamped to 1–500). */
@@ -42,12 +49,13 @@ export function expandTextRowLabels(labels: readonly (TextRowLabelData & { quant
 type TextRowLabelSettings = RackLabelDocumentSettings | VariantLabelDocumentSettings;
 
 /** One formatted row of text. `textColor: null` inherits the label colour. */
-function PrintTextRow({ text, format, fallbackColor }: { text: string; format: PrintTextRowSettings; fallbackColor: string }) {
+function PrintTextRow({ text, format, fallbackColor, gapBeforeMm = 0 }: { text: string; format: PrintTextRowSettings; fallbackColor: string; gapBeforeMm?: number }) {
   return (
     <div
       data-print-field="text-row"
       style={{
         width: '100%',
+        marginTop: gapBeforeMm > 0 ? `${gapBeforeMm}mm` : undefined,
         fontFamily: printFontStack(format.fontFamily),
         fontSize: `${format.fontSizePt}pt`,
         fontWeight: Number(format.weight),
@@ -98,7 +106,13 @@ export function TextRowLabelArtifact({
       }}
     >
       {label.rows.map((text, index) => (
-        <PrintTextRow key={index} text={text} format={rowFormats[index] ?? rowFormats[rowFormats.length - 1]} fallbackColor={s.textColor} />
+        <PrintTextRow
+          key={index}
+          text={text}
+          format={rowFormats[index] ?? rowFormats[rowFormats.length - 1]}
+          fallbackColor={s.textColor}
+          gapBeforeMm={label.gapsBefore?.[index] ?? 0}
+        />
       ))}
     </div>
   );

@@ -14,6 +14,7 @@ import {
   RotateCcw,
   Send,
   Trash2,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -44,6 +45,7 @@ import type {
   SpreadsheetSyncLogView,
 } from '../../shared';
 import { DestinationEditor } from './destination-editor';
+import { SpreadsheetManualDialog } from './spreadsheet-manual-dialog';
 
 type ManageableStore = { id: string; name: string; code: string };
 
@@ -477,18 +479,41 @@ export function SpreadsheetSyncDialog(props: {
                 <section aria-label="Spreadsheet destinations" className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold">Destinations</h3>
-                    <Button type="button" size="sm" variant="outline" onClick={() => setEditor('create')}>
-                      <Plus className="size-4" /> Add destination
-                    </Button>
+                    <div className="flex items-center gap-1.5">
+                      <SpreadsheetManualDialog />
+                      <Button type="button" size="sm" variant="outline" onClick={() => setEditor('create')}>
+                        <Plus className="size-4" /> Add destination
+                      </Button>
+                    </div>
                   </div>
                   {data.destinations.length === 0 ? (
                     <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
                       No worksheets configured yet. Add a destination, pick a workbook and worksheet under your
-                      Sheets connection, then map the columns you want filled.
+                      Sheets connection, then map the columns you want filled — or switch to one-row-per-item and
+                      other row layouts. The <strong>Guide</strong> walks you through it.
                     </p>
                   ) : (
-                    data.destinations.map((destination) => (
-                      <div key={destination.id} className="rounded-lg border p-3">
+                    data.destinations.map((destination, index, all) => {
+                      const isFirstOfWorkbook =
+                        index === 0 || all[index - 1]!.spreadsheetId !== destination.spreadsheetId;
+                      const workbookTabCount = all.filter((d) => d.spreadsheetId === destination.spreadsheetId).length;
+                      return (
+                      <React.Fragment key={destination.id}>
+                      {isFirstOfWorkbook ? (
+                        <p
+                          className="flex items-center gap-1.5 pt-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase"
+                          data-testid={`workbook-group-${destination.spreadsheetId}`}
+                        >
+                          <FileSpreadsheet className="size-3.5" aria-hidden />
+                          {destination.spreadsheetTitle ?? 'Workbook'}
+                          {workbookTabCount > 1 ? (
+                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium normal-case">
+                              {workbookTabCount} tabs configured
+                            </span>
+                          ) : null}
+                        </p>
+                      ) : null}
+                      <div className="rounded-lg border p-3">
                         <div className="flex flex-wrap items-start gap-2">
                           <div className="min-w-0 flex-1">
                             <p className="truncate text-sm font-medium">
@@ -579,7 +604,9 @@ export function SpreadsheetSyncDialog(props: {
                           </Button>
                         </div>
                       </div>
-                    ))
+                      </React.Fragment>
+                      );
+                    })
                   )}
                 </section>
 

@@ -65,6 +65,14 @@ export function OrderStatusActions({
   version,
   canOverride,
   canChangeStatus,
+  /**
+   * Statuses the user may actually move this order to, resolved server-side
+   * with `permissionForTransition` in the ORDER's store (the same mapping the
+   * status command enforces). Targets outside the set are hidden, not
+   * disabled — an action the server would refuse must not be offered.
+   * Undefined = no restriction (legacy callers, tests).
+   */
+  permittedTargets,
   isExchange = false,
   booked = false,
   consignmentCancelled = false,
@@ -78,6 +86,7 @@ export function OrderStatusActions({
   version: number;
   canOverride: boolean;
   canChangeStatus: boolean;
+  permittedTargets?: OrderStatus[];
   isExchange?: boolean;
   /** A courier booking exists, so Pending and Confirmed are no longer reachable (§3.2). */
   booked?: boolean;
@@ -131,7 +140,10 @@ export function OrderStatusActions({
     !(status === 'DISPATCHED' && !dispatchOffered) &&
     !(status === 'DISPATCHED' && !dispatchInMenu) &&
     !(isExchange && status === 'CANCELLED') &&
-    !(booked && (status === 'PENDING' || status === 'CONFIRMED')),
+    !(booked && (status === 'PENDING' || status === 'CONFIRMED')) &&
+    // Hide (not disable) targets this user may not perform in the order's
+    // store — the server re-checks with the same permission mapping.
+    (permittedTargets === undefined || permittedTargets.includes(status)),
   );
   const unavailable = allStatuses.filter(
     (status) =>
@@ -154,7 +166,9 @@ export function OrderStatusActions({
    * full menu, which remains the complete list.
    */
   const suggestions = layout === 'suggestions'
-    ? suggestedOrderStatuses(currentStatus, { booked, isExchange })
+    ? suggestedOrderStatuses(currentStatus, { booked, isExchange }).filter(
+        (status) => permittedTargets === undefined || permittedTargets.includes(status),
+      )
     : [];
 
   const submit = () => {

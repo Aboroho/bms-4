@@ -1,11 +1,14 @@
 import 'server-only';
 
+import { parseEngineRowGeneration } from '../services/engine-sync';
+
 import { prisma } from '@/lib/db';
 import { NotFoundError } from '@/lib/errors';
 import { canInStore, requireStorePermission } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
 import { listAvailableConnections, type AvailableConnection } from '@/features/integrations/server';
 import type { SpreadsheetColumnMapping } from '../../domain/mapping-policy';
+import type { WorksheetRowGeneration } from '@/features/spreadsheet-automation/domain/worksheet-config';
 import { spreadsheetSyncBacklog } from '../services/sync-worker';
 
 export type SpreadsheetDestinationView = {
@@ -19,6 +22,10 @@ export type SpreadsheetDestinationView = {
   dataStartRow: number;
   matchingColumnIndex: number;
   mappings: SpreadsheetColumnMapping[];
+  /** Null = legacy one-row-per-order destination. */
+  keyColumnIndex: number | null;
+  /** Parsed engine row-generation configuration; null = legacy destination. */
+  rowGeneration: WorksheetRowGeneration | null;
   isEnabled: boolean;
   configVersion: number;
   syncedOrders: number;
@@ -128,6 +135,8 @@ export async function getSpreadsheetSyncManagerData(
           dataStartRow: true,
           matchingColumnIndex: true,
           mappings: true,
+          keyColumnIndex: true,
+          rowGeneration: true,
           isEnabled: true,
           configVersion: true,
         },
@@ -162,6 +171,8 @@ export async function getSpreadsheetSyncManagerData(
         dataStartRow: destination.dataStartRow,
         matchingColumnIndex: destination.matchingColumnIndex,
         mappings: parseMappings(destination.mappings),
+        keyColumnIndex: destination.keyColumnIndex,
+        rowGeneration: parseEngineRowGeneration(destination.rowGeneration),
         isEnabled: destination.isEnabled,
         configVersion: destination.configVersion,
         syncedOrders,

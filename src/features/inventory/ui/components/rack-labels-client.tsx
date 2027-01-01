@@ -37,7 +37,7 @@ const PREVIEW_LABEL_LIMIT = 24;
  * Racks come from the whole database (every store the user may view racks in),
  * the search and pagination run on the server, and "Select all" resolves the
  * ENTIRE matching set server-side — never just the loaded page. A label prints
- * exactly `RACK-<number>` once per selected rack, formatted by the shared
+ * exactly `R-<number>` once per selected rack, formatted by the shared
  * printing settings.
  */
 export function RackLabelsClient({
@@ -227,7 +227,7 @@ export function RackLabelsClient({
           </CardHeader>
           <CardContent className="space-y-3">
             <p className="text-xs text-muted-foreground">
-              Each label prints exactly <span className="font-mono">RACK-&lt;number&gt;</span>, once per selected rack. The selection is not
+              Each label prints exactly <span className="font-mono">R-&lt;number&gt;</span>, once per selected rack. The selection is not
               limited to the loaded page; use Search + Select all to select the whole matching set.
             </p>
             {selected.length === 0 ? (

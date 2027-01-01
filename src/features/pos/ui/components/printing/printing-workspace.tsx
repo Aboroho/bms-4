@@ -196,7 +196,7 @@ export function PrintingWorkspace({
         });
       } else if (document === 'variant-label') {
         await printDocument({
-          node: <TextRowSheetPages document="variant-label" labels={variantLabelSamples} settings={drafts.variantLabel} rowFormats={[drafts.variantLabel.row1, drafts.variantLabel.row2]} />,
+          node: <TextRowSheetPages document="variant-label" labels={variantLabelSamples} settings={drafts.variantLabel} rowFormats={[drafts.variantLabel.row1, drafts.variantLabel.row2, drafts.variantLabel.row3]} />,
           title: 'Variant label test',
           pageCss: printPageCss('variant-label', drafts.variantLabel),
         });
@@ -284,7 +284,7 @@ export function PrintingWorkspace({
               document="variant-label"
               labels={variantLabelSamples.slice(0, MAX_PREVIEW_LABELS)}
               settings={drafts.variantLabel}
-              rowFormats={[drafts.variantLabel.row1, drafts.variantLabel.row2]}
+              rowFormats={[drafts.variantLabel.row1, drafts.variantLabel.row2, drafts.variantLabel.row3]}
               preview
             />
           </PreviewFrame>

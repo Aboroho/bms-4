@@ -64,6 +64,27 @@ describe('generic text-row formatting settings', () => {
     expect(parsePrintDocumentSettings('variant-label', undefined)).toEqual(defaultPrintDocumentSettings('variant-label'));
   });
 
+  it('keeps settings saved before row 3 and row spacing existed readable (backward compatible)', () => {
+    // Simulate a pre-three-row stored document: rows 1/2 customized, no row3,
+    // no spacing keys anywhere.
+    const legacy = {
+      ...defaultPrintDocumentSettings('variant-label'),
+      row1: { ...DEFAULT_PRINTING_SETTINGS.variantLabel.row1, fontSizePt: 8 },
+      row2: { ...DEFAULT_PRINTING_SETTINGS.variantLabel.row2, weight: '800' as const },
+    };
+    const { row3, rowSpacing12Mm, rowSpacing23Mm, ...withoutNewKeys } = legacy;
+    void row3;
+    void rowSpacing12Mm;
+    void rowSpacing23Mm;
+    const parsed = parsePrintDocumentSettings('variant-label', withoutNewKeys);
+    expect(parsed.row1.fontSizePt).toBe(8);
+    expect(parsed.row2.weight).toBe('800');
+    // The new keys arrive with safe defaults, never an error.
+    expect(parsed.row3).toEqual(DEFAULT_PRINTING_SETTINGS.variantLabel.row3);
+    expect(parsed.rowSpacing12Mm).toBe(0);
+    expect(parsed.rowSpacing23Mm).toBe(0);
+  });
+
   it('validates row fields without knowing anything about content', () => {
     const parsed = printDocumentSchemas['rack-label'].safeParse({ row: { fontSizePt: 40, textColor: 'nope', letterSpacingEm: 5, textTransform: 'shout' } });
     expect(parsed.success).toBe(false);
@@ -101,10 +122,10 @@ describe('generic text-row formatting settings', () => {
 });
 
 describe('rack label content', () => {
-  it('prints exactly RACK- plus the actual rack number', () => {
-    expect(rackLabelContent(7)).toBe('RACK-7');
-    expect(rackLabelContent(0)).toBe('RACK-0');
-    expect(rackLabelContent(1234)).toBe('RACK-1234');
+  it('prints exactly R- plus the actual rack number', () => {
+    expect(rackLabelContent(7)).toBe('R-7');
+    expect(rackLabelContent(0)).toBe('R-0');
+    expect(rackLabelContent(1234)).toBe('R-1234');
   });
 
   it('selects across the whole matching set without duplicates', () => {
@@ -152,21 +173,22 @@ describe('variant label content', () => {
 
   it('uses the base SKU alone when no extra attributes are configured', () => {
     expect(variantLabelRow1('TS-02', [])).toBe('TS-02');
-    expect(buildVariantLabelRows(variant(), [], attributes.color)).toEqual({ row1: 'TS-02', row2: 'Red' });
+    expect(buildVariantLabelRows(variant(), [], attributes.color, null)).toEqual({ row1: 'TS-02', row2: 'Red', row3: null });
   });
 
   it('joins ordered attribute values with single spaces', () => {
     expect(variantLabelRow1('TS-02', ['Red', 'M'])).toBe('TS-02 Red M');
     // Order follows the configuration, not the variant's stored order.
-    expect(buildVariantLabelRows(variant(), [attributes.size, attributes.color], attributes.color)).toEqual({
+    expect(buildVariantLabelRows(variant(), [attributes.size, attributes.color], attributes.color, null)).toEqual({
       row1: 'TS-02 M Red',
       row2: 'Red',
+      row3: null,
     });
   });
 
   it('allows the same attribute in both rows and keeps the rows independent', () => {
-    const rows = buildVariantLabelRows(variant(), [attributes.color], attributes.size);
-    expect(rows).toEqual({ row1: 'TS-02 Red', row2: 'M' });
+    const rows = buildVariantLabelRows(variant(), [attributes.color], attributes.size, null);
+    expect(rows).toEqual({ row1: 'TS-02 Red', row2: 'M', row3: null });
     expect(variantAttributeValue(variant(), attributes.material)).toBeNull();
   });
 
@@ -176,15 +198,35 @@ describe('variant label content', () => {
       [noMaterial],
       [attributes.color, attributes.material],
       attributes.size,
+      null,
       new Map([[attributes.material, 'Material']]),
     );
     expect(problems).toEqual(['T-Shirt (TS-02-RED-M): no Material value.']);
   });
 
   it('names the Row 2 attribute too, and stays silent when everything is present', () => {
-    const problems = collectVariantLabelProblems([variant()], [attributes.color], attributes.material, new Map([[attributes.material, 'Material']]));
+    const problems = collectVariantLabelProblems([variant()], [attributes.color], attributes.material, null, new Map([[attributes.material, 'Material']]));
     expect(problems).toEqual(['T-Shirt (TS-02-RED-M): no Material value.']);
-    expect(collectVariantLabelProblems([variant()], [attributes.color, attributes.size], attributes.size, attributeNames(attributes))).toEqual([]);
+    expect(collectVariantLabelProblems([variant()], [attributes.color, attributes.size], attributes.size, null, attributeNames(attributes))).toEqual([]);
+  });
+
+  it('treats the optional rows independently: either, both, or neither may be configured', () => {
+    // Neither row configured: just Row 1, no gaps.
+    const onlyRow1 = buildVariantLabelPrintList([{ ...variant(), stockItemId: 's0', quantity: 1 }], [attributes.color], null, null);
+    expect(onlyRow1[0].rows).toEqual(['TS-02 Red']);
+    expect(onlyRow1[0].gapsBefore).toEqual([0]);
+    // Row 3 configured while Row 2 is not: row 3 follows row 1 with the row-1→row-2 spacing.
+    const row3Only = buildVariantLabelPrintList([{ ...variant(), stockItemId: 's1', quantity: 1 }], [attributes.color], null, attributes.size, { row12Mm: 1.5, row23Mm: 3 });
+    expect(row3Only[0].rows).toEqual(['TS-02 Red', 'M']);
+    expect(row3Only[0].gapsBefore).toEqual([0, 1.5]);
+    // Row 2 configured while Row 3 is not: no trailing gap after row 2.
+    const row2Only = buildVariantLabelPrintList([{ ...variant(), stockItemId: 's2', quantity: 1 }], [attributes.color], attributes.size, null, { row12Mm: 1.5, row23Mm: 3 });
+    expect(row2Only[0].rows).toEqual(['TS-02 Red', 'M']);
+    expect(row2Only[0].gapsBefore).toEqual([0, 1.5]);
+    // Both configured: each gap applies to its own position.
+    const both = buildVariantLabelPrintList([{ ...variant(), stockItemId: 's3', quantity: 1 }], [attributes.color], attributes.color, attributes.size, { row12Mm: 1.5, row23Mm: 3 });
+    expect(both[0].rows).toEqual(['TS-02 Red', 'Red', 'M']);
+    expect(both[0].gapsBefore).toEqual([0, 1.5, 3]);
   });
 
   it('treats configuration that outlives a deleted attribute as stale', () => {
@@ -192,12 +234,12 @@ describe('variant label content', () => {
     expect(staleVariantLabelAttributeIds([attributes.color], [attributes.color, attributes.size])).toEqual([]);
   });
 
-  it('builds the exact two-row print list with quantities', () => {
-    const list = buildVariantLabelPrintList([variant({ stockItemId: 's1' }), variant({ stockItemId: 's1' })].map((entry, index) => ({ ...entry, quantity: index + 1 })), [attributes.size], attributes.color);
+  it('builds the exact print list with quantities', () => {
+    const list = buildVariantLabelPrintList([variant({ stockItemId: 's1' }), variant({ stockItemId: 's1' })].map((entry, index) => ({ ...entry, quantity: index + 1 })), [attributes.size], attributes.color, null);
     // Same stockItemId twice would be a client-side duplication bug; here both print.
     expect(list).toHaveLength(2);
-    expect(list[0]).toEqual({ id: 's1', rows: ['TS-02 M', 'Red'], quantity: 1 });
-    expect(list[1]).toEqual({ id: 's1', rows: ['TS-02 M', 'Red'], quantity: 2 });
+    expect(list[0]).toEqual({ id: 's1', rows: ['TS-02 M', 'Red'], gapsBefore: [0, 0], quantity: 1 });
+    expect(list[1]).toEqual({ id: 's1', rows: ['TS-02 M', 'Red'], gapsBefore: [0, 0], quantity: 2 });
   });
 
   it('prevents duplicate variants in the selection', () => {

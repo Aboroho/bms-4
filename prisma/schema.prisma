@@ -3993,6 +3993,15 @@ model OrderSpreadsheetDestination {
   dataStartRow        Int      @default(2)
   matchingColumnIndex Int
   mappings            Json
+  /// 0-based reserved hidden key column that stores generated-row keys.
+  /// Null = legacy one-row-per-order mode (mappings only). When set together
+  /// with rowGeneration, the destination is engine-managed.
+  keyColumnIndex      Int?
+  /// Engine row-generation configuration (mode + row templates). Null =
+  /// legacy mode: the engine derives the canonical RECORD config from
+  /// `mappings`. Never deleted — switching back to legacy mode rewrites it
+  /// to null, keeping sync state and destinations intact.
+  rowGeneration       Json?
   isEnabled           Boolean  @default(true)
   configVersion       Int      @default(1)
   syncStates          OrderSpreadsheetSyncState[]

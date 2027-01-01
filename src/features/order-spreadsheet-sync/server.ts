@@ -31,6 +31,14 @@ export {
 export { getWorkbookWorksheets, type WorkbookWorksheetView, type WorkbookWorksheetsView } from './application/queries/get-worksheets';
 export { getOrderPreview, type OrderPreviewRow } from './application/queries/get-order-preview';
 export {
+  previewEngineWorksheet,
+  type EnginePreviewCell,
+  type EnginePreviewResult,
+  type EnginePreviewRow,
+  type EnginePreviewRowKind,
+  type EnginePreviewSample,
+} from './application/queries/preview-engine-worksheet';
+export {
   getSyncHistory,
   getSpreadsheetSyncStatus,
   type SpreadsheetSyncLogView,

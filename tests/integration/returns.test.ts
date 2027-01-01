@@ -8,7 +8,7 @@ import { bulkChangeStatus, previewBulkStatus } from '@/features/orders/server';
 import { assertOrderEditable, changeOrderStatus, createOrder, deleteCancelledOrder, markOrderDispatched, recordCollectedAmount, recordLineStatusChanges, resolveDeliveryAttention, updateOrder } from '@/features/orders/server';
 import { bookConsignment, cancelConsignment, processCourierWebhook, recordManualConsignment, simulateDemoCourierTick, syncCourierStatus } from '@/features/courier/server';
 import { demoWebhookPayload, demoWebhookSignature } from '@/integrations/courier/demo';
-import { cancelExchange, cancelExchangeOrder, createExchangeOrder, createReturn, getExchangeDraft, getReturnContext, listReturns, markReturned, receiveExchangeGoods, recordRefund, recordReturnAwareLineChanges, returnsAndExchanges } from '@/features/returns/server';
+import { cancelExchange, cancelExchangeOrder, createExchangeOrder, createReturn, getExchangeDraft, getExchangeOriginalStoreId, getReturnContext, listReturns, markReturned, receiveExchangeGoods, recordRefund, recordReturnAwareLineChanges, returnsAndExchanges } from '@/features/returns/server';
 import type { CreateExchangeOrderInput } from '@/features/returns/shared';
 
 let prisma: PrismaClient;
@@ -444,6 +444,33 @@ describe('return and exchange store permissions', () => {
     const replacement = await createExchangeOrder(admin, exchangeInput);
     await expect(cancelExchangeOrder(limitedUser, replacement.orderId, 'Not my store'))
       .rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('resolves exchange initiation against the ORIGINAL order\'s store, not the active store', async () => {
+    const order = await makeOrder(1);
+    await deliver(order.id);
+    const otherStore = await createStore(prisma);
+    // The user holds every exchange capability and order creation in the
+    // ORIGINAL order's store; their globally selected store is a different
+    // branch entirely. The draft read and the creation must both succeed —
+    // nothing in the flow consults the active store.
+    const exchangeAgent = await createUserContext(prisma, {
+      permissions: ['exchanges.view', 'exchanges.create', 'orders.view', 'orders.create', 'orders.create.facebook'],
+      storeIds: [otherStore.id, storeId],
+    });
+    const selection = [{ orderLineId: order.lineId, quantity: 1 }];
+    await expect(getExchangeOriginalStoreId(order.id)).resolves.toBe(storeId);
+    await expect(getExchangeOriginalStoreId('missing-order')).resolves.toBeNull();
+    const draft = await getExchangeDraft(exchangeAgent, order.id, selection);
+    expect(draft).toMatchObject({ originalOrder: { id: order.id }, storeId });
+    expect(draft!.selections).toHaveLength(1);
+    const created = await createExchangeOrder(exchangeAgent, exchangeOrderInput(order.id, selection));
+    expect(created).toMatchObject({ originalOrderId: order.id });
+    // Without the exchange permissions in the original order's store the same
+    // flow is refused (direct navigation or API alike).
+    const viewerOnly = await createUserContext(prisma, { permissions: ['exchanges.view'], storeIds: [storeId] });
+    await expect(getExchangeDraft(viewerOnly, order.id, selection)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(createExchangeOrder(viewerOnly, exchangeOrderInput(order.id, selection))).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 });
 

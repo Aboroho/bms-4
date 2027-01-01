@@ -647,16 +647,24 @@ const rackLabelSettingsSchema = z
   .superRefine(refineLabelSheetFit);
 
 // ---------------------------------------------------------------------------
-// F. Variant label — two independently formatted text rows
+// F. Variant label — three independently formatted text rows (2 and 3 optional)
 // ---------------------------------------------------------------------------
 
 const variantLabelSettingsSchema = z
   .object({
     ...labelSheetFields,
-    // Two rows, each formatted independently. Which attribute values fill
-    // them is decided by the printing page, never here.
+    // Three rows, each formatted independently. Which attribute values fill
+    // them — and whether the optional rows 2/3 are used at all — is decided
+    // by the printing page, never here. Omitted rows print nothing and take
+    // no space; `row3` carries a default so settings saved before it existed
+    // keep parsing.
     row1: textRowSchema({ fontSizePt: 7, weight: '700' }),
     row2: textRowSchema({ fontSizePt: 12, weight: '400' }),
+    row3: textRowSchema({ fontSizePt: 12, weight: '400' }),
+    // Vertical spacing between the printed rows, in millimetres, so physical
+    // layouts are configurable predictably. Zero keeps the rows stacked.
+    rowSpacing12Mm: mm(0, 20, 0),
+    rowSpacing23Mm: mm(0, 20, 0),
   })
   .superRefine(refineLabelSheetFit);
 

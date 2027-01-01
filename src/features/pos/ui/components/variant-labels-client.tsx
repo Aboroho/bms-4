@@ -46,6 +46,7 @@ export function VariantLabelsClient({
 }) {
   const [row1AttributeIds, setRow1AttributeIds] = React.useState<string[]>([]);
   const [row2AttributeId, setRow2AttributeId] = React.useState<string>('');
+  const [row3AttributeId, setRow3AttributeId] = React.useState<string>('');
   const [q, setQ] = React.useState('');
   const [loading, setLoading] = React.useState(false);
   const [rows, setRows] = React.useState<VariantLabelVariant[]>([]);
@@ -63,10 +64,13 @@ export function VariantLabelsClient({
   // active attribute definition are dropped (with a warning) before anything
   // is composed or printed.
   const staleRow1Ids = React.useMemo(() => staleVariantLabelAttributeIds(row1AttributeIds, availableIds), [row1AttributeIds, availableIds]);
-  const row2Stale = React.useMemo(() => row2AttributeId !== '' && !availableIds.includes(row2AttributeId), [row2AttributeId, availableIds]);
-  const hasStaleConfig = staleRow1Ids.length > 0 || row2Stale;
+  const staleOptionalRow = (id: string) => id !== '' && !availableIds.includes(id);
+  const row2Stale = staleOptionalRow(row2AttributeId);
+  const row3Stale = staleOptionalRow(row3AttributeId);
+  const hasStaleConfig = staleRow1Ids.length > 0 || row2Stale || row3Stale;
   const effectiveRow1Ids = React.useMemo(() => row1AttributeIds.filter((id) => !staleRow1Ids.includes(id)), [row1AttributeIds, staleRow1Ids]);
   const effectiveRow2Id = row2Stale ? '' : row2AttributeId;
+  const effectiveRow3Id = row3Stale ? '' : row3AttributeId;
 
   const load = React.useCallback(async (query: string, nextPage: number) => {
     setLoading(true);
@@ -129,15 +133,21 @@ export function VariantLabelsClient({
 
   const validate = (): string[] => {
     // Row 1 with no extra attributes is valid: it prints just the base SKU.
-    // Row 2 needs exactly one attribute; every selected variant must actually
-    // have a value for every configured attribute.
-    const problems = effectiveRow2Id ? [] : ['Choose the attribute for Row 2.'];
-    return [...problems, ...collectVariantLabelProblems(selected, effectiveRow1Ids, effectiveRow2Id || null, attributeNames)];
+    // Rows 2 and 3 are each optional — an unconfigured row prints nothing and
+    // takes no space — but every CONFIGURED attribute must actually have a
+    // value on every selected variant.
+    return collectVariantLabelProblems(selected, effectiveRow1Ids, effectiveRow2Id || null, effectiveRow3Id || null, attributeNames);
   };
 
   const printLabels = React.useMemo(
-    () => expandTextRowLabels(buildVariantLabelPrintList(selected, effectiveRow1Ids, effectiveRow2Id)),
-    [selected, effectiveRow1Ids, effectiveRow2Id],
+    () =>
+      expandTextRowLabels(
+        buildVariantLabelPrintList(selected, effectiveRow1Ids, effectiveRow2Id || null, effectiveRow3Id || null, {
+          row12Mm: settings.rowSpacing12Mm,
+          row23Mm: settings.rowSpacing23Mm,
+        }),
+      ),
+    [selected, effectiveRow1Ids, effectiveRow2Id, effectiveRow3Id, settings.rowSpacing12Mm, settings.rowSpacing23Mm],
   );
 
   const print = async () => {
@@ -153,7 +163,7 @@ export function VariantLabelsClient({
     setPrinting(true);
     try {
       await printDocument({
-        node: <TextRowSheetPages document="variant-label" labels={printLabels} settings={settings} rowFormats={[settings.row1, settings.row2]} />,
+        node: <TextRowSheetPages document="variant-label" labels={printLabels} settings={settings} rowFormats={[settings.row1, settings.row2, settings.row3]} />,
         title: `Variant labels (${printLabels.length})`,
         pageCss: printPageCss('variant-label', settings),
       });
@@ -222,8 +232,8 @@ export function VariantLabelsClient({
             </div>
 
             <div className="space-y-2 border-t pt-4">
-              <p className="text-sm font-medium">Row 2 — one attribute value</p>
-              <p className="text-xs text-muted-foreground">Exactly one attribute value, chosen independently of Row 1. It may repeat a Row 1 attribute.</p>
+              <p className="text-sm font-medium">Row 2 — one attribute value (optional)</p>
+              <p className="text-xs text-muted-foreground">Exactly one attribute value, chosen independently of Row 1. It may repeat another row&apos;s attribute. Leave it empty to skip this row.</p>
               <select
                 aria-label="Row 2 attribute"
                 className="h-10 w-full rounded-md border bg-background px-3 text-sm"
@@ -237,8 +247,25 @@ export function VariantLabelsClient({
               </select>
             </div>
 
+            <div className="space-y-2 border-t pt-4">
+              <p className="text-sm font-medium">Row 3 — one attribute value (optional)</p>
+              <p className="text-xs text-muted-foreground">A second optional attribute line, chosen independently of Rows 1 and 2. Leave it empty to skip this row; it prints directly below the last configured row.</p>
+              <select
+                aria-label="Row 3 attribute"
+                className="h-10 w-full rounded-md border bg-background px-3 text-sm"
+                value={effectiveRow3Id}
+                onChange={(event) => setRow3AttributeId(event.target.value)}
+              >
+                <option value="">Choose attribute…</option>
+                {attributes.map((attribute) => (
+                  <option key={attribute.id} value={attribute.id}>{attribute.name}</option>
+                ))}
+              </select>
+            </div>
+
             <p className="rounded-md border bg-muted/20 px-3 py-2 text-xs text-muted-foreground">
-              Example: <span className="font-mono">{row1Preview || 'BASE-SKU'}</span> on Row 1, the Row 2 attribute value below it.
+              Example: <span className="font-mono">{row1Preview || 'BASE-SKU'}</span> on Row 1, with the Row 2 and Row 3
+              attribute values underneath — an empty row is skipped and the rows below close up.
             </p>
           </CardContent>
         </Card>
@@ -340,8 +367,14 @@ export function VariantLabelsClient({
           ) : (
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
               {selected.map((entry) => {
-                const label = buildVariantLabelPrintList([entry], effectiveRow1Ids, effectiveRow2Id)[0];
-                const missing = collectVariantLabelProblems([entry], effectiveRow1Ids, effectiveRow2Id || null, attributeNames);
+                const label = buildVariantLabelPrintList(
+                  [entry],
+                  effectiveRow1Ids,
+                  effectiveRow2Id || null,
+                  effectiveRow3Id || null,
+                  { row12Mm: settings.rowSpacing12Mm, row23Mm: settings.rowSpacing23Mm },
+                )[0];
+                const missing = collectVariantLabelProblems([entry], effectiveRow1Ids, effectiveRow2Id || null, effectiveRow3Id || null, attributeNames);
                 return (
                   <div key={entry.stockItemId} className="rounded-lg border p-3" data-testid="variant-label-review-row">
                     <div className="flex items-start justify-between gap-2">
@@ -354,8 +387,12 @@ export function VariantLabelsClient({
                       </Button>
                     </div>
                     <div className="mt-2 space-y-0.5 text-xs">
-                      <p className="truncate font-mono">{label?.rows[0] ?? entry.baseSku}</p>
-                      <p className="truncate font-mono">{label?.rows[1] ?? <span className="text-muted-foreground">— choose the Row 2 attribute</span>}</p>
+                      {(label?.rows ?? [entry.baseSku]).map((text, index) => (
+                        <p key={index} className="truncate font-mono">{text}</p>
+                      ))}
+                      {!effectiveRow2Id && !effectiveRow3Id ? (
+                        <p className="text-muted-foreground">Rows 2 and 3 are not configured — printing Row 1 only.</p>
+                      ) : null}
                     </div>
                     {missing.length > 0 ? (
                       <p className="mt-2 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-xs text-warning">{missing[0]}</p>
@@ -402,7 +439,7 @@ export function VariantLabelsClient({
                 document="variant-label"
                 labels={printLabels.slice(0, PREVIEW_LABEL_LIMIT)}
                 settings={settings}
-                rowFormats={[settings.row1, settings.row2]}
+                rowFormats={[settings.row1, settings.row2, settings.row3]}
                 preview
               />
             </div>
