@@ -5,21 +5,37 @@ import { ArrowLeftRight } from 'lucide-react';
 
 import { resolveStoreScopes } from '@/lib/auth/store-scopes';
 import { getCustomer, type CustomerMatch } from '@/features/customers/server';
-import { NotFoundError } from '@/lib/errors';
+import { ForbiddenError, NotFoundError } from '@/lib/errors';
 import { PageHeader } from '@/components/shared/page-header';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { OrderForm } from '@/features/orders/ui/components//order-form';
-import { getExchangeDraft } from '@/features/returns/server';
+import { getExchangeDraft, getExchangeOriginalStoreId } from '@/features/returns/server';
 import { listStoreDeliveryConfigs } from '@/features/store-delivery/server';
-import { can, canInStore, requirePermission } from '@/lib/auth/authorize';
-import { getStoreContext } from '@/lib/auth/session';
+import { can, canInStore } from '@/lib/auth/authorize';
+import { getPermittedUser, getStoreContext } from '@/lib/auth/session';
 import { ORDER_CHANNELS, ORDER_CHANNEL_PERMISSIONS, type OrderChannel } from '@/features/orders/domain/channels';
 
 export const metadata: Metadata = { title: 'Create order' };
 
+/**
+ * The friendly no-access screen for this page — the same presentation as the
+ * no-order-creation-store block below, shared by the exchange gates.
+ */
+function AccessScreen({ title, message, backHref, backLabel }: { title: string; message: string; backHref: string; backLabel: string }) {
+  return (
+    <div className="flex min-h-[50vh] flex-col items-center justify-center px-4 text-center">
+      <h1 className="text-xl font-semibold text-foreground">{title}</h1>
+      <p className="mt-2 max-w-md text-sm text-muted-foreground">{message}</p>
+      <Link href={backHref} className="mt-4 text-sm font-medium text-primary underline-offset-4 hover:underline">
+        {backLabel}
+      </Link>
+    </div>
+  );
+}
+
 export default async function NewOrderPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
-  const user = await requirePermission('orders.create');
+  const user = await getPermittedUser();
   const context = await getStoreContext();
   /*
    * Spec 4: order creation is authorised only by the dedicated order-creation
@@ -49,24 +65,39 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
    * The form only ever offers these (hiding is for honesty, not enforcement —
    * `createOrder` re-checks the same mapping against the submitted store).
    */
-  const authorizedChannelsByStore: Record<string, OrderChannel[]> = {};
-  for (const store of stores) {
-    authorizedChannelsByStore[store.id] = ORDER_CHANNELS.filter((channel) =>
-      canInStore(user, store.id, ORDER_CHANNEL_PERMISSIONS[channel]),
-    );
-  }
-
-  const deliveryRateCards = await listStoreDeliveryConfigs(stores.map((store) => store.id));
   const params = await searchParams;
   const first = (key: string) => (Array.isArray(params[key]) ? params[key]?.[0] : params[key]) ?? '';
 
   // Spec 10.2: arriving from an exchange selection opens the normal create form
   // prefilled from the original order, with the selected quantities read-only.
   const exchangeOrderId = first('exchange');
-  // Starting an exchange needs exchange visibility and exchange creation — never
-  // exchange cancellation or receipt. The authoritative per-store check runs in
-  // createExchangeOrder against the original order's own store.
-  if (exchangeOrderId) await requirePermission('exchanges.view', 'exchanges.create');
+  /*
+   * Starting an exchange needs exchange visibility and exchange creation — never
+   * exchange cancellation or receipt — in the store that OWNS the original
+   * order. That is the same basis `getExchangeDraft` and
+   * `createExchangeOrderAction` enforce; the globally selected store decides
+   * nothing here, so a fully-permitted user is never refused just because the
+   * header shows a different branch (and a user without the rights gets this
+   * screen, not a failed render).
+   */
+  let exchangeStoreId: string | null = null;
+  if (exchangeOrderId) {
+    exchangeStoreId = await getExchangeOriginalStoreId(exchangeOrderId);
+    if (!exchangeStoreId) notFound();
+    const exchangeAuthorized =
+      user.isSuperAdmin ||
+      (canInStore(user, exchangeStoreId, 'exchanges.view') && canInStore(user, exchangeStoreId, 'exchanges.create'));
+    if (!exchangeAuthorized) {
+      return (
+        <AccessScreen
+          title="Exchange not available"
+          message="You need the View exchanges and Create exchanges permissions for the original order's store. Ask an administrator to grant them, or switch to that store under People → Users."
+          backHref={`/orders/${exchangeOrderId}`}
+          backLabel="Back to the original order"
+        />
+      );
+    }
+  }
   const rawSelections = first('selections');
   const selections = rawSelections
     .split(',')
@@ -78,8 +109,37 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
       return orderLineId && Number.isInteger(quantity) && quantity > 0 ? { orderLineId, quantity } : null;
     })
     .filter((selection): selection is { orderLineId: string; quantity: number } => selection !== null);
-  const draft = exchangeOrderId && selections.length > 0 ? await getExchangeDraft(user, exchangeOrderId, selections) : null;
+  let draft: Awaited<ReturnType<typeof getExchangeDraft>> = null;
+  if (exchangeOrderId && selections.length > 0) {
+    try {
+      draft = await getExchangeDraft(user, exchangeOrderId, selections);
+    } catch (error) {
+      // A forged or stale URL must never surface as a failed render: a missing
+      // original order is a 404, an inaccessible one the same screen as above.
+      if (error instanceof NotFoundError) notFound();
+      if (error instanceof ForbiddenError) {
+        return (
+          <AccessScreen
+            title="Exchange not available"
+            message="You do not have access to the original order's store. Ask an administrator to grant you the exchange permissions there."
+            backHref="/orders"
+            backLabel="Back to orders"
+          />
+        );
+      }
+      throw error;
+    }
+  }
   if (exchangeOrderId && (!draft || draft.selections.length !== selections.length)) notFound();
+
+  const authorizedChannelsByStore: Record<string, OrderChannel[]> = {};
+  for (const store of stores) {
+    authorizedChannelsByStore[store.id] = ORDER_CHANNELS.filter((channel) =>
+      canInStore(user, store.id, ORDER_CHANNEL_PERMISSIONS[channel]),
+    );
+  }
+
+  const deliveryRateCards = await listStoreDeliveryConfigs(stores.map((store) => store.id));
 
   /*
    * "Create order" from a customer page arrives as `/orders/new?customerId=<id>`

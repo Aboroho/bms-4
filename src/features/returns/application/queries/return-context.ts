@@ -224,6 +224,17 @@ export function buildReturnContext(order: ReturnContextOrder, user: SessionUser)
  * What the create-order form needs to open prefilled for an exchange (§9.2).
  * Browser state only: nothing is persisted until the replacement is submitted.
  */
+/**
+ * The store that owns the original order of a would-be exchange — the basis
+ * the whole exchange flow authorizes against (draft read, replacement
+ * creation). `null` when the id does not name an existing order.
+ */
+export async function getExchangeOriginalStoreId(originalOrderId: string): Promise<string | null> {
+  if (!originalOrderId) return null;
+  const order = await prisma.order.findUnique({ where: { id: originalOrderId }, select: { storeId: true } });
+  return order?.storeId ?? null;
+}
+
 export async function getExchangeDraft(
   user: SessionUser,
   originalOrderId: string,
