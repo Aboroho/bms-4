@@ -12,18 +12,26 @@
  * 4. Builds the production bundle against the same database and serves it
  *    on 127.0.0.1:3100.
  * 5. Production phase: runs every Playwright spec except @courier (desktop +
- *    mobile projects).
- * 6. Courier phase: the demo courier provider is gated to NODE_ENV=
- *    development at build time (never offered in production, by design), so
- *    the server is restarted under `next dev` and only the @courier specs
- *    run there. A marker file forces a production rebuild on the next run
- *    because `next dev` rewrites `.next`.
+ *    mobile projects) against that production server.
+ * 6. Courier phase: the demo courier provider is gated to development builds
+ *    (never offered in a real deployment, by design). The orchestrator starts
+ *    the production server with the explicit E2E-only opt-in
+ *    (E2E_DEMO_COURIER=1, see src/integrations/courier/demo.ts) so the @courier
+ *    specs run against the SAME production build in further Playwright
+ *    invocations. There is no `next dev` phase anymore: the dev server
+ *    recompiled routes mid-test (24 s+ server actions), restarted under its
+ *    memory guard, and its on-demand compilation was the dominant source of
+ *    "Failed to fetch" / ERR_CONNECTION_REFUSED flakes in CI.
  * 7. Tears everything down (server group, embedded PostgreSQL).
+ *
+ * Every Playwright phase writes into its own artifacts subdirectory, so a
+ * failure in an early phase is never overwritten by a later one (the shared
+ * directory used to leave only the last phase's results.json behind).
  *
  *   node scripts/e2e-browser.mjs [--skip-build] [--skip-setup]
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { brotliDecompressSync } from 'node:zlib';
 import { createServer } from 'node:net';
 import { randomUUID as _randomUUID } from 'node:crypto';
@@ -197,9 +205,6 @@ async function resetAuthState(databaseUrl) {
 let pg = null;
 let next = null;
 
-/** `.next` built by `next dev` cannot serve `next start` — track contamination. */
-const DEV_MARKER = join(ROOT, '.next', '.e2e-dev-phase');
-
 /** Stops the running web server process group (SIGTERM, then SIGKILL). */
 async function stopServer() {
   if (!next) return;
@@ -263,19 +268,26 @@ async function main() {
     BETTER_AUTH_URL: `http://127.0.0.1:${WEB_PORT}`,
     BETTER_AUTH_TRUSTED_ORIGINS: `http://127.0.0.1:${WEB_PORT}`,
     NODE_ENV: 'production',
+    /*
+     * The demo courier provider is gated to development builds so a real
+     * deployment can never book against the simulator. The E2E server is not
+     * a real deployment: this documented opt-in (checked by
+     * isCourierDemoAllowed()) lets the @courier specs exercise booking against
+     * the production build itself, instead of restarting under `next dev`.
+     * Only this orchestrator sets E2E_* variables for its own server.
+     */
+    E2E_DEMO_COURIER: '1',
   };
 
-  if (!skipBuild || existsSync(DEV_MARKER)) {
+  if (!skipBuild) {
     console.log('• building production bundle');
     /*
      * `next build` type-checks the whole tree in a worker whose default heap
      * (~2 GB on a 4 GB machine) is not enough for this codebase — the worker
      * aborts mid type-check with SIGABRT ("Ineffective mark-compacts near
-     * heap limit"), deterministically. Same failure mode as the dev phase
-     * below: raise the heap for the build process tree.
+     * heap limit"), deterministically. Raise the heap for the build tree.
      */
     run('npm', ['run', 'build'], { ...serverEnv, NODE_OPTIONS: '--max-old-space-size=3072' });
-    rmSync(DEV_MARKER, { force: true });
   }
 
   if (!(await portFree(WEB_PORT))) throw new Error(`port ${WEB_PORT} is in use`);
@@ -289,6 +301,7 @@ async function main() {
   });
   await waitForHttp(`http://127.0.0.1:${WEB_PORT}/login`);
 
+  const artifactsRoot = process.env.E2E_ARTIFACTS_DIR || '/tmp/bms-e2e-artifacts';
   const testEnv = {
     ...process.env,
     ...serverEnv,
@@ -298,14 +311,12 @@ async function main() {
     E2E_AL_LIBS: AL_LIBS,
     /*
      * Playwright streams traces/screencasts/failure artifacts to disk while
-     * tests run. The courier phase runs against `next dev`, whose watcher
-     * covers the project root — in-repo artifact writes triggered Fast
-     * Refresh rebuilds every few seconds, and one landing during a
-     * server-action redirect aborted the client navigation (order created,
-     * browser stuck on /orders/new), plus dev-server memory-guard restarts.
-     * Keep the artifacts OUTSIDE the watched tree (see playwright.config.ts).
+     * tests run. The artifacts therefore live OUTSIDE the watched project
+     * tree. Each phase gets its own subdirectory: with one shared directory,
+     * every phase wiped the previous phase's results.json and HTML report, so
+     * a phase-1 failure was undiagnosable after the courier phase ran.
      */
-    E2E_ARTIFACTS_DIR: '/tmp/bms-e2e-artifacts',
+    E2E_ARTIFACTS_DIR: join(artifactsRoot, 'phase-1-production'),
   };
 
   /*
@@ -341,58 +352,37 @@ async function main() {
   }
 
   /*
-   * Phase 2 — demo courier: `isCourierDemoAllowed()` is gated on
-   * NODE_ENV === 'development' *at build time*, so a production bundle can
-   * never offer the demo provider (by design). The courier specs therefore
-   * run against `next dev` in a second phase. `next dev` rewrites `.next`,
-   * so the marker above forces a rebuild on the next production run.
-   */
-  console.log('• switching to development server for @courier specs');
-  await stopServer();
-  mkdirSync(ROOT, { recursive: true });
-  const devEnv = { ...serverEnv };
-  delete devEnv.NODE_ENV; // next dev sets development itself
-  /*
-   * `next dev` compiles the order flow route by route while Chromium and the
-   * embedded database are also resident. On the 4 GB sandbox that pushed the
-   * dev server over Next's heap guard, which restarts it mid-test and the
-   * browser then sees ERR_CONNECTION_REFUSED. A larger heap removes the
-   * restart; `--retries=1` covers a restart if one still happens.
-   */
-  devEnv.NODE_OPTIONS = '--max-old-space-size=2560';
-  const startDevServer = async () => {
-    next = spawn('npx', ['next', 'dev', '-p', String(WEB_PORT), '-H', '127.0.0.1'], {
-      cwd: ROOT,
-      env: { ...process.env, ...devEnv },
-      stdio: ['ignore', 'inherit', 'inherit'],
-      detached: true,
-    });
-    await waitForHttp(`http://127.0.0.1:${WEB_PORT}/login`, 180_000);
-  };
-  const phase2Env = { ...testEnv };
-  delete phase2Env.NODE_ENV;
-  /*
-   * One dev server per viewport. `next dev` keeps every compiled route in
-   * memory; running both projects on a single dev server ran a 4 GB sandbox
-   * into Next's heap guard, which restarted the server mid-test and surfaced
-   * as ERR_CONNECTION_REFUSED / "Failed to fetch" on the second project.
-   * A restart between projects costs one compile and removes the interference.
-   * `--retries=1` still covers an unexpected restart: the courier specs compile
-   * the order detail route before they can paint, so they get a longer budget.
+   * Phase 2 — demo courier, against the SAME production server. The server
+   * runs with E2E_DEMO_COURIER=1 (see serverEnv above), which is the only
+   * reason isCourierDemoAllowed() offers the demo provider outside dev.
+   * Restarting under `next dev` used to be the alternative, but the dev
+   * server was the dominant CI flake source: it compiled routes lazily
+   * mid-test (24 s server actions while Chromium and the database were also
+   * resident), restarted under Next's memory guard, and those races surfaced
+   * as ERR_CONNECTION_REFUSED / "Failed to fetch" / lost navigations. The
+   * production build serves the identical app behaviour with none of that.
+   *
+   * One Playwright invocation per project, each with its own artifacts
+   * directory. Both projects share the one production server: unlike
+   * `next dev`, it accumulates nothing between runs.
    */
   let phase2Status = 0;
   for (const project of ['desktop', 'mobile']) {
-    console.log(`• running Playwright — courier phase (${project} on dev server)`);
-    await startDevServer();
+    console.log(`• running Playwright — courier phase (${project}, production server)`);
     const run = spawnSync(
       'npx',
-      ['playwright', 'test', '--grep', '@courier', '--project', project, '--workers=1', '--timeout=240000', '--retries=1'],
-      { cwd: ROOT, stdio: 'inherit', env: phase2Env },
+      ['playwright', 'test', '--grep', '@courier', '--project', project, '--workers=1', '--retries=1'],
+      {
+        cwd: ROOT,
+        stdio: 'inherit',
+        env: {
+          ...testEnv,
+          E2E_ARTIFACTS_DIR: join(artifactsRoot, `phase-2-courier-${project}`),
+        },
+      },
     );
     phase2Status |= run.status ?? 1;
-    await stopServer();
   }
-  writeFileSync(DEV_MARKER, String(Date.now()));
   process.exitCode = phase1Status | phase2Status;
 }
 

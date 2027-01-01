@@ -1,8 +1,12 @@
 import type {
   CourierLabelSettings,
+  LabelSheetLayoutSettings,
   NormalInvoiceSettings,
   PriceTagDocumentSettings,
+  PrintDocumentId,
+  RackLabelDocumentSettings,
   ThermalInvoiceSettings,
+  VariantLabelDocumentSettings,
 } from '@/features/pos/schemas/printing-settings.schema';
 
 /**
@@ -75,7 +79,12 @@ export function courierPageSize(settings: CourierLabelSettings): PageSizeMm {
  * describe the portrait sheet. `roll` mode prints one label per page, so the
  * page *is* the label.
  */
-export function priceTagPageSize(settings: PriceTagDocumentSettings): PageSizeMm {
+/**
+ * Page size for every sheet/roll label document (price tag, rack label,
+ * variant label). Roll mode prints one label per page at the label's own size;
+ * sheet mode prints a grid whose orientation can rotate the page.
+ */
+export function labelSheetPageSize(settings: LabelSheetLayoutSettings): PageSizeMm {
   if (settings.layoutMode === 'roll') {
     return { widthMm: settings.labelWidthMm, heightMm: settings.labelHeightMm };
   }
@@ -84,15 +93,15 @@ export function priceTagPageSize(settings: PriceTagDocumentSettings): PageSizeMm
     : { widthMm: settings.pageWidthMm, heightMm: settings.pageHeightMm };
 }
 
-/** How many labels fit on one price-tag sheet page. */
-export function priceTagLabelsPerPage(settings: PriceTagDocumentSettings): number {
+/** How many labels fit on one label-sheet page. */
+export function labelSheetLabelsPerPage(settings: LabelSheetLayoutSettings): number {
   if (settings.layoutMode === 'roll') return 1;
   return Math.max(1, settings.labelsPerRow) * Math.max(1, settings.labelsPerColumn);
 }
 
 /** Splits labels into physical pages so page breaks land on sheet boundaries. */
-export function paginatePriceTags<T>(labels: readonly T[], settings: PriceTagDocumentSettings): T[][] {
-  const perPage = priceTagLabelsPerPage(settings);
+export function paginateLabelSheet<T>(labels: readonly T[], settings: LabelSheetLayoutSettings): T[][] {
+  const perPage = labelSheetLabelsPerPage(settings);
   if (labels.length === 0) return [[]];
   const pages: T[][] = [];
   for (let index = 0; index < labels.length; index += perPage) {
@@ -118,7 +127,7 @@ export function thermalPrintPageCss(settings: ThermalInvoiceSettings, contentHei
 }
 
 /** `@page` rule for a document. Written only into print documents, never the app shell. */
-export function printPageCss(document: 'thermal-invoice' | 'normal-invoice' | 'courier-label' | 'price-tag', settings: unknown): string {
+export function printPageCss(document: PrintDocumentId, settings: unknown): string {
   switch (document) {
     case 'thermal-invoice': {
       // Preview/fallback rule only. Chromium drops `size: … auto` entirely
@@ -139,9 +148,19 @@ export function printPageCss(document: 'thermal-invoice' | 'normal-invoice' | 'c
     }
     case 'price-tag': {
       const s = settings as PriceTagDocumentSettings;
-      const size = priceTagPageSize(s);
+      const size = labelSheetPageSize(s);
       const height = size.heightMm === null ? 'auto' : `${size.heightMm}mm`;
       return `@page { size: ${size.widthMm}mm ${height}; margin: 0; }`;
+    }
+    case 'rack-label': {
+      const s = settings as RackLabelDocumentSettings;
+      const size = labelSheetPageSize(s);
+      return `@page { size: ${size.widthMm}mm ${size.heightMm}mm; margin: 0; }`;
+    }
+    case 'variant-label': {
+      const s = settings as VariantLabelDocumentSettings;
+      const size = labelSheetPageSize(s);
+      return `@page { size: ${size.widthMm}mm ${size.heightMm}mm; margin: 0; }`;
     }
   }
 }
@@ -168,13 +187,15 @@ export const PRINT_BREAK_CSS = `
 `;
 
 /** Descriptive page-size caption for the preview chrome. */
-export function pageSizeCaption(document: 'thermal-invoice' | 'normal-invoice' | 'courier-label' | 'price-tag', settings: unknown): string {
+export function pageSizeCaption(document: PrintDocumentId, settings: unknown): string {
   const size = (() => {
     switch (document) {
       case 'thermal-invoice': return thermalPageSize(settings as ThermalInvoiceSettings);
       case 'normal-invoice': return normalPageSize(settings as NormalInvoiceSettings);
       case 'courier-label': return courierPageSize(settings as CourierLabelSettings);
-      case 'price-tag': return priceTagPageSize(settings as PriceTagDocumentSettings);
+      case 'price-tag': return labelSheetPageSize(settings as PriceTagDocumentSettings);
+      case 'rack-label': return labelSheetPageSize(settings as RackLabelDocumentSettings);
+      case 'variant-label': return labelSheetPageSize(settings as VariantLabelDocumentSettings);
     }
   })();
   const width = Number(size.widthMm.toFixed(1));

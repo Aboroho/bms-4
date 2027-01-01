@@ -1,9 +1,34 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 /**
  * Reusable UI flows for order workflows (Stage 3). Every function drives the
  * real form the way staff do — no direct state mutation.
  */
+
+/**
+ * Open a Radix select/combobox and click an option, with the same bounded
+ * re-open loop as the district picker below: a trigger click can land during
+ * progressive hydration before React has attached Radix's listeners, the
+ * listbox never mounts, and an unbounded option locator would then wait out
+ * the whole test budget (observed as a 120 s hang in CI). Re-open with
+ * bounded probes until the option is really there; fail fast with a reason
+ * if it never appears.
+ */
+export async function selectRadixOption(page: Page, trigger: Locator, option: Locator): Promise<void> {
+  let picked = false;
+  for (let attempt = 0; attempt < 3 && !picked; attempt++) {
+    if (await option.isVisible().catch(() => false)) {
+      await option.click();
+      picked = true;
+      break;
+    }
+    await trigger.click({ force: true });
+    await page.waitForTimeout(300);
+  }
+  if (!picked) {
+    throw new Error(`Radix option never became visible after re-opening the trigger 3 times (locator: ${option}).`);
+  }
+}
 
 export interface ShippingOrderInput {
   storeName: string;
@@ -23,7 +48,10 @@ export interface ShippingOrderInput {
   holdUntil?: string;
 }
 
-export async function fillShippingCustomer(page: Page, input: ShippingOrderInput): Promise<void> {
+export async function fillShippingCustomer(
+  page: Page,
+  input: Pick<ShippingOrderInput, 'phone' | 'customerName' | 'district'>,
+): Promise<void> {
   // `:visible` scoping: during streaming SSR the form briefly exists twice
   // (revealed tree + hidden segment divs); unscoped #id locators polling in
   // that window trip strict mode. Same pattern as the quantity fields below.
@@ -125,7 +153,9 @@ export async function addProductViaPicker(page: Page, search: string): Promise<v
     await page.waitForTimeout(500);
   }
   await expect(addButton, `picker Add button for "${search}"`).toBeVisible({ timeout: 25_000 });
-  await addButton.click();
+  // Bounded: a search re-render can detach the button mid-click; retrying
+  // unbounded would wait out the whole test budget.
+  await addButton.click({ timeout: 10_000 });
 
   await page.keyboard.press('Escape');
   await expect(dialog).toBeHidden();
@@ -154,15 +184,26 @@ function escapeRegExp(value: string): string {
 export async function openOrderSection(page: Page, name: RegExp): Promise<void> {
   const tab = page.getByRole('tab', { name });
   if (await tab.first().isVisible().catch(() => false)) {
-    await tab.first().click();
-    return;
+    // Verify the tab actually activated: a click landing during progressive
+    // hydration can be swallowed, and the section then stays closed while the
+    // caller asserts content that never shows (CI courier failure). Retries
+    // stay bounded.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await tab.first().click();
+      if (await expect(tab.first()).toHaveAttribute('aria-selected', 'true', { timeout: 5_000 }).then(() => true, () => false)) {
+        return;
+      }
+    }
+    throw new Error(`order section tab "${name}" never became aria-selected after 3 clicks`);
   }
   const picker = page.getByLabel(/choose an order section/i);
   await expect(picker).toBeVisible();
   await picker.click();
   const option = page.getByRole('option', { name }).first();
   await expect(option).toBeVisible();
-  await option.click();
+  // Bounded: an unbounded click here waits out the whole test budget when the
+  // option detaches mid-flight.
+  await option.click({ timeout: 10_000 });
   await expect(picker).toHaveAttribute('aria-expanded', 'false');
 }
 

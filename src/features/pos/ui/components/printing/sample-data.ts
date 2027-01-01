@@ -302,3 +302,21 @@ export function defaultPriceTagSamples(): PriceTagSample[] {
 }
 
 export const DEFAULT_PRICE_TAG_SAMPLES: PriceTagSample[] = defaultPriceTagSamples();
+
+/** Generic text-row sample: the literal rows a text-row label prints. */
+export type TextRowSample = { id: string; rows: string[]; quantity: number };
+
+export function defaultTextRowSamples(rowsPerLabel: 1 | 2): TextRowSample[] {
+  if (rowsPerLabel === 1) {
+    return [
+      { id: 'text-row-1', rows: ['Sample line 1'], quantity: 1 },
+      { id: 'text-row-2', rows: ['Sample line 2'], quantity: 2 },
+      { id: 'text-row-3', rows: ['A somewhat longer sample line for overflow checking'], quantity: 1 },
+    ];
+  }
+  return [
+    { id: 'text-row-1', rows: ['Sample row 1 · A', 'Sample row 2 · A'], quantity: 1 },
+    { id: 'text-row-2', rows: ['Sample row 1 · B', 'Sample row 2 · B'], quantity: 2 },
+    { id: 'text-row-3', rows: ['A somewhat longer first sample row for overflow checking', 'Second row'], quantity: 1 },
+  ];
+}

@@ -56,16 +56,23 @@ const onlyProject = process.env.E2E_PROJECT;
 
 /**
  * Traces, screencast frames and failure artifacts stream to disk WHILE tests
- * run. The courier phase executes against `next dev`, whose file watcher
- * covers the project root: artifacts written inside the repository triggered
- * a Fast Refresh rebuild every few seconds, and a rebuild landing during a
- * server-action redirect aborted the client navigation (the order was created
- * but the browser never committed `/orders/<id>`), plus periodic dev-server
- * memory-guard restarts. The orchestrator therefore points E2E_ARTIFACTS_DIR
- * outside the watched tree; a manual `playwright test` keeps the in-repo
+ * run. Writing them inside the repository used to trigger dev-server Fast
+ * Refresh rebuilds mid-test, so the orchestrator points E2E_ARTIFACTS_DIR
+ * outside the project tree — and to a DISTINCT subdirectory per Playwright
+ * phase: with one shared directory every phase wiped the previous phase's
+ * results.json, HTML report and failure traces, leaving an early phase's
+ * failure undiagnosable. A manual `playwright test` keeps the in-repo
  * defaults (git-ignored).
  */
 const artifactDir = process.env.E2E_ARTIFACTS_DIR ?? 'test-results';
+
+/*
+ * `outputDir` holds per-test folders named "<file>-<title>-<project>" plus the
+ * retry counts, and Playwright pre-creates numbered slots for every project.
+ * Sorting the project names puts the (single-digit) real projects before the
+ * negative retry slots, so they don't collide lexicographically.
+ */
+const orderedProjects = [...projects].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''));
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -87,6 +94,12 @@ export default defineConfig({
     video: 'off',
     launchOptions: chromiumLaunch,
   },
-  outputDir: artifactDir,
-  projects: onlyProject ? projects.filter((p) => p.name === onlyProject) : projects,
+  /*
+   * Per-test folders live under `${artifactDir}/results`, the HTML report NEXT
+   * to it. Inside the same folder the HTML reporter refuses to run ("output
+   * folder clashes with the tests output folder") and the report was silently
+   * never generated.
+   */
+  outputDir: `${artifactDir}/results`,
+  projects: orderedProjects.filter((p) => !onlyProject || p.name === onlyProject),
 });

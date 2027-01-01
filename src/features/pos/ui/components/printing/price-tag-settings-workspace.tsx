@@ -14,7 +14,7 @@ import {
   savePrintDocumentSettingsSchema,
   type PriceTagDocumentSettings,
 } from '@/features/pos/schemas/printing-settings.schema';
-import { pageSizeCaption, priceTagPageSize, printPageCss } from '@/features/pos/domain/print-documents';
+import { labelSheetPageSize, pageSizeCaption, printPageCss } from '@/features/pos/domain/print-documents';
 import { PriceTagSheetPages, expandPriceTagLabels } from '@/features/pos/ui/components/print-documents/price-tag-document';
 import { printDocument } from './print-document';
 import { PreviewFrame } from './preview-frame';
@@ -89,7 +89,7 @@ export function PriceTagSettingsWorkspace({
     }
   };
 
-  const size = priceTagPageSize(draft);
+  const size = labelSheetPageSize(draft);
 
   return (
     <div className="space-y-4" data-testid="price-tag-settings-workspace">

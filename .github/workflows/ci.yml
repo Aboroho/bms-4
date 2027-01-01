@@ -161,6 +161,10 @@ jobs:
     name: Browser E2E
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # The result-summary step posts the failure details as a PR comment; the
+    # default token may be read-only, which would silence it.
+    permissions:
+      pull-requests: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -183,6 +187,35 @@ jobs:
           E2E_PG_PORT: "55434"
           E2E_WEB_PORT: "3100"
         run: npm run test:e2e:browser
+      # Playwright writes results.json, an HTML report and failure traces for
+      # EVERY phase under /tmp/bms-e2e-artifacts (one subdirectory per phase —
+      # see scripts/e2e-browser.mjs). Without this step a red Browser E2E job
+      # shipped zero evidence, so the failure could not be diagnosed from the
+      # Actions UI at all.
+      - name: Upload E2E artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-artifacts-${{ github.run_id }}
+          path: /tmp/bms-e2e-artifacts
+          retention-days: 30
+          # An early crash (build failure, DB boot failure) may leave no
+          # artifacts behind; that must not add a second confusing error.
+          if-no-files-found: ignore
+      # Surface per-phase pass/fail counts and each failed test's first error
+      # as job summary + check-run annotations, so a red run is diagnosable
+      # from the API even where the raw step logs cannot be downloaded. The
+      # full text is also posted as a PR comment.
+      - name: Summarise E2E results
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          E2E_SUMMARY_FILE: /tmp/e2e-summary.md
+        run: |
+          node scripts/e2e-summary.mjs
+          if [ -n "${{ github.event.pull_request.number }}" ] && [ -s /tmp/e2e-summary.md ]; then
+            gh pr comment ${{ github.event.pull_request.number }} --body-file /tmp/e2e-summary.md || true
+          fi
 
   # Runtime dependency audit: high/critical findings in PRODUCTION
   # dependencies fail the build. Dev-only transitive findings are reported

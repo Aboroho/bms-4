@@ -68,10 +68,14 @@ test.describe('Courier booking (demo provider)', () => {
     expect(Number(readyLines?.n), 'every line becomes Ready to dispatch on booking').toBeGreaterThan(0);
 
     // UI shows the booked consignment with its tracking code, and the header
-    // reflects the derived Ready-to-dispatch state after a reload.
+    // reflects the derived Ready-to-dispatch state after a reload. Scoped to
+    // the main landmark: streaming SSR briefly renders the panel content twice
+    // (the duplicate sits outside #main-content until hydration resolves it)
+    // and the unscoped getByText then trips strict mode on its first poll (CI
+    // courier-desktop failure).
     await page.reload();
     await openOrderSection(page, /customer & courier/i);
-    await expect(page.getByText(consignment!.trackingcode!)).toBeVisible();
+    await expect(page.locator('#main-content').getByText(consignment!.trackingcode!)).toBeVisible();
     // The badge renders as "Ready TO Dispatch".
     await expect(page.getByText(/ready to dispatch/i).first()).toBeVisible();
   });

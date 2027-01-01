@@ -8,4 +8,5 @@ export * from './application/queries/barcode';
 export * from './application/queries/courier-invoice';
 export * from './application/queries/invoice';
 export * from './application/queries/price-tags';
+export * from './application/queries/variant-labels';
 export * from './server/actions';

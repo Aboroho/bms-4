@@ -25,7 +25,7 @@ import {
   courierPageSize,
   normalPageSize,
   pageSizeCaption,
-  priceTagPageSize,
+  labelSheetPageSize,
   printPageCss,
   thermalPageSize,
   thermalPrintPageCss,
@@ -34,6 +34,7 @@ import { ThermalInvoiceDocument } from '@/features/pos/ui/components/print-docum
 import { NormalInvoiceDocument } from '@/features/pos/ui/components/print-documents/normal-invoice-document';
 import { CourierLabelSheet, printCourierLabelJob, useCourierLabelPreparation } from '@/features/pos/ui/components/print-documents/courier-label-document';
 import { PriceTagSheetPages, expandPriceTagLabels } from '@/features/pos/ui/components/print-documents/price-tag-document';
+import { TextRowSheetPages, expandTextRowLabels } from '@/features/pos/ui/components/print-documents/text-rows-document';
 import { setQueryParam, urlWithQuery } from '@/lib/url-params';
 import { printDocument } from './print-document';
 import { PreviewFrame } from './preview-frame';
@@ -41,19 +42,23 @@ import { ThermalInvoicePanel } from './thermal-invoice-panel';
 import { NormalInvoicePanel } from './normal-invoice-panel';
 import { CourierLabelPanel } from './courier-label-panel';
 import { PriceTagPanel } from './price-tag-panel';
+import { RackLabelPanel, VariantLabelPanel } from './text-row-panels';
 import { SampleInvoiceEditor } from './sample-invoice-editor';
 import { SampleCourierEditor } from './sample-courier-editor';
 import { SamplePriceTagEditor } from './sample-price-tag-editor';
+import { SampleTextRowEditor } from './sample-text-row-editor';
 import {
   DEFAULT_COURIER_SAMPLE,
   DEFAULT_INVOICE_SAMPLE,
   LONG_INVOICE_SAMPLE,
   courierSampleToPrintRow,
   defaultPriceTagSamples,
+  defaultTextRowSamples,
   invoiceSampleToViewModel,
   type CourierSampleData,
   type InvoiceSampleData,
   type PriceTagSample,
+  type TextRowSample,
 } from './sample-data';
 
 const MAX_PREVIEW_LABELS = 24;
@@ -87,6 +92,8 @@ export function PrintingWorkspace({
   const [invoiceSample, setInvoiceSample] = React.useState<InvoiceSampleData>(DEFAULT_INVOICE_SAMPLE);
   const [courierSample, setCourierSample] = React.useState<CourierSampleData>(DEFAULT_COURIER_SAMPLE);
   const [priceTagSamples, setPriceTagSamples] = React.useState<PriceTagSample[]>(defaultPriceTagSamples);
+  const [rackSamples, setRackSamples] = React.useState<TextRowSample[]>(() => defaultTextRowSamples(1));
+  const [variantSamples, setVariantSamples] = React.useState<TextRowSample[]>(() => defaultTextRowSamples(2));
 
   const dirty = JSON.stringify(getPrintDocument(drafts, document)) !== JSON.stringify(getPrintDocument(saved, document));
 
@@ -149,6 +156,8 @@ export function PrintingWorkspace({
   );
   const courierPreparation = useCourierLabelPreparation(courierOrders, drafts.courierLabel);
   const priceTagLabels = React.useMemo(() => expandPriceTagLabels(priceTagSamples), [priceTagSamples]);
+  const rackLabelSamples = React.useMemo(() => expandTextRowLabels(rackSamples), [rackSamples]);
+  const variantLabelSamples = React.useMemo(() => expandTextRowLabels(variantSamples), [variantSamples]);
 
   const printTestPage = async () => {
     setPrinting(true);
@@ -179,6 +188,18 @@ export function PrintingWorkspace({
           settings: drafts.courierLabel,
           title: 'Courier label test',
         });
+      } else if (document === 'rack-label') {
+        await printDocument({
+          node: <TextRowSheetPages document="rack-label" labels={rackLabelSamples} settings={drafts.rackLabel} rowFormats={[drafts.rackLabel.row]} />,
+          title: 'Rack label test',
+          pageCss: printPageCss('rack-label', drafts.rackLabel),
+        });
+      } else if (document === 'variant-label') {
+        await printDocument({
+          node: <TextRowSheetPages document="variant-label" labels={variantLabelSamples} settings={drafts.variantLabel} rowFormats={[drafts.variantLabel.row1, drafts.variantLabel.row2]} />,
+          title: 'Variant label test',
+          pageCss: printPageCss('variant-label', drafts.variantLabel),
+        });
       } else {
         await printDocument({
           node: <PriceTagSheetPages labels={priceTagLabels} settings={drafts.priceTag} />,
@@ -196,7 +217,7 @@ export function PrintingWorkspace({
   const thermalSize = thermalPageSize(drafts.thermalInvoice);
   const normalSize = normalPageSize(drafts.normalInvoice);
   const courierSize = courierPageSize(drafts.courierLabel);
-  const priceSize = priceTagPageSize(drafts.priceTag);
+  const priceSize = labelSheetPageSize(drafts.priceTag);
   const courierPageCount = courierPreparation.labels.reduce((total, label) => total + label.pages.length, 0);
 
   const preview = (() => {
@@ -237,6 +258,38 @@ export function PrintingWorkspace({
             )}
           </PreviewFrame>
         );
+      case 'rack-label': {
+        const size = labelSheetPageSize(drafts.rackLabel);
+        return (
+          <PreviewFrame
+            widthMm={size.widthMm}
+            heightMm={size.heightMm}
+            caption={`${drafts.rackLabel.layoutMode} · ${drafts.rackLabel.pageOrientation} · ${pageSizeCaption('rack-label', drafts.rackLabel)} · ${rackLabelSamples.length} label(s)`}
+            testId="preview-rack-label"
+          >
+            <TextRowSheetPages document="rack-label" labels={rackLabelSamples.slice(0, MAX_PREVIEW_LABELS)} settings={drafts.rackLabel} rowFormats={[drafts.rackLabel.row]} preview />
+          </PreviewFrame>
+        );
+      }
+      case 'variant-label': {
+        const size = labelSheetPageSize(drafts.variantLabel);
+        return (
+          <PreviewFrame
+            widthMm={size.widthMm}
+            heightMm={size.heightMm}
+            caption={`${drafts.variantLabel.layoutMode} · ${drafts.variantLabel.pageOrientation} · ${pageSizeCaption('variant-label', drafts.variantLabel)} · ${variantLabelSamples.length} label(s)`}
+            testId="preview-variant-label"
+          >
+            <TextRowSheetPages
+              document="variant-label"
+              labels={variantLabelSamples.slice(0, MAX_PREVIEW_LABELS)}
+              settings={drafts.variantLabel}
+              rowFormats={[drafts.variantLabel.row1, drafts.variantLabel.row2]}
+              preview
+            />
+          </PreviewFrame>
+        );
+      }
       default:
         return (
           <PreviewFrame
@@ -303,6 +356,12 @@ export function PrintingWorkspace({
           {document === 'price-tag' ? (
             <PriceTagPanel settings={drafts.priceTag} onChange={(value) => patch('price-tag', value)} />
           ) : null}
+          {document === 'rack-label' ? (
+            <RackLabelPanel settings={drafts.rackLabel} onChange={(value) => patch('rack-label', value)} />
+          ) : null}
+          {document === 'variant-label' ? (
+            <VariantLabelPanel settings={drafts.variantLabel} onChange={(value) => patch('variant-label', value)} />
+          ) : null}
         </div>
 
         <div className="space-y-4 self-start xl:sticky xl:top-20">
@@ -356,6 +415,22 @@ export function PrintingWorkspace({
                   labels={priceTagSamples}
                   onChange={setPriceTagSamples}
                   onReset={() => setPriceTagSamples(defaultPriceTagSamples())}
+                />
+              ) : null}
+              {document === 'rack-label' ? (
+                <SampleTextRowEditor
+                  samples={rackSamples}
+                  rowsPerLabel={1}
+                  onChange={setRackSamples}
+                  onReset={() => setRackSamples(defaultTextRowSamples(1))}
+                />
+              ) : null}
+              {document === 'variant-label' ? (
+                <SampleTextRowEditor
+                  samples={variantSamples}
+                  rowsPerLabel={2}
+                  onChange={setVariantSamples}
+                  onReset={() => setVariantSamples(defaultTextRowSamples(2))}
                 />
               ) : null}
             </CardContent>

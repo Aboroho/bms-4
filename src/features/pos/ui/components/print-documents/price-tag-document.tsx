@@ -2,7 +2,7 @@ import * as React from 'react';
 import { formatMoney } from '@/lib/money';
 import type { PriceTagDocumentSettings } from '@/features/pos/schemas/printing-settings.schema';
 import { printFontStack } from '@/features/pos/schemas/printing-settings.schema';
-import { mmToPx, paginatePriceTags, priceTagPageSize } from '@/features/pos/domain/print-documents';
+import { labelSheetPageSize, mmToPx, paginateLabelSheet } from '@/features/pos/domain/print-documents';
 import { PrintDocumentRoot } from './document-kit';
 import { renderPriceTagBarcodeSvg } from './barcodes';
 
@@ -145,8 +145,8 @@ export function PriceTagSheetPages({
   settings: PriceTagDocumentSettings;
   preview?: boolean;
 }) {
-  const pages = paginatePriceTags(labels, s);
-  const page = priceTagPageSize(s);
+  const pages = paginateLabelSheet(labels, s);
+  const page = labelSheetPageSize(s);
   const isRoll = s.layoutMode === 'roll';
 
   return (

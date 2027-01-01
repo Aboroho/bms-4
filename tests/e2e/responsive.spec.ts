@@ -212,7 +212,9 @@ test.describe('@responsive layout geometry', () => {
       const help = page.locator('[data-testid^="field-help-"]').first();
       await help.scrollIntoViewIfNeeded();
       const fieldId = (await help.getAttribute('data-testid'))!.replace('field-help-', '').replace(/-help$/, '');
-      const field = page.locator(`[data-field="${fieldId}"]`);
+      // `:visible` scoping: streaming SSR briefly duplicates the form in hidden
+      // segment divs and an unscoped locator then trips strict mode (CI).
+      const field = page.locator(`[data-field="${fieldId}"]:visible`);
       await field.scrollIntoViewIfNeeded();
 
       const before = await field.boundingBox();
@@ -327,7 +329,7 @@ test.describe('@responsive layout geometry', () => {
 
   test('grouped setup fields pair up when the container fits them and stack full-width when it does not', async ({ page }) => {
     const boxOf = async (fieldId: string) => {
-      const box = await page.locator(`[data-field="${fieldId}"]`).boundingBox();
+      const box = await page.locator(`[data-field="${fieldId}"]:visible`).boundingBox();
       expect(box, `${fieldId} should be laid out`).not.toBeNull();
       return box!;
     };
@@ -365,7 +367,9 @@ test.describe('@responsive layout geometry', () => {
     await openRoute(page, '/orders/new', /create order/i);
 
     const nav = page.getByRole('navigation', { name: /quick navigation/i });
-    const phoneInput = page.locator('[data-field="customerPhone"] input');
+    // `:visible` scoping: streaming SSR briefly duplicates the form in hidden
+    // segment divs; an unscoped locator trips strict mode there (CI failure).
+    const phoneInput = page.locator('[data-field="customerPhone"] input:visible');
     await phoneInput.click();
     await expect(phoneInput).toBeFocused();
 
@@ -444,7 +448,7 @@ test.describe('@responsive layout geometry', () => {
 
     // --- District -----------------------------------------------------------
     // The trigger BUTTON carries the same data-field as its FormField wrapper.
-    const districtTrigger = page.locator('button[data-field="deliveryDistrict"]');
+    const districtTrigger = page.locator('button[data-field="deliveryDistrict"]:visible');
     await districtTrigger.scrollIntoViewIfNeeded();
     await districtTrigger.click();
     await expect(popoverContent).toBeVisible();
@@ -493,14 +497,16 @@ test.describe('@responsive layout geometry', () => {
     const districtAfter = await popoverContent.boundingBox();
     expect(Math.abs(districtAfter!.height - districtBefore!.height), 'district panel height is unchanged after the keyboard closes').toBeLessThanOrEqual(2);
 
-    // Choose Bogura so the Thana field becomes usable.
+    // Choose Bogura so the Thana field becomes usable. Bounded: if the search
+    // filter failed to render the option this fails fast with a diagnostic
+    // instead of the option click waiting out the whole test budget.
     await page.getByPlaceholder(/search district/i).fill('Bogura');
-    await page.getByRole('option', { name: /bogura/i }).first().click();
+    await page.getByRole('option', { name: /bogura/i }).first().click({ timeout: 15_000 });
     await expect(popoverContent).toBeHidden();
     await expect(districtTrigger).toContainText('Bogura');
 
     // --- Thana --------------------------------------------------------------
-    const thanaTrigger = page.locator('button[data-field="deliveryUpazila"]');
+    const thanaTrigger = page.locator('button[data-field="deliveryUpazila"]:visible');
     await thanaTrigger.scrollIntoViewIfNeeded();
     await thanaTrigger.click();
     await expect(popoverContent).toBeVisible();

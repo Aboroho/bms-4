@@ -172,17 +172,24 @@ test('double-submitting the create form yields exactly one order @orders @idempo
   const { selectStore, fillShippingCustomer, addProductViaPicker } = await import('../helpers/ui');
   await expect(page.getByRole('navigation', { name: 'Form sections' })).toBeVisible();
   await selectStore(page, main.name);
-  await fillShippingCustomer(page, { storeName: main.name, sku: product.sku, productTitle: product.title, quantity: 1, phone });
+  await fillShippingCustomer(page, { phone });
   await addProductViaPicker(page, product.sku);
-  await page.getByLabel(`Quantity for ${product.sku}`).locator('visible=true').first().fill('1');
+  // Bounded: if the picker added the wrong product (the mis-add the helper
+  // warns about), the quantity label never renders — fail fast with the SKU
+  // named instead of waiting out the whole test budget (CI: 240 s timeout).
+  await page.getByLabel(`Quantity for ${product.sku}`).locator('visible=true').first().fill('1', { timeout: 15_000 });
 
   const submit = page.getByRole('button', { name: 'Create order' }).first();
   // Two clicks as fast as the browser will take them, without either one waiting
   // for the navigation it triggers: waiting here deadlocks the mobile layout,
   // where the fixed action bar detaches while the form submits. The second click
-  // must still be a no-op (same idempotency key).
-  await submit.click({ noWaitAfter: true }).catch(() => undefined);
-  await submit.click({ noWaitAfter: true }).catch(() => undefined);
+  // must still be a no-op (same idempotency key). The clicks stay BOUNDED: a
+  // lingering Radix portal over the action bar fails actionability forever and
+  // .catch would otherwise swallow the error but not the whole test budget
+  // (CI: 240 s test timeout); a blocked click surfaces via the URL assert
+  // below, which names the state it observed.
+  await submit.click({ noWaitAfter: true, timeout: 10_000 }).catch(() => undefined);
+  await submit.click({ noWaitAfter: true, timeout: 10_000 }).catch(() => undefined);
   try {
     /*
      * `toHaveURL` polls the address bar. `waitForURL(..., waitUntil: 'commit')`

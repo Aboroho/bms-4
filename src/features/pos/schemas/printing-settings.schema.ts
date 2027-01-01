@@ -16,7 +16,7 @@ export const PRINTING_SETTINGS_KEY = 'pos.printing_settings';
 export const LEGACY_INVOICE_SETTINGS_KEY = 'pos.invoice_settings';
 export const LEGACY_PRICE_TAG_SETTINGS_KEY = 'pos.price_tag_settings';
 
-export const PRINT_DOCUMENTS = ['thermal-invoice', 'normal-invoice', 'courier-label', 'price-tag'] as const;
+export const PRINT_DOCUMENTS = ['thermal-invoice', 'normal-invoice', 'courier-label', 'price-tag', 'rack-label', 'variant-label'] as const;
 export type PrintDocumentId = (typeof PRINT_DOCUMENTS)[number];
 
 export const PRINT_DOCUMENT_LABELS: Record<PrintDocumentId, string> = {
@@ -24,6 +24,8 @@ export const PRINT_DOCUMENT_LABELS: Record<PrintDocumentId, string> = {
   'normal-invoice': 'Normal invoice',
   'courier-label': 'Courier label',
   'price-tag': 'Price tag',
+  'rack-label': 'Rack label',
+  'variant-label': 'Variant label',
 };
 
 /**
@@ -52,6 +54,12 @@ export type PrintAlignment = (typeof PRINT_TEXT_ALIGNMENTS)[number];
 export const PRINT_FONT_WEIGHTS = ['400', '600', '700', '800'] as const;
 export type PrintFontWeight = (typeof PRINT_FONT_WEIGHTS)[number];
 
+export const PRINT_FONT_STYLES = ['normal', 'italic'] as const;
+export type PrintFontStyle = (typeof PRINT_FONT_STYLES)[number];
+
+export const PRINT_TEXT_TRANSFORMS = ['none', 'uppercase', 'lowercase', 'capitalize'] as const;
+export type PrintTextTransform = (typeof PRINT_TEXT_TRANSFORMS)[number];
+
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
 const color = (fallback: string) => z.string().trim().regex(HEX_COLOR, 'Use a #rrggbb colour').default(fallback);
@@ -65,6 +73,106 @@ const flag = (fallback: boolean) => z.boolean().default(fallback);
 const label = (fallback: string, max = 40) => z.string().trim().max(max).default(fallback);
 /** Optional per-field colour: null inherits the document's text colour. */
 const colorOverride = () => z.string().trim().regex(HEX_COLOR, 'Use a #rrggbb colour').nullable().default(null);
+const fontStyle = (fallback: PrintFontStyle) => z.enum(PRINT_FONT_STYLES).default(fallback);
+const textTransform = (fallback: PrintTextTransform) => z.enum(PRINT_TEXT_TRANSFORMS).default(fallback);
+const letterSpacingEm = (fallback: number) => ratio(0, 0.5, fallback);
+
+/**
+ * One generic formatted text row: pure typography, no content of any kind.
+ * The page that prints decides WHAT the row says; this decides how it looks.
+ * Any document built from text rows (rack labels, variant labels, …) reuses
+ * exactly this shape and its defaults.
+ */
+const textRowSchema = (defaults: { fontFamily?: PrintFontId; fontSizePt?: number; weight?: PrintFontWeight; align?: PrintAlignment } = {}) =>
+  z
+    .object({
+      fontFamily: fontFamily(defaults.fontFamily ?? 'sans'),
+      fontSizePt: pt(4, 36, defaults.fontSizePt ?? 10),
+      weight: weight(defaults.weight ?? '700'),
+      style: fontStyle('normal'),
+      // null inherits the label's text colour.
+      textColor: colorOverride(),
+      align: align(defaults.align ?? 'center'),
+      letterSpacingEm: letterSpacingEm(0),
+      textTransform: textTransform('none'),
+    })
+    // A whole row may be missing (older stored settings): fill it with defaults.
+    // `prefault` (not `default`) so the empty input still runs through the
+    // object schema and every field receives its own default.
+    .prefault({});
+
+export type PrintTextRowSettings = {
+  fontFamily: PrintFontId;
+  fontSizePt: number;
+  weight: PrintFontWeight;
+  style: PrintFontStyle;
+  textColor: string | null;
+  align: PrintAlignment;
+  letterSpacingEm: number;
+  textTransform: PrintTextTransform;
+};
+
+/**
+ * The label-sheet geometry shared by every sheet/roll label document. Documents
+ * declare these same field names so the shared page-size/pagination engine and
+ * the shared refine below serve all of them.
+ */
+export type LabelSheetLayoutSettings = {
+  layoutMode: 'sheet' | 'roll';
+  pageOrientation: 'portrait' | 'landscape';
+  pageWidthMm: number;
+  pageHeightMm: number;
+  labelWidthMm: number;
+  labelHeightMm: number;
+  labelsPerRow: number;
+  labelsPerColumn: number;
+  labelGapMm: number;
+  sheetMarginXMm: number;
+  sheetMarginYMm: number;
+};
+
+const labelSheetFields = {
+  labelWidthMm: mm(20, 200, 50),
+  labelHeightMm: mm(10, 150, 25),
+  marginXmm: mm(0, 20, 2),
+  marginYmm: mm(0, 20, 1.5),
+  borderWidthMm: mm(0, 2, 0),
+  borderColor: color('#000000'),
+  textColor: color('#000000'),
+  background: color('#ffffff'),
+  layoutMode: z.enum(['sheet', 'roll']).default('sheet'),
+  pageOrientation: z.enum(['portrait', 'landscape']).default('portrait'),
+  pageWidthMm: mm(20, 500, 210),
+  pageHeightMm: mm(20, 500, 297),
+  labelsPerRow: z.coerce.number().int().min(1).max(20).default(3),
+  labelsPerColumn: z.coerce.number().int().min(1).max(50).default(8),
+  labelGapMm: mm(0, 30, 2),
+  sheetMarginXMm: mm(0, 40, 8),
+  sheetMarginYMm: mm(0, 40, 8),
+};
+
+/** Sheet-fit checks shared by every label-sheet document. */
+function refineLabelSheetFit(value: LabelSheetLayoutSettings, ctx: z.RefinementCtx): void {
+  if (value.layoutMode !== 'sheet') return;
+  const usableWidth = value.pageWidthMm - value.sheetMarginXMm * 2;
+  const neededWidth = value.labelsPerRow * value.labelWidthMm + (value.labelsPerRow - 1) * value.labelGapMm;
+  if (neededWidth > usableWidth + 0.01) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['labelsPerRow'],
+      message: `${value.labelsPerRow} labels per row need ${neededWidth.toFixed(1)} mm but the page leaves ${usableWidth.toFixed(1)} mm.`,
+    });
+  }
+  const usableHeight = value.pageHeightMm - value.sheetMarginYMm * 2;
+  const neededHeight = value.labelsPerColumn * value.labelHeightMm + (value.labelsPerColumn - 1) * value.labelGapMm;
+  if (neededHeight > usableHeight + 0.01) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['labelsPerColumn'],
+      message: `${value.labelsPerColumn} labels per column need ${neededHeight.toFixed(1)} mm but the page leaves ${usableHeight.toFixed(1)} mm.`,
+    });
+  }
+}
 
 /** Invoice money lines shared by both invoice documents. */
 const invoiceTotalsVisibility = {
@@ -526,6 +634,33 @@ const priceTagSettingsSchema = z
   });
 
 // ---------------------------------------------------------------------------
+// E. Rack label — one centered text row per label
+// ---------------------------------------------------------------------------
+
+const rackLabelSettingsSchema = z
+  .object({
+    ...labelSheetFields,
+    // Exactly one formatted row per label. The content (the rack number) is
+    // decided by the printing page, never here.
+    row: textRowSchema({ fontSizePt: 10, weight: '700' }),
+  })
+  .superRefine(refineLabelSheetFit);
+
+// ---------------------------------------------------------------------------
+// F. Variant label — two independently formatted text rows
+// ---------------------------------------------------------------------------
+
+const variantLabelSettingsSchema = z
+  .object({
+    ...labelSheetFields,
+    // Two rows, each formatted independently. Which attribute values fill
+    // them is decided by the printing page, never here.
+    row1: textRowSchema({ fontSizePt: 7, weight: '700' }),
+    row2: textRowSchema({ fontSizePt: 12, weight: '400' }),
+  })
+  .superRefine(refineLabelSheetFit);
+
+// ---------------------------------------------------------------------------
 // The whole printing configuration
 // ---------------------------------------------------------------------------
 
@@ -534,12 +669,16 @@ export const printingSettingsSchema = z.object({
   normalInvoice: normalInvoiceSettingsSchema,
   courierLabel: courierLabelSettingsSchema,
   priceTag: priceTagSettingsSchema,
+  rackLabel: rackLabelSettingsSchema,
+  variantLabel: variantLabelSettingsSchema,
 });
 
 export type ThermalInvoiceSettings = z.infer<typeof thermalInvoiceSettingsSchema>;
 export type NormalInvoiceSettings = z.infer<typeof normalInvoiceSettingsSchema>;
 export type CourierLabelSettings = z.infer<typeof courierLabelSettingsSchema>;
 export type PriceTagDocumentSettings = z.infer<typeof priceTagSettingsSchema>;
+export type RackLabelDocumentSettings = z.infer<typeof rackLabelSettingsSchema>;
+export type VariantLabelDocumentSettings = z.infer<typeof variantLabelSettingsSchema>;
 export type PrintingSettings = z.infer<typeof printingSettingsSchema>;
 
 export type PrintDocumentSettingsMap = {
@@ -547,6 +686,8 @@ export type PrintDocumentSettingsMap = {
   'normal-invoice': NormalInvoiceSettings;
   'courier-label': CourierLabelSettings;
   'price-tag': PriceTagDocumentSettings;
+  'rack-label': RackLabelDocumentSettings;
+  'variant-label': VariantLabelDocumentSettings;
 };
 
 export const printDocumentSchemas = {
@@ -554,6 +695,8 @@ export const printDocumentSchemas = {
   'normal-invoice': normalInvoiceSettingsSchema,
   'courier-label': courierLabelSettingsSchema,
   'price-tag': priceTagSettingsSchema,
+  'rack-label': rackLabelSettingsSchema,
+  'variant-label': variantLabelSettingsSchema,
 } as const;
 
 /** Storage key of each document inside `PrintingSettings`. */
@@ -562,6 +705,8 @@ export const PRINT_SETTINGS_KEYS: Record<PrintDocumentId, keyof PrintingSettings
   'normal-invoice': 'normalInvoice',
   'courier-label': 'courierLabel',
   'price-tag': 'priceTag',
+  'rack-label': 'rackLabel',
+  'variant-label': 'variantLabel',
 };
 
 export const DEFAULT_PRINTING_SETTINGS: PrintingSettings = printingSettingsSchema.parse({
@@ -569,6 +714,8 @@ export const DEFAULT_PRINTING_SETTINGS: PrintingSettings = printingSettingsSchem
   normalInvoice: {},
   courierLabel: {},
   priceTag: {},
+  rackLabel: {},
+  variantLabel: {},
 });
 
 /** Defaults for one document, so “reset” can never touch the others. */
@@ -607,6 +754,8 @@ export function parsePrintingSettings(value: unknown): PrintingSettings {
     normalInvoice: parsePrintDocumentSettings('normal-invoice', source.normalInvoice),
     courierLabel: parsePrintDocumentSettings('courier-label', source.courierLabel),
     priceTag: parsePrintDocumentSettings('price-tag', source.priceTag),
+    rackLabel: parsePrintDocumentSettings('rack-label', source.rackLabel),
+    variantLabel: parsePrintDocumentSettings('variant-label', source.variantLabel),
   };
 }
 
@@ -690,7 +839,16 @@ export function printingSettingsFromLegacy(invoiceLegacy: unknown, priceTagLegac
     labelsPerColumn: legacyTag.labelsPerColumn,
   });
 
-  return { thermalInvoice: thermal, normalInvoice: normal, courierLabel: courier, priceTag };
+  return {
+    thermalInvoice: thermal,
+    normalInvoice: normal,
+    courierLabel: courier,
+    priceTag,
+    // The text-row documents post-date the legacy records: they always start
+    // from their defaults (parse fills them in).
+    rackLabel: parsePrintDocumentSettings('rack-label', undefined),
+    variantLabel: parsePrintDocumentSettings('variant-label', undefined),
+  };
 }
 
 /** Defensive read of the legacy invoice record: unknown shapes never throw. */
@@ -796,6 +954,8 @@ export const savePrintDocumentSettingsSchema = z.discriminatedUnion('document', 
   z.object({ document: z.literal('normal-invoice'), settings: printDocumentSchemas['normal-invoice'] }),
   z.object({ document: z.literal('courier-label'), settings: printDocumentSchemas['courier-label'] }),
   z.object({ document: z.literal('price-tag'), settings: printDocumentSchemas['price-tag'] }),
+  z.object({ document: z.literal('rack-label'), settings: printDocumentSchemas['rack-label'] }),
+  z.object({ document: z.literal('variant-label'), settings: printDocumentSchemas['variant-label'] }),
 ]);
 
 export const resetPrintDocumentSettingsSchema = z.object({ document: z.enum(PRINT_DOCUMENTS) });
