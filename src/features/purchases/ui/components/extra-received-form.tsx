@@ -46,8 +46,9 @@ export function ExtraReceivedForm({
       <div>
         <p className="text-sm font-medium">Record extra received</p>
         <p className="text-xs text-muted-foreground">
-          Use a positive number for stock that arrived beyond the order and a negative number to correct a mistake.
-          Extra received never changes the ordered quantity.
+          A positive number creates a draft extra-received receipt — the stock enters Available once that receipt is
+          confirmed. A negative number adjusts previously confirmed units through an append-only ledger correction;
+          the confirmed receipts themselves are never changed. Extra received never changes the ordered quantity.
         </p>
       </div>
       <div className="space-y-2">
@@ -95,7 +96,11 @@ export function ExtraReceivedForm({
                 idempotencyKey: `extra-${purchaseId}-${Date.now()}`,
               });
               if (result.ok) {
-                toast.success(`Extra received updated · ${result.data.total > 0 ? '+' : ''}${result.data.total} unit(s).`);
+                toast.success(
+                  result.data.draftReceiptCode
+                    ? `Extra-received draft ${result.data.draftReceiptCode} saved · confirm it to make the stock available.`
+                    : `Extra received adjusted · ${result.data.total > 0 ? '+' : ''}${result.data.total} unit(s).`,
+                );
                 setValues({});
                 setReason('');
                 setOpen(false);

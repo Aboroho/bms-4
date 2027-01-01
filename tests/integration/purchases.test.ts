@@ -3,8 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { createTestClient } from './setup';
 import { createAttribute, createCategory, createStore, createUserContext, resetDatabase, unique } from '../helpers/factories';
 import { createProduct } from '@/features/catalogue/server';
-import { applyMovements } from '@/features/inventory/server';
-import { cancelPurchase, completePurchase, correctPurchaseReceipt, createPurchase, deletePurchaseReceipt, editPurchase, editPurchaseReceipt, getPurchaseDetail, listPurchases, receivePurchase, recordExtraReceived, updatePurchase } from '@/features/purchases/server';
+import { cancelPurchase, completePurchase, confirmPurchaseReceipt, correctPurchaseReceipt, createPurchase, deletePurchaseReceipt, editPurchase, editPurchaseReceipt, getPurchaseDetail, listPurchases, receivePurchase, recordExtraReceived, updatePurchase } from '@/features/purchases/server';
 import { pendingOf } from '@/features/purchases/shared';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 
@@ -74,8 +73,11 @@ const basePurchase = () => ({
   idempotencyKey: unique('purchase-create'),
 });
 
-/** Receives a quantity against the purchase's only line, at the purchase's store. */
-async function receive(purchaseId: string, quantity: number, options: { unitCost?: string | null } = {}) {
+/**
+ * Stage 1 only: saves a DRAFT receipt against the purchase's only line. No
+ * stock moves and no received quantity changes until it is confirmed.
+ */
+async function receiveDraft(purchaseId: string, quantity: number, options: { unitCost?: string | null } = {}) {
   const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId } });
   return receivePurchase(receiver, {
     purchaseId,
@@ -84,6 +86,13 @@ async function receive(purchaseId: string, quantity: number, options: { unitCost
     lines: [{ purchaseLineId: line.id, quantity, unitCost: options.unitCost ?? '500.00' }],
     idempotencyKey: unique('rcv'),
   });
+}
+
+/** Stage 1 + 2: saves a draft receipt and confirms it, so the units land in Available. */
+async function receive(purchaseId: string, quantity: number, options: { unitCost?: string | null } = {}) {
+  const draft = await receiveDraft(purchaseId, quantity, options);
+  await confirmPurchaseReceipt(receiver, { purchaseId, receiptId: draft.receiptId, idempotencyKey: unique('confirm') });
+  return draft;
 }
 
 /**
@@ -288,109 +297,112 @@ describe('purchase headers', () => {
   });
 });
 
-describe('receiving', () => {
-  it('receives stock from In air to Available and records the receipt cost without touching catalogue cost', async () => {
+describe('receiving — draft stage', () => {
+  it('saves a draft receipt with number, date, receiver and costs, but no inventory effect', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     const costReceiver = await createUserContext(prisma, { permissions: ['purchases.receive', 'costs.view'], storeIds: [storeId] });
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
     const receipt = await receivePurchase(costReceiver, {
       purchaseId: purchase.id,
       receivedAt: '',
-      note: null,
+      note: 'shipment one',
       lines: [{ purchaseLineId: line.id, quantity: 10, unitCost: '520.00' }],
     });
     expect(receipt.code).toMatch(/^RCV-\d{6}$/);
 
-    expect(await bucket('AVAILABLE')).toBe(10);
-    expect(await bucket('IN_AIR')).toBe(0);
-    /*
-     * Policy §3.4: every unit arriving does not close the purchase. Status stays
-     * derived (nothing is pending → Partially received) until someone completes
-     * it explicitly.
-     */
-    const updated = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } });
-    expect(updated.status).toBe('PARTIALLY_RECEIVED');
-
+    // The draft is a saved receiving record: quantities, date, note, receiver.
+    const saved = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: receipt.receiptId } });
+    expect(saved).toMatchObject({ purchaseId: purchase.id, storeId, note: 'shipment one' });
+    expect(saved.confirmedAt).toBeNull();
+    expect(saved.receivedByName).toBe(costReceiver.name);
     const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
-    expect(receiptLine.unitCost.toString()).toBe('520');
-    expect(receiptLine.lineTotal.toString()).toBe('5200');
-    expect(receiptLine.isExtraReceived).toBe(false);
-    // Catalogue cost is manual only.
+    expect(receiptLine).toMatchObject({ quantity: 10, isExtraReceived: false });
+    // The purchase-order cost wins even when a cost-visible receiver submits another.
+    expect(receiptLine.unitCost.toString()).toBe('500');
+    expect(receiptLine.lineTotal.toString()).toBe('5000');
+
+    // No ledger effect whatsoever: no movement, no bucket change, no received quantity.
+    expect(await prisma.inventoryMovement.count({ where: { receiptLineId: receiptLine.id } })).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(0);
+    expect(await bucket('IN_AIR')).toBe(10);
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: line.id } })).receivedQuantity).toBe(0);
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PENDING');
+    // Catalogue cost is manual only, and a draft's cost is not received value.
     const stockItem = await prisma.stockItem.findUniqueOrThrow({ where: { id: stockItemId }, select: { currentCost: true } });
     expect(stockItem.currentCost?.toString()).toBe('500');
+  });
 
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: receiptLine.id, movementType: 'PURCHASE_RECEIPT' } });
-    expect(movement.referenceNumber).toBe(purchase.code);
-    expect(movement.purchaseLineId).toBe(receiptLine.purchaseLineId);
-    expect(movement.receiptLineId).toBe(receiptLine.id);
-    expect(movement.sourceBucket).toBe('IN_AIR');
-    expect(movement.destinationBucket).toBe('AVAILABLE');
+  it('persists the draft across reads like a navigation/reload would see it', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 4);
+    const detail = await getPurchaseDetail(purchase.id, receiver);
+    expect(detail.receipts).toHaveLength(1);
+    expect(detail.receipts[0]).toMatchObject({ id: draft.receiptId, code: draft.code, confirmedAt: null, deletedAt: null });
+    expect(detail.receipts[0]!.lines[0]).toMatchObject({ quantity: 4, isExtraReceived: false });
   });
 
   it('uses the planned line cost when a receiver without cost visibility submits no cost', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    const receipt = await receivePurchase(receiver, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: null,
-      lines: [{ purchaseLineId: line.id, quantity: 2 }],
-    });
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
+    const draft = await receiveDraft(purchase.id, 2);
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId } });
     expect(receiptLine.unitCost.toString()).toBe('500');
     expect(receiptLine.lineTotal.toString()).toBe('1000');
   });
 
-  it('supports partial receipts and keeps the purchase PARTIALLY_RECEIVED', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    await receive(purchase.id, 4);
-    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PARTIALLY_RECEIVED');
-    expect(await bucket('AVAILABLE')).toBe(4);
-    expect(await bucket('IN_AIR')).toBe(6);
+  it('lets a purchase-order cost win over any client-submitted cost, and a null one be entered by a cost-visible user', async () => {
+    // A purchase line saved with a cost: the browser can never override it.
+    const planned = await createPurchase(admin, basePurchase());
+    const plannedLine = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: planned.id } });
+    const costReceiver = await createUserContext(prisma, { permissions: ['purchases.receive', 'costs.view'], storeIds: [storeId] });
+    const plannedDraft = await receivePurchase(costReceiver, {
+      purchaseId: planned.id,
+      receivedAt: '',
+      note: null,
+      lines: [{ purchaseLineId: plannedLine.id, quantity: 1, unitCost: '999.99' }],
+    });
+    expect((await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: plannedDraft.receiptId } })).unitCost.toFixed(2)).toBe('500.00');
 
-    await receive(purchase.id, 6);
-    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PARTIALLY_RECEIVED');
-    expect(await bucket('AVAILABLE')).toBe(10);
-    expect(await bucket('IN_AIR')).toBe(0);
+    // A line without a purchase-order cost: a cost-visible receiver enters the actual cost.
+    const noCost = await createPurchase(admin, basePurchase());
+    const noCostLine = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: noCost.id } });
+    await editPurchase(admin, {
+      purchaseId: noCost.id,
+      expectedVersion: (await prisma.purchase.findUniqueOrThrow({ where: { id: noCost.id }, select: { version: true } })).version,
+      lines: [{ id: noCostLine.id, stockItemId: noCostLine.stockItemId, quantity: 10, unitCost: null }],
+    });
+    const entered = await receivePurchase(costReceiver, {
+      purchaseId: noCost.id,
+      receivedAt: '',
+      note: null,
+      lines: [{ purchaseLineId: noCostLine.id, quantity: 1, unitCost: '777.50' }],
+    });
+    expect((await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: entered.receiptId } })).unitCost.toFixed(2)).toBe('777.50');
+
+    // Without cost visibility no submitted cost is ever trusted.
+    const hidden = await receivePurchase(receiver, {
+      purchaseId: noCost.id,
+      receivedAt: '',
+      note: null,
+      lines: [{ purchaseLineId: noCostLine.id, quantity: 1, unitCost: '1.00' }],
+    });
+    expect((await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: hidden.receiptId } })).unitCost.toFixed(2)).toBe('0.00');
+  });
+
+  it('reserves the remaining receivable quantity, and drafts can never collectively over-receive', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await receiveDraft(purchase.id, 6);
+    // The first draft already reserves 6 of the 10 ordered units.
+    await expect(receiveDraft(purchase.id, 5)).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
+    await receiveDraft(purchase.id, 4);
+    expect(await bucket('AVAILABLE')).toBe(0);
+    // The receivable pool is exhausted by the two drafts together.
+    await expect(receiveDraft(purchase.id, 1)).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
     expect(await prisma.purchaseReceipt.count({ where: { purchaseId: purchase.id } })).toBe(2);
   });
 
-  it('always receives at the store recorded at creation, never another store', async () => {
+  it('refuses a receipt above the receivable quantity and keeps extra received out of the order', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const otherStore = await createStore(prisma);
-    const multi = await createUserContext(prisma, {
-      permissions: ['purchases.receive'],
-      storeIds: [storeId, otherStore.id],
-    });
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    /*
-     * Policy §3.2: there is no receiving-store input any more. Even a user who can
-     * access the branch store receives into the purchase's store.
-     */
-    await receivePurchase(multi, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: 'Delivered to the branch',
-      lines: [{ purchaseLineId: line.id, quantity: 10, unitCost: '500.00' }],
-      idempotencyKey: unique('rcv'),
-    });
-    expect(await bucket('AVAILABLE')).toBe(10);
-    const otherBalance = await prisma.inventoryBalance.findFirst({
-      where: { stockItemId, storeId: otherStore.id, bucket: 'AVAILABLE' },
-      select: { quantity: true },
-    });
-    expect(otherBalance?.quantity ?? 0).toBe(0);
-    const receipt = await prisma.purchaseReceipt.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    expect(receipt.storeId).toBe(storeId);
-    // The order itself is In air at the purchase store, not business-wide.
-    const inAir = await prisma.inventoryMovement.findFirstOrThrow({ where: { stockItemId, movementType: 'PURCHASE_ORDER' } });
-    expect(inAir.destinationStoreId).toBe(storeId);
-  });
-
-  it('refuses a receipt above Pending and keeps extra received out of the order', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    // Policy §3.2: a receipt can never bring in more than the order still owes.
-    await expect(receive(purchase.id, 12)).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
+    await expect(receiveDraft(purchase.id, 12)).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
     expect(await bucket('AVAILABLE')).toBe(0);
 
     // Extra received is a separate action with its own quantity (§3.3.2).
@@ -399,16 +411,157 @@ describe('receiving', () => {
     ).rejects.toMatchObject({ code: 'PURCHASE_STILL_PENDING' });
   });
 
-  it('rejects receiving more than ordered even when the line already has receipts', async () => {
+  it('rejects drafting more than ordered even when the line already has confirmed receipts', async () => {
     const purchase = await createPurchase(admin, { ...basePurchase(), lines: [{ stockItemId, quantity: 3, unitCost: '100.00' }] });
     await receive(purchase.id, 2, { unitCost: '100.00' });
-    // Policy §3.2: never above Pending — surplus belongs in extra received.
-    await expect(receive(purchase.id, 2, { unitCost: '100.00' })).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
+    // Only 1 unit remains receivable once the confirmed 2 count.
+    await expect(receiveDraft(purchase.id, 2, { unitCost: '100.00' })).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
+    await receiveDraft(purchase.id, 1, { unitCost: '100.00' });
+  });
+
+  it('always saves the receipt at the store recorded at creation, never another store', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const otherStore = await createStore(prisma);
+    const multi = await createUserContext(prisma, {
+      permissions: ['purchases.receive'],
+      storeIds: [storeId, otherStore.id],
+    });
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
+    const draft = await receivePurchase(multi, {
+      purchaseId: purchase.id,
+      receivedAt: '',
+      note: 'Delivered to the branch',
+      lines: [{ purchaseLineId: line.id, quantity: 10, unitCost: '500.00' }],
+      idempotencyKey: unique('rcv'),
+    });
+    const receipt = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draft.receiptId } });
+    expect(receipt.storeId).toBe(storeId);
+    // The order itself is In air at the purchase store, not business-wide.
+    const inAir = await prisma.inventoryMovement.findFirstOrThrow({ where: { stockItemId, movementType: 'PURCHASE_ORDER' } });
+    expect(inAir.destinationStoreId).toBe(storeId);
   });
 });
 
-describe('receipt item edits and soft deletion', () => {
-  it('edits, adds, and removes receipt items with matching line quantities and ledger trace', async () => {
+describe('receiving — confirmation stage', () => {
+  it('confirms a normal receipt: In air → Available, receivedQuantity increments, status recalculates', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 10, { unitCost: '520.00' });
+    const result = await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId, idempotencyKey: unique('confirm') });
+    expect(result.code).toBe(draft.code);
+
+    expect(await bucket('AVAILABLE')).toBe(10);
+    expect(await bucket('IN_AIR')).toBe(0);
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
+    expect(line.receivedQuantity).toBe(10);
+    expect(pendingOf(line)).toBe(0);
+    const updated = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } });
+    // Every unit arrived: derived status moves past PENDING; COMPLETE is explicit only.
+    expect(updated.status).toBe('PARTIALLY_RECEIVED');
+
+    const receipt = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draft.receiptId } });
+    expect(receipt.confirmedAt).toBeInstanceOf(Date);
+    expect(receipt.confirmedByName).toBe(receiver.name);
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId } });
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: receiptLine.id, movementType: 'PURCHASE_RECEIPT' } });
+    expect(movement).toMatchObject({
+      referenceNumber: purchase.code,
+      purchaseLineId: receiptLine.purchaseLineId,
+      receiptLineId: receiptLine.id,
+      sourceBucket: 'IN_AIR',
+      destinationBucket: 'AVAILABLE',
+      quantity: 10,
+    });
+    // Receipt keeps its saved (purchase-order) cost through confirmation; catalogue cost untouched.
+    expect(receiptLine.unitCost.toString()).toBe('500');
+    expect((await prisma.stockItem.findUniqueOrThrow({ where: { id: stockItemId }, select: { currentCost: true } })).currentCost?.toString()).toBe('500');
+    const audit = await prisma.activityLog.findFirstOrThrow({ where: { action: 'PURCHASE_RECEIPT_CONFIRMED', entityId: purchase.id } });
+    expect(audit.actorId).toBe(receiver.id);
+  });
+
+  it('supports partial receipts across several drafts and keeps the purchase PARTIALLY_RECEIVED', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await receive(purchase.id, 4);
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PARTIALLY_RECEIVED');
+    expect(await bucket('AVAILABLE')).toBe(4);
+    expect(await bucket('IN_AIR')).toBe(6);
+
+    await receive(purchase.id, 6);
+    expect(await bucket('AVAILABLE')).toBe(10);
+    expect(await bucket('IN_AIR')).toBe(0);
+    expect(await prisma.purchaseReceipt.count({ where: { purchaseId: purchase.id } })).toBe(2);
+  });
+
+  it('is atomic when movement validation fails: the receipt stays a draft and nothing moves', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 6);
+    // Sabotage the In-air balance so confirmation cannot validate.
+    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'IN_AIR' }, data: { quantity: 1 } });
+
+    await expect(confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId })).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+    const receipt = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draft.receiptId } });
+    expect(receipt.confirmedAt).toBeNull();
+    expect(receipt.deletedAt).toBeNull();
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).receivedQuantity).toBe(0);
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id, movementType: 'PURCHASE_RECEIPT' } })).toBe(0);
+    expect(await prisma.activityLog.count({ where: { action: 'PURCHASE_RECEIPT_CONFIRMED', entityId: purchase.id } })).toBe(0);
+  });
+
+  it('is idempotent: confirming twice never duplicates movements or received quantities', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 4);
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId, idempotencyKey: unique('confirm') });
+    const movementCount = await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id, movementType: 'PURCHASE_RECEIPT' } });
+
+    await expect(confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId, idempotencyKey: unique('confirm-again') }))
+      .rejects.toMatchObject({ code: 'RECEIPT_ALREADY_CONFIRMED' });
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id, movementType: 'PURCHASE_RECEIPT' } })).toBe(movementCount);
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).receivedQuantity).toBe(4);
+    expect(await bucket('AVAILABLE')).toBe(4);
+  });
+
+  it('refuses to confirm a deleted draft', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 4);
+    await deletePurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId, reason: 'wrong shipment recorded' });
+    await expect(confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id, movementType: 'PURCHASE_RECEIPT' } })).toBe(0);
+  });
+
+  it('refuses confirmation on a completed or cancelled purchase', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 4);
+    // Both closes are impossible with an active draft through the commands; the
+    // guard is defense in depth against any state that slipped through.
+    await prisma.purchase.update({ where: { id: purchase.id }, data: { status: 'COMPLETE' } });
+    await expect(confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId })).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+    await prisma.purchase.update({ where: { id: purchase.id }, data: { status: 'CANCELLED' } });
+    await expect(confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId })).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+    const receipt = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draft.receiptId } });
+    expect(receipt.confirmedAt).toBeNull();
+    expect(await prisma.inventoryMovement.count({ where: { receiptLine: { receiptId: draft.receiptId } } })).toBe(0);
+  });
+
+  it('revalidates every reservation at confirmation time', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const first = await receiveDraft(purchase.id, 6);
+    const second = await receiveDraft(purchase.id, 4);
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: first.receiptId });
+    // The confirmed 6 units now count; the other draft still reserves its 4.
+    await expect(editPurchaseReceipt(receiver, {
+      purchaseId: purchase.id,
+      receiptId: second.receiptId,
+      reason: 'try to grow past the order',
+      lines: [{ purchaseLineId: (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id, quantity: 5 }],
+    })).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: second.receiptId });
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).receivedQuantity).toBe(10);
+    // Nothing is receivable any more.
+    await expect(receiveDraft(purchase.id, 1)).rejects.toMatchObject({ code: 'OVER_RECEIPT' });
+  });
+});
+
+describe('draft receipt editing and deletion', () => {
+  it('edits a draft\'s quantities, date, note and eligible costs without any inventory effect', async () => {
     const secondItem = await makeProduct(unique('Second receipt item'), '300.00');
     const purchase = await createPurchase(admin, {
       ...basePurchase(),
@@ -420,199 +573,207 @@ describe('receipt item edits and soft deletion', () => {
     const purchaseLines = await prisma.purchaseLine.findMany({ where: { purchaseId: purchase.id }, orderBy: { position: 'asc' } });
     const firstLine = purchaseLines[0]!;
     const secondLine = purchaseLines[1]!;
-    const receipt = await receivePurchase(receiver, {
-      purchaseId: purchase.id,
-      receivedAt: '',
-      note: null,
-      lines: [{ purchaseLineId: firstLine.id, quantity: 4, unitCost: '500.00' }],
-      idempotencyKey: unique('rcv-edit'),
-    });
+    const receipt = await receiveDraft(purchase.id, 4);
     const firstReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId, purchaseLineId: firstLine.id } });
 
+    // A line with a purchase-order cost cannot be re-costed, even by a cost-visible user.
     const costReceiver = await createUserContext(prisma, { permissions: ['purchases.receive', 'costs.view'], storeIds: [storeId] });
-    await expect(editPurchaseReceipt(costReceiver, {
+    await editPurchaseReceipt(costReceiver, {
+      purchaseId: purchase.id,
+      receiptId: receipt.receiptId,
+      reason: 'try to re-cost a planned line',
+      lines: [{ purchaseLineId: firstLine.id, quantity: 5, unitCost: '999.00' }],
+    });
+    expect((await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: firstReceiptLine.id } })).unitCost.toFixed(2)).toBe('500.00');
+
+    await editPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
       receiptId: receipt.receiptId,
       reason: 'Corrected the count',
-      lines: [{ purchaseLineId: firstLine.id, quantity: 5, unitCost: '999.00' }],
-    })).rejects.toMatchObject({ code: 'RECEIPT_COST_HISTORICAL' });
-
-    await editPurchaseReceipt(receiver, {
-      purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
-      reason: 'Added the second variant',
+      receivedAt: '2027-01-02',
+      note: 'second delivery',
       lines: [
         { purchaseLineId: firstLine.id, quantity: 5 },
-        // A receiver without cost visibility cannot override this planned cost.
-        { purchaseLineId: secondLine.id, quantity: 2, unitCost: '1.00' },
+        { purchaseLineId: secondLine.id, quantity: 2 },
       ],
       idempotencyKey: unique('receipt-edit'),
     });
-    const firstAfterAdd = await prisma.purchaseLine.findUniqueOrThrow({ where: { id: firstLine.id } });
-    const secondAfterAdd = await prisma.purchaseLine.findUniqueOrThrow({ where: { id: secondLine.id } });
-    expect(firstAfterAdd.receivedQuantity).toBe(5);
-    expect(pendingOf(firstAfterAdd)).toBe(5);
-    expect(secondAfterAdd.receivedQuantity).toBe(2);
-    expect(pendingOf(secondAfterAdd)).toBe(8);
-    const addedReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId, purchaseLineId: secondLine.id } });
-    expect(addedReceiptLine.unitCost.toString()).toBe('300');
-    expect(addedReceiptLine.lineTotal.toString()).toBe('600');
+    // Quantities changed on the draft only.
     expect((await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: firstReceiptLine.id } })).quantity).toBe(5);
-    expect(await bucket('AVAILABLE')).toBe(5);
-    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'AVAILABLE' } })).quantity).toBe(2);
+    const addedReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId, purchaseLineId: secondLine.id } });
+    // The planned cost carries into the added draft item; totals recalculate.
+    expect(addedReceiptLine).toMatchObject({ quantity: 2 });
+    expect(addedReceiptLine.unitCost.toFixed(2)).toBe('300.00');
+    expect(addedReceiptLine.lineTotal.toFixed(2)).toBe('600.00');
+    const saved = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: receipt.receiptId } });
+    expect(saved.note).toBe('second delivery');
+    expect(saved.receivedAt.getUTCFullYear()).toBe(2027);
+    // No inventory effect at all: no movement, no bucket change, no received quantity.
+    expect(await prisma.inventoryMovement.count({ where: { receiptLine: { receipt: { purchaseId: purchase.id } } } })).toBe(0);
+    // bucket() reads the first product's item; the second line is another item.
+    expect(await bucket('AVAILABLE')).toBe(0);
+    expect(await bucket('IN_AIR')).toBe(10);
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: firstLine.id } })).receivedQuantity).toBe(0);
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: secondLine.id } })).receivedQuantity).toBe(0);
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PENDING');
+    const audit = await prisma.activityLog.findFirstOrThrow({
+      where: { action: 'PURCHASE_RECEIPT_DRAFT_EDITED', entityId: receipt.receiptId },
+      orderBy: { createdAt: 'desc' },
+    });
+    expect(audit).toMatchObject({ actorId: receiver.id, reason: 'Corrected the count' });
+    expect(audit.afterData).toBeTruthy();
+  });
 
+  it('soft-deletes removed draft items, keeps them as audit history, and restores them on request', async () => {
+    const secondItem = await makeProduct(unique('Removable draft item'), '300.00');
+    const purchase = await createPurchase(admin, {
+      ...basePurchase(),
+      lines: [
+        { stockItemId, quantity: 10, unitCost: '500.00' },
+        { stockItemId: secondItem, quantity: 10, unitCost: '300.00' },
+      ],
+    });
+    const purchaseLines = await prisma.purchaseLine.findMany({ where: { purchaseId: purchase.id }, orderBy: { position: 'asc' } });
+    const firstLine = purchaseLines[0]!;
+    const secondLine = purchaseLines[1]!;
+    const draft = await receiveDraft(purchase.id, 4);
     await editPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
-      reason: 'Removed duplicate variant count',
-      lines: [{ purchaseLineId: firstLine.id, quantity: 3 }],
+      receiptId: draft.receiptId,
+      reason: 'add the second variant',
+      lines: [
+        { purchaseLineId: firstLine.id, quantity: 4 },
+        { purchaseLineId: secondLine.id, quantity: 2 },
+      ],
       idempotencyKey: unique('receipt-edit'),
     });
-    const firstFinal = await prisma.purchaseLine.findUniqueOrThrow({ where: { id: firstLine.id } });
-    const secondFinal = await prisma.purchaseLine.findUniqueOrThrow({ where: { id: secondLine.id } });
-    expect(firstFinal.receivedQuantity).toBe(3);
-    expect(pendingOf(firstFinal)).toBe(7);
-    expect(secondFinal.receivedQuantity).toBe(0);
-    expect(pendingOf(secondFinal)).toBe(10);
-    expect(await bucket('AVAILABLE')).toBe(3);
-    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'AVAILABLE' } })).quantity).toBe(0);
+    const secondReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId, purchaseLineId: secondLine.id } });
 
-    const removedLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId, purchaseLineId: secondLine.id } });
-    expect(removedLine).toMatchObject({ quantity: 0, deletedById: receiver.id, deleteReason: 'Removed duplicate variant count' });
-    const reversal = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: removedLine.id, reversesMovementId: { not: null } } });
-    expect(reversal).toMatchObject({
-      quantity: 2,
-      purchaseLineId: secondLine.id,
-      receiptLineId: removedLine.id,
-      sourceBucket: 'AVAILABLE',
-      destinationBucket: 'IN_AIR',
-      actorId: receiver.id,
-    });
-    expect(reversal.reason).toContain('Removed duplicate variant count');
-    const audit = await prisma.activityLog.findFirstOrThrow({ where: { action: 'PURCHASE_RECEIPT_ITEMS_EDITED', entityId: receipt.receiptId }, orderBy: { createdAt: 'desc' } });
-    expect(audit).toMatchObject({ actorId: receiver.id, reason: 'Removed duplicate variant count' });
-    expect(audit.afterData).toBeTruthy();
-
+    // Omitting an item from the edit removes it from the draft with an audit trail.
     await editPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
-      reason: 'Restored deleted receipt item',
+      receiptId: draft.receiptId,
+      reason: 'Removed duplicate variant count',
+      lines: [{ purchaseLineId: firstLine.id, quantity: 4 }],
+      idempotencyKey: unique('receipt-edit'),
+    });
+    const removed = await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: secondReceiptLine.id } });
+    expect(removed).toMatchObject({
+      quantity: 2,
+      deletedById: receiver.id,
+      deleteReason: 'Removed duplicate variant count',
+    });
+    expect(removed.deletedAt).toBeInstanceOf(Date);
+    expect(await prisma.inventoryMovement.count({ where: { receiptLine: { receipt: { purchaseId: purchase.id } } } })).toBe(0);
+
+    // The next edit brings the item back as an active draft item.
+    await editPurchaseReceipt(receiver, {
+      purchaseId: purchase.id,
+      receiptId: draft.receiptId,
+      reason: 'Restored removed draft item',
       lines: [
-        { purchaseLineId: firstLine.id, quantity: 3 },
+        { purchaseLineId: firstLine.id, quantity: 4 },
         { purchaseLineId: secondLine.id, quantity: 1 },
       ],
       idempotencyKey: unique('receipt-edit'),
     });
-    const restoredLine = await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: removedLine.id } });
-    expect(restoredLine).toMatchObject({ quantity: 1, deletedAt: null });
-    expect(restoredLine.unitCost.toString()).toBe('300');
-    expect((await prisma.purchaseLine.findUniqueOrThrow({ where: { id: secondLine.id } })).receivedQuantity).toBe(1);
-    expect((await prisma.inventoryBalance.findFirstOrThrow({ where: { stockItemId: secondItem, storeId, bucket: 'AVAILABLE' } })).quantity).toBe(1);
+    const restored = await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: secondReceiptLine.id } });
+    expect(restored).toMatchObject({ quantity: 1, deletedAt: null });
+    expect(restored.unitCost.toFixed(2)).toBe('300.00');
   });
 
-  it('soft-deletes a receipt, reverses its active quantity, and keeps its full history', async () => {
+  it('deletes a draft without reversing anything and releases its reservation', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const receipt = await receive(purchase.id, 4);
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
-    const original = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: receiptLine.id, reversesMovementId: null } });
+    const draft = await receiveDraft(purchase.id, 4);
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId } });
 
     const result = await deletePurchaseReceipt(receiver, {
       purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
+      receiptId: draft.receiptId,
       reason: 'Duplicate entry was recorded',
       idempotencyKey: unique('receipt-delete'),
     });
-    expect(result).toEqual({ reversed: 1, alreadyDeleted: false });
+    expect(result).toEqual({ alreadyDeleted: false });
+    // A draft never moved stock, so the buckets are untouched and nothing reversed.
     expect(await bucket('AVAILABLE')).toBe(0);
     expect(await bucket('IN_AIR')).toBe(10);
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    expect(line.receivedQuantity).toBe(0);
-    expect(pendingOf(line)).toBe(10);
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).receivedQuantity).toBe(0);
     expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PENDING');
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id, movementType: 'REVERSAL' } })).toBe(0);
 
-    const savedReceipt = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: receipt.receiptId } });
+    // The receipt and its lines stay as audit history.
+    const savedReceipt = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draft.receiptId } });
     expect(savedReceipt).toMatchObject({ deletedById: receiver.id, deleteReason: 'Duplicate entry was recorded' });
     expect(savedReceipt.deletedAt).toBeInstanceOf(Date);
     expect(await prisma.purchaseReceiptLine.count({ where: { id: receiptLine.id } })).toBe(1);
-    const reversal = await prisma.inventoryMovement.findFirstOrThrow({ where: { reversesMovementId: original.id } });
-    expect(reversal).toMatchObject({
-      quantity: 4,
-      purchaseLineId: receiptLine.purchaseLineId,
-      receiptLineId: receiptLine.id,
-      actorId: receiver.id,
-      reversesMovementId: original.id,
-    });
-    expect(reversal.reason).toContain('Duplicate entry was recorded');
-
-    const detail = await getPurchaseDetail(purchase.id, receiver);
-    expect(detail.receipts).toHaveLength(1);
-    expect(detail.receipts[0]!.deletedAt).toBeInstanceOf(Date);
-    const activity = await prisma.activityLog.findFirstOrThrow({ where: { action: 'PURCHASE_RECEIPT_DELETED', entityId: receipt.receiptId } });
+    const activity = await prisma.activityLog.findFirstOrThrow({ where: { action: 'PURCHASE_RECEIPT_DRAFT_DELETED', entityId: draft.receiptId } });
     expect(activity).toMatchObject({ actorId: receiver.id, reason: 'Duplicate entry was recorded' });
+
+    // Deleting the draft released its reservation for a fresh draft.
+    await receiveDraft(purchase.id, 4);
+    expect(await prisma.purchaseReceipt.count({ where: { purchaseId: purchase.id, deletedAt: null } })).toBe(1);
   });
 
-  it('refuses receipt edits and deletion when Available cannot cover the reversals', async () => {
+  it('a confirmed receipt cannot be edited, deleted or demoted — through any path', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const receipt = await receive(purchase.id, 4);
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
-    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'AVAILABLE' }, data: { quantity: 1 } });
+    const draft = await receiveDraft(purchase.id, 4);
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId });
 
     await expect(editPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
-      reason: 'Corrected the shipment count',
-      lines: [],
-    })).rejects.toMatchObject({ code: 'VALIDATION' });
-    await expect(editPurchaseReceipt(receiver, {
-      purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
-      reason: 'Reduce the received count',
-      lines: [{ purchaseLineId: (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id, quantity: 2 }],
-    })).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+      receiptId: draft.receiptId,
+      reason: 'stale browser retry',
+      lines: [{ purchaseLineId: (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id, quantity: 9 }],
+    })).rejects.toMatchObject({ code: 'RECEIPT_CONFIRMED_IMMUTABLE' });
     await expect(deletePurchaseReceipt(receiver, {
       purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
-      reason: 'Remove incorrect receipt',
-      idempotencyKey: unique('receipt-delete'),
-    })).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
+      receiptId: draft.receiptId,
+      reason: 'stale browser retry',
+    })).rejects.toMatchObject({ code: 'RECEIPT_CONFIRMED_IMMUTABLE' });
 
-    expect((await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: receipt.receiptId } })).deletedAt).toBeNull();
-    expect((await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: receiptLine.id } })).quantity).toBe(4);
+    // Nothing changed: quantities, buckets and the receipt itself.
     expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).receivedQuantity).toBe(4);
-    expect(await prisma.inventoryMovement.count({ where: { receiptLineId: receiptLine.id } })).toBe(1);
+    expect(await bucket('AVAILABLE')).toBe(4);
+    const receipt = await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draft.receiptId } });
+    expect(receipt.confirmedAt).toBeInstanceOf(Date);
+    expect(receipt.deletedAt).toBeNull();
   });
 
   it('enforces receipt permissions and rejects edits on closed purchases', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const receipt = await receive(purchase.id, 4);
+    const draft = await receiveDraft(purchase.id, 4);
     const viewer = await createUserContext(prisma, { permissions: ['purchases.view'], storeIds: [storeId] });
     await expect(deletePurchaseReceipt(viewer, {
       purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
+      receiptId: draft.receiptId,
       reason: 'Unauthorized receipt removal',
     })).rejects.toMatchObject({ code: 'FORBIDDEN' });
 
+    // Completion is refused while the draft exists; confirm, then close.
+    await expect(completePurchase(admin, { purchaseId: purchase.id, reason: 'close before edit', idempotencyKey: unique('complete') }))
+      .rejects.toMatchObject({ code: 'PURCHASE_HAS_DRAFT_RECEIPTS' });
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId });
     await completePurchase(admin, { purchaseId: purchase.id, reason: 'close before edit', idempotencyKey: unique('complete') });
     await expect(editPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
+      receiptId: draft.receiptId,
       reason: 'Late correction request',
       lines: [{ purchaseLineId: (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id, quantity: 3 }],
     })).rejects.toMatchObject({ code: 'INVALID_STATUS' });
     await expect(deletePurchaseReceipt(receiver, {
       purchaseId: purchase.id,
-      receiptId: receipt.receiptId,
+      receiptId: draft.receiptId,
       reason: 'Late removal request',
     })).rejects.toMatchObject({ code: 'INVALID_STATUS' });
   });
 });
 
-describe('extra received (§3.3.2)', () => {
+describe('extra received (§3.3.2) — two-stage lifecycle', () => {
   async function purchaseLineId(purchaseId: string): Promise<string> {
     return (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId } })).id;
   }
 
-  it('accepts a surplus once everything arrived and keeps the order invariant intact', async () => {
+  it('saves a surplus as a draft; confirmation moves Null → Available and increments the aggregate', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     await receive(purchase.id, 10);
     const lineId = await purchaseLineId(purchase.id);
@@ -623,35 +784,45 @@ describe('extra received (§3.3.2)', () => {
       lines: [{ purchaseLineId: lineId, quantity: 2 }],
     });
     expect(result.total).toBe(2);
+    expect(result.draftReceiptCode).toBeTruthy();
 
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    // Ordered = Received + Pending + Lost still holds; extra sits outside it.
+    // Draft stage: the surplus is only reserved intent — no movement, no aggregate.
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } });
     expect(line.receivedQuantity).toBe(10);
     expect(pendingOf(line)).toBe(0);
-    expect(line.extraReceivedQuantity).toBe(2);
-    expect(await bucket('AVAILABLE')).toBe(12);
+    expect(line.extraReceivedQuantity).toBe(0);
+    expect(await bucket('AVAILABLE')).toBe(10);
+    const draftReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
+    expect(draftReceiptLine.quantity).toBe(2);
+    expect((await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draftReceiptLine.receiptId } })).confirmedAt).toBeNull();
+    expect(await prisma.inventoryMovement.count({ where: { receiptLineId: draftReceiptLine.id } })).toBe(0);
 
-    // The surplus came from Null, because it was never part of the order.
-    const extraReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
-    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: extraReceiptLine.id, sourceBucket: 'NULL', destinationBucket: 'AVAILABLE' } });
-    expect(extraReceiptLine.quantity).toBe(2);
+    // Confirm: Null → Available, and only now the extra-received aggregate moves.
+    await confirmPurchaseReceipt(admin, { purchaseId: purchase.id, receiptId: draftReceiptLine.receiptId, idempotencyKey: unique('confirm-extra') });
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } })).extraReceivedQuantity).toBe(2);
+    expect(await bucket('AVAILABLE')).toBe(12);
+    const movement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: draftReceiptLine.id, sourceBucket: 'NULL', destinationBucket: 'AVAILABLE' } });
     expect(movement.quantity).toBe(2);
-    expect(movement.purchaseLineId).toBe(extraReceiptLine.purchaseLineId);
+    expect(movement.purchaseLineId).toBe(draftReceiptLine.purchaseLineId);
     expect(movement.referenceType).toBe('PURCHASE');
-    expect(movement.reason).toContain('Extra received');
+    expect((await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draftReceiptLine.receiptId } })).confirmedAt).toBeInstanceOf(Date);
   });
 
-  it('lowers extra received freely while Available covers it, and refuses when the stock is gone', async () => {
+  it('adjusts confirmed extra received append-only, never mutating the confirmed receipt', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     await receive(purchase.id, 10);
     const lineId = await purchaseLineId(purchase.id);
-    await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'surplus arrived', lines: [{ purchaseLineId: lineId, quantity: 3 }] });
+    const extra = await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'surplus arrived', lines: [{ purchaseLineId: lineId, quantity: 3 }] });
+    const extraReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
+    await confirmPurchaseReceipt(admin, { purchaseId: purchase.id, receiptId: extraReceiptLine.receiptId });
     expect(await bucket('AVAILABLE')).toBe(13);
 
+    const confirmedQuantity = extraReceiptLine.quantity;
     await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'counted only one spare', lines: [{ purchaseLineId: lineId, quantity: -2 }] });
     expect(await bucket('AVAILABLE')).toBe(11);
     expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } })).extraReceivedQuantity).toBe(1);
-    const extraReceiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
+
+    // Append-only: a reversal movement is linked to the confirmed receipt's movement…
     const originalExtraMovement = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: extraReceiptLine.id, reversesMovementId: null } });
     const extraReversal = await prisma.inventoryMovement.findFirstOrThrow({ where: { reversesMovementId: originalExtraMovement.id } });
     expect(extraReversal).toMatchObject({
@@ -661,6 +832,11 @@ describe('extra received (§3.3.2)', () => {
       sourceBucket: 'AVAILABLE',
       destinationBucket: 'NULL',
     });
+    // …while the confirmed receipt and its line stay exactly as confirmed.
+    const lineAfter = await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: extraReceiptLine.id } });
+    expect(lineAfter.quantity).toBe(confirmedQuantity);
+    expect(lineAfter.deletedAt).toBeNull();
+    expect((await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: extraReceiptLine.receiptId } })).confirmedAt).toBeInstanceOf(Date);
 
     /*
      * Once the spare sold, Available no longer holds it. Reducing extra received
@@ -671,15 +847,20 @@ describe('extra received (§3.3.2)', () => {
       recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'correcting the surplus', lines: [{ purchaseLineId: lineId, quantity: -1 }] }),
     ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
     expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } })).extraReceivedQuantity).toBe(1);
+    expect(extra.total).toBe(3);
   });
 
-  it('works after Complete but not on a cancelled purchase', async () => {
+  it('an extra draft after Complete can be saved and deleted but never confirmed', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     await receive(purchase.id, 10);
     await completePurchase(admin, { purchaseId: purchase.id, reason: 'closing', idempotencyKey: unique('complete') });
     const lineId = await purchaseLineId(purchase.id);
-    await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'late spare', lines: [{ purchaseLineId: lineId, quantity: 1 }] });
-    expect(await bucket('AVAILABLE')).toBe(11);
+    const result = await recordExtraReceived(admin, { purchaseId: purchase.id, reason: 'late spare', lines: [{ purchaseLineId: lineId, quantity: 1 }] });
+    expect(result.draftReceiptCode).toBeTruthy();
+    // The draft is saved but its confirmation is refused on a completed purchase.
+    const draftLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { purchaseLineId: lineId, isExtraReceived: true } });
+    await expect(confirmPurchaseReceipt(admin, { purchaseId: purchase.id, receiptId: draftLine.receiptId })).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+    expect(await bucket('AVAILABLE')).toBe(10);
 
     const cancelled = await createPurchase(admin, basePurchase());
     await cancelPurchase(admin, { purchaseId: cancelled.id, reason: 'ordered by mistake', idempotencyKey: unique('cancel') });
@@ -724,7 +905,6 @@ describe('cancelling a purchase (§3.7)', () => {
       expectedVersion: await version(),
       lines: [{ id: line.id, stockItemId: line.stockItemId, quantity: 8, unitCost: '500.00' }],
     });
-    await receive(purchase.id, 3);
 
     await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier cancelled the edited order', idempotencyKey: unique('cancel') });
 
@@ -734,75 +914,71 @@ describe('cancelling a purchase (§3.7)', () => {
     expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('CANCELLED');
   });
 
-  it('nets partial receipt corrections before cancellation and keeps each reversal on its receipt line', async () => {
+  it('a purchase with a confirmed receipt cannot be cancelled', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const receipt = await receive(purchase.id, 6);
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
-    const original = await prisma.inventoryMovement.findFirstOrThrow({
-      where: { receiptLineId: receiptLine.id, sourceBucket: 'IN_AIR', destinationBucket: 'AVAILABLE' },
-    });
-
-    await correctPurchaseReceipt(receiver, {
-      purchaseId: purchase.id,
-      reason: 'Two units were returned',
-      lines: [{ receiptLineId: receiptLine.id, quantity: 2 }],
-    });
-    expect(await bucket('AVAILABLE')).toBe(4);
-    expect(await bucket('IN_AIR')).toBe(6);
-
-    await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier cancelled order', idempotencyKey: unique('cancel') });
-
-    expect(await bucket('AVAILABLE')).toBe(0);
-    expect(await bucket('IN_AIR')).toBe(0);
-    const reversals = await prisma.inventoryMovement.findMany({ where: { reversesMovementId: original.id } });
-    expect(reversals.map((movement) => movement.quantity).sort()).toEqual([2, 4]);
-    expect(reversals.every((movement) => movement.receiptLineId === receiptLine.id && movement.purchaseLineId === receiptLine.purchaseLineId)).toBe(true);
-  });
-
-  it('cancels receipts corrected by the pre-reversal ledger format', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    await receive(purchase.id, 6);
-    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-
-    // Prior releases recorded a direct Available → In air correction against the
-    // purchase line. Preserve and net that existing history during cancellation.
-    await prisma.$transaction(async (tx) => {
-      await applyMovements(tx, [{
-        stockItemId,
-        sourceBucket: 'AVAILABLE',
-        destinationBucket: 'IN_AIR',
-        sourceStoreId: storeId,
-        destinationStoreId: storeId,
-        quantity: 2,
-        type: 'PURCHASE_RECEIPT',
-        referenceType: 'PURCHASE',
-        referenceId: purchase.id,
-        referenceNumber: purchase.code,
-        purchaseLineId: line.id,
-        reason: 'Legacy receipt correction',
-      }]);
-      await tx.purchaseLine.update({ where: { id: line.id }, data: { receivedQuantity: { decrement: 2 } } });
-    });
-
-    expect(await bucket('AVAILABLE')).toBe(4);
-    expect(await bucket('IN_AIR')).toBe(6);
-    await cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier cancelled order', idempotencyKey: unique('cancel') });
-    expect(await bucket('AVAILABLE')).toBe(0);
-    expect(await bucket('IN_AIR')).toBe(0);
-  });
-
-  it('reverses receipts only while Available still covers them', async () => {
-    const purchase = await createPurchase(admin, basePurchase());
-    await receive(purchase.id, 4);
-    expect(await bucket('AVAILABLE')).toBe(4);
-
-    // The received stock was sold: Available no longer holds it.
-    await prisma.inventoryBalance.updateMany({ where: { stockItemId, storeId, bucket: 'AVAILABLE' }, data: { quantity: 0 } });
+    const draft = await receiveDraft(purchase.id, 4);
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId });
     await expect(
       cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier pulled out', idempotencyKey: unique('cancel') }),
-    ).rejects.toMatchObject({ code: 'INSUFFICIENT_STOCK' });
-    const row = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } });
-    expect(row.status).not.toBe('CANCELLED');
+    ).rejects.toMatchObject({ code: 'PURCHASE_HAS_RECEIPT_HISTORY' });
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PARTIALLY_RECEIVED');
+    expect(await bucket('AVAILABLE')).toBe(4);
+    expect(await bucket('IN_AIR')).toBe(6);
+  });
+
+  it('a purchase with an active draft receipt cannot be cancelled', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await receiveDraft(purchase.id, 4);
+    await expect(
+      cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier pulled out', idempotencyKey: unique('cancel') }),
+    ).rejects.toMatchObject({ code: 'PURCHASE_HAS_RECEIPT_HISTORY' });
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PENDING');
+    expect(await bucket('IN_AIR')).toBe(10);
+  });
+
+  it('a purchase with a soft-deleted draft receipt cannot be cancelled either', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 4);
+    await deletePurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId, reason: 'duplicate draft removed' });
+    await expect(
+      cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier pulled out', idempotencyKey: unique('cancel') }),
+    ).rejects.toMatchObject({ code: 'PURCHASE_HAS_RECEIPT_HISTORY' });
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PENDING');
+  });
+
+  it('a purchase with legacy received quantities but no receipt rows cannot be cancelled', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
+    await prisma.purchaseLine.update({ where: { id: line.id }, data: { receivedQuantity: 4 } });
+    await expect(
+      cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier pulled out', idempotencyKey: unique('cancel') }),
+    ).rejects.toMatchObject({ code: 'PURCHASE_HAS_RECEIPT_HISTORY' });
+    // Extra-received quantities count as history too.
+    const second = await createPurchase(admin, basePurchase());
+    const secondLine = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: second.id } });
+    await prisma.purchaseLine.update({ where: { id: secondLine.id }, data: { extraReceivedQuantity: 2 } });
+    await expect(
+      cancelPurchase(admin, { purchaseId: second.id, reason: 'supplier pulled out', idempotencyKey: unique('cancel') }),
+    ).rejects.toMatchObject({ code: 'PURCHASE_HAS_RECEIPT_HISTORY' });
+  });
+
+  it('a refused cancellation changes nothing at all', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 4);
+    const movementsBefore = await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id } });
+    const lineBefore = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
+
+    await expect(
+      cancelPurchase(admin, { purchaseId: purchase.id, reason: 'supplier pulled out', idempotencyKey: unique('cancel') }),
+    ).rejects.toMatchObject({ code: 'PURCHASE_HAS_RECEIPT_HISTORY' });
+
+    const row = await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true, cancelledAt: true, cancelReason: true } });
+    expect(row.status).toBe('PENDING');
+    expect(row.cancelledAt).toBeNull();
+    expect(row.cancelReason).toBeNull();
+    expect(await prisma.inventoryMovement.count({ where: { referenceType: 'PURCHASE', referenceId: purchase.id } })).toBe(movementsBefore);
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineBefore.id } })).receivedQuantity).toBe(lineBefore.receivedQuantity);
+    expect((await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draft.receiptId } })).deletedAt).toBeNull();
   });
 
   it('is a no-op the second time and keeps In air consistent', async () => {
@@ -842,6 +1018,53 @@ describe('editing an open purchase (§3.7)', () => {
         lines: [{ id: lineId, stockItemId, quantity: 2, unitCost: '520.00' }],
       }),
     ).rejects.toMatchObject({ code: 'ORDERED_BELOW_HISTORY' });
+  });
+
+  it('draft receipts protect ordered quantities and block line removal', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const lineId = (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id;
+    await receiveDraft(purchase.id, 4);
+
+    // Protected quantity = received + lost + draft-reserved (4): 3 is too low.
+    await expect(
+      editPurchase(receiver, {
+        purchaseId: purchase.id,
+        expectedVersion: await versionOf(purchase.id),
+        lines: [{ id: lineId, stockItemId, quantity: 3, unitCost: '500.00' }],
+      }),
+    ).rejects.toMatchObject({ code: 'ORDERED_BELOW_HISTORY' });
+    // Reducing exactly to the protected quantity stays legal.
+    await editPurchase(receiver, {
+      purchaseId: purchase.id,
+      expectedVersion: await versionOf(purchase.id),
+      lines: [{ id: lineId, stockItemId, quantity: 4, unitCost: '500.00' }],
+    });
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } })).orderedQuantity).toBe(4);
+    // Quantities above the reservation stay editable.
+    await editPurchase(receiver, {
+      purchaseId: purchase.id,
+      expectedVersion: await versionOf(purchase.id),
+      lines: [{ id: lineId, stockItemId, quantity: 8, unitCost: '500.00' }],
+    });
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } })).orderedQuantity).toBe(8);
+
+    // A line referenced by an active draft receipt cannot be removed.
+    await expect(
+      editPurchase(receiver, {
+        purchaseId: purchase.id,
+        expectedVersion: await versionOf(purchase.id),
+        lines: [],
+      }),
+    ).rejects.toMatchObject({ code: 'LINE_HAS_DRAFT_RECEIPT' });
+    // Deleting the draft releases the line for removal again.
+    const draft = await prisma.purchaseReceipt.findFirstOrThrow({ where: { purchaseId: purchase.id, deletedAt: null } });
+    await deletePurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.id, reason: 'released for a line edit' });
+    await editPurchase(receiver, {
+      purchaseId: purchase.id,
+      expectedVersion: await versionOf(purchase.id),
+      lines: [],
+    });
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } })).orderedQuantity).toBe(0);
   });
 
   it('adds and removes lines while nothing has been received', async () => {
@@ -901,12 +1124,13 @@ describe('editing an open purchase (§3.7)', () => {
   });
 });
 
-describe('receipt correction (§3.5)', () => {
-  it('moves received units back Available → In air and makes them pending again', async () => {
+describe('receipt correction (§3.5) — append-only adjustments', () => {
+  it('moves units back Available → In air without mutating the confirmed receipt', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const receipt = await receive(purchase.id, 6);
+    const draft = await receiveDraft(purchase.id, 6);
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId });
     const lineId = (await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).id;
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId } });
 
     const result = await correctPurchaseReceipt(receiver, {
       purchaseId: purchase.id,
@@ -917,10 +1141,16 @@ describe('receipt correction (§3.5)', () => {
     expect(await bucket('AVAILABLE')).toBe(4);
     expect(await bucket('IN_AIR')).toBe(6);
 
+    // The confirmed aggregate decrements; the receipt line is untouched.
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { id: lineId } });
     expect(line.receivedQuantity).toBe(4);
     expect(pendingOf(line)).toBe(6);
+    const unchangedLine = await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: receiptLine.id } });
+    expect(unchangedLine.quantity).toBe(6);
+    expect(unchangedLine.deletedAt).toBeNull();
+    expect((await prisma.purchaseReceipt.findUniqueOrThrow({ where: { id: draft.receiptId } })).confirmedAt).toBeInstanceOf(Date);
 
+    // The adjustment is an append-only ledger reversal linked to the original movement.
     const originalMovement = await prisma.inventoryMovement.findFirstOrThrow({
       where: { receiptLineId: receiptLine.id, sourceBucket: 'IN_AIR', destinationBucket: 'AVAILABLE' },
     });
@@ -933,10 +1163,11 @@ describe('receipt correction (§3.5)', () => {
     expect(movement.destinationStoreId).toBe(storeId);
   });
 
-  it('allows partial receipt reversals while preserving the original movement and receipt line', async () => {
+  it('allows partial adjustments while preserving the original movement and receipt line', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const receipt = await receive(purchase.id, 5);
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
+    const draft = await receiveDraft(purchase.id, 5);
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId });
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId } });
     const original = await prisma.inventoryMovement.findFirstOrThrow({ where: { receiptLineId: receiptLine.id, reversesMovementId: null } });
 
     await correctPurchaseReceipt(receiver, {
@@ -957,6 +1188,9 @@ describe('receipt correction (§3.5)', () => {
       receiptLineId: receiptLine.id,
       reversesMovementId: null,
     });
+    // The receipt line keeps its confirmed quantity; only the ledger and the
+    // confirmed aggregate moved.
+    expect((await prisma.purchaseReceiptLine.findUniqueOrThrow({ where: { id: receiptLine.id } })).quantity).toBe(5);
     expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).receivedQuantity).toBe(2);
     expect(await bucket('AVAILABLE')).toBe(2);
 
@@ -969,10 +1203,21 @@ describe('receipt correction (§3.5)', () => {
     expect(await prisma.inventoryMovement.count({ where: { receiptLineId: receiptLine.id } })).toBe(movementCount);
   });
 
+  it('refuses to adjust a draft receipt — drafts are edited, not corrected', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    const draft = await receiveDraft(purchase.id, 4);
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId } });
+    await expect(
+      correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'drafts have nothing to reverse', lines: [{ receiptLineId: receiptLine.id, quantity: 1 }] }),
+    ).rejects.toMatchObject({ code: 'RECEIPT_NOT_CONFIRMED' });
+    expect(await prisma.inventoryMovement.count({ where: { receiptLineId: receiptLine.id } })).toBe(0);
+  });
+
   it('refuses to correct more than was received and needs Available to cover it', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const receipt = await receive(purchase.id, 4);
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
+    const draft = await receiveDraft(purchase.id, 4);
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId });
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId } });
 
     await expect(
       correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'too many', lines: [{ receiptLineId: receiptLine.id, quantity: 5 }] }),
@@ -987,9 +1232,10 @@ describe('receipt correction (§3.5)', () => {
 
   it('refuses once the purchase is complete', async () => {
     const purchase = await createPurchase(admin, basePurchase());
-    const receipt = await receive(purchase.id, 4);
+    const draft = await receiveDraft(purchase.id, 4);
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: draft.receiptId });
     await completePurchase(admin, { purchaseId: purchase.id, reason: 'closing', idempotencyKey: unique('complete') });
-    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: receipt.receiptId } });
+    const receiptLine = await prisma.purchaseReceiptLine.findFirstOrThrow({ where: { receiptId: draft.receiptId } });
     await expect(
       correctPurchaseReceipt(receiver, { purchaseId: purchase.id, reason: 'too late', lines: [{ receiptLineId: receiptLine.id, quantity: 1 }] }),
     ).rejects.toMatchObject({ code: 'INVALID_STATUS' });
@@ -997,6 +1243,18 @@ describe('receipt correction (§3.5)', () => {
 });
 
 describe('completing a purchase', () => {
+  it('refuses to complete while draft receipts await confirmation', async () => {
+    const purchase = await createPurchase(admin, basePurchase());
+    await receiveDraft(purchase.id, 4);
+    await expect(
+      completePurchase(admin, { purchaseId: purchase.id, reason: 'Vendor closed shop', idempotencyKey: unique('complete') }),
+    ).rejects.toMatchObject({ code: 'PURCHASE_HAS_DRAFT_RECEIPTS' });
+    // Nothing happened: no write-off, no status change.
+    expect((await prisma.purchase.findUniqueOrThrow({ where: { id: purchase.id }, select: { status: true } })).status).toBe('PENDING');
+    expect(await bucket('LOST_IN_AIR')).toBe(0);
+    expect((await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } })).lostQuantity).toBe(0);
+  });
+
   it('writes the remaining quantity off as Lost in air, exactly once', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     await receive(purchase.id, 4);
@@ -1028,7 +1286,7 @@ describe('completing a purchase', () => {
   it('refuses to receive against a completed purchase', async () => {
     const purchase = await createPurchase(admin, basePurchase());
     await completePurchase(admin, { purchaseId: purchase.id, reason: 'Vendor cancellation accepted', idempotencyKey: unique('complete') });
-    await expect(receive(purchase.id, 1)).rejects.toMatchObject({ code: 'INVALID_STATUS' });
+    await expect(receiveDraft(purchase.id, 1)).rejects.toMatchObject({ code: 'INVALID_STATUS' });
   });
 });
 
@@ -1094,13 +1352,14 @@ describe('variant purchases', () => {
       lines: [{ stockItemId: navy.id, quantity: 5, unitCost: '880.00' }],
     });
     const line = await prisma.purchaseLine.findFirstOrThrow({ where: { purchaseId: purchase.id } });
-    await receivePurchase(receiver, {
+    const variantDraft = await receivePurchase(receiver, {
       purchaseId: purchase.id,
       receivedAt: '',
       note: null,
       lines: [{ purchaseLineId: line.id, quantity: 5, unitCost: '880.00' }],
       idempotencyKey: unique('rcv'),
     });
+    await confirmPurchaseReceipt(receiver, { purchaseId: purchase.id, receiptId: variantDraft.receiptId, idempotencyKey: unique('confirm') });
 
     const balances = await prisma.inventoryBalance.findMany({ where: { storeId, bucket: 'AVAILABLE' }, select: { stockItemId: true, quantity: true } });
     expect(balances).toHaveLength(1);

@@ -1681,11 +1681,11 @@ model StockItem {
   receiptLines    PurchaseReceiptLine[]
   rackStocks      RackStock[]
   rackPending     RackPending[]
+  /// The barcode-registry row claiming this item's barcode (one sellable identity, one row).
+  barcodeRegistry BarcodeRegistry?
 
   @@index([productId])
   @@index([isActive])
-  /// The barcode-registry row claiming this item's barcode (one sellable identity, one row).
-  barcodeRegistry   BarcodeRegistry?
 }
 
 // ---------------------------------------------------------------------------
@@ -1871,6 +1871,7 @@ model InventoryMovement {
    * Other reference types use one matching line column (database check, policy §2.2).
    */
   /**
+   * /**
    * /**
    * /**
    * /**
@@ -2131,28 +2132,36 @@ model PurchaseLine {
 }
 
 model PurchaseReceipt {
-  id             String                @id @default(cuid())
-  code           String                @unique @db.VarChar(30)
-  purchaseId     String
-  purchase       Purchase              @relation(fields: [purchaseId], references: [id])
+  id              String                @id @default(cuid())
+  code            String                @unique @db.VarChar(30)
+  purchaseId      String
+  purchase        Purchase              @relation(fields: [purchaseId], references: [id])
   /// Always the purchase's store (policy §3.2); there is no per-receipt choice.
-  storeId        String
-  store          Store                 @relation(fields: [storeId], references: [id])
-  receivedAt     DateTime              @db.Timestamptz(3)
-  note           String?               @db.VarChar(500)
-  receivedById   String?
-  receivedByName String?               @db.VarChar(150)
-  lines          PurchaseReceiptLine[]
-  idempotencyKey String?               @unique @db.VarChar(80)
-  metadata       Json?
-  deletedAt      DateTime?             @db.Timestamptz(3)
-  deletedById    String?
-  deletedByName  String?               @db.VarChar(150)
-  deleteReason   String?               @db.VarChar(500)
-  createdAt      DateTime              @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime              @default(now()) @updatedAt @db.Timestamptz(3)
+  storeId         String
+  store           Store                 @relation(fields: [storeId], references: [id])
+  receivedAt      DateTime              @db.Timestamptz(3)
+  note            String?               @db.VarChar(500)
+  receivedById    String?
+  receivedByName  String?               @db.VarChar(150)
+  /// Draft/confirmed lifecycle: null = draft awaiting confirmation (no ledger
+  /// effect yet); set = confirmed and immutable. Backfilled from receivedAt /
+  /// receiver for receipts created before the lifecycle existed, because those
+  /// posted their movements immediately.
+  confirmedAt     DateTime?             @db.Timestamptz(3)
+  confirmedById   String?
+  confirmedByName String?               @db.VarChar(150)
+  lines           PurchaseReceiptLine[]
+  idempotencyKey  String?               @unique @db.VarChar(80)
+  metadata        Json?
+  deletedAt       DateTime?             @db.Timestamptz(3)
+  deletedById     String?
+  deletedByName   String?               @db.VarChar(150)
+  deleteReason    String?               @db.VarChar(500)
+  createdAt       DateTime              @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime              @default(now()) @updatedAt @db.Timestamptz(3)
 
   @@index([purchaseId, deletedAt])
+  @@index([purchaseId, confirmedAt])
   @@index([storeId, receivedAt])
 }
 
@@ -3360,7 +3369,7 @@ model CommunicationAccount {
   /// Set when staff remove this account from the Meta settings screen. The
   /// record (and ALL captured identities/conversations/messages) is kept —
   /// removal only hides the account from settings. Reconnecting clears it.
-  removedAt DateTime? @db.Timestamptz(3)
+  removedAt         DateTime?                  @db.Timestamptz(3)
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -3389,19 +3398,19 @@ model CommunicationIdentity {
   customerId String?
   customer   Customer? @relation(fields: [customerId], references: [id], onDelete: SetNull)
 
-  displayName String? @db.VarChar(200)
-  username    String? @db.VarChar(120)
+  displayName              String?                          @db.VarChar(200)
+  username                 String?                          @db.VarChar(120)
   /// Automatic Messenger profile-name lookup state (see enum). The claim to
   /// IN_PROGRESS is atomic and happens BEFORE the Graph call, outside any
   /// webhook transaction, so concurrent deliveries cannot fetch twice and a
   /// failed attempt is never retried automatically.
-  profileLookupStatus     CommunicationProfileLookupStatus @default(NOT_ATTEMPTED)
-  profileLookupAttemptedAt DateTime? @db.Timestamptz(3)
+  profileLookupStatus      CommunicationProfileLookupStatus @default(NOT_ATTEMPTED)
+  profileLookupAttemptedAt DateTime?                        @db.Timestamptz(3)
   /// Safe, truncated failure note (Meta error code/message) — never tokens
   /// or raw Graph responses.
-  profileLookupError      String? @db.VarChar(300)
+  profileLookupError       String?                          @db.VarChar(300)
   /// Non-secret profile metadata and recorded link conflicts.
-  metadata    Json?
+  metadata                 Json?
 
   createdAt DateTime @default(now()) @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @db.Timestamptz(3)
@@ -3421,7 +3430,7 @@ model CommunicationConversation {
 
   /// Meta's conversation/thread ID when it has been resolved through the Graph
   /// API. Cached so customer/order pages never call Meta on every render.
-  externalConversationId String? @db.VarChar(128)
+  externalConversationId  String? @db.VarChar(128)
   /// Meta Business Suite inbox item ID used as selected_item_id in Messenger
   /// deep links, extracted from the Page Conversations API link when Meta
   /// returns one. A separate identifier from externalConversationId: the
@@ -3429,7 +3438,7 @@ model CommunicationConversation {
   metaInboxSelectedItemId String? @db.VarChar(64)
   /// An inbox URL that was verified to open this conversation (or a documented
   /// best-effort deep link); refreshed only when needed.
-  verifiedInboxUrl       String? @db.VarChar(1000)
+  verifiedInboxUrl        String? @db.VarChar(1000)
 
   /// The BMS order associated with this conversation through the "orderid:"
   /// convention (or the order-communication view). Optional.
@@ -3497,22 +3506,22 @@ model CommunicationMessage {
   templateName         String?                    @db.VarChar(200)
   templateLanguageCode String?                    @db.VarChar(20)
   /// The failed attempt this message retries, when created by the retry flow.
-  retriedFromMessageId String? @db.VarChar(64)
+  retriedFromMessageId String?                    @db.VarChar(64)
   /// Reply-to relationship: the message this message replies to, when staff
   /// (or the customer natively) replied to a specific earlier message. The FK
   /// uses SetNull so deleting/quarantining the original can never cascade
   /// into replies; the snapshot columns below keep the quote renderable even
   /// when the original row is gone. Snapshot values are derived SERVER-SIDE
   /// from the stored original message — never trusted from the client.
-  replyToMessageId     String?               @db.VarChar(64)
-  replyTo              CommunicationMessage? @relation("MessageReplies", fields: [replyToMessageId], references: [id], onDelete: SetNull)
-  replies              CommunicationMessage[] @relation("MessageReplies")
+  replyToMessageId     String?                    @db.VarChar(64)
+  replyTo              CommunicationMessage?      @relation("MessageReplies", fields: [replyToMessageId], references: [id], onDelete: SetNull)
+  replies              CommunicationMessage[]     @relation("MessageReplies")
   /// Original message's platform id (mid/wamid) at reply time.
-  replyToExternalId    String? @db.VarChar(128)
+  replyToExternalId    String?                    @db.VarChar(128)
   /// Display snapshot of the original: sender label, short preview, type.
-  replyToSenderName    String? @db.VarChar(150)
-  replyToPreviewText   String? @db.VarChar(300)
-  replyToMessageType   String? @db.VarChar(30)
+  replyToSenderName    String?                    @db.VarChar(150)
+  replyToPreviewText   String?                    @db.VarChar(300)
+  replyToMessageType   String?                    @db.VarChar(30)
   deliveredAt          DateTime?                  @db.Timestamptz(3)
   readAt               DateTime?                  @db.Timestamptz(3)
 
@@ -3620,18 +3629,18 @@ enum MediaStorageProvider {
 /// denormalized so subtree queries and provider key rewrites stay cheap.
 /// The implicit root folder has no row and an empty path.
 model MediaFolder {
-  id          String       @id @default(cuid())
-  name        String       @db.VarChar(200)
+  id          String        @id @default(cuid())
+  name        String        @db.VarChar(200)
   parentId    String?
-  parent      MediaFolder? @relation("MediaFolderChildren", fields: [parentId], references: [id], onDelete: Restrict)
+  parent      MediaFolder?  @relation("MediaFolderChildren", fields: [parentId], references: [id], onDelete: Restrict)
   children    MediaFolder[] @relation("MediaFolderChildren")
-  path        String       @unique @db.VarChar(1000)
-  createdById String?      @db.VarChar(64)
-  updatedById String?      @db.VarChar(64)
-  deletedAt   DateTime?    @db.Timestamptz(3)
-  deletedById String?      @db.VarChar(64)
-  createdAt   DateTime     @default(now()) @db.Timestamptz(3)
-  updatedAt   DateTime     @updatedAt @db.Timestamptz(3)
+  path        String        @unique @db.VarChar(1000)
+  createdById String?       @db.VarChar(64)
+  updatedById String?       @db.VarChar(64)
+  deletedAt   DateTime?     @db.Timestamptz(3)
+  deletedById String?       @db.VarChar(64)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime      @updatedAt @db.Timestamptz(3)
   assets      MediaAsset[]
 
   @@index([parentId])
@@ -3882,38 +3891,38 @@ model ApprovalRequest {
 /// `originalSnapshot` plus `expectedVersion`/`expectedFingerprint` guard
 /// against overwriting newer edits, and `proposalHash` binds all three.
 model ApprovalItem {
-  id                  String             @id @default(cuid())
-  requestId           String
-  request             ApprovalRequest    @relation(fields: [requestId], references: [id], onDelete: Cascade)
-  targetEntityType    String             @db.VarChar(60)
-  targetEntityId      String             @db.VarChar(191)
-  actionType          String             @db.VarChar(80)
-  title               String?            @db.VarChar(300)
-  proposedPayload     Json
-  originalSnapshot    Json?
-  preview             Json?
-  expectedVersion     Int?
-  expectedFingerprint String?            @db.VarChar(128)
-  proposalHash        String             @db.VarChar(128)
-  status              ApprovalItemStatus @default(PENDING)
-  decidedById         String?            @db.VarChar(60)
-  decidedAt           DateTime?          @db.Timestamptz(3)
-  appliedById         String?            @db.VarChar(60)
-  appliedAt           DateTime?          @db.Timestamptz(3)
-  executionResult     Json?
-  failureCode         String?            @db.VarChar(60)
-  failureReason       String?            @db.VarChar(500)
-  metadata            Json?
+  id                      String             @id @default(cuid())
+  requestId               String
+  request                 ApprovalRequest    @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  targetEntityType        String             @db.VarChar(60)
+  targetEntityId          String             @db.VarChar(191)
+  actionType              String             @db.VarChar(80)
+  title                   String?            @db.VarChar(300)
+  proposedPayload         Json
+  originalSnapshot        Json?
+  preview                 Json?
+  expectedVersion         Int?
+  expectedFingerprint     String?            @db.VarChar(128)
+  proposalHash            String             @db.VarChar(128)
+  status                  ApprovalItemStatus @default(PENDING)
+  decidedById             String?            @db.VarChar(60)
+  decidedAt               DateTime?          @db.Timestamptz(3)
+  appliedById             String?            @db.VarChar(60)
+  appliedAt               DateTime?          @db.Timestamptz(3)
+  executionResult         Json?
+  failureCode             String?            @db.VarChar(60)
+  failureReason           String?            @db.VarChar(500)
+  metadata                Json?
   /// Execution-attempt fencing for crash recovery: only the worker holding
   /// the current attempt token may finalize this item, and an expired lease
   /// makes the attempt reclaimable (see the approvals apply flow).
-  executionAttemptToken   String?   @db.VarChar(64)
-  executionStartedAt      DateTime? @db.Timestamptz(3)
-  executionLeaseExpiresAt DateTime? @db.Timestamptz(3)
-  executionAttempts       Int       @default(0)
-  events              ApprovalEvent[]
-  createdAt           DateTime           @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime           @updatedAt @db.Timestamptz(3)
+  executionAttemptToken   String?            @db.VarChar(64)
+  executionStartedAt      DateTime?          @db.Timestamptz(3)
+  executionLeaseExpiresAt DateTime?          @db.Timestamptz(3)
+  executionAttempts       Int                @default(0)
+  events                  ApprovalEvent[]
+  createdAt               DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime           @updatedAt @db.Timestamptz(3)
 
   @@index([requestId])
   @@index([targetEntityType, targetEntityId])
@@ -3964,15 +3973,15 @@ enum OrderSpreadsheetSyncOperation {
 /// One Google Sheets synchronization profile per store. Destinations below it
 /// are the workbooks/worksheets orders are mirrored into.
 model OrderSpreadsheetProfile {
-  id          String   @id @default(cuid())
-  storeId     String   @unique
-  store       Store    @relation(fields: [storeId], references: [id], onDelete: Cascade)
-  enabled     Boolean  @default(true)
-  createdById String?
-  updatedById String?
+  id           String                        @id @default(cuid())
+  storeId      String                        @unique
+  store        Store                         @relation(fields: [storeId], references: [id], onDelete: Cascade)
+  enabled      Boolean                       @default(true)
+  createdById  String?
+  updatedById  String?
   destinations OrderSpreadsheetDestination[]
-  createdAt   DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+  createdAt    DateTime                      @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime                      @updatedAt @db.Timestamptz(3)
 
   @@index([enabled])
 }
@@ -3981,16 +3990,16 @@ model OrderSpreadsheetProfile {
 /// [{ columnIndex (0-based), template }] — a column appears at most once and
 /// the matching column maps to exactly {{order.code}}.
 model OrderSpreadsheetDestination {
-  id                  String   @id @default(cuid())
+  id                  String                      @id @default(cuid())
   profileId           String
-  profile             OrderSpreadsheetProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
-  connectionId        String   @db.VarChar(60)
-  spreadsheetId       String   @db.VarChar(200)
-  spreadsheetTitle    String?  @db.VarChar(300)
+  profile             OrderSpreadsheetProfile     @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  connectionId        String                      @db.VarChar(60)
+  spreadsheetId       String                      @db.VarChar(200)
+  spreadsheetTitle    String?                     @db.VarChar(300)
   worksheetId         Int
-  worksheetTitle      String   @db.VarChar(300)
-  headerRow           Int      @default(1)
-  dataStartRow        Int      @default(2)
+  worksheetTitle      String                      @db.VarChar(300)
+  headerRow           Int                         @default(1)
+  dataStartRow        Int                         @default(2)
   matchingColumnIndex Int
   mappings            Json
   /// 0-based reserved hidden key column that stores generated-row keys.
@@ -4002,12 +4011,12 @@ model OrderSpreadsheetDestination {
   /// `mappings`. Never deleted — switching back to legacy mode rewrites it
   /// to null, keeping sync state and destinations intact.
   rowGeneration       Json?
-  isEnabled           Boolean  @default(true)
-  configVersion       Int      @default(1)
+  isEnabled           Boolean                     @default(true)
+  configVersion       Int                         @default(1)
   syncStates          OrderSpreadsheetSyncState[]
   syncLogs            OrderSpreadsheetSyncLog[]
-  createdAt           DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt           DateTime @updatedAt @db.Timestamptz(3)
+  createdAt           DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime                    @updatedAt @db.Timestamptz(3)
 
   // One BMS owner store-wide per workbook worksheet (enforced by this unique
   // index plus a server-side check in saveDestination).
@@ -4052,28 +4061,28 @@ model OrderSpreadsheetSyncOutbox {
 /// Last successful synchronization per destination+order. `lastSyncedOrderCode`
 /// is what makes order-code changes reconcile onto the previously written row.
 model OrderSpreadsheetSyncState {
-  id                   String   @id @default(cuid())
-  destinationId        String
-  destination          OrderSpreadsheetDestination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
-  orderId              String
-  order                Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  lastSyncedOrderCode  String?  @db.VarChar(30)
+  id                         String                      @id @default(cuid())
+  destinationId              String
+  destination                OrderSpreadsheetDestination @relation(fields: [destinationId], references: [id], onDelete: Cascade)
+  orderId                    String
+  order                      Order                       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  lastSyncedOrderCode        String?                     @db.VarChar(30)
   /// All-destinations-scope (scopeKey '') queue generation last processed
   /// successfully for this destination. Independent from the scoped counter
   /// below — queue generations from different scopes are never compared.
-  lastSyncedGeneration BigInt   @default(0)
+  lastSyncedGeneration       BigInt                      @default(0)
   /// Destination-scoped queue (scopeKey = destinationId; historical sync and
   /// targeted retries) generation last processed successfully.
-  lastSyncedScopedGeneration BigInt @default(0)
+  lastSyncedScopedGeneration BigInt                      @default(0)
   /// Latest order snapshot stamp (max Order/OrderLine updatedAt) successfully
   /// written. Guards shared fields (code/config/error) against stale workers:
   /// a worker may only stamp state for a snapshot at least this fresh.
-  lastSyncedOrderUpdatedAt DateTime? @db.Timestamptz(3)
-  configVersion        Int      @default(1)
-  lastSyncedAt         DateTime? @db.Timestamptz(3)
-  lastError            String?  @db.VarChar(500)
-  createdAt            DateTime @default(now()) @db.Timestamptz(3)
-  updatedAt            DateTime @updatedAt @db.Timestamptz(3)
+  lastSyncedOrderUpdatedAt   DateTime?                   @db.Timestamptz(3)
+  configVersion              Int                         @default(1)
+  lastSyncedAt               DateTime?                   @db.Timestamptz(3)
+  lastError                  String?                     @db.VarChar(500)
+  createdAt                  DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt                  DateTime                    @updatedAt @db.Timestamptz(3)
 
   @@unique([destinationId, orderId])
   @@index([orderId])
@@ -4082,20 +4091,20 @@ model OrderSpreadsheetSyncState {
 /// Bounded, queryable synchronization history. Deliberately stores no rendered
 /// order data, cell values, tokens, or provider payloads.
 model OrderSpreadsheetSyncLog {
-  id               String   @id @default(cuid())
+  id               String                        @id @default(cuid())
   destinationId    String?
-  destination      OrderSpreadsheetDestination? @relation(fields: [destinationId], references: [id], onDelete: SetNull)
-  orderId          String?  @db.VarChar(60)
-  orderCode        String?  @db.VarChar(30)
-  storeId          String?  @db.VarChar(60)
-  spreadsheetTitle String?  @db.VarChar(300)
-  worksheetTitle   String?  @db.VarChar(300)
+  destination      OrderSpreadsheetDestination?  @relation(fields: [destinationId], references: [id], onDelete: SetNull)
+  orderId          String?                       @db.VarChar(60)
+  orderCode        String?                       @db.VarChar(30)
+  storeId          String?                       @db.VarChar(60)
+  spreadsheetTitle String?                       @db.VarChar(300)
+  worksheetTitle   String?                       @db.VarChar(300)
   outcome          OrderSpreadsheetSyncOutcome
   operation        OrderSpreadsheetSyncOperation
-  attempts         Int      @default(1)
-  errorCode        String?  @db.VarChar(80)
-  errorMessage     String?  @db.VarChar(500)
-  createdAt        DateTime @default(now()) @db.Timestamptz(3)
+  attempts         Int                           @default(1)
+  errorCode        String?                       @db.VarChar(80)
+  errorMessage     String?                       @db.VarChar(500)
+  createdAt        DateTime                      @default(now()) @db.Timestamptz(3)
 
   @@index([destinationId, createdAt])
   @@index([orderId, createdAt])

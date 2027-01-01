@@ -7,8 +7,7 @@ import { nextDocumentNumber } from '@/lib/documents';
 import { reserveIdempotencyKey } from '@/lib/idempotency';
 import { recordActivity } from '@/lib/activity';
 import { lineAmount, dec } from '@/lib/money';
-import { applyMovements, reverseMovements, validateMovements } from '@/features/inventory/server';
-import type { MovementInput } from '@/features/inventory/shared';
+import { reverseMovements, validateMovements } from '@/features/inventory/server';
 
 import { pendingOf } from '../../domain/purchase-rules';
 import { lockPurchaseRow } from './update-purchase';
@@ -17,15 +16,25 @@ import { canInStore } from '@/lib/auth/authorize';
 import { type SessionUser } from '@/lib/auth/session';
 
 /**
- * Replaces the active items on one receipt. Existing item costs remain historical;
- * only their quantities may change. Each delta is posted as a new movement or a
- * compensating reversal, while the receipt line itself reflects its active
- * quantity. Omitted items are soft-deleted, never physically removed.
+ * Extra received (§3.3.2), in the two-stage receipt lifecycle.
+ *
+ * A POSITIVE entry creates a DRAFT extra-received receipt: nothing moves from
+ * Null to Available and `extraReceivedQuantity` does not change until that
+ * receipt is confirmed (`confirmPurchaseReceipt` posts Null → Available and
+ * increments the confirmed aggregate). The eligibility rules and the owning
+ * store are unchanged: extra received opens only once every ordered unit is
+ * confirmed received or written off.
+ *
+ * A NEGATIVE entry reduces previously CONFIRMED extra-received units. It is an
+ * append-only, audited adjustment: compensating reversals are appended to the
+ * ledger against the original receipt movements, and the confirmed aggregate
+ * decrements — the confirmed receipt and its lines themselves are never
+ * mutated or deleted.
  */
 export async function recordExtraReceived(
   user: SessionUser,
   input: { purchaseId: string; lines: Array<{ purchaseLineId: string; quantity: number }>; reason: string; idempotencyKey?: string | null },
-): Promise<{ total: number }> {
+): Promise<{ total: number; draftReceiptId: string | null; draftReceiptCode: string | null }> {
   if (input.reason.trim().length < 5 || input.reason.trim().length > 500) {
     throw new ValidationError('Describe the reason (5 to 500 characters).', { reason: ['Invalid length'] });
   }
@@ -62,8 +71,8 @@ export async function recordExtraReceived(
     for (const line of requested) {
       const purchaseLine = purchaseLines.get(line.purchaseLineId);
       if (!purchaseLine) throw new ValidationError('One of the lines no longer belongs to this purchase.');
-      // Extra received is outside the ordered invariant and can only change
-      // after all ordered units are received or written off.
+      // Extra received is outside the ordered invariant and can only be added
+      // after all ordered units are confirmed received or written off.
       if (pendingOf(purchaseLine) > 0 || purchaseLine.lostQuantity > 0) {
         throw new DomainError(
           `${purchaseLine.snapshotSku} still has quantity pending or lost. Extra received is only available once the whole order has arrived.`,
@@ -89,18 +98,24 @@ export async function recordExtraReceived(
           snapshotSku: purchaseLine.snapshotSku,
         });
       } else {
-        negativeLines.push({ purchaseLineId: purchaseLine.id, quantity: -line.quantity });
+        negativeLines.push({ purchaseLineId: line.purchaseLineId, quantity: -line.quantity });
       }
       total += line.quantity;
     }
 
+    /*
+     * Negative entries plan append-only reversals against the CONFIRMED extra
+     * receipts' un-reversed movements. The receipt lines stay exactly as they
+     * were confirmed — the ledger reversal row, linked to the receipt line, is
+     * the audited adjustment.
+     */
     const extraReceiptLines = negativeLines.length > 0
       ? await tx.purchaseReceiptLine.findMany({
           where: {
             purchaseLineId: { in: negativeLines.map((line) => line.purchaseLineId) },
             isExtraReceived: true,
             deletedAt: null,
-            receipt: { is: { purchaseId: purchase.id, deletedAt: null } },
+            receipt: { is: { purchaseId: purchase.id, deletedAt: null, confirmedAt: { not: null } } },
           },
           select: {
             id: true,
@@ -113,7 +128,6 @@ export async function recordExtraReceived(
         })
       : [];
     const toReverse: PurchaseMovement[] = [];
-    const correctedQuantityByReceiptLine = new Map<string, number>();
     for (const requestedLine of negativeLines) {
       let remaining = requestedLine.quantity;
       const candidates = extraReceiptLines
@@ -136,17 +150,13 @@ export async function recordExtraReceived(
           const quantity = Math.min(remaining, available);
           if (quantity <= 0) continue;
           toReverse.push({ ...original, quantity });
-          correctedQuantityByReceiptLine.set(
-            receiptLine.id,
-            (correctedQuantityByReceiptLine.get(receiptLine.id) ?? 0) + quantity,
-          );
           remaining -= quantity;
         }
         if (remaining === 0) break;
       }
       if (remaining > 0) {
         throw new DomainError(
-          `There are only ${requestedLine.quantity - remaining} extra-received unit(s) with receipt history to correct.`,
+          `There are only ${requestedLine.quantity - remaining} confirmed extra-received unit(s) with receipt history to adjust.`,
           'EXTRA_RECEIPT_MOVEMENT_MISSING',
         );
       }
@@ -154,26 +164,12 @@ export async function recordExtraReceived(
 
     const operationId = randomUUID();
     const positiveReceiptLines = positiveLines.map((line) => ({ ...line, receiptLineId: randomUUID() }));
-    const movementReason = `Extra received corrected: ${input.reason}`.slice(0, 500);
-    const receiptMovements: MovementInput[] = positiveReceiptLines.map((line) => ({
-      stockItemId: line.stockItemId,
-      sourceBucket: 'NULL',
-      destinationBucket: 'AVAILABLE',
-      sourceStoreId: null,
-      destinationStoreId: purchase.storeId,
-      quantity: line.quantity,
-      type: 'PURCHASE_RECEIPT',
-      referenceType: 'PURCHASE',
-      referenceId: purchase.id,
-      referenceNumber: purchase.code,
-      purchaseLineId: line.purchaseLineId,
-      receiptLineId: line.receiptLineId,
-      operationId,
-      reason: `Extra received: ${input.reason}`.slice(0, 500),
-    }));
+    const movementReason = `Extra received adjusted: ${input.reason}`.slice(0, 500);
+    // The draft itself posts nothing; the only movements below belong to the
+    // append-only reversal adjustment.
     await validateMovements(
       tx,
-      [...receiptMovements, ...toReverse.map((movement) => reversalInput(movement, movementReason, operationId))],
+      [...toReverse.map((movement) => reversalInput(movement, movementReason, operationId))],
       { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
     );
     await reserveIdempotencyKey(tx, input.idempotencyKey, 'purchase.extra_received');
@@ -192,6 +188,7 @@ export async function recordExtraReceived(
           note: `Extra received: ${input.reason}`.slice(0, 500),
           receivedById: user.id,
           receivedByName: user.name,
+          // Draft: confirmation posts the Null → Available movement.
           idempotencyKey: input.idempotencyKey ?? null,
           lines: {
             create: positiveReceiptLines.map((line) => ({
@@ -209,7 +206,6 @@ export async function recordExtraReceived(
         },
         select: { id: true, code: true },
       });
-      await applyMovements(tx, receiptMovements, { actorId: user.id, actorName: user.name, referenceLabel: purchase.code });
     }
 
     if (toReverse.length > 0) {
@@ -219,54 +215,33 @@ export async function recordExtraReceived(
         { reason: movementReason, type: 'REVERSAL', operationId },
         { actorId: user.id, actorName: user.name, referenceLabel: purchase.code },
       );
-      const now = new Date();
-      for (const [receiptLineId, quantity] of correctedQuantityByReceiptLine) {
-        const receiptLine = extraReceiptLines.find((line) => line.id === receiptLineId);
-        if (!receiptLine || quantity > receiptLine.quantity) {
-          throw new DomainError('Extra-received receipt item quantity is inconsistent.', 'RECEIPT_QUANTITY_CONFLICT');
-        }
-        const nextQuantity = receiptLine.quantity - quantity;
-        await tx.purchaseReceiptLine.update({
-          where: { id: receiptLine.id },
-          data: {
-            quantity: nextQuantity,
-            lineTotal: lineAmount(nextQuantity, receiptLine.unitCost),
-            deletedAt: nextQuantity === 0 ? now : null,
-            deletedById: nextQuantity === 0 ? user.id : null,
-            deletedByName: nextQuantity === 0 ? user.name : null,
-            deleteReason: nextQuantity === 0 ? input.reason : null,
-            updatedAt: now,
-          },
-        });
-      }
     }
 
+    // Only the negative (adjustment) entries change the confirmed aggregate
+    // immediately; positives wait for their receipt confirmation.
     for (const line of requested) {
-      await tx.purchaseLine.update({ where: { id: line.purchaseLineId }, data: { extraReceivedQuantity: { increment: line.quantity } } });
+      if (line.quantity < 0) {
+        await tx.purchaseLine.update({ where: { id: line.purchaseLineId }, data: { extraReceivedQuantity: { increment: line.quantity } } });
+      }
     }
     await tx.purchase.update({ where: { id: purchase.id }, data: { version: { increment: 1 } } });
     if (input.idempotencyKey) await tx.idempotencyKey.updateMany({ where: { key: input.idempotencyKey }, data: { resultRef: receipt?.id ?? purchase.id } });
     await recordActivity(tx, user, {
       module: 'purchases',
-      action: 'PURCHASE_EXTRA_RECEIVED',
+      action: receipt ? 'PURCHASE_EXTRA_RECEIPT_DRAFTED' : 'PURCHASE_EXTRA_RECEIVED_ADJUSTED',
       entityType: 'Purchase',
       entityId: purchase.id,
       entityRef: purchase.code,
       storeId: purchase.storeId,
       reason: input.reason,
       beforeData: changes.map((line) => ({ sku: line.sku, extraReceived: line.previousQuantity })),
-      afterData: { total, receipt: receipt?.code ?? null, lines: changes.map((line) => ({ sku: line.sku, extraReceived: line.quantity, delta: line.delta })) },
+      afterData: {
+        total,
+        draftReceipt: receipt?.code ?? null,
+        adjustedUnits: toReverse.reduce((sum, movement) => sum + movement.quantity, 0),
+        lines: changes.map((line) => ({ sku: line.sku, extraReceived: line.quantity, delta: line.delta })),
+      },
     });
-    return { total };
+    return { total, draftReceiptId: receipt?.id ?? null, draftReceiptCode: receipt?.code ?? null };
   });
 }
-
-/**
- * Receipt correction (§3.5).
- *
- * A receipt was recorded for units that never actually arrived, or arrived
- * damaged and were sent back. The correction moves them back Available → In air
- * (so they are Pending again) and lowers the received quantity. It needs real
- * units on the shelf: the shared ledger refuses to take more than Available holds.
- * Not available once the purchase is Complete or Cancelled (§3.6).
- */

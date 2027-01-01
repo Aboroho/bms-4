@@ -46,9 +46,11 @@ export function ReceiptCorrectionForm({
   return (
     <div className="w-full space-y-3 rounded-lg border bg-muted/20 p-4">
       <div>
-        <p className="text-sm font-medium">Reverse a receipt line</p>
+        <p className="text-sm font-medium">Adjust a confirmed receipt</p>
         <p className="text-xs text-muted-foreground">
-          Select the specific receipt line. The correction is appended to its movement history and is refused if Available no longer holds the units.
+          Only confirmed receipts are listed. The correction is appended to the ledger as a compensating adjustment
+          linked to the receipt — the confirmed receipt itself is never edited or deleted — and is refused if Available
+          no longer holds the units.
         </p>
       </div>
       <div className="space-y-2">
@@ -98,7 +100,7 @@ export function ReceiptCorrectionForm({
                 idempotencyKey: `correct-${purchaseId}-${Date.now()}`,
               });
               if (result.ok) {
-                toast.success(`Receipt corrected · ${result.data.total} unit(s) back In air.`);
+                toast.success(`Adjustment recorded · ${result.data.total} unit(s) back In air. The confirmed receipt is unchanged.`);
                 setValues({});
                 setReason('');
                 setOpen(false);

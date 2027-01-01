@@ -131,3 +131,18 @@ describe('receipt corrections stay out of courier reconciliation', () => {
     expect(source).not.toContain('purchase-rules');
   });
 });
+
+describe('draft-stage receivable quantities', () => {
+  it('subtracts draft reservations from the pending quantity', async () => {
+    const { availableToDraftOf } = await import('@/features/purchases/domain/purchase-rules');
+    const line = { orderedQuantity: 10, receivedQuantity: 4, lostQuantity: 1 };
+    expect(pendingOf(line)).toBe(5);
+    // Two draft receipts already reserve 3 units between them.
+    expect(availableToDraftOf(line, 3)).toBe(2);
+    expect(availableToDraftOf(line, 5)).toBe(0);
+    // Reservations above pending go negative; every caller treats <= 0 as
+    // "nothing receivable", so the helper itself stays a plain subtraction.
+    expect(availableToDraftOf(line, 7)).toBe(-2);
+    expect(availableToDraftOf(line, 0)).toBe(5);
+  });
+});

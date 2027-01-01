@@ -90,6 +90,9 @@ export async function getPurchaseDetail(id: string, user?: SessionUser) {
           receivedAt: true,
           note: true,
           receivedByName: true,
+          confirmedAt: true,
+          confirmedById: true,
+          confirmedByName: true,
           deletedAt: true,
           deletedByName: true,
           deleteReason: true,
@@ -189,7 +192,9 @@ export async function getProductPurchaseHistory(productId: string) {
             completedAt: true,
             vendorName: true,
             storeId: true,
-            receipts: { select: { receivedAt: true }, orderBy: { receivedAt: 'asc' }, take: 1 },
+            // Lead time is a COMPLETED receiving event: only confirmed
+            // receipts count; drafts are intent, not arrival.
+            receipts: { where: { confirmedAt: { not: null }, deletedAt: null }, select: { receivedAt: true }, orderBy: { receivedAt: 'asc' }, take: 1 },
           },
         },
       },
