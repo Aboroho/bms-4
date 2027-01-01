@@ -155,6 +155,31 @@ export type SpreadsheetAppendRowMutation = {
 
 export type SpreadsheetBatchMutation = SpreadsheetUpdateRowMutation | SpreadsheetAppendRowMutation;
 
+/**
+ * A structural grid-row insertion: `rowCount` empty rows appear at 0-based
+ * grid `startRowIndex`, shifting existing rows at/after it down. Values are
+ * populated afterwards with ordinary RAW writes — insertion itself never
+ * writes cell values, so it cannot bypass the "=" literal safety.
+ */
+export type SpreadsheetRowInsertion = {
+  /** Stable numeric worksheet id (never the title). */
+  worksheetId: number;
+  startRowIndex: number;
+  rowCount: number;
+};
+
+/**
+ * A structural grid-row deletion. Callers may only request rows they can
+ * PROVE they own (the order sync engine proves ownership via its hidden key
+ * column before ever planning a deletion); the provider contract stays a
+ * generic primitive so no ownership logic lives in provider code.
+ */
+export type SpreadsheetRowDeletion = {
+  worksheetId: number;
+  rowIndex: number;
+  rowCount: number;
+};
+
 export type SpreadsheetService = {
   createSpreadsheet(request: { title: string }): Promise<SpreadsheetInfo>;
   /**
@@ -189,6 +214,19 @@ export type SpreadsheetService = {
    * failed because a different destination failed.
    */
   applyBatchMutations(request: { spreadsheetId: string; mutations: SpreadsheetBatchMutation[] }): Promise<void>;
+  /**
+   * Inserts empty grid rows as ONE structural provider call (all insertions
+   * in a single spreadsheet-level batch, ordered as given). Rows below each
+   * insertion point shift down; no cell values are written. Rows below the
+   * inserted range keep their formatting.
+   */
+  insertRows(request: { spreadsheetId: string; insertions: SpreadsheetRowInsertion[] }): Promise<void>;
+  /**
+   * Deletes grid rows as ONE structural provider call (all deletions in a
+   * single spreadsheet-level batch, ordered as given). Rows below shift up.
+   * Only ever called with rows the caller has proven it owns.
+   */
+  deleteRows(request: { spreadsheetId: string; deletions: SpreadsheetRowDeletion[] }): Promise<void>;
   clearRange(request: { spreadsheetId: string; range: string }): Promise<void>;
   exportSpreadsheet(spreadsheetId: string): Promise<SpreadsheetExport>;
 };

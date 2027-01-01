@@ -221,3 +221,45 @@ describe('Google Sheets adapter: auth and failures', () => {
     await expect(service.getSpreadsheetMetadata('gone')).rejects.toMatchObject({ providerStatus: 404 });
   });
 });
+
+describe('Google Sheets adapter: structural grid rows', () => {
+  it('inserts rows as ONE spreadsheet-level batchUpdate with ordered insertDimension requests', async () => {
+    const { service, requests } = sheetsService(() => jsonResponse(200, {}));
+    await service.insertRows({
+      spreadsheetId: 'sheet-123',
+      insertions: [
+        { worksheetId: 42, startRowIndex: 3, rowCount: 2 },
+        { worksheetId: 7, startRowIndex: 10, rowCount: 1 },
+      ],
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]!.method).toBe('POST');
+    expect(requests[0]!.url).toContain('/v4/spreadsheets/sheet-123:batchUpdate');
+    const body = JSON.parse(requests[0]!.body as string) as {
+      requests: Array<{ insertDimension: { range: { sheetId: number; dimension: string; startIndex: number; endIndex: number } } }>;
+    };
+    expect(body.requests).toHaveLength(2);
+    expect(body.requests[0]!.insertDimension.range).toEqual({ sheetId: 42, dimension: 'ROWS', startIndex: 3, endIndex: 5 });
+    expect(body.requests[1]!.insertDimension.range).toEqual({ sheetId: 7, dimension: 'ROWS', startIndex: 10, endIndex: 11 });
+  });
+
+  it('deletes rows as ONE batchUpdate with deleteDimension requests', async () => {
+    const { service, requests } = sheetsService(() => jsonResponse(200, {}));
+    await service.deleteRows({
+      spreadsheetId: 'sheet-123',
+      deletions: [{ worksheetId: 42, rowIndex: 5, rowCount: 3 }],
+    });
+    expect(requests).toHaveLength(1);
+    const body = JSON.parse(requests[0]!.body as string) as {
+      requests: Array<{ deleteDimension: { range: { sheetId: number; dimension: string; startIndex: number; endIndex: number } } }>;
+    };
+    expect(body.requests[0]!.deleteDimension.range).toEqual({ sheetId: 42, dimension: 'ROWS', startIndex: 5, endIndex: 8 });
+  });
+
+  it('skips the provider call entirely for empty structural operations', async () => {
+    const { service, requests } = sheetsService(() => jsonResponse(200, {}));
+    await service.insertRows({ spreadsheetId: 's', insertions: [] });
+    await service.deleteRows({ spreadsheetId: 's', deletions: [] });
+    expect(requests).toHaveLength(0);
+  });
+});

@@ -7,6 +7,8 @@ import { createProduct } from '@/features/catalogue/server';
 import type {
   CellValue,
   SpreadsheetBatchMutation,
+  SpreadsheetRowDeletion,
+  SpreadsheetRowInsertion,
   SpreadsheetService,
   WorksheetInfo,
 } from '@/features/integrations/domain/service-contracts';
@@ -191,6 +193,38 @@ class FakeSheets implements SpreadsheetService {
         while (rows.length <= target) rows.push([]);
         rows[target] = line;
       }
+    }
+  }
+
+  insertCalls = 0;
+  deleteCalls = 0;
+
+  /**
+   * Structural insertions applied in the GIVEN order against the evolving
+   * grid, exactly like a real spreadsheet-level batchUpdate executing its
+   * requests sequentially — callers plan indices accordingly.
+   */
+  async insertRows(request: { spreadsheetId: string; insertions: SpreadsheetRowInsertion[] }) {
+    this.insertCalls += 1;
+    const titleBySheetId = new Map(this.worksheets.map((worksheet) => [worksheet.sheetId, worksheet.title]));
+    for (const insertion of request.insertions) {
+      const title = titleBySheetId.get(insertion.worksheetId);
+      if (!title) throw Object.assign(new Error('Unknown worksheet'), { providerStatus: 400 });
+      const rows = this.rows(request.spreadsheetId, title);
+      const blank: CellValue[][] = Array.from({ length: insertion.rowCount }, () => []);
+      rows.splice(insertion.startRowIndex, 0, ...blank);
+    }
+  }
+
+  /** Structural deletions applied in the GIVEN order (callers order descending per worksheet). */
+  async deleteRows(request: { spreadsheetId: string; deletions: SpreadsheetRowDeletion[] }) {
+    this.deleteCalls += 1;
+    const titleBySheetId = new Map(this.worksheets.map((worksheet) => [worksheet.sheetId, worksheet.title]));
+    for (const deletion of request.deletions) {
+      const title = titleBySheetId.get(deletion.worksheetId);
+      if (!title) throw Object.assign(new Error('Unknown worksheet'), { providerStatus: 400 });
+      const rows = this.rows(request.spreadsheetId, title);
+      rows.splice(deletion.rowIndex, deletion.rowCount);
     }
   }
 
