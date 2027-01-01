@@ -130,7 +130,48 @@ export default async function NewOrderPage({ searchParams }: { searchParams: Pro
       throw error;
     }
   }
-  if (exchangeOrderId && (!draft || draft.selections.length !== selections.length)) notFound();
+  /*
+   * A valid draft is required to render the exchange form. The distinction is
+   * deliberate (spec 10.2 error handling): a nonexistent original order is a
+   * 404 (handled above and in the NotFoundError catch), an unauthorized user
+   * gets the access screen (above), and anything wrong with the SELECTION
+   * itself — malformed, stale, or no-longer-eligible lines, or no selection at
+   * all in the link — is an exchange-specific error state with a way back to
+   * the original order for a fresh selection. A generic 404 here was exactly
+   * the reported experience: the dialog closed and the form never appeared.
+   */
+  if (exchangeOrderId && (!draft || draft.selections.length !== selections.length)) {
+    return (
+      <AccessScreen
+        title="This exchange selection is no longer valid"
+        message={
+          selections.length === 0
+            ? 'The link does not carry the picked items. Open the original order, choose the items and quantities to exchange, and continue from there.'
+            : 'The picked item or quantity is no longer eligible for exchange — it may already be returned, exchanged, or committed to another replacement order. Open the original order and start a fresh selection.'
+        }
+        backHref={`/orders/${exchangeOrderId}`}
+        backLabel="Back to the original order"
+      />
+    );
+  }
+  /*
+   * The replacement is created in the ORIGINAL order's store (the form is
+   * initialized with it), so that store must actually be available for order
+   * creation — otherwise the form would silently start on a store the user
+   * cannot use. Super Administrators get every ACTIVE store; an archived
+   * original store or a regular user without an order-creation assignment
+   * there lands on this screen instead of a broken form.
+   */
+  if (draft && !stores.some((store) => store.id === draft.storeId)) {
+    return (
+      <AccessScreen
+        title="Store not available for the replacement order"
+        message="The original order's store is not available for creating orders — it may be inactive, or your account lacks an order-creation store assignment there. Ask an administrator to enable it under People → Users."
+        backHref={`/orders/${draft.originalOrder.id}`}
+        backLabel="Back to the original order"
+      />
+    );
+  }
 
   const authorizedChannelsByStore: Record<string, OrderChannel[]> = {};
   for (const store of stores) {

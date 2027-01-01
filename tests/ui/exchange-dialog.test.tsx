@@ -12,13 +12,19 @@ import { SelectExchangeDialog } from '@/features/returns/ui/components/exchange-
  * the create action).
  */
 
-const push = vi.hoisted(() => vi.fn());
-vi.mock('next/navigation', () => ({ useRouter: () => ({ push }) }));
+const routerMock = vi.hoisted(() => ({ push: vi.fn(), prefetch: vi.fn() }));
+const responsive = vi.hoisted(() => ({ mobile: false }));
+vi.mock('next/navigation', () => ({ useRouter: () => routerMock }));
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() } }));
+vi.mock('@/components/shared/responsive-dialog', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/shared/responsive-dialog')>();
+  return { ...actual, useIsMobile: () => responsive.mobile };
+});
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  responsive.mobile = false;
 });
 
 const lines = [
@@ -45,13 +51,26 @@ describe('SelectExchangeDialog', () => {
     await user.type(qtyInput, '2');
     await user.click(screen.getByRole('button', { name: /Next/ }));
     await waitForNavigation();
-    expect(push).toHaveBeenCalledTimes(1);
-    const url = push.mock.calls[0]![0] as string;
+    expect(routerMock.prefetch).toHaveBeenCalledTimes(1);
+    expect(routerMock.push).toHaveBeenCalledTimes(1);
+    // The prefetch seeds the exact search-params-keyed entry BEFORE the push —
+    // the load-bearing fix for the silently-dropped aliased navigation.
+    expect(routerMock.prefetch.mock.calls[0]![0]).toBe(routerMock.push.mock.calls[0]![0]);
+    const url = routerMock.push.mock.calls[0]![0] as string;
     expect(url.startsWith('/orders/new?')).toBe(true);
     const params = new URLSearchParams(url.slice('/orders/new?'.length));
     expect(params.get('exchange')).toBe('order-1');
     // Quantities are clamped to the eligible count and joined lineId:qty.
     expect(params.get('selections')).toBe('line-1:2,line-2:1');
+    // The dialog stays open with a pending Next while navigation runs; the
+    // route change unmounts it when the form page arrives.
+    const next = screen.getByRole('button', { name: /Next/ });
+    expect(next).toBeDisabled();
+    expect(next.getAttribute('aria-busy')).toBe('true');
+    expect(screen.getByRole('checkbox', { name: 'Exchange BAG-BRN' })).toBeDisabled();
+    // A second submit attempt cannot re-push.
+    await user.click(next);
+    expect(routerMock.push).toHaveBeenCalledTimes(1);
   });
 
   it('refuses to continue without at least one picked unit', async () => {
@@ -66,14 +85,38 @@ describe('SelectExchangeDialog', () => {
     );
     await user.click(screen.getByRole('button', { name: 'Select quantities' }));
     await user.click(screen.getByRole('button', { name: /Next/ }));
-    expect(push).not.toHaveBeenCalled();
+    expect(routerMock.push).not.toHaveBeenCalled();
+    expect(routerMock.prefetch).not.toHaveBeenCalled();
+  });
+
+  it('the mobile bottom-sheet footer submits the same form', async () => {
+    responsive.mobile = true;
+    const user = userEvent.setup();
+    render(
+      <SelectExchangeDialog
+        orderId="order-1"
+        orderCode="ORD-1"
+        lines={lines}
+        trigger={<button type="button">Select quantities</button>}
+      />,
+    );
+    await user.click(screen.getByRole('button', { name: 'Select quantities' }));
+    await user.click(screen.getByRole('checkbox', { name: 'Exchange BAG-BRN' }));
+    await user.click(screen.getByRole('button', { name: /Next/ }));
+    await waitForNavigation();
+    expect(routerMock.push).toHaveBeenCalledTimes(1);
+    const url = routerMock.push.mock.calls[0]![0] as string;
+    expect(url.startsWith('/orders/new?')).toBe(true);
+    const params = new URLSearchParams(url.slice('/orders/new?'.length));
+    expect(params.get('exchange')).toBe('order-1');
+    expect(params.get('selections')).toBe('line-1:1');
   });
 });
 
 async function waitForNavigation() {
   // router.push is synchronous once clicked; give React a tick to flush.
   await new Promise((resolve) => setTimeout(resolve, 0));
-  for (let attempt = 0; attempt < 10 && push.mock.calls.length === 0; attempt += 1) {
+  for (let attempt = 0; attempt < 10 && routerMock.push.mock.calls.length === 0; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }

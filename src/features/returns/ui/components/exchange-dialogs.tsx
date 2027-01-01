@@ -44,6 +44,7 @@ export function SelectExchangeDialog({
   const router = useRouter();
   const eligible = lines.filter((line) => line.eligible > 0);
   const [open, setOpen] = React.useState(false);
+  const [navigating, setNavigating] = React.useState(false);
   const [checked, setChecked] = React.useState<Record<string, boolean>>({});
   const [quantities, setQuantities] = React.useState<Record<string, number>>({});
   const formId = React.useId();
@@ -65,6 +66,7 @@ export function SelectExchangeDialog({
 
   const next = (event: React.FormEvent) => {
     event.preventDefault();
+    if (navigating) return;
     if (selected.length === 0) return toast.error('Pick at least one item to exchange.');
     const selections = selected.map((line) => ({
       orderLineId: line.id,
@@ -74,10 +76,30 @@ export function SelectExchangeDialog({
       exchange: orderId,
       selections: selections.map((selection) => `${selection.orderLineId}:${selection.quantity}`).join(','),
     });
-    setOpen(false);
-    // The pick stays in the URL/form state only. ExchangeLink rows and original
-    // line changes are written together only if the replacement order saves.
-    router.push(`/orders/new?${query.toString()}`);
+    const href = `/orders/new?${query.toString()}`;
+    /*
+     * The dialog stays open with a pending Next while the navigation runs: the
+     * route change unmounts it when the replacement form arrives, and a failed
+     * navigation no longer leaves the user on the order page without their
+     * selection. `if (navigating)` above makes the submit idempotent, and the
+     * inputs below are disabled, so the selection cannot be changed mid-flight.
+     *
+     * `prefetch` before `push` is load-bearing (reproduced in a traced
+     * production run): the sidebar links auto-prefetch the param-less
+     * /orders/new entry, and the App Router ALIASES a param-full push onto
+     * that param-less entry (getOrCreatePrefetchCacheEntry matches by pathname
+     * when the kind is not FULL). While the aliased entry's prefetch is still
+     * unresolved the navigation silently stalls — no fetch, no URL change, no
+     * error, and the replacement form never renders. `router.prefetch` uses
+     * the FULL kind, which skips aliasing and seeds the exact
+     * search-params-keyed entry, so the push finds it and navigates
+     * deterministically. The pick stays in the URL/form state only;
+     * ExchangeLink rows and original-line changes are written together only if
+     * the replacement order saves.
+     */
+    setNavigating(true);
+    router.prefetch(href);
+    router.push(href);
   };
 
   return (
@@ -95,7 +117,7 @@ export function SelectExchangeDialog({
             <Button type="button" variant="outline" onClick={() => setOpen(false)}>
               Cancel
             </Button>
-            <Button form={formId} type="submit" disabled={units === 0}>
+            <Button form={formId} type="submit" loading={navigating} disabled={units === 0}>
               <ArrowLeftRight className="size-4" /> Next
             </Button>
           </>
@@ -121,6 +143,7 @@ export function SelectExchangeDialog({
                         aria-label={`Exchange ${line.sku}`}
                         className="size-4 accent-primary"
                         checked={Boolean(checked[line.id])}
+                        disabled={navigating}
                         onChange={(event) => setChecked((current) => ({ ...current, [line.id]: event.target.checked }))}
                       />
                     </label>
@@ -139,6 +162,7 @@ export function SelectExchangeDialog({
                       min={0}
                       max={line.eligible}
                       value={quantity}
+                      disabled={navigating}
                       onChange={(event) =>
                         setQuantities((current) => ({
                           ...current,
