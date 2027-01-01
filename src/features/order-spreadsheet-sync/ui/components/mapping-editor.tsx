@@ -190,7 +190,13 @@ export function MappingEditor(props: {
             className="pl-8"
           />
         </div>
-        <div className="max-h-80 space-y-3 overflow-y-auto pr-1 lg:max-h-[28rem]" data-testid="sheet-field-library">
+        {/*
+          Bounded, independently scrolling library: `overscroll-contain`
+          stops scroll chaining into the surrounding dialog (and the mapping
+          column) when the end of the list is reached. The search input,
+          selection status and help text stay outside the scroll area.
+        */}
+        <div className="max-h-80 min-h-0 space-y-3 overflow-y-auto overscroll-contain pr-1 lg:max-h-[28rem]" data-testid="sheet-field-library">
           {visibleFields.map((group) => (
             <div key={group.category}>
               <p className="mb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase">{group.category}</p>
@@ -268,6 +274,17 @@ export function MappingEditor(props: {
 
       {/* Columns */}
       <section aria-label="Worksheet column mappings" className="min-w-0">
+        {/*
+          Same bound as the field library, so the two mapping columns scroll
+          INDEPENDENTLY: a long worksheet no longer stretches the editor (and
+          the shared dialog's content scroll with it). `overscroll-contain`
+          prevents reaching the end of one list from chaining the scroll into
+          the other panel or the dialog. The list keeps its own scroll position
+          while the library is used, and every column — including the last one —
+          stays reachable for drag-and-drop and tap-to-insert. "Add column"
+          lives below the scroll area, always visible without scrolling.
+        */}
+        <div className="max-h-80 min-h-0 space-y-2 overflow-y-auto overscroll-contain pr-1 lg:max-h-[28rem]" data-testid="sheet-column-list">
         <div className="space-y-2">
           {[...columns].sort((a, b) => a.index - b.index).map((column) => {
             const letter = columnIndexToLetter(column.index);
@@ -361,6 +378,7 @@ export function MappingEditor(props: {
               No columns yet. Add a column, then drag or tap fields into it — only mapped columns are ever written.
             </p>
           ) : null}
+        </div>
         </div>
         <Button type="button" variant="outline" size="sm" className="mt-2" disabled={disabled} onClick={addColumn}>
           <Plus className="size-4" /> Add column

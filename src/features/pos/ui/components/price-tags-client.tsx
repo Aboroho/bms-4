@@ -142,8 +142,11 @@ export function PriceTagsClient({ settings }: { settings: PriceTagDocumentSettin
 
   return (
     <div className="space-y-5">
+      {/* min-w-0 keeps the cards at the container width on narrow screens so
+          the wide results table scrolls inside its own wrapper instead of
+          stretching the page horizontally. */}
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)]">
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <CardTitle className="text-base">Select variants</CardTitle>
           </CardHeader>
@@ -212,13 +215,21 @@ export function PriceTagsClient({ settings }: { settings: PriceTagDocumentSettin
           </CardContent>
         </Card>
 
-        <Card>
-          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
+        <Card className="min-w-0">
+          {/* Stacks above `sm` so the Clear all / Preview / Print group gets a
+              full row instead of squeezing the title block sideways. */}
+          <CardHeader className="flex-col items-start justify-between gap-2 space-y-0 sm:flex-row sm:items-center">
             <div>
               <CardTitle className="text-base">Print list</CardTitle>
               <p className="mt-1 text-xs text-muted-foreground">{selected.length} variant(s) · {totalLabels} label(s) total</p>
             </div>
             <div className="flex items-center gap-2">
+              {/* Clears the whole print list (selection state only — search
+                  results and the underlying variants are untouched); Preview
+                  and Print disable themselves on the now-empty list. */}
+              <Button type="button" variant="outline" size="sm" onClick={() => setSelected([])} disabled={selected.length === 0}>
+                Clear all
+              </Button>
               <Button type="button" variant="outline" size="sm" onClick={() => setPreviewOpen(true)} disabled={selected.length === 0}>Preview</Button>
               <Button type="button" size="sm" onClick={() => void print()} loading={printing} disabled={selected.length === 0}><Printer className="size-4" /> Print</Button>
             </div>

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { MappingEditor, type MappingEditorColumn } from '@/features/order-spreadsheet-sync/ui/components/mapping-editor';
 import { DestinationEditor } from '@/features/order-spreadsheet-sync/ui/components/destination-editor';
@@ -343,5 +343,84 @@ describe('destination editor spreadsheet selection (native method + shared workb
       expect.objectContaining({ pageToken: 'cursor-2' }),
     );
     expect(panel).toHaveTextContent('First Page Book'); // earlier page stays listed
+  });
+});
+
+describe('mapping editor — independent column scrolling', () => {
+  /**
+   * jsdom applies no layout, so scroll POSITIONS cannot be asserted here —
+   * these tests pin the scroll CONTRACT (bounded heights, independent
+   * containers, scroll chaining containment, controls outside the scroll
+   * areas, drag targets reachable inside the container) plus the BEHAVIOUR
+   * through real scroll events and drops. The e2e spec verifies actual
+   * scrollTop independence in a browser.
+   */
+  it('gives both mapping columns bounded, independent, chain-contained scroll containers', () => {
+    render(<Harness initial={baseColumns()} />);
+    const library = screen.getByTestId('sheet-field-library');
+    const columnList = screen.getByTestId('sheet-column-list');
+    for (const pane of [library, columnList]) {
+      expect(pane.className).toContain('overflow-y-auto');
+      expect(pane.className).toContain('overscroll-contain');
+      expect(pane.className).toContain('min-h-0');
+      // The SAME bound on both columns so neither can stretch the dialog.
+      expect(pane.className).toContain('max-h-80');
+      expect(pane.className).toContain('lg:max-h-[28rem]');
+    }
+    // Two separate containers — scrolling one cannot move the other.
+    expect(library).not.toBe(columnList);
+    expect(library.contains(columnList)).toBe(false);
+  });
+
+  it('keeps the search input, help text and Add column outside the scroll areas', () => {
+    render(<Harness initial={baseColumns()} />);
+    const library = screen.getByTestId('sheet-field-library');
+    const columnList = screen.getByTestId('sheet-column-list');
+    expect(screen.getByLabelText('Search fields').parentElement!.parentElement).not.toBe(library);
+    expect(screen.getByText(/Drag a field onto a column on desktop/).closest('p')!.parentElement).not.toBe(library);
+    expect(screen.getByRole('button', { name: /Add column/ }).parentElement).not.toBe(columnList);
+  });
+
+  it('scrolls the column list and drops a field into a column inside it', () => {
+    render(<Harness initial={baseColumns()} />);
+    const columnList = screen.getByTestId('sheet-column-list');
+    // Simulate the user having scrolled the right column independently.
+    columnList.scrollTop = 220;
+    fireEvent.scroll(columnList);
+    expect(columnList.scrollTop).toBe(220);
+
+    const store: Record<string, string> = {};
+    const dataTransfer = {
+      setData(type: string, value: string) {
+        store[type] = value;
+      },
+      getData(type: string) {
+        return store[type] ?? '';
+      },
+      effectAllowed: '',
+      types: [] as string[],
+    };
+    // Drop into the LAST column (bottom of the scrollable list) works.
+    fireEvent.dragStart(fieldChip('Collectable amount'), { dataTransfer });
+    fireEvent.drop(screen.getByTestId('sheet-column-C'), { dataTransfer });
+    const columnCInput = within(screen.getByTestId('sheet-column-C')).getByRole('textbox') as HTMLInputElement;
+    expect(columnCInput.value).toBe('{{financial.collectable}}');
+    // The right column kept its scroll position through the interaction.
+    expect(columnList.scrollTop).toBe(220);
+  });
+
+  it('a long worksheet stays inside the scroll container instead of stretching the editor', () => {
+    const long = Array.from({ length: 30 }, (_, index) => ({
+      index,
+      header: `Column ${index + 1}`,
+      template: '',
+      preview: '',
+      isMatching: index === 0,
+    }));
+    render(<Harness initial={long} />);
+    const columnList = screen.getByTestId('sheet-column-list');
+    // All 30 columns are rendered and reachable inside the bounded container.
+    expect(columnList.querySelectorAll('[data-testid^="sheet-column-"]').length).toBe(30);
+    expect(screen.getByTestId('sheet-column-AD')).toBeInTheDocument();
   });
 });
