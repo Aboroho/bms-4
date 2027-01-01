@@ -57,6 +57,7 @@ export function OrderActionBar({
   canManageCourier,
   canDispatch,
   canChangeStatus,
+  permittedStatusTargets,
   canOverride,
   bookingDefaults,
   providerOptions,
@@ -93,6 +94,8 @@ export function OrderActionBar({
   /** Holds `orders.mark_dispatched` for this order's store (server-resolved). */
   canDispatch: boolean;
   canChangeStatus: boolean;
+  /** Store-resolved statuses the user may move this order to (see status-actions). */
+  permittedStatusTargets?: OrderStatus[];
   canOverride: boolean;
   bookingDefaults: CourierBookingDefaults;
   providerOptions: CourierBookingOption[];
@@ -174,6 +177,7 @@ export function OrderActionBar({
           version={version}
           canOverride={canOverride}
           canChangeStatus={canChangeStatus}
+          permittedTargets={permittedStatusTargets}
           isExchange={isExchange}
           booked={booked}
           consignmentCancelled={consignmentCancelled}

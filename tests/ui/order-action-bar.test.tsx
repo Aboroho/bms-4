@@ -207,6 +207,36 @@ describe('order action bar — primary actions', () => {
   });
 });
 
+describe('order action bar — store-scoped status target visibility', () => {
+  it('hides Confirm order when the user lacks orders.confirm in the order\'s store (permittedTargets resolved server-side)', async () => {
+    const user = userEvent.setup();
+    // A pending order offers Confirm in the matrix; permittedTargets omits it
+    // because the user does not hold orders.confirm for THIS order's store.
+    renderBar({ status: 'PENDING', permittedStatusTargets: ['ON_HOLD', 'CANCELLED'] });
+    await user.click(screen.getByRole('button', { name: /Change status/ }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).queryByRole('menuitem', { name: 'Confirmed' })).not.toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'On hold' })).toBeInTheDocument();
+    expect(within(menu).getByRole('menuitem', { name: 'Cancelled' })).toBeInTheDocument();
+  });
+
+  it('keeps Confirm order visible for a user who holds orders.confirm for the order\'s store', async () => {
+    const user = userEvent.setup();
+    renderBar({ status: 'PENDING', permittedStatusTargets: ['CONFIRMED', 'ON_HOLD', 'CANCELLED'] });
+    await user.click(screen.getByRole('button', { name: /Change status/ }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: 'Confirmed' })).toBeInTheDocument();
+  });
+
+  it('undefined permittedTargets keeps the unrestricted legacy behavior (no filtering)', async () => {
+    const user = userEvent.setup();
+    renderBar({ status: 'PENDING' });
+    await user.click(screen.getByRole('button', { name: /Change status/ }));
+    const menu = await screen.findByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: 'Confirmed' })).toBeInTheDocument();
+  });
+});
+
 describe('order action bar — dispatch safeguards', () => {
   it('requires the rack-out acknowledgement for Ready to dispatch and dispatches through the existing command', async () => {
     const user = userEvent.setup();

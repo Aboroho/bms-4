@@ -20,6 +20,8 @@ import { fromPrismaOrderLabelType } from '@/features/orders/server';
 import type { OrderLabelDisplay } from '@/features/orders/ui/components//order-label-badges';
 import { RETURN_DELIVERY_STATUS_LABELS, type ReturnDeliveryStatus } from '@/features/orders/shared';
 import { COURIER_STATUS_LABELS, ORDER_STATUS_LABELS } from '@/features/orders/domain/policies/order-status.policy';
+import { permissionForTransition } from '@/features/orders/domain/status';
+import type { OrderStatus } from '@prisma/client';
 import { can, canAny, canInStore, hasStoreAccess, requirePermission } from '@/lib/auth/authorize';
 import { canEditOrderWithPermissions, orderEditRestrictions } from '@/features/orders/domain/order-editability';
 import { buildOrderEditorLines } from '@/features/orders/application/queries/order-editor-lines';
@@ -230,11 +232,30 @@ export async function loadOrderDetailPage(id: string) {
   const statusHistoryForDisplay = collapseDuplicateStatusEvents(order.statusHistory);
   const isCancelledExchange = order.isExchange && order.status === 'CANCELLED';
   const showCosts = user.isSuperAdmin || can(user, 'costs.view');
+  // The order's own store decides every store-scoped capability here — never
+  // the store selected in the header (see the userCan note below). The same
+  // basis the status command enforces (`requireResourceStorePermission` on
+  // `order.storeId`), so the menu can never offer an action the server would
+  // refuse.
+  const detailOrderStoreId = order.store.id;
   const canChangeStatus =
     !isCancelledExchange && (
       user.isSuperAdmin ||
-      ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'courier.booking.create'].some((permission) => can(user, permission as never))
+      ['orders.confirm', 'orders.hold', 'orders.cancel', 'orders.mark_dispatched', 'courier.booking.create'].some((permission) => canInStore(user, detailOrderStoreId, permission as PermissionKey))
     );
+  /*
+   * Per-target visibility reuses the SAME mapping the backend enforces:
+   * `permissionForTransition` (CONFIRMED → `orders.confirm`, and so on)
+   * resolved in the order's store. A user who may cancel but not confirm
+   * sees Cancel only — "Confirm order" is hidden entirely instead of
+   * failing server-side. Override targets are unaffected: forcing a status
+   * is gated separately by `orders.status.override`.
+   */
+  const permittedStatusTargets: OrderStatus[] = user.isSuperAdmin
+    ? (Object.keys(ORDER_STATUS_LABELS) as OrderStatus[])
+    : (Object.keys(ORDER_STATUS_LABELS) as OrderStatus[]).filter(
+        (status) => canInStore(user, detailOrderStoreId, permissionForTransition(status) as PermissionKey),
+      );
   const canOverride = user.isSuperAdmin || can(user, 'orders.status.override');
   const canManageCourier = !isCancelledExchange && (user.isSuperAdmin || canAny(user, 'courier.booking.create', 'courier.booking.manual', 'courier.booking.cancel', 'courier.booking.resume'));
   // Dispatch is store-scoped (`orders.mark_dispatched` held in this order's own
@@ -919,6 +940,7 @@ export async function loadOrderDetailPage(id: string) {
     isCancelledExchange,
     showCosts,
     canChangeStatus,
+    permittedStatusTargets,
     canOverride,
     canManageCourier,
     canDispatch,

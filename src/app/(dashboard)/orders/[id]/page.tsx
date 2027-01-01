@@ -31,6 +31,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
     isCancelledExchange,
     showCosts,
     canChangeStatus,
+    permittedStatusTargets,
     canOverride,
     canManageCourier,
     canDispatch,
@@ -191,6 +192,7 @@ export default async function OrderDetailPage({ params }: { params: Promise<{ id
         canManageCourier={canManageCourier}
         canDispatch={canDispatch}
         canChangeStatus={canChangeStatus}
+        permittedStatusTargets={permittedStatusTargets}
         canOverride={canOverride}
         bookingDefaults={{
           recipientName: order.customerName,

@@ -1294,6 +1294,31 @@ describe('status transition permissions (spec 7.2/7.6)', () => {
     expect(permissionForTransition('READY_TO_DISPATCH')).toBe('courier.booking.create');
     expect(permissionForTransition('CANCELLED', true)).toBe('orders.status.override');
   });
+
+  it('resolves the confirm permission in the store that OWNS the order, not the active store', async () => {
+    const otherStore = await createStore(prisma);
+    const { id } = await createOrder(clerk, baseOrder());
+    // Permission held in a different store never grants this order's store —
+    // a direct request is rejected exactly as the UI's hidden button would be.
+    const otherStoreOnly = await createUserContext(prisma, { permissions: ['orders.confirm'], storeIds: [otherStore.id] });
+    await expect(changeOrderStatus(otherStoreOnly, { orderId: id, status: 'CONFIRMED' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    // Held in the order's own store: allowed, even while the user's active
+    // (globally selected) store is the other one.
+    const confirmsBoth = await createUserContext(prisma, { permissions: ['orders.confirm'], storeIds: [otherStore.id, storeId] });
+    await expect(changeOrderStatus(confirmsBoth, { orderId: id, status: 'CONFIRMED' })).resolves.toMatchObject({
+      from: 'PENDING',
+      to: 'CONFIRMED',
+    });
+    // Held only in the order's store, active store elsewhere: still allowed.
+    const hereOnly = await createUserContext(prisma, { permissions: ['orders.confirm'], storeIds: [storeId] });
+    const { id: second } = await createOrder(clerk, baseOrder());
+    await expect(changeOrderStatus(hereOnly, { orderId: second, status: 'CONFIRMED' })).resolves.toMatchObject({
+      from: 'PENDING',
+      to: 'CONFIRMED',
+    });
+  });
 });
 
 describe('per-line status rules (spec 7.5, BP-47/48)', () => {
