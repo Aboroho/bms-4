@@ -9,11 +9,12 @@ import { can, requirePermission } from '@/lib/auth/authorize';
 export const metadata: Metadata = { title: 'Variant labels' };
 
 /**
- * Variant label printing — two text rows per variant: the product's base SKU
- * plus ordered attribute values, and one independently chosen attribute value.
- * Reuses the price-tag permission (`price_tags.print`): it covers printing
- * catalogue labels. The Settings tab is a settings control and only exists
- * for users who hold the printing settings view permission.
+ * Variant label printing — up to three text rows per variant: the product's
+ * base SKU plus ordered attribute values, and up to two independently chosen
+ * attribute values (each optional). Reuses the price-tag permission
+ * (`price_tags.print`): it covers printing catalogue labels. The Settings tab
+ * is a settings control and only exists for users who hold the printing
+ * settings view permission.
  */
 export default async function VariantLabelsPage() {
   const user = await requirePermission('price_tags.print');
@@ -25,7 +26,7 @@ export default async function VariantLabelsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Variant labels"
-        description="Compose two text rows from the base SKU and real attribute values, select variants, and print."
+        description="Compose up to three text rows from the base SKU and real attribute values, select variants, and print."
         breadcrumbs={[{ label: 'Catalog' }, { label: 'Variant labels' }]}
       />
       <SectionTabs
