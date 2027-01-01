@@ -34,7 +34,7 @@ export default async function SearchPage({
     <div className="space-y-5">
       <PageHeader
         title="Search"
-        description="Find an order from the customer's phone number or the order number, and a product from its SKU. Only exact matches are searched — part of a name will not find anything."
+        description="Find an order from the customer's phone number or the order number, and a product by its SKU or name. Exact identifiers are matched first; a product name can also be searched partially."
       />
 
       <div className="rounded-xl border bg-card p-3 sm:p-4">
@@ -50,7 +50,7 @@ export default async function SearchPage({
                 name="q"
                 type="search"
                 defaultValue={q}
-                placeholder="Phone, order number or SKU"
+                placeholder="Phone, order number, SKU or product name"
                 autoFocus
                 autoCapitalize="off"
                 autoCorrect="off"
@@ -63,7 +63,7 @@ export default async function SearchPage({
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            Phone numbers are matched first, then order numbers, then product SKUs.
+            Phone numbers are matched first, then order numbers, then product SKUs, then product names.
           </p>
         </form>
       </div>
@@ -72,7 +72,7 @@ export default async function SearchPage({
         <EmptyState
           icon={Search}
           title="Nothing searched yet"
-          description="Enter a complete phone number, order number or SKU."
+          description="Enter a phone number, order number, product SKU or product name."
         />
       ) : outcome?.kind === 'forbidden' ? (
         <EmptyState
@@ -87,7 +87,7 @@ export default async function SearchPage({
           description={`No ${[
             access?.canReadOrders ? 'order' : null,
             access?.canReadProducts ? 'product' : null,
-          ].filter(Boolean).join(' or ')} matched "${q}". Check the identifier and try again.`}
+          ].filter(Boolean).join(' or ')} matched "${q}". Check the spelling and try again.`}
         />
       ) : result && access ? (
         <SearchResults result={result} access={access} />

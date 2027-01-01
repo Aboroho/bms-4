@@ -13,9 +13,8 @@ import { Label } from '@/components/ui/label';
 import { generateIdempotencyKey } from '@/lib/utils';
 import { applyRackInAction, applyRackOutAction } from '@/features/inventory/server/rack.actions';
 import { useFlipLayout } from '@/features/inventory/ui/hooks/use-flip-layout';
+import { RackSelect } from '@/features/inventory/ui/components/rack-select';
 import type { PendingRackRow, RackOption } from '@/features/inventory/application/queries/rack-queries';
-
-const selectClass = 'h-10 w-full rounded-md border border-input bg-background px-3 py-1 text-sm';
 
 /** How long a completed card fades before it is removed from the list. */
 const FADE_MS = 200;
@@ -225,10 +224,14 @@ function RackInCard({ row, racks, canRackIn, onCompleted, onPartial, onBackgroun
           <form className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_7rem_auto] sm:items-end" onSubmit={assign}>
             <div className="space-y-1.5">
               <Label htmlFor={`rack-in-select-${row.stockItemId}`}>Rack</Label>
-              <select id={`rack-in-select-${row.stockItemId}`} className={selectClass} value={rackId} onChange={(event) => setRackId(event.target.value)} disabled={pending} required>
-                <option value="">Select a rack…</option>
-                {racks.map((rack) => <option key={rack.id} value={rack.id}>Rack {rack.number}</option>)}
-              </select>
+              <RackSelect
+                id={`rack-in-select-${row.stockItemId}`}
+                value={rackId}
+                onChange={setRackId}
+                options={racks}
+                disabled={pending}
+                ariaLabel={`Rack for ${row.sku}`}
+              />
             </div>
             <div className="space-y-1.5">
               <Label htmlFor={`rack-in-qty-${row.stockItemId}`}>Quantity</Label>
@@ -319,10 +322,20 @@ function RackOutCard({ row, canRackOut, onCompleted, onPartial, onBackgroundRefr
               <form className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_7rem_auto] sm:items-end" onSubmit={outManually}>
                 <div className="space-y-1.5">
                   <Label htmlFor={`rack-out-select-${row.stockItemId}`}>Source rack</Label>
-                  <select id={`rack-out-select-${row.stockItemId}`} className={selectClass} value={rackId} onChange={(event) => { setRackId(event.target.value); const choice = row.rackStocks.find((rack) => rack.rackId === event.target.value); setQuantity(String(Math.min(row.pendingOut, choice?.quantity ?? row.pendingOut))); }} disabled={pending || row.rackStocks.length === 0}>
-                    <option value="">Select a rack…</option>
-                    {row.rackStocks.map((rack) => <option key={rack.rackId} value={rack.rackId}>Rack {rack.rackNumber} · {rack.quantity}</option>)}
-                  </select>
+                  <RackSelect
+                    id={`rack-out-select-${row.stockItemId}`}
+                    value={rackId}
+                    onChange={(nextId) => {
+                      setRackId(nextId);
+                      // Picking a source rack still pre-fills the quantity with
+                      // what that rack actually holds, capped by what is pending.
+                      const choice = row.rackStocks.find((rack) => rack.rackId === nextId);
+                      setQuantity(String(Math.min(row.pendingOut, choice?.quantity ?? row.pendingOut)));
+                    }}
+                    options={row.rackStocks.map((rack) => ({ id: rack.rackId, number: rack.rackNumber, hint: `${rack.quantity} available` }))}
+                    disabled={pending || row.rackStocks.length === 0}
+                    ariaLabel={`Source rack for ${row.sku}`}
+                  />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor={`rack-out-qty-${row.stockItemId}`}>Quantity</Label>

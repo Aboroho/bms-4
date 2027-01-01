@@ -56,7 +56,8 @@ export function SearchResults({
                 Products
               </h2>
               <p className="text-sm text-muted-foreground">
-                {result.products.length} exact {result.products.length === 1 ? 'match' : 'matches'} by SKU.
+                {result.products.length} {result.products.length === 1 ? 'match' : 'matches'}
+                {result.matchedKind === 'sku' ? ' by SKU.' : result.matchedKind === 'product' ? ' by name or SKU fragment.' : '.'}
               </p>
             </div>
             <div className="flex items-center gap-2">

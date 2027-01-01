@@ -1,14 +1,14 @@
 'use client';
 
 import * as React from 'react';
-import { CheckCircle2, Loader2, MapPin, Plus, Search, UserPlus, UserRound, X } from 'lucide-react';
+import { CheckCircle2, Loader2, MapPin, Plus, UserPlus, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { FieldRow, FormField } from '@/components/shared/form-field';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
-import { lookupCustomersAction, searchCustomersAction } from '@/features/customers/server/actions';
+import { lookupCustomersAction } from '@/features/customers/server/actions';
 import type { CustomerMatch } from '@/features/customers/server';
 import { checkOrderPhoneDeliveryHistoryAction } from '@/features/orders/server/actions';
 import { DeliveryHistory, type DeliveryHistoryView } from '@/features/orders/ui/components/delivery-history';
@@ -38,9 +38,11 @@ export type AddressChoice = { addressLine: string; district: string; upazila: st
  * of those addresses can be picked (which fills line, district and upazila), or
  * staff ignore them and type a new one — the order always keeps its own copy.
  *
- * Matching by name still exists, because a returning customer sometimes has no
- * phone to give, but it is the fallback rather than the primary path. Picking
- * never merges profiles: two people on one number stay two people (spec 6.2).
+ * There is deliberately NO name search here: a customer is identified by the
+ * phone number they gave, and the panel never offers another way to pull a
+ * saved profile into an order (the customers workspace still has its own
+ * search for profile management). Picking never merges profiles: two people
+ * on one number stay two people (spec 6.2).
  */
 export function CustomerPanel({
   name,
@@ -108,9 +110,6 @@ export function CustomerPanel({
   const [matches, setMatches] = React.useState<CustomerMatch[] | null>(null);
   const [looking, setLooking] = React.useState(false);
   const [lookedUpPhone, setLookedUpPhone] = React.useState<string | null>(null);
-  const [nameSearchOpen, setNameSearchOpen] = React.useState(false);
-  const [nameQuery, setNameQuery] = React.useState('');
-  const [nameMatches, setNameMatches] = React.useState<CustomerMatch[] | null>(null);
 
   const lookupPhone = React.useCallback(
     async (value: string) => {
@@ -223,20 +222,6 @@ export function CustomerPanel({
     historyInFlightRef.current = null;
     setHistoryAttempt((attempt) => attempt + 1);
   }, [historyKey]);
-
-  React.useEffect(() => {
-    if (!canSearch || !nameSearchOpen) return;
-    const trimmed = nameQuery.trim();
-    if (trimmed.length < 2) {
-      setNameMatches(null);
-      return;
-    }
-    const timer = setTimeout(async () => {
-      const result = await searchCustomersAction({ query: trimmed });
-      if (result.ok) setNameMatches(result.data);
-    }, 280);
-    return () => clearTimeout(timer);
-  }, [nameQuery, nameSearchOpen, canSearch]);
 
   const foundViaPhone = matches ?? [];
   const profile = selectedCustomer ?? foundViaPhone[0] ?? null;
@@ -387,81 +372,12 @@ export function CustomerPanel({
         <DeliveryHistory view={history.status === 'done' ? { status: 'done', result: history.result } : history} onRetry={retryDeliveryHistory} />
       ) : null}
 
-      {/* ---------- Name search: the fallback ----------------------------- */}
-      {canSearch ? (
-        <div className="space-y-2">
-          {nameSearchOpen ? (
-            <div className="space-y-2 rounded-lg border bg-muted/20 p-2">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" aria-hidden />
-                <Input
-                  autoFocus
-                  value={nameQuery}
-                  onChange={(event) => setNameQuery(event.target.value)}
-                  placeholder="Search by name, phone or customer code"
-                  className="pl-8"
-                  aria-label="Search customers by name"
-                />
-              </div>
-              {nameMatches === null ? (
-                <p className="px-1 text-xs text-muted-foreground">Type at least two characters.</p>
-              ) : nameMatches.length === 0 ? (
-                <p className="px-1 text-xs text-muted-foreground">No customer matches “{nameQuery.trim()}”.</p>
-              ) : (
-                <ul className="space-y-1">
-                  {nameMatches.map((match) => (
-                    <li key={match.id}>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          // Picking a customer by name also enters their number.
-                          phoneEnteredRef.current = true;
-                          onPick(match);
-                          setNameSearchOpen(false);
-                          setNameQuery('');
-                          setNameMatches(null);
-                        }}
-                        className="flex w-full items-center justify-between gap-2 rounded-md border bg-background px-2 py-1.5 text-left text-sm hover:bg-accent"
-                      >
-                        <span className="min-w-0">
-                          <span className="block break-words font-medium">
-                            {match.name} <span className="font-mono text-xs text-muted-foreground">{match.code}</span>
-                          </span>
-                          <span className="block break-words text-xs text-muted-foreground">
-                            {formatPhone(match.primaryPhone)} · {match.orderCount} orders · {match.addresses.length} address
-                            {match.addresses.length === 1 ? '' : 'es'}
-                          </span>
-                        </span>
-                        <span className="shrink-0 text-xs text-primary">Use</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              {/*
-                A 320 px phone cannot hold this label on one line, and
-                `whitespace-nowrap` (the Button default) turned the min-content
-                width into a 64 px page overflow. It wraps instead.
-              */}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                className="h-auto min-h-10 items-start gap-1.5 whitespace-normal py-2 text-left"
-                onClick={() => setNameSearchOpen(true)}
-              >
-                <UserRound className="mt-0.5 size-3.5 shrink-0" /> Customer has no phone? Search by name
-              </Button>
-              {foundViaPhone.length > 1 ? (
-                <Badge variant="warning" className="text-xs">
-                  {foundViaPhone.length} profiles share this number
-                </Badge>
-              ) : null}
-            </div>
-          )}
+      {/* ---------- Shared-number note (phone lookup only) ----------------- */}
+      {canSearch && foundViaPhone.length > 1 ? (
+        <div className="flex flex-wrap items-center">
+          <Badge variant="warning" className="text-xs">
+            {foundViaPhone.length} profiles share this number
+          </Badge>
         </div>
       ) : null}
 

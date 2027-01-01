@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { Search, SearchX } from 'lucide-react';
 
-import { DraggableBottomSheet } from '@/components/shared/draggable-bottom-sheet';
+import { FullScreenDialog } from '@/components/shared/fullscreen-dialog';
 import { useIsMobile } from '@/components/shared/responsive-dialog';
 import { Spinner } from '@/components/shared/spinner';
 import { Button } from '@/components/ui/button';
@@ -90,7 +90,7 @@ function SearchPanel({ onResultNavigate }: { onResultNavigate: () => void }) {
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Phone, order number or SKU"
+            placeholder="Phone, order number, SKU or product name"
             aria-label="Search orders and products"
             autoFocus
             autoCapitalize="off"
@@ -161,11 +161,14 @@ function SearchPanel({ onResultNavigate }: { onResultNavigate: () => void }) {
  * Desktop renders a large centered modal (920px max width, results scroll
  * inside) whose only content is the search field, the Search button and the
  * results region — no header/description chrome. Phones render the shared
- * Draggable Bottom Sheet opened at full height (collapsing to its 0.8
- * default when the handle is dragged down), with the search field directly
- * below the sheet's pinned handle/header row. Both shells are the regular
- * dialog/sheet primitives, so focus trapping, Escape and backdrop dismissal
- * behave exactly as elsewhere in the app.
+ * FullScreenDialog: the search owns the whole viewport with no draggable
+ * handle and nothing to collapse or drag-dismiss. The query field and the
+ * Search button sit pinned at the top of the frame (above the safe-area
+ * inset), the results region scrolls independently below them, the close
+ * button stays in the frame corner, and the dialog primitives lock the page
+ * behind so it cannot scroll. State, server action, permission behaviour and
+ * result rendering are the same shared SearchPanel on both shells, so the
+ * two presentations can never diverge in what they search or show.
  */
 export function GlobalSearchDialog({
   open,
@@ -179,15 +182,11 @@ export function GlobalSearchDialog({
 
   if (isMobile) {
     return (
-      <DraggableBottomSheet
-        open={open}
-        onOpenChange={onOpenChange}
-        title={<span className="sr-only">Search</span>}
-        defaultHeight={0.8}
-        defaultMode="full"
-      >
-        <SearchPanel onResultNavigate={close} />
-      </DraggableBottomSheet>
+      <FullScreenDialog open={open} onOpenChange={onOpenChange} title="Search" description="Orders by phone or order number · products by SKU or name">
+        <div className="flex min-h-0 flex-1 flex-col px-4 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3">
+          <SearchPanel onResultNavigate={close} />
+        </div>
+      </FullScreenDialog>
     );
   }
 

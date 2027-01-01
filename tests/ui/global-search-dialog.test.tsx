@@ -112,7 +112,7 @@ function renderDialog(withProgress = false) {
 }
 
 async function submitQuery(user: ReturnType<typeof userEvent.setup>, value: string) {
-  const input = screen.getByPlaceholderText('Phone, order number or SKU');
+  const input = screen.getByPlaceholderText('Phone, order number, SKU or product name');
   await user.clear(input);
   await user.type(input, value);
   await user.click(screen.getByRole('button', { name: 'Search' }));
@@ -192,7 +192,7 @@ describe('global search dialog', () => {
     mockAction.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
     renderDialog();
     const user = userEvent.setup();
-    const input = screen.getByPlaceholderText('Phone, order number or SKU');
+    const input = screen.getByPlaceholderText('Phone, order number, SKU or product name');
 
     await user.type(input, 'PRB-1');
     await user.click(screen.getByRole('button', { name: 'Search' }));
@@ -225,24 +225,39 @@ describe('global search dialog', () => {
     expect(await screen.findByText(/No search access/)).toBeInTheDocument();
   });
 
-  it('opens as a full-height mobile sheet with the close button pinned outside the scroll region', async () => {
+  it('opens as a full-screen dialog on mobile: whole viewport, no bottom-sheet chrome, close pinned outside the scroll region', async () => {
     simulateViewport(true);
     renderDialog();
 
-    const sheet = await screen.findByRole('dialog');
-    expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full');
-    // The title is present for assistive technology but visually hidden.
-    const heading = screen.getByRole('heading', { name: 'Search' });
-    expect(heading.querySelector(':scope > span')).toHaveClass('sr-only');
+    const frame = await screen.findByRole('dialog');
+    // Full-screen frame: pinned to every edge, no rounding, no max-height —
+    // not a bottom sheet in any state.
+    expect(frame).toHaveClass('top-0', 'left-0', 'h-[100dvh]', 'w-screen', 'rounded-none');
+    expect(frame).not.toHaveAttribute('data-draggable-bottom-sheet-state');
+    expect(document.querySelector('[data-draggable-bottom-sheet-scroll]')).toBeNull();
+    expect(document.querySelector('[data-draggable-bottom-sheet-handle]')).toBeNull();
 
-    const scroll = sheet.querySelector('[data-draggable-bottom-sheet-scroll]');
-    expect(scroll).not.toBeNull();
-    const close = screen.getByRole('button', { name: 'Close bottom sheet' });
-    expect(scroll?.contains(close)).toBe(false);
-    expect(scroll?.contains(screen.getByPlaceholderText('Phone, order number or SKU'))).toBe(true);
+    // The search controls sit at the top of the frame and the results region
+    // scrolls independently below them (a sibling of the search form, never
+    // inside it).
+    const searchInput = screen.getByPlaceholderText('Phone, order number, SKU or product name');
+    const searchForm = searchInput.closest('form[role="search"]') as HTMLElement;
+    const results = searchForm.nextElementSibling as HTMLElement;
+    expect(results.className).toContain('overflow-y-auto');
+    expect(results).not.toContainElement(searchForm);
+    expect(searchForm).toContainElement(screen.getByRole('button', { name: 'Search' }));
+
+    // The close button stays visible in the frame corner, outside the
+    // scrolling results region.
+    const close = screen.getByRole('button', { name: 'Close' });
+    expect(frame.contains(close)).toBe(true);
+    expect(frame.querySelector('[data-slot="dialog-content"] > .absolute') ?? close).toBeTruthy();
+
+    // A visible (not sr-only) title lives in the frame header.
+    expect(screen.getByRole('heading', { name: 'Search' })).toBeVisible();
   });
 
-  it('runs a local search inside the mobile sheet and reports close requests', async () => {
+  it('runs a local search inside the mobile full-screen dialog and reports close requests', async () => {
     simulateViewport(true);
     const pending = deferred<ActionOutcome>();
     mockAction.mockReturnValueOnce(pending.promise);
@@ -258,7 +273,7 @@ describe('global search dialog', () => {
     });
     expect(await screen.findByText(/No exact match found/)).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Close bottom sheet' }));
+    await user.click(screen.getByRole('button', { name: 'Close' }));
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

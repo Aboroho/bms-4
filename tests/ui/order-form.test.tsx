@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import { businessDateKey } from '@/lib/dates';
+import type { CustomerMatch } from '@/features/customers/application/queries';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -43,9 +44,13 @@ vi.mock('@/features/orders/server/picker.actions', () => ({
   orderCatalogueFilterOptionsAction: vi.fn(async () => ({ ok: true, data: { categories: [], brands: [] } })),
 }));
 
+const customerMocks = vi.hoisted(() => ({
+  lookupCustomers: vi.fn(async (): Promise<{ ok: boolean; data: CustomerMatch[] }> => ({ ok: true, data: [] })),
+}));
+
 vi.mock('@/features/customers/server/actions', () => ({
   pendingOrdersAction: async () => ({ ok: true, data: [] }),
-  lookupCustomersAction: async () => ({ ok: true, data: [] }),
+  lookupCustomersAction: (...args: Parameters<typeof customerMocks.lookupCustomers>) => customerMocks.lookupCustomers(...args),
   searchCustomersAction: async () => ({ ok: true, data: [] }),
 }));
 
@@ -106,6 +111,8 @@ beforeEach(() => {
   createOrderAction.mockReset();
   createExchangeOrderAction.mockReset();
   updateOrderAction.mockReset();
+  customerMocks.lookupCustomers.mockClear();
+  customerMocks.lookupCustomers.mockImplementation(async () => ({ ok: true, data: [] }));
 });
 
 /**
@@ -691,6 +698,55 @@ describe('delivery note preservation on edit', () => {
     // Hiding the field must never overwrite existing data with an empty value.
     expect(payload.deliveryNote).toBe('Call before delivery, blue gate');
     expect(payload.courierNote).toBe('Handle with care');
+  });
+});
+
+describe('customer panel looks up by phone only (name search removed)', () => {
+  const savedCustomer = {
+    id: 'cust-1',
+    code: 'CUS-0001',
+    name: 'Phone Buyer',
+    primaryPhone: '01712345678',
+    altPhone: null,
+    status: 'ACTIVE' as const,
+    orderCount: 3,
+    lastOrderAt: null,
+    defaultAddress: null,
+    addresses: [{ id: 'addr-1', label: 'Home', addressLine: '12 Test Road', district: 'Bogura', upazila: null, isDefault: true }],
+  };
+
+  it('has no name-search control left in the rendered panel', () => {
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    expect(screen.queryByPlaceholderText(/search by name/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: /search by name/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /find by name/i })).toBeNull();
+    expect(screen.queryByText(/search customers by name/i)).toBeNull();
+    // The phone field and its automatic matching description remain.
+    expect(screen.getAllByLabelText(/customer phone/i).length).toBeGreaterThan(0);
+  });
+
+  it('keeps no trace of name search in the customer panel source', () => {
+    const source = readFileSync(path.resolve(__dirname, '../../src/features/orders/ui/components/customer-panel.tsx'), 'utf8');
+    expect(source).not.toContain('searchCustomersAction');
+    expect(source).not.toContain('nameSearch');
+    expect(source).not.toContain('Search by name');
+    // The phone lookup it replaced must still be wired.
+    expect(source).toContain('lookupCustomersAction');
+  });
+
+  it('still matches a saved customer automatically when a phone number is entered', async () => {
+    const user = userEvent.setup();
+    customerMocks.lookupCustomers.mockResolvedValue({ ok: true, data: [savedCustomer] });
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+
+    const [phone] = screen.getAllByLabelText(/customer phone/i);
+    await user.type(phone, '01712345678');
+
+    // The matched-profile card appears (debounced lookup), with its saved address.
+    const card = await screen.findByText('Phone Buyer');
+    expect(card).toBeInTheDocument();
+    expect(await screen.findByText(/12 Test Road/)).toBeInTheDocument();
+    expect(customerMocks.lookupCustomers).toHaveBeenCalledWith({ phone: '01712345678' });
   });
 });
 

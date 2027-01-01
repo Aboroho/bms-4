@@ -29,17 +29,49 @@ import * as React from 'react';
  * The document-target instance additionally maintains a `data-keyboard-open`
  * attribute on `<html>`: it is set only while the visual viewport is
  * genuinely shrunk by the on-screen keyboard (layout height minus visible
- * height beyond the threshold, at an unzoomed scale) and removed as soon as
- * the keyboard closes. The attribute flips at most twice per keyboard
+ * height beyond the threshold, at an unzoomed scale, WHILE a text-entry
+ * element holds focus) and removed as soon as any of those signals says the
+ * keyboard is gone. The focus condition is what separates the keyboard from
+ * browser chrome: mobile browsers resize the visual viewport transiently as
+ * their toolbars collapse and expand during ordinary scrolling, and that
+ * movement used to be read as a keyboard, hiding the mobile bottom
+ * navigation mid-scroll. The attribute flips at most twice per keyboard
  * open/close and never re-renders React, so CSS consumers (the mobile
  * bottom navigation) can hide/show in sync with the keyboard without
- * flickering through the animation frames. Ordinary window resizes and
- * page scrolling change neither the overlap nor the scale, so they never
- * trip it; switching between inputs keeps the keyboard open, hence the
- * attribute stays set.
+ * flickering through the animation frames. Ordinary window resizes, page
+ * scrolling and toolbar movement never trip it; switching between inputs
+ * keeps the keyboard open, hence the attribute stays set.
  */
 /** Visible-vs-layout shrink (px) beyond which the on-screen keyboard is considered open. */
 const KEYBOARD_OPEN_THRESHOLD_PX = 100;
+
+/**
+ * Input types that raise an on-screen keyboard. Anything else (buttons,
+ * checkboxes, dates, color pickers…) opens a picker or nothing at all.
+ */
+const TEXT_INPUT_TYPES = new Set(['', 'text', 'search', 'tel', 'url', 'email', 'password', 'number']);
+
+/**
+ * Whether the currently focused element is one an on-screen keyboard could
+ * have been raised for. This is the reliable context signal that separates a
+ * REAL keyboard from browser-chrome movement: mobile browsers collapse and
+ * expand their toolbars while the page scrolls, and during those transitions
+ * Android Chrome and iOS Safari can transiently report a visual viewport
+ * smaller than `window.innerHeight` — by more than the toolbar's own height
+ * — with no keyboard anywhere in sight. A keyboard cannot exist without a
+ * focused text-entry element, so a shrink that arrives while nothing (or a
+ * button) is focused is ordinary scrolling, never a keyboard. Focus moving
+ * between two inputs keeps the signal true throughout, so switching fields
+ * never flickers the state off and back on.
+ */
+function isTextEntryFocused(): boolean {
+  const active = document.activeElement;
+  if (!active || active === document.body || active === document.documentElement) return false;
+  if (active instanceof HTMLElement && active.isContentEditable) return true;
+  if (active instanceof HTMLTextAreaElement) return true;
+  if (active instanceof HTMLInputElement) return TEXT_INPUT_TYPES.has(active.type.toLowerCase());
+  return false;
+}
 
 export function useVisualViewport<T extends HTMLElement>(options?: {
   heightVar?: string;
@@ -82,12 +114,25 @@ export function useVisualViewport<T extends HTMLElement>(options?: {
           // Keyboard visibility for shell-level CSS (the bottom navigation
           // hides while the keyboard is up). Written to a document attribute
           // ONLY when the boolean actually flips — never per animation
-          // frame, never via React state. The scale guard keeps pinch-zoom
-          // (which also shrinks the CSS-pixel height) from masquerading as
-          // a keyboard.
+          // frame, never via React state. Two guards keep viewport noise
+          // from masquerading as a keyboard:
+          //   • the scale guard — pinch-zoom also shrinks the CSS-pixel
+          //     height, but a zoomed viewport is not a keyboard;
+          //   • the focus guard — a keyboard-size shrink while NO text-entry
+          //     element is focused is browser chrome (toolbar collapse and
+          //     expansion during scrolling, elastic overscroll), which mobile
+          //     browsers report as transient visual-viewport resizes. That
+          //     transient used to flip the attribute on during ordinary
+          //     scrolling and hid the bottom navigation; requiring a focused
+          //     text-entry element filters it out, because the software
+          //     keyboard only ever exists while something typeable holds
+          //     focus. Scrolling with the keyboard open keeps both signals
+          //     true, so the navigation stays hidden exactly as intended.
           const scale = viewport?.scale ?? 1;
           const isKeyboardOpen =
-            scale <= 1.05 && window.innerHeight - Math.round(height) > KEYBOARD_OPEN_THRESHOLD_PX;
+            scale <= 1.05 &&
+            window.innerHeight - Math.round(height) > KEYBOARD_OPEN_THRESHOLD_PX &&
+            isTextEntryFocused();
           if (isKeyboardOpen !== keyboardOpen) {
             keyboardOpen = isKeyboardOpen;
             if (keyboardOpen) {
@@ -100,18 +145,38 @@ export function useVisualViewport<T extends HTMLElement>(options?: {
       });
     };
 
+    let focusoutTimer = 0;
+    // Focus moved: re-run the same coalesced update. The shrink state may not
+    // have changed (switching inputs keeps the keyboard open → no flip), but
+    // the focus signal itself may have.
+    const onFocusChange = () => {
+      window.clearTimeout(focusoutTimer);
+      update();
+    };
+    // A focusout while the shrink persists gets one delayed re-check: if the
+    // keyboard genuinely closed, the resize events already handled it; if a
+    // resize is still pending (keyboard closing after blur), this catches it.
+    const onFocusOut = () => {
+      window.clearTimeout(focusoutTimer);
+      focusoutTimer = window.setTimeout(update, 350);
+    };
     update();
     viewport?.addEventListener('resize', update);
     viewport?.addEventListener('scroll', update);
     window.addEventListener('resize', update);
     window.addEventListener('orientationchange', update);
+    document.addEventListener('focusin', onFocusChange);
+    document.addEventListener('focusout', onFocusOut);
 
     return () => {
       cancelAnimationFrame(frame);
+      window.clearTimeout(focusoutTimer);
       viewport?.removeEventListener('resize', update);
       viewport?.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
       window.removeEventListener('orientationchange', update);
+      document.removeEventListener('focusin', onFocusChange);
+      document.removeEventListener('focusout', onFocusOut);
       element.style.removeProperty(heightVar);
       element.style.removeProperty(topVar);
       if (target === 'document') {

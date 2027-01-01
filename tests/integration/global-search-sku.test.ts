@@ -139,26 +139,30 @@ describe('exact SKU global search', () => {
     expect(result.products[0]!.productId).toBe(product.id);
   });
 
-  it('does not match a partial or differently-cased SKU', async () => {
+  it('falls back to the bounded name/partial path when the exact point lookups miss', async () => {
     const product = await createProduct({ baseSku: unique('BASE'), title: 'Exact Only' });
     await createStockItem(product.id, 'EXACT-SKU-1', 'Item');
 
-    const partial = await searchGlobalExact({
-      query: 'EXACT-SKU',
-      storeScope: scopeFor([storeA, storeB]),
-      canReadOrders: true,
-      canReadProducts: true,
-    });
-    expect(partial.products).toEqual([]);
-
+    // The exact-SKU path stays case-sensitive, but a differently-cased full
+    // SKU now finds the product through the fallback instead of nothing.
     const lowered = await searchGlobalExact({
       query: 'exact-sku-1',
       storeScope: scopeFor([storeA, storeB]),
       canReadOrders: true,
       canReadProducts: true,
     });
-    expect(lowered.products).toEqual([]);
-    void product;
+    expect(lowered.matchedKind).toBe('product');
+    expect(lowered.products.map((row) => row.productId)).toEqual([product.id]);
+
+    // A partial SKU fragment reaches the same product the same way.
+    const partial = await searchGlobalExact({
+      query: 'EXACT-SKU',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(partial.matchedKind).toBe('product');
+    expect(partial.products.map((row) => row.productId)).toEqual([product.id]);
   });
 
   it('excludes inactive and archived products, exactly as the inventory views do', async () => {
@@ -398,5 +402,202 @@ describe('searchForUser access derivation (dialog + page share one scope)', () =
     if (allStores.kind === 'ok') {
       expect(allStores.result.orders.map((row) => row.id)).toEqual([order.id]);
     }
+  });
+});
+
+describe('product name search (exact title, partial title, partial SKU)', () => {
+  it('matches a product by its exact title and reports the product kind', async () => {
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Ladies Handbag' });
+    await createStockItem(product.id, `${unique('SK')}-01`, 'Ladies Handbag Black');
+
+    const result = await searchGlobalExact({
+      query: 'Ladies Handbag',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.matchedKind).toBe('product');
+    expect(result.products).toHaveLength(1);
+    expect(result.products[0]!.productId).toBe(product.id);
+    expect(result.products[0]!.title).toBe('Ladies Handbag');
+  });
+
+  it('matches a distinctive partial title, case-insensitively', async () => {
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Embroidered Ladies Handbag' });
+    await createStockItem(product.id, `${unique('SK')}-01`, 'Embroidered Ladies Handbag');
+
+    const result = await searchGlobalExact({
+      query: 'ladies hand',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.matchedKind).toBe('product');
+    expect(result.products.map((row) => row.productId)).toEqual([product.id]);
+  });
+
+  it('ranks similar titles deterministically: exact title, then prefix, then contains, then SKU-only', async () => {
+    const exact = await createProduct({ baseSku: unique('BASE'), title: 'Canvas Tote' });
+    const prefix = await createProduct({ baseSku: unique('BASE'), title: 'Canvas Tote Deluxe' });
+    const contains = await createProduct({ baseSku: unique('BASE'), title: 'Small Canvas Tote Bag' });
+    const skuOnly = await createProduct({ baseSku: unique('BASE'), title: 'Unrelated Name' });
+    await createStockItem(skuOnly.id, 'CANVAS TOTE 99', 'Unrelated variant');
+
+    const result = await searchGlobalExact({
+      query: 'Canvas Tote',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.matchedKind).toBe('product');
+    expect(result.products.map((row) => row.productId)).toEqual([exact.id, prefix.id, contains.id, skuOnly.id]);
+  });
+
+  it('caps the returned products at a small, fixed limit', async () => {
+    for (let index = 0; index < 12; index += 1) {
+      const product = await createProduct({ baseSku: unique('BASE'), title: `Zebra Tote Model ${String(index).padStart(2, '0')}` });
+      await createStockItem(product.id, `${unique('SK')}-${index}`, 'variant');
+      void product;
+    }
+    const result = await searchGlobalExact({
+      query: 'Zebra Tote',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.products.length).toBeGreaterThan(0);
+    expect(result.products.length).toBeLessThanOrEqual(8);
+    // Deterministic order: alphabetical by title within the same score band.
+    const titles = result.products.map((row) => row.title);
+    expect([...titles].sort((left, right) => left.localeCompare(right))).toEqual(titles);
+  });
+
+  it('never shows the same product twice, however many columns matched it', async () => {
+    // The title CONTAINS the base SKU and the variant SKU also contains it:
+    // three OR branches, one row.
+    const baseSku = unique('DUP').toUpperCase();
+    const product = await createProduct({ baseSku, title: `Bag ${baseSku}` });
+    await createStockItem(product.id, `${baseSku}-BLK`, 'duplicate-ish variant');
+
+    const result = await searchGlobalExact({
+      query: baseSku,
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.products).toHaveLength(1);
+    expect(result.products[0]!.productId).toBe(product.id);
+  });
+
+  it('prefers the exact-SKU result when the query is a real SKU, even if titles also match', async () => {
+    const exactProduct = await createProduct({ baseSku: unique('BASE'), title: 'Plain Product' });
+    await createStockItem(exactProduct.id, 'BAG-101', 'Plain Product Black');
+    // An unrelated product whose TITLE contains the same string.
+    await createProduct({ baseSku: unique('BASE'), title: 'BAG-101 style replica' });
+
+    const result = await searchGlobalExact({
+      query: 'BAG-101',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.matchedKind).toBe('sku');
+    expect(result.products).toHaveLength(1);
+    expect(result.products[0]!.productId).toBe(exactProduct.id);
+  });
+
+  it('keeps a phone-shaped query an order lookup: no product-name search on the fallback path', async () => {
+    await createProduct({ baseSku: unique('BASE'), title: '01712345678 tote' });
+    await createStockItem((await prisma.product.findFirstOrThrow({ where: { title: '01712345678 tote' } })).id, `${unique('SK')}-01`, 'variant');
+
+    const result = await searchGlobalExact({
+      query: '01712345678',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.orders).toEqual([]);
+    expect(result.products).toEqual([]);
+    expect(result.matchedKind).toBeNull();
+    expect(result.attemptedKinds).toContain('phone');
+    expect(result.attemptedKinds).not.toContain('product');
+  });
+
+  it('excludes inactive and archived products from name matching', async () => {
+    await createProduct({ baseSku: unique('BASE'), title: 'Ghostly Ledger' });
+    await createProduct({ baseSku: unique('BASE'), title: 'Ghostly Ledger II', status: 'INACTIVE' });
+    await createProduct({ baseSku: unique('BASE'), title: 'Ghostly Ledger III', archived: true });
+
+    const result = await searchGlobalExact({
+      query: 'Ghostly Ledger',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.products).toHaveLength(1);
+    expect(result.products[0]!.title).toBe('Ghostly Ledger');
+  });
+
+  it('keeps name-search results inside the authorized store scope', async () => {
+    const product = await createProduct({ baseSku: unique('BASE'), title: 'Scoped Search Bag' });
+    const item = await createStockItem(product.id, `${unique('SK')}-01`, 'Scoped Search Bag');
+    await stockIn(prisma, { storeId: storeB.id, stockItemId: item.id, quantity: 5 });
+
+    // The caller may see both stores: both stocks contribute.
+    const both = await searchGlobalExact({
+      query: 'Scoped Search',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(both.products).toHaveLength(1);
+    expect(both.products[0]!.available).toBe(5);
+    // The per-store breakdown lists every AUTHORIZED store (zeroed where the
+    // product holds nothing), never a store outside the scope.
+    expect(both.products[0]!.variants[0]!.byStore.map((entry) => entry.storeId).sort()).toEqual([storeA.id, storeB.id].sort());
+    expect(both.products[0]!.variants[0]!.byStore.find((entry) => entry.storeId === storeB.id)!.available).toBe(5);
+    expect(both.products[0]!.variants[0]!.byStore.find((entry) => entry.storeId === storeA.id)!.available).toBe(0);
+
+    // A caller scoped to store A only: same product, but the store-B balance
+    // is invisible, not zeroed into the breakdown.
+    const onlyA = await searchGlobalExact({
+      query: 'Scoped Search',
+      storeScope: scopeFor([storeA]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(onlyA.products).toHaveLength(1);
+    expect(onlyA.products[0]!.available).toBe(0);
+    // Only the authorized store appears at all — store B is absent, not zeroed.
+    expect(onlyA.products[0]!.variants[0]!.byStore.map((entry) => entry.storeId)).toEqual([storeA.id]);
+    expect(onlyA.products[0]!.variants[0]!.byStore[0]!.available).toBe(0);
+  });
+
+  it('returns nothing for a single-character query without searching names', async () => {
+    await createProduct({ baseSku: unique('BASE'), title: "Bago Rama Single Letter" });
+    const result = await searchGlobalExact({
+      query: 'B',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.products).toEqual([]);
+    expect(result.matchedKind).toBeNull();
+    expect(result.attemptedKinds).toContain('sku');
+    expect(result.attemptedKinds).not.toContain('product');
+  });
+
+  it('stays forbidden for a caller without product read access, for names and SKUs alike', async () => {
+    await createProduct({ baseSku: unique('BASE'), title: 'Permitted Only In Name' });
+    const result = await searchGlobalExact({
+      query: 'Permitted Only',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: false,
+    });
+    expect(result.products).toEqual([]);
+    expect(result.matchedKind).toBeNull();
+    expect(result.attemptedKinds).not.toContain('product');
+    expect(result.attemptedKinds).not.toContain('sku');
   });
 });

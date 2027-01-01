@@ -189,3 +189,40 @@ test('mobile: drawer list touch-scrolls between fixed header and footer on a sho
   await expect(page).toHaveURL(/\/activity$/);
   await expect(drawerDialog(page)).toBeHidden();
 });
+
+test('mobile: bottom quick nav stays pinned at the visible bottom edge while scrolling in both directions', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile', 'mobile project only');
+  await signInWithKnownStack(page);
+  // The orders list is long enough to scroll on a phone viewport; a short
+  // viewport guarantees the document overflows even if seeded data is light.
+  await page.setViewportSize({ width: 390, height: 640 });
+  await page.goto('/orders');
+  await expect(page).toHaveURL(/\/orders$/);
+  await expect(bottomMenuButton(page)).toBeVisible();
+
+  const nav = page.locator('.mobile-bottom-nav');
+  const box = async () => {
+    const rect = await nav.boundingBox();
+    expect(rect, 'bottom nav has a real bounding box while scrolling').not.toBeNull();
+    return { ...rect!, display: await nav.evaluate((el) => getComputedStyle(el).display) };
+  };
+
+  // A transitory toolbar collapse (browser chrome hiding) used to be misread
+  // as a keyboard and hid the nav mid-scroll. The nav must keep its bounding
+  // box pinned to the visible bottom edge through ordinary scrolling, both
+  // directions, and through rapid direction changes (no flicker).
+  const viewportHeight = await page.evaluate(() => window.innerHeight);
+  for (const direction of ['down', 'up', 'down', 'up'] as const) {
+    await page.evaluate((dir) => {
+      const doc = document.documentElement;
+      if (dir === 'down') window.scrollTo({ top: doc.scrollHeight, behavior: 'instant' });
+      else window.scrollTo({ top: 0, behavior: 'instant' });
+      void doc;
+    }, direction);
+    await page.waitForTimeout(120);
+    const rect = await box();
+    expect(rect.display, `nav stays visible scrolling ${direction}`).not.toBe('none');
+    expect(rect.y + rect.height, `nav stays at the bottom edge scrolling ${direction}`).toBeLessThanOrEqual(viewportHeight + 2);
+    expect(rect.height, 'nav keeps its full height while scrolling').toBeGreaterThanOrEqual(48);
+  }
+});

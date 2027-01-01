@@ -8,7 +8,7 @@ import { getProductStockForExactSku, type ProductStockRow } from '@/features/inv
 import { can } from '@/lib/auth/authorize';
 import type { SessionUser, StoreContext } from '@/lib/auth/session';
 
-export type SearchKind = 'phone' | 'order_code' | 'sku';
+export type SearchKind = 'phone' | 'order_code' | 'sku' | 'product';
 
 export type GlobalSearchResult = {
   query: string;
@@ -126,12 +126,89 @@ async function findProductsByExactSku(
 }
 
 /**
- * Global exact-match search for orders and products.
+ * Ceiling on how many product ids a name/partial match may hand to the stock
+ * read. Small on purpose: the search surface renders a handful of cards, and
+ * the stock read is sized by the id count, not by the catalogue.
+ */
+const MAX_PRODUCT_NAME_RESULTS = 8;
+
+/**
+ * Product-name/partial search — the fallback after the exact-SKU path misses.
  *
- * Priority: phone number -> order ID -> product SKU.
+ * One catalogue query with database-level filtering (`ILIKE` via Prisma's
+ * case-insensitive `contains`) across the product title, the base SKU and the
+ * active variant stock-item SKUs, with a hard LIMIT and deterministic
+ * ordering. No catalogue-wide read into memory, no second lookup per
+ * candidate: the ranking below reorders the already-limited id set in
+ * JavaScript (exact title first, then title prefix, then other title
+ * matches, then SKU-only matches) purely to make the ORDER deterministic,
+ * and `getProductStockForExactSku` does the authorized store-scoped stock
+ * read for exactly these ids.
+ *
+ * A query that contains BOTH a title fragment and a SKU fragment (or matches
+ * the same product through title and SKU) collapses naturally: the WHERE
+ * clause is one OR across columns of the same row, so each product appears
+ * once, and the id list is de-duplicated before the stock read.
+ */
+async function findProductsByTitleOrSku(
+  query: string,
+  storeScope: { stores: Array<{ id: string; name: string }>; storeId: string | null; storeTotalLabel: string },
+): Promise<ProductStockRow[]> {
+  const trimmed = query.trim();
+  if (trimmed.length < 2) return [];
+
+  const candidates = await prisma.product.findMany({
+    where: {
+      archivedAt: null,
+      // Same visibility rules as the exact-SKU path: inactive and archived
+      // products are never surfaced by search.
+      status: 'ACTIVE',
+      OR: [
+        { title: { contains: trimmed, mode: 'insensitive' } },
+        { baseSku: { contains: trimmed, mode: 'insensitive' } },
+        { stockItems: { some: { isActive: true, sku: { contains: trimmed, mode: 'insensitive' } } } },
+      ],
+    },
+    orderBy: [{ title: 'asc' }, { id: 'asc' }],
+    take: MAX_PRODUCT_NAME_RESULTS * 2,
+    select: { id: true, title: true, baseSku: true },
+  });
+  if (candidates.length === 0) return [];
+
+  const lowerQuery = trimmed.toLowerCase();
+  const scoreOf = (candidate: { title: string; baseSku: string }): number => {
+    const title = candidate.title.toLowerCase();
+    if (title === lowerQuery) return 0;
+    if (title.startsWith(lowerQuery)) return 1;
+    if (title.includes(lowerQuery)) return 2;
+    if (candidate.baseSku.toLowerCase().includes(lowerQuery)) return 3;
+    return 4;
+  };
+  candidates.sort(
+    (left, right) => scoreOf(left) - scoreOf(right) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id),
+  );
+  const productIds = [...new Set(candidates.slice(0, MAX_PRODUCT_NAME_RESULTS).map((candidate) => candidate.id))];
+
+  // The authorized, store-scoped stock read — identical shape to the
+  // exact-SKU result, so the result card renders identically. `includeValue:
+  // false` keeps money out of the search surface, as before.
+  return getProductStockForExactSku({
+    productIds,
+    storeId: storeScope.storeId,
+    stores: storeScope.stores,
+    storeTotalLabel: storeScope.storeTotalLabel,
+    includeValue: false,
+  });
+}
+
+/**
+ * Global search for orders and products.
+ *
+ * Priority: phone number -> order ID -> product SKU -> product name/partial.
  * Identifier prefixes determine which indexed lookup is attempted first.
- * If an earlier lookup returns no match, continue to the next applicable lookup.
- * No partial/substring/fuzzy matching and no broad scans.
+ * If an earlier lookup returns no match, continue to the next applicable
+ * lookup, so a phone number always gets its order lookup before anything
+ * else and never swaps it for a product-name search.
  */
 export async function searchGlobalExact(params: {
   query: string;
@@ -177,6 +254,7 @@ export async function searchGlobalExact(params: {
   }
 
   // Priority 3: product SKU (exact, any characters; unique indexes on stock_items.sku and products.baseSku).
+  // This is the fast point-lookup path and stays first among product lookups.
   if (params.canReadProducts) {
     attemptedKinds.push('sku');
     const products = await findProductsByExactSku(raw, params.storeScope);
@@ -185,9 +263,25 @@ export async function searchGlobalExact(params: {
     }
   }
 
-  // No match. Also try SKU when a phone/order-code-like query didn't match (priority/fallback rule).
-  // Phone/order-code branches above already fell through when no match was found; SKU was attempted last
-  // when applicable. Nothing else to do.
+  /*
+   * Priority 4: product name / partial title / partial SKU.
+   *
+   * Reached only when every exact lookup above missed. A phone-shaped query
+   * deliberately STOPS here: the caller asked for an order by number, the
+   * order lookup already ran first, and letting the digits loose on product
+   * titles would turn a mistyped phone number into a pile of irrelevant
+   * products instead of the "no order found" answer it is. Every other
+   * query falls through to the bounded name search.
+   */
+  if (params.canReadProducts && !isPhone && raw.trim().length >= 2) {
+    attemptedKinds.push('product');
+    const products = await findProductsByTitleOrSku(raw, params.storeScope);
+    if (products.length > 0) {
+      return { query: raw, matchedKind: 'product', attemptedKinds, orders: [], products };
+    }
+  }
+
+  // No match. The attemptedKinds list above records exactly what was tried.
   return { query: raw, matchedKind: null, attemptedKinds, orders: [], products: [] };
 }
 

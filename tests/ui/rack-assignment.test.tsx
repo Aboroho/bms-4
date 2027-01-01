@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -55,6 +56,17 @@ function renderIn(rows: PendingRackRow[], canRackIn = true) {
   return render(<RackPendingWorkspace task="IN" rows={rows} racks={racks} canRackIn={canRackIn} canRackOut />);
 }
 
+/**
+ * Pick a rack from the searchable combobox: open the popover, click the
+ * option. (`userEvent` needs a fresh instance per call in this file because
+ * some tests toggle fake timers.)
+ */
+async function pickRack(combobox: HTMLElement, rackNumber: number | RegExp) {
+  const user = userEvent.setup();
+  await user.click(combobox);
+  await user.click(await screen.findByRole('option', { name: rackNumber instanceof RegExp ? rackNumber : new RegExp(`^Rack ${rackNumber}`) }));
+}
+
 /** Records the element ids whose FLIP animation was started. */
 function spyOnAnimate() {
   const animated: Array<{ id: string; frames: Keyframe[] }> = [];
@@ -108,7 +120,7 @@ describe('completing an assignment', () => {
     renderIn([pendingRow()]);
 
     await act(async () => {
-      fireEvent.change(screen.getByLabelText('Rack'), { target: { value: 'rack-1' } });
+      await pickRack(screen.getByLabelText('Rack'), 1);
       fireEvent.click(screen.getByRole('button', { name: /Assign/ }));
     });
     await waitFor(() => expect(mocks.rackIn).toHaveBeenCalled());
@@ -191,7 +203,7 @@ describe('partial assignments', () => {
     });
     renderIn([pendingRow({ pendingIn: 4, version: 1 })]);
 
-    fireEvent.change(screen.getByLabelText('Rack'), { target: { value: 'rack-1' } });
+    await pickRack(screen.getByLabelText('Rack'), 1);
     fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '1' } });
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Assign/ })); });
 
@@ -221,21 +233,24 @@ describe('partial assignments', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { expanded: false }));
-    fireEvent.change(screen.getByLabelText('Source rack'), { target: { value: 'rack-1' } });
+    await pickRack(screen.getByLabelText('Source rack'), /Rack 1/);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Remove/ })); });
 
     await waitFor(() => expect(mocks.rackOut).toHaveBeenCalledWith(expect.objectContaining({
       expectedStockVersion: 7, expectedPendingVersion: 4,
     })));
     expect(document.querySelector('[data-pending-item="si-1"]')).not.toBeNull();
-    // 3 in the rack, 2 taken → 1 left in that rack.
-    const option = screen.getByRole('option', { name: /Rack 1 · 1/ });
-    expect(option).toBeInTheDocument();
+    // 3 in the rack, 2 taken → 1 left in that rack; the combobox lists the
+    // credited rack with its new quantity as the option hint.
+    const user = userEvent.setup();
+    await user.click(screen.getByLabelText('Source rack'));
+    expect(await screen.findByRole('option', { name: /Rack 1/ })).toBeInTheDocument();
+    expect(document.querySelector('[data-testid="rack-option-1"]')?.textContent).toContain('1 available');
   });
 
   it('still sends the optimistic versions and an idempotency key', async () => {
     renderIn([pendingRow({ pendingIn: 2, version: 9 })]);
-    fireEvent.change(screen.getByLabelText('Rack'), { target: { value: 'rack-2' } });
+    await pickRack(screen.getByLabelText('Rack'), 2);
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: /Assign/ })); });
     await waitFor(() => expect(mocks.rackIn).toHaveBeenCalledWith(expect.objectContaining({
       rackId: 'rack-2',
