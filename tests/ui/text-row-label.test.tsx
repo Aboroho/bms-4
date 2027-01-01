@@ -48,6 +48,44 @@ describe('TextRowLabelArtifact', () => {
     expect(rows[1].style.fontSize).toBe('14pt');
   });
 
+  it('renders three rows with per-row spacing in millimetres and collapses omitted rows', () => {
+    const withRow3: VariantLabelDocumentSettings = {
+      ...variantSettings,
+      row3: { ...DEFAULT_PRINTING_SETTINGS.variantLabel.row2, align: 'right', fontSizePt: 10 },
+      rowSpacing12Mm: 1.5,
+      rowSpacing23Mm: 3,
+    };
+    const { getByTestId } = render(
+      <TextRowLabelArtifact
+        label={{ id: 'v3', rows: ['TS-02 Black', 'Black', 'M'], gapsBefore: [0, 1.5, 3] }}
+        settings={withRow3}
+        rowFormats={[withRow3.row1, withRow3.row2, withRow3.row3]}
+        preview
+      />,
+    );
+    const rows = Array.from(getByTestId('text-row-label').querySelectorAll('[data-print-field="text-row"]')) as HTMLElement[];
+    expect(rows).toHaveLength(3);
+    expect(rows[0].style.marginTop).toBe('');
+    expect(rows[1].style.marginTop).toBe('1.5mm');
+    expect(rows[2].style.marginTop).toBe('3mm');
+    expect(rows[2].style.textAlign).toBe('right');
+  });
+
+  it('omitted optional rows reserve no space: the third row follows the first with the row-1 spacing', () => {
+    const { getByTestId } = render(
+      // Row 2 omitted → rows contain only [row1, row3]; row 3 rides the 1→2 gap.
+      <TextRowLabelArtifact
+        label={{ id: 'v2', rows: ['TS-02 Black', 'M'], gapsBefore: [0, 1.5] }}
+        settings={variantSettings}
+        rowFormats={[variantSettings.row1, variantSettings.row2, variantSettings.row2]}
+        preview
+      />,
+    );
+    const rows = Array.from(getByTestId('text-row-label').querySelectorAll('[data-print-field="text-row"]')) as HTMLElement[];
+    expect(rows).toHaveLength(2);
+    expect(rows[1].style.marginTop).toBe('1.5mm');
+  });
+
   it('keeps preview and print output identical apart from the preview outline', () => {
     const previewRender = render(
       <TextRowLabelArtifact label={{ id: 'a', rows: ['RACK-3'] }} settings={rackSettings} rowFormats={[rackSettings.row]} preview />,

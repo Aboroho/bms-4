@@ -143,7 +143,7 @@ export function RackLabelPanel({
   );
 }
 
-/** Variant label configuration: label + two independently formatted rows + sheet layout. */
+/** Variant label configuration: label + three independently formatted rows + spacing + sheet layout. */
 export function VariantLabelPanel({
   settings: s,
   onChange,
@@ -157,16 +157,28 @@ export function VariantLabelPanel({
         <LabelSheetControls prefix="variant-label" value={s} onChange={onChange} />
       </SettingsGroupItem>
 
-      <SettingsGroupItem value="rows" title="Row 1 and Row 2 text" description="Two stacked rows, each formatted independently.">
+      <SettingsGroupItem value="rows" title="Row formatting" description="Three stacked rows, each formatted independently. Rows 2 and 3 are optional on the printing page — an empty row prints nothing and takes no space.">
         <div className="space-y-5">
           <div className="space-y-3">
             <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Row 1 (top)</p>
             <TextRowFormatControls prefix="variant-label-row1" value={s.row1} onChange={(patch) => onChange({ row1: { ...s.row1, ...patch } })} />
           </div>
           <div className="space-y-3 border-t pt-4">
-            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Row 2 (bottom)</p>
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Row 2 (optional)</p>
             <TextRowFormatControls prefix="variant-label-row2" value={s.row2} onChange={(patch) => onChange({ row2: { ...s.row2, ...patch } })} />
           </div>
+          <div className="space-y-3 border-t pt-4">
+            <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Row 3 (optional)</p>
+            <TextRowFormatControls prefix="variant-label-row3" value={s.row3} onChange={(patch) => onChange({ row3: { ...s.row3, ...patch } })} />
+          </div>
+        </div>
+      </SettingsGroupItem>
+
+      <SettingsGroupItem value="spacing" title="Row spacing" description="Vertical space between the printed rows, in millimetres. Empty optional rows leave no gap — the rows below close up.">
+        <div className="space-y-4">
+          <NumberControl id="variant-label-spacing-12" label="Space between Row 1 and Row 2" value={s.rowSpacing12Mm} onChange={(v) => onChange({ rowSpacing12Mm: v })} min={0} max={20} step={0.5} suffix="mm" />
+          <NumberControl id="variant-label-spacing-23" label="Space between Row 2 and Row 3" value={s.rowSpacing23Mm} onChange={(v) => onChange({ rowSpacing23Mm: v })} min={0} max={20} step={0.5} suffix="mm" />
+          <p className="text-xs text-muted-foreground">If Row 2 is not used, Row 3 follows Row 1 with the Row 1 → Row 2 spacing.</p>
         </div>
       </SettingsGroupItem>
 
