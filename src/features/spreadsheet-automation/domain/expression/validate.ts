@@ -175,6 +175,11 @@ function validateVariablePath(path: string, scope: TemplateScope, state: WalkSta
   if (scope.rootFields.has(path)) return [];
   // A bare path that looks like it wants a collection entry without a loop.
   for (const collectionPath of Object.keys(scope.collections)) {
+    if (path === collectionPath) {
+      return [
+        { message: `"${path}" is a list — iterate it with {{#each ${path} as item}} … {{/each}}.` },
+      ];
+    }
     if (path.startsWith(`${collectionPath}.`)) {
       return [
         { message: `"${path}" addresses one list entry — wrap it in {{#each ${collectionPath} as item}} … {{/each}}.` },

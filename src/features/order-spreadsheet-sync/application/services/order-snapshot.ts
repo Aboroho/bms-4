@@ -117,7 +117,8 @@ const CHANNEL_LABELS: Record<string, string> = {
   OTHER: 'Other',
 };
 
-function moneyNumber(value: unknown): number {
+/** Numeric money value for template contexts (engine-compatible number). */
+export function moneyNumber(value: unknown): number {
   return dec(value as Parameters<typeof dec>[0]).toNumber();
 }
 

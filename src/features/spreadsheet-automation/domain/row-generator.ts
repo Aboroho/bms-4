@@ -18,7 +18,7 @@ import { canonicalTemplates } from './worksheet-config';
 import { parseCellTemplate } from './expression/template-parser';
 import { Evaluator, stringify, type EvaluationContext, type LoopScope } from './expression/evaluate';
 import type { CellValue } from '@/features/integrations/domain/service-contracts';
-import type { SpreadsheetModuleAdapter, SpreadsheetModuleContext } from './adapter';
+import { toEvaluationContext, type SpreadsheetModuleAdapter, type SpreadsheetModuleContext } from './adapter';
 
 export type GeneratedRow = {
   /** Stable identity written to the hidden key column. */
@@ -49,6 +49,8 @@ export function generateWorksheetRows(
   const rows: GeneratedRow[] = [];
   const warnings: string[] = [];
   const parseCache = new Map<string, ReturnType<typeof parseCellTemplate>>();
+  // Collections merged into the record once; every row evaluation shares it.
+  const baseRecord = toEvaluationContext(context).record;
 
   const parseTemplate = (template: string): ReturnType<typeof parseCellTemplate> => {
     let parsed = parseCache.get(template);
@@ -122,7 +124,7 @@ export function generateWorksheetRows(
   for (const template of templates) {
     if (template.source.kind === 'record') {
       if (rows.length >= MAX_GENERATED_ROWS_PER_RECORD) return { ok: false, error: ROWS_FULL_ERROR };
-      const cells = renderCells(template.mappings, { record: context.record, scopes: [] });
+      const cells = renderCells(template.mappings, { record: baseRecord, scopes: [] });
       if ('error' in cells) return { ok: false, error: cells.error };
       rows.push({
         key: generatedRowKey({ sourceRecordId: recordId, templateId: template.id, scope: { kind: 'record' } }),
@@ -152,7 +154,7 @@ export function generateWorksheetRows(
         first: itemIndex === 0,
         last: itemIndex === items.length - 1,
       };
-      const itemContext: EvaluationContext = { record: context.record, scopes: [scope] };
+      const itemContext: EvaluationContext = { record: baseRecord, scopes: [scope] };
 
       let unitCount = 1;
       if (usesUnits) {
@@ -165,7 +167,7 @@ export function generateWorksheetRows(
         if (rows.length >= MAX_GENERATED_ROWS_PER_RECORD) return { ok: false, error: ROWS_FULL_ERROR };
         const rowContext: EvaluationContext = usesUnits
           ? {
-              record: context.record,
+              record: baseRecord,
               scopes: [
                 scope,
                 { alias: 'unit', fields: {}, index: unitIndex, first: unitIndex === 0, last: unitIndex === unitCount - 1 },

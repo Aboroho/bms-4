@@ -187,6 +187,10 @@ export class Evaluator {
         }
         case 'each': {
           const items = this.resolveCollection(node.collectionPath, context);
+          // A body written as `{{item.sku}}\n` (newline inside the block) is
+          // the idiomatic line-per-entry form; the dangling newline after the
+          // LAST entry is chomped so the cell does not end with an empty line.
+          const shouldChomp = bodyEndsWithNewline(node.body);
           items.forEach((item, index) => {
             this.charge();
             const scope: LoopScope = {
@@ -199,6 +203,7 @@ export class Evaluator {
             const next: EvaluationContext = { record: context.record, scopes: [...context.scopes, scope] };
             rendered += stringify(this.evaluateBody(node.body, next));
           });
+          if (shouldChomp) rendered = rendered.replace(/\n$/, '');
           break;
         }
         case 'if': {
@@ -301,6 +306,12 @@ function valuesEqual(left: SpreadsheetValue | SpreadsheetValue[], right: Spreads
 }
 
 /** The single canonical stringification used by every rendered cell. */
+/** True when the block body's last text node ends with a newline. */
+function bodyEndsWithNewline(body: readonly BodyNode[]): boolean {
+  const last = body[body.length - 1];
+  return Boolean(last && last.kind === 'text' && last.value.endsWith('\n'));
+}
+
 export function stringify(value: SpreadsheetValue | SpreadsheetValue[] | null | undefined): string {
   if (value === null || value === undefined) return '';
   if (Array.isArray(value)) return value.length === 0 ? '' : value.map((v) => stringify(v)).join('\n');

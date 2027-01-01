@@ -16,6 +16,7 @@
 
 import type { CellValue } from '@/features/integrations/domain/service-contracts';
 import type { SpreadsheetValue } from './expression/functions';
+import type { EvaluationContext } from './expression/evaluate';
 
 export type SpreadsheetModuleFieldType = 'text' | 'number' | 'money' | 'date' | 'datetime' | 'boolean';
 
@@ -129,4 +130,18 @@ export function templateScopeForAdapter(adapter: SpreadsheetModuleAdapter): {
   for (const collection of adapter.collections) registerCollection(collection);
 
   return { rootFields, collections, aliases };
+}
+
+/**
+ * Adapts a module context into the engine's runtime evaluation context: the
+ * module's collections ride into the record under the engine's internal
+ * `__collection:<path>` keys, where the evaluator's `{{#each}}` finds them.
+ * The mapping is additive — module fields never collide with internal keys.
+ */
+export function toEvaluationContext(moduleContext: SpreadsheetModuleContext): EvaluationContext {
+  const record: Record<string, SpreadsheetValue> = { ...moduleContext.record };
+  for (const [path, entries] of Object.entries(moduleContext.collections)) {
+    record[`__collection:${path}`] = entries as unknown as SpreadsheetValue;
+  }
+  return { record, scopes: [] };
 }
