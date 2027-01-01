@@ -2,7 +2,7 @@
  * Rack label content rules.
  *
  * The printing settings decide how a rack label LOOKS; this module decides
- * what it SAYS: exactly `RACK-` followed by the rack's actual number, nothing
+ * what it SAYS: exactly `R-` followed by the rack's actual number, nothing
  * else. Selection helpers keep big, multi-page selections duplicate-free and
  * deterministic regardless of the order the user clicked them.
  */
@@ -10,9 +10,9 @@
 /** Maximum racks one Select All may resolve, so a selection stays a small payload. */
 export const MAX_RACK_LABEL_SELECTION = 5000;
 
-/** The full printed content of a rack label — exactly the rack number. */
+/** The full printed content of a rack label — exactly `R-<number>`. */
 export function rackLabelContent(number: number): string {
-  return `RACK-${number}`;
+  return `R-${number}`;
 }
 
 export type RackSelectionEntry = { id: string; number: number };

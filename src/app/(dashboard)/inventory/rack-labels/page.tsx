@@ -32,7 +32,7 @@ export default async function RackLabelsPage() {
     <div className="space-y-5">
       <PageHeader
         title="Rack labels"
-        description="Select racks from every store you can view, choose how many sheets to fill, and print one RACK-number label per rack."
+        description="Select racks from every store you can view, choose how many sheets to fill, and print one R-number label per rack."
         breadcrumbs={[{ label: 'Inventory' }, { label: 'Racks', href: '/inventory/racks' }, { label: 'Rack labels' }]}
       />
       <SectionTabs

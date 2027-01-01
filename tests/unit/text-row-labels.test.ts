@@ -101,10 +101,10 @@ describe('generic text-row formatting settings', () => {
 });
 
 describe('rack label content', () => {
-  it('prints exactly RACK- plus the actual rack number', () => {
-    expect(rackLabelContent(7)).toBe('RACK-7');
-    expect(rackLabelContent(0)).toBe('RACK-0');
-    expect(rackLabelContent(1234)).toBe('RACK-1234');
+  it('prints exactly R- plus the actual rack number', () => {
+    expect(rackLabelContent(7)).toBe('R-7');
+    expect(rackLabelContent(0)).toBe('R-0');
+    expect(rackLabelContent(1234)).toBe('R-1234');
   });
 
   it('selects across the whole matching set without duplicates', () => {
