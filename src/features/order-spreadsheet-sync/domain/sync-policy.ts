@@ -77,6 +77,9 @@ export function classifySyncError(error: unknown): ClassifiedSyncError {
   if (domainCode === 'PICKER_REAUTHORIZATION_REQUIRED') {
     return { kind: 'ATTENTION', code: domainCode, message: 'The Google connection needs reauthorization before it can be used for spreadsheet sync.' };
   }
+  if (domainCode === 'ENGINE_LAYOUT_DRIFT') {
+    return { kind: 'RETRYABLE', code: domainCode, message: 'The worksheet layout changed while rows were being written; it will be re-planned on retry.' };
+  }
   if (error instanceof TypeError || NETWORK_HINT.test(rawMessage ?? '')) {
     return { kind: 'RETRYABLE', code: 'NETWORK', message: 'A network error interrupted the Google Sheets request; it will retry with backoff.' };
   }
@@ -122,5 +125,33 @@ export function duplicateOrderCodeConflict(currentCode: string): ClassifiedSyncE
     kind: 'CONFLICT',
     code: 'DUPLICATE_ORDER_CODE',
     message: `Order code ${currentCode} appears in more than one spreadsheet row. BMS changed nothing \u2014 remove the duplicate rows in Google Sheets, then retry.`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Engine-managed destinations (row generation + hidden key column)
+// ---------------------------------------------------------------------------
+
+export function engineConfigInvalid(message: string): ClassifiedSyncError {
+  return { kind: 'PERMANENT', code: 'INVALID_ROW_CONFIG', message };
+}
+
+export function engineGenerationFailed(message: string): ClassifiedSyncError {
+  return { kind: 'PERMANENT', code: 'GENERATION_FAILED', message };
+}
+
+export function unownedMatchingRowConflict(rowNumber: number): ClassifiedSyncError {
+  return {
+    kind: 'CONFLICT',
+    code: 'UNOWNED_MATCHING_ROW',
+    message: `Row ${rowNumber} shows this order\u2019s data but is not managed by the automation. BMS changed nothing \u2014 move or remove that row in Google Sheets, then retry.`,
+  };
+}
+
+export function duplicateOwnedKeyConflict(rowNumber: number): ClassifiedSyncError {
+  return {
+    kind: 'CONFLICT',
+    code: 'DUPLICATE_OWNED_ROW',
+    message: `Row ${rowNumber} repeats the identity of another automation-managed row. BMS changed nothing \u2014 remove one of the duplicated rows in Google Sheets, then retry.`,
   };
 }

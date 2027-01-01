@@ -254,3 +254,11 @@ export async function loadOrderSnapshot(
     updatedAt,
   };
 }
+
+/** Loads the raw order aggregate (the engine context needs the line items). */
+export async function loadOrderAggregate(
+  client: SnapshotClient,
+  orderId: string,
+): Promise<OrderSnapshotAggregate | null> {
+  return client.order.findUnique({ where: { id: orderId }, select: ORDER_SNAPSHOT_SELECT });
+}

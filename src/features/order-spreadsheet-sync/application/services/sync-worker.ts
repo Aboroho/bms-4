@@ -10,9 +10,10 @@ import {
   type SpreadsheetService,
 } from '@/features/integrations/server';
 import { columnIndexToLetter, sortMappings, type SpreadsheetColumnMapping } from '../../domain/mapping-policy';
-import { classifySyncError, retryDelaySeconds, type ClassifiedSyncError } from '../../domain/sync-policy';
+import { classifySyncError, engineConfigInvalid, retryDelaySeconds, type ClassifiedSyncError } from '../../domain/sync-policy';
+import { loadOrderAggregate, loadOrderSnapshot, type LoadedOrderSnapshot } from './order-snapshot';
+import { syncDestinationWithEngine, parseEngineRowGeneration } from './engine-sync';
 import { validateTemplate } from '../../domain/template-parser';
-import { loadOrderSnapshot, type LoadedOrderSnapshot } from './order-snapshot';
 import { buildAppendRow, buildMappedCells, locateOrderRow } from './spreadsheet-upsert';
 
 /**
@@ -74,9 +75,14 @@ type DestinationRow = {
   spreadsheetTitle: string | null;
   worksheetId: number;
   worksheetTitle: string;
+  headerRow: number;
   dataStartRow: number;
   matchingColumnIndex: number;
   mappings: SpreadsheetColumnMapping[];
+  /** Null = legacy one-row-per-order mode; set = engine-managed destination. */
+  keyColumnIndex: number | null;
+  /** Persisted engine row-generation configuration (raw JSON). */
+  rowGeneration: Prisma.JsonValue | null;
   configVersion: number;
   storeId: string;
 };
@@ -227,9 +233,12 @@ async function loadEnabledDestinations(storeId: string, scopeKey: string): Promi
       spreadsheetTitle: true,
       worksheetId: true,
       worksheetTitle: true,
+      headerRow: true,
       dataStartRow: true,
       matchingColumnIndex: true,
       mappings: true,
+      keyColumnIndex: true,
+      rowGeneration: true,
       configVersion: true,
       profile: { select: { storeId: true } },
     },
@@ -241,9 +250,12 @@ async function loadEnabledDestinations(storeId: string, scopeKey: string): Promi
     spreadsheetTitle: row.spreadsheetTitle,
     worksheetId: row.worksheetId,
     worksheetTitle: row.worksheetTitle,
+    headerRow: row.headerRow,
     dataStartRow: row.dataStartRow,
     matchingColumnIndex: row.matchingColumnIndex,
     mappings: parseMappings(row.mappings) ?? [],
+    keyColumnIndex: row.keyColumnIndex,
+    rowGeneration: row.rowGeneration,
     configVersion: row.configVersion,
     storeId: row.profile.storeId,
   }));
@@ -270,6 +282,19 @@ async function loadEnabledDestinations(storeId: string, scopeKey: string): Promi
  * deadlocking (keys are always acquired in sorted order anyway).
  */
 type DestinationLockHandle = { keys: string[]; release: () => Promise<void> };
+
+/**
+ * Engine-managed destinations coordinate STRUCTURAL worksheet changes
+ * (insert/delete rows) with a worksheet-level lock, so two orders syncing
+ * the same worksheet can never interleave their inserts.
+ */
+function worksheetLockKey(destination: DestinationRow): string {
+  return `bms-sheet-sync-ws:${destination.connectionId}:${destination.spreadsheetId}:${destination.worksheetId}`;
+}
+
+function isEngineDestination(destination: DestinationRow): boolean {
+  return destination.keyColumnIndex !== null;
+}
 
 function destinationLockKey(orderId: string, destinationId: string): string {
   return `bms-sheet-sync:${orderId}:${destinationId}`;
@@ -571,8 +596,13 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
     // the missing locks before touching any spreadsheet; if one is contended,
     // defer the whole lease instead of ever processing an unlocked destination.
     const covered = locks;
-    const uncoveredKeys = destinations
-      .map((destination) => destinationLockKey(lease.orderId, destination.id))
+    const uncoveredKeys = [
+      // Destination keys not held from claim time, plus a worksheet key for
+      // every engine-managed destination of this lease (structural changes
+      // to one worksheet serialize across orders, scopes, and workers).
+      ...destinations.map((destination) => destinationLockKey(lease.orderId, destination.id)),
+      ...destinations.filter(isEngineDestination).map(worksheetLockKey),
+    ]
       .filter((key) => !covered.keys.includes(key))
       .sort();
     if (uncoveredKeys.length > 0 && lockClient) {
@@ -702,18 +732,65 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
       }
       if (resolvable.length === 0) continue;
 
+      // Engine-managed destinations (keyColumnIndex set) run the row
+      // generation + reconciliation engine instead of the one-row-per-order
+      // append/update path. The legacy path below is untouched.
+      const engineResolvable = resolvable.filter((entry) => isEngineDestination(entry.destination));
+      const legacyResolvable = resolvable.filter((entry) => !isEngineDestination(entry.destination));
+
+      if (engineResolvable.length > 0) {
+        // One aggregate load per lease covers every engine destination; the
+        // order was already verified to exist (snapshot loaded above).
+        const aggregate = await loadOrderAggregate(prisma, lease.orderId).catch(() => null);
+        for (const { destination, title } of engineResolvable) {
+          if (!aggregate) continue;
+          const rowGeneration = parseEngineRowGeneration(destination.rowGeneration);
+          if (!rowGeneration) {
+            await failDestination(
+              destination,
+              engineConfigInvalid('The saved row configuration is incomplete. Edit the destination to fix it.'),
+              'UPDATE',
+            );
+            continue;
+          }
+          const outcome = await syncDestinationWithEngine({
+            service,
+            spreadsheetId: first.spreadsheetId,
+            destination: {
+              worksheetId: destination.worksheetId,
+              worksheetTitle: title,
+              headerRow: destination.headerRow,
+              dataStartRow: destination.dataStartRow,
+              matchingColumnIndex: destination.matchingColumnIndex,
+              keyColumnIndex: destination.keyColumnIndex!,
+              rowGeneration,
+            },
+            aggregate,
+          }).catch((error: unknown) => ({ ok: false as const, kind: 'PERMANENT' as const, error: classifySyncError(error) }));
+          if (outcome.ok) {
+            await recordStateSuccess(destination, snapshot, lease);
+            outcomes.set(destination.id, { destinationId: destination.id, status: 'SUCCESS', operation: outcome.operation });
+            await recordLog({ destination, snapshot, outcome: 'SUCCESS', operation: outcome.operation, attempts: lease.attempts });
+          } else {
+            await failDestination(destination, outcome.error, outcome.error.kind === 'CONFLICT' ? 'CONFLICT' : 'UPDATE');
+          }
+        }
+      }
+
       let matchingResults;
       try {
-        matchingResults = await service.readRanges({
-          spreadsheetId: first.spreadsheetId,
-          ranges: resolvable.map(
-            ({ destination, title }) =>
-              `'${title.replace(/'/g, "''")}'!${columnIndexToLetter(destination.matchingColumnIndex)}${destination.dataStartRow}:${columnIndexToLetter(destination.matchingColumnIndex)}`,
-          ),
-        });
+        matchingResults = legacyResolvable.length
+          ? await service.readRanges({
+              spreadsheetId: first.spreadsheetId,
+              ranges: legacyResolvable.map(
+                ({ destination, title }) =>
+                  `'${title.replace(/'/g, "''")}'!${columnIndexToLetter(destination.matchingColumnIndex)}${destination.dataStartRow}:${columnIndexToLetter(destination.matchingColumnIndex)}`,
+              ),
+            })
+          : [];
       } catch (error) {
         const classified = classifySyncError(error);
-        for (const { destination } of resolvable) await failDestination(destination, classified, 'UPDATE');
+        for (const { destination } of legacyResolvable) await failDestination(destination, classified, 'UPDATE');
         continue;
       }
 
@@ -725,8 +802,8 @@ export async function processOrderSpreadsheetOutbox(options: ProcessOutboxOption
       // calls make every outcome exact: successes stay recorded, only the
       // failed destination is retried. Bounded by the destinations per
       // order, like the per-mutation appends already were.
-      for (let i = 0; i < resolvable.length; i += 1) {
-        const { destination, title } = resolvable[i]!;
+      for (let i = 0; i < legacyResolvable.length; i += 1) {
+        const { destination, title } = legacyResolvable[i]!;
         const state = stateByDestination.get(destination.id);
         const location = locateOrderRow({
           matchingColumnValues: matchingResults[i]?.values ?? [],
