@@ -489,7 +489,8 @@ export function SpreadsheetSyncDialog(props: {
                   {data.destinations.length === 0 ? (
                     <p className="rounded-lg border border-dashed p-4 text-center text-sm text-muted-foreground">
                       No worksheets configured yet. Add a destination, pick a workbook and worksheet under your
-                      Sheets connection, then map the columns you want filled.
+                      Sheets connection, then map the columns you want filled — or switch to one-row-per-item and
+                      other row layouts. The <strong>Guide</strong> walks you through it.
                     </p>
                   ) : (
                     data.destinations.map((destination, index, all) => {
