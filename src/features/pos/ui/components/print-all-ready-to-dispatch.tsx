@@ -103,7 +103,8 @@ export function PrintAllReadyToDispatch({
     try {
       // 1) The complete eligible set, in one deterministic order.
       const ids: string[] = [];
-      let cursor: { createdAt: string; id: string } | null = null;
+      // The cursor carries all three canonical ordering fields.
+      let cursor: { createdAt: string; orderDate: string; id: string } | null = null;
       for (;;) {
         const response = await listPrintAllReadyToDispatchIdsAction({ storeId, cursor, limit: ID_PAGE_LIMIT });
         if (requestRef.current !== requestId) return;
@@ -112,7 +113,7 @@ export function PrintAllReadyToDispatch({
           return;
         }
         ids.push(...response.data.ids);
-        cursor = response.data.nextCursor as { createdAt: string; id: string } | null;
+        cursor = response.data.nextCursor as { createdAt: string; orderDate: string; id: string } | null;
         if (!cursor) break;
       }
       setOrderedIds(ids);

@@ -13,6 +13,7 @@ import {
   countReadyToDispatchPrintable,
   listReadyToDispatchPrintableIds,
   loadCourierInvoicePrintRows,
+  orderCourierLabelPrintIds,
   searchCourierInvoiceOrders,
 } from '@/features/pos/application/queries/courier-invoice';
 import { getPrintDocumentSettings } from '@/features/pos/application/queries';
@@ -114,11 +115,27 @@ const courierInvoicePrintBatchSchema = z.object({
   storeId: z.string().trim().min(1).max(191),
 });
 
+// The whole print job has no size cap (batches stay capped at 25); the
+// sequence resolution validates the complete selection in one server sweep.
+const courierInvoiceSequenceSchema = z.object({
+  orderIds: z.array(z.string().trim().min(1).max(191)).min(1),
+  storeId: z.string().trim().min(1).max(191),
+});
+
 export const loadCourierInvoicePrintBatchAction = storeAction({ permissions: ['orders.view', 'invoices.print'], schema: courierInvoicePrintBatchSchema, module: 'orders', action: 'COURIER_INVOICE_BULK_PRINT', entityType: 'Order' },
   async ({ input, user }) => {
     const courierLabel = await getPrintDocumentSettings('courier-label');
     return loadCourierInvoicePrintRows(input.orderIds, user, courierLabel.brandName, input.storeId);
   },
+);
+
+/**
+ * Resolves the complete selected print set into the canonical order sequence
+ * before any print batch is loaded: the returned id list is the print job's
+ * sequence, independent of checkbox order or search-result display order.
+ */
+export const orderCourierLabelPrintIdsAction = storeAction({ permissions: ['orders.view', 'invoices.print'], schema: courierInvoiceSequenceSchema, module: 'orders', action: 'COURIER_INVOICE_PRINT_SEQUENCE', entityType: 'Order' },
+  async ({ input, user }) => orderCourierLabelPrintIds(input.orderIds, user, input.storeId),
 );
 
 const printAllStoreSchema = z.object({ storeId: z.string().trim().min(1).max(191) });
@@ -133,7 +150,7 @@ export const printAllReadyToDispatchSummaryAction = storeAction({ permissions: [
 );
 
 const printAllIdPageSchema = printAllStoreSchema.extend({
-  cursor: z.object({ createdAt: z.string().min(1), id: z.string().min(1) }).nullish(),
+  cursor: z.object({ createdAt: z.string().min(1), orderDate: z.string().min(1), id: z.string().min(1) }).nullish(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
 });
 
@@ -145,7 +162,7 @@ const printAllIdPageSchema = printAllStoreSchema.extend({
  */
 export const listPrintAllReadyToDispatchIdsAction = storeAction({ permissions: ['orders.view', 'invoices.print'], schema: printAllIdPageSchema, module: 'orders', action: 'COURIER_LABEL_PRINT_ALL_IDS', entityType: 'Order' },
   async ({ input, user }) => listReadyToDispatchPrintableIds(user, input.storeId, {
-    cursor: input.cursor ? { createdAt: new Date(input.cursor.createdAt), id: input.cursor.id } : undefined,
+    cursor: input.cursor ? { createdAt: new Date(input.cursor.createdAt), orderDate: new Date(input.cursor.orderDate), id: input.cursor.id } : undefined,
     limit: input.limit,
   }),
 );

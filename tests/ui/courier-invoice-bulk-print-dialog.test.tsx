@@ -8,6 +8,9 @@ import { DEFAULT_PRINTING_SETTINGS } from '@/features/pos/shared';
 vi.mock('@/features/pos/server/actions', () => ({
   searchCourierInvoiceOrdersAction: vi.fn(),
   loadCourierInvoicePrintBatchAction: vi.fn(),
+  // Default: the server resolves the selection to the canonical sequence —
+  // the identity order here keeps the existing tests focused on selection UX.
+  orderCourierLabelPrintIdsAction: vi.fn(async (input: { orderIds: string[] }) => ({ ok: true, data: [...input.orderIds] })),
 }));
 
 const order = (id: string, code: string) => ({

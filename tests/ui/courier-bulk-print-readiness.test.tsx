@@ -48,6 +48,9 @@ const loadCourierInvoicePrintBatchAction = vi.fn();
 vi.mock('@/features/pos/server/actions', () => ({
   searchCourierInvoiceOrdersAction: (input: unknown) => searchCourierInvoiceOrdersAction(input),
   loadCourierInvoicePrintBatchAction: (input: unknown) => loadCourierInvoicePrintBatchAction(input),
+  // The server resolves the selection into the canonical sequence; these
+  // tests pin the readiness UX, so the identity order keeps them stable.
+  orderCourierLabelPrintIdsAction: async (input: { orderIds: string[] }) => ({ ok: true, data: [...input.orderIds] }),
 }));
 
 function printRow(id: string): CourierInvoicePrintRow {

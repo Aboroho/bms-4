@@ -9,6 +9,7 @@ import type { CourierLabelItem } from '@/features/pos/domain/courier-label-layou
 import { hasStoreAccess } from '@/lib/auth/authorize';
 import { assignedStoreIds } from '@/lib/auth/session';
 import { type SessionUser } from '@/lib/auth/session';
+import { ORDER_SEQUENCE_ORDER_BY, orderSequenceCursorWhere } from '@/features/orders/domain/order-sequence';
 
 const COURIER_LABEL_PAGE_SIZE = 20;
 const COURIER_LABEL_SELECTION_STATUSES = ['READY_TO_DISPATCH', 'PACKAGED'] as const;
@@ -256,8 +257,53 @@ export async function loadCourierInvoicePrintRows(
   return orders.map((order) => toPrintRow(order, brandName));
 }
 
-/** Deterministic cursor for the Print-all sweep (`createdAt asc, id asc`). */
-export type PrintAllCursor = { createdAt: Date; id: string };
+/**
+ * Resolves the complete selected set of a bulk courier-label print job into
+ * the canonical order sequence (createdAt asc, orderDate asc, id asc) on the
+ * server, so the printed output never depends on the order in which
+ * checkboxes were ticked or search results happened to be displayed.
+ *
+ * The whole selection is validated against the same store and print
+ * eligibility rules the per-batch loader enforces (exact store scope,
+ * printable status, non-cancelled order, active non-cancelled consignment
+ * with a non-empty consignment id) — one ineligible order fails the whole
+ * job with the same `COURIER_LABEL_ORDERS_CHANGED` signal, preserving the
+ * established no-partial-print behavior. There is deliberately no selection
+ * size cap here; the per-batch loading cap is a separate, unchanged rule.
+ */
+export async function orderCourierLabelPrintIds(
+  orderIds: string[],
+  user: SessionUser,
+  storeId: string,
+): Promise<string[]> {
+  if (orderIds.length === 0 || new Set(orderIds).size !== orderIds.length) {
+    throw new ValidationError('Select unique orders for the courier-label print job.');
+  }
+  if (!storeId) {
+    throw new ValidationError('Select one store for the courier-label print job.');
+  }
+  const storeCondition = accessibleStoreWhere(user, storeId);
+  const rows = await prisma.order.findMany({
+    where: {
+      AND: [
+        { id: { in: orderIds } },
+        { status: { in: [...PRINTABLE_STATUSES] } },
+        { cancelledAt: null },
+        printableConsignmentWhere(),
+        ...(storeCondition ? [storeCondition] : []),
+      ],
+    },
+    select: { id: true },
+    orderBy: ORDER_SEQUENCE_ORDER_BY,
+  });
+  if (rows.length !== orderIds.length) {
+    throw new DomainError('One or more selected orders are no longer eligible for courier-label printing or belong to a different store. Return to the selection and refresh the list.', 'COURIER_LABEL_ORDERS_CHANGED');
+  }
+  return rows.map((row) => row.id);
+}
+
+/** Deterministic cursor for the Print-all sweep (canonical order sequence). */
+export type PrintAllCursor = { createdAt: Date; orderDate: Date; id: string };
 
 /**
  * Print-all eligibility bookkeeping for one store: every READY_TO_DISPATCH
@@ -285,9 +331,11 @@ export async function countReadyToDispatchPrintable(
 
 /**
  * One deterministic page of the complete Print-all eligible set. Callers walk
- * the cursor to exhaustion; the order of ids is stable (`createdAt asc, id
- * asc`) no matter how the batches are loaded concurrently, and `limit` bounds
- * each request so large queues never load into memory at once.
+ * the cursor to exhaustion; the order of ids is the canonical order sequence
+ * (`createdAt asc, orderDate asc, id asc`) no matter how the batches are
+ * loaded concurrently, and `limit` bounds each request so large queues never
+ * load into memory at once. The cursor carries all three ordering fields, so
+ * pagination neither repeats nor skips orders when timestamps are equal.
  */
 export async function listReadyToDispatchPrintableIds(
   user: SessionUser,
@@ -304,24 +352,17 @@ export async function listReadyToDispatchPrintableIds(
         { cancelledAt: null },
         printableConsignmentWhere(),
         ...(storeCondition ? [storeCondition] : []),
-        ...(cursor
-          ? [{
-              OR: [
-                { createdAt: { gt: cursor.createdAt } },
-                { createdAt: cursor.createdAt, id: { gt: cursor.id } },
-              ],
-            } satisfies Prisma.OrderWhereInput]
-          : []),
+        ...(cursor ? [orderSequenceCursorWhere(cursor) satisfies Prisma.OrderWhereInput] : []),
       ],
     },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-    select: { id: true, createdAt: true },
+    orderBy: ORDER_SEQUENCE_ORDER_BY,
+    select: { id: true, createdAt: true, orderDate: true },
     take: limit,
   });
   const last = rows.at(-1);
   return {
     ids: rows.map((row) => row.id),
-    nextCursor: rows.length === limit && last ? { createdAt: last.createdAt, id: last.id } : null,
+    nextCursor: rows.length === limit && last ? { createdAt: last.createdAt, orderDate: last.orderDate, id: last.id } : null,
   };
 }
 
