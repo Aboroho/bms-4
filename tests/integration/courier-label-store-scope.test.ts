@@ -185,23 +185,23 @@ describe('Print all server-side selection (Ready to dispatch)', () => {
     await expect(countReadyToDispatchPrintable(multiStoreClerk, storeB)).resolves.toEqual({ eligible: 1, excluded: 0 });
   });
 
-  it('lists the complete eligible set in one deterministic order across bounded pages', async () => {
+  it('lists the complete eligible set in one deterministic canonical order across bounded pages', async () => {
     const first = await makeOrder(storeA);
     const second = await makeOrder(storeA);
     const third = await makeOrder(storeA);
     await makeOrder(storeA, 'no-consignment');
     await makeOrder(storeB);
-    // Same timestamp forces the stable `id asc` tiebreak.
+    // Identical createdAt AND orderDate force the stable `id asc` tiebreak.
     const sameTime = new Date('2026-12-01T00:00:00.000Z');
     await prisma.order.updateMany({
       where: { id: { in: [first, second, third] } },
-      data: { createdAt: sameTime },
+      data: { createdAt: sameTime, orderDate: sameTime },
     });
     const expected = [first, second, third].sort();
 
     // Walk with tiny pages: order is deterministic under any batching.
     const collected: string[] = [];
-    let cursor: { createdAt: Date; id: string } | null = null;
+    let cursor: { createdAt: Date; orderDate: Date; id: string } | null = null;
     let pages = 0;
     do {
       const page = await listReadyToDispatchPrintableIds(multiStoreClerk, storeA, { cursor: cursor ?? undefined, limit: 2 });

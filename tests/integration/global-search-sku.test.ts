@@ -600,4 +600,73 @@ describe('product name search (exact title, partial title, partial SKU)', () => 
     expect(result.attemptedKinds).not.toContain('product');
     expect(result.attemptedKinds).not.toContain('sku');
   });
+
+  it('ranks BEFORE limiting: an alphabetical flood of SKU-only matches cannot push out a title match', async () => {
+    // 20 products whose titles start with "AAA" and whose variant SKUs contain
+    // the query — under the old order-by-title-then-take-16 path these would
+    // fill the candidate window and evict the alphabetically-late title match.
+    for (let index = 0; index < 20; index += 1) {
+      const product = await createProduct({ baseSku: unique('BASE'), title: `AAA Flood ${String(index).padStart(2, '0')}` });
+      await createStockItem(product.id, `${unique('SK')}-ZEBRA-${index}`, 'flood variant');
+    }
+    const titleMatch = await createProduct({ baseSku: unique('BASE'), title: 'Zebra Tote Special' });
+    await createStockItem(titleMatch.id, `${unique('SK')}-01`, 'special variant');
+
+    const result = await searchGlobalExact({
+      query: 'Zebra',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.matchedKind).toBe('product');
+    // The exact title match ranks first and is present despite the flood.
+    expect(result.products[0]!.productId).toBe(titleMatch.id);
+    // Hard cap respected.
+    expect(result.products.length).toBeLessThanOrEqual(8);
+  });
+
+  it('hydrated rows follow the relevance order, not the alphabetical stock fetch order', async () => {
+    // The exact title match must come first even though BOTH other titles sort
+    // before it alphabetically — an alphabetical re-order after hydration
+    // (the stock fetch orders by title) would flip the result.
+    const exact = await createProduct({ baseSku: unique('BASE'), title: 'Rank Bag' });
+    const alphaContains = await createProduct({ baseSku: unique('BASE'), title: 'Alpha Rank Bag' });
+    const zuluContains = await createProduct({ baseSku: unique('BASE'), title: 'Zulu Rank Bag' });
+    await createStockItem(exact.id, `${unique('SK')}-01`, 'exact variant');
+    await createStockItem(alphaContains.id, `${unique('SK')}-02`, 'alpha variant');
+    await createStockItem(zuluContains.id, `${unique('SK')}-03`, 'zulu variant');
+
+    const result = await searchGlobalExact({
+      query: 'Rank Bag',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.matchedKind).toBe('product');
+    expect(result.products.map((row) => row.productId)).toEqual([exact.id, alphaContains.id, zuluContains.id]);
+  });
+
+  it('an exact title wins over a prefix match even when the prefix sorts alphabetically earlier', async () => {
+    const exact = await createProduct({ baseSku: unique('BASE'), title: 'Beta Anchor' });
+    const prefix = await createProduct({ baseSku: unique('BASE'), title: 'Beta Anchor Plus' });
+    const result = await searchGlobalExact({
+      query: 'Beta Anchor',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.products.map((row) => row.productId)).toEqual([exact.id, prefix.id]);
+  });
+
+  it('treats LIKE wildcards in the query literally', async () => {
+    await createProduct({ baseSku: unique('BASE'), title: 'Percent 100% Pure Bag' });
+    await createProduct({ baseSku: unique('BASE'), title: 'Percent 100X Pure Bag' });
+    const result = await searchGlobalExact({
+      query: '100% Pure',
+      storeScope: scopeFor([storeA, storeB]),
+      canReadOrders: true,
+      canReadProducts: true,
+    });
+    expect(result.products.map((row) => row.title)).toEqual(['Percent 100% Pure Bag']);
+  });
 });

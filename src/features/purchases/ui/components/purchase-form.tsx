@@ -31,6 +31,7 @@ import { formatMoney, sum } from '@/lib/money';
 import { toDateInputValue } from '@/lib/dates';
 import { useLocalDraft } from '@/lib/use-local-draft';
 import { generateIdempotencyKey } from '@/lib/utils';
+import { sortPurchaseDraft } from '@/features/purchases/domain/purchase-sorting';
 
 const formSchema = z.object({
   storeId: z.string().min(1, 'Choose a store'),
@@ -128,22 +129,58 @@ export function PurchaseForm({
   });
   const storeId = form.watch('storeId');
 
-  // Local draft recovery only (no server drafts): the draft is cleared on success.
+  /*
+   * Local draft recovery is a CREATE-form feature only. Editing loads the
+   * form exclusively from the server's purchase data: with `enabled: false`
+   * the hook neither reads nor writes `bms-purchase-draft`, so an unsaved
+   * create draft can never overwrite an existing purchase — and editing can
+   * never leak its values into the create-form draft slot. The receipt
+   * lifecycle is unrelated and untouched: receipt drafts are persisted
+   * server-side records, not this browser-local form state.
+   */
   const draftValues = form.watch();
   const { clear: clearDraft, hasDraft } = useLocalDraft<{ values: FormValues; products: DraftProduct[] }>(
     'bms-purchase-draft',
     React.useMemo(() => ({ values: draftValues, products }), [draftValues, products]),
     (draft) => {
       if (draft && Array.isArray(draft.products)) {
-        setProducts(draft.products);
+        // Legacy drafts may predate the shared ordering; sorting on restore
+        // keeps the list identical to a freshly picked one.
+        setProducts(sortPurchaseDraft(draft.products));
         if (draft.values) form.reset(draft.values);
       }
+    },
+    {
+      enabled: !initial,
+      // Persist only meaningful states: a pristine or just-reset form must
+      // never (re)create a draft — this is what keeps "Save & create
+      // another" (which resets the form after a successful create, AFTER the
+      // draft was cleared) from writing an empty draft back.
+      // A header field counts as meaningful when the user typed anything into
+      // it (storeId/purchaseDate carry defaults, so they are excluded); a
+      // variant counts when a quantity or a unit cost was entered.
+      shouldPersist: (draft) =>
+        draft.products.some((product) =>
+          product.variants.some((variant) => Number(variant.quantity) > 0 || variant.unitCost !== ''),
+        ) ||
+        [
+          draft.values.vendorId,
+          draft.values.vendorName,
+          draft.values.vendorContactPerson,
+          draft.values.vendorPhone,
+          draft.values.vendorEmail,
+          draft.values.vendorAddress,
+          draft.values.invoiceNo,
+          draft.values.declaredTotal,
+          draft.values.extraCharge,
+          draft.values.note,
+        ].some((value) => value !== ''),
     },
   );
 
   // Picking base products only ever adds whole products; duplicates are
   // filtered out here as well as in the picker itself.
-  const addProducts = (picked: Array<{ id: string; title: string; baseSku: string; imageUrl: string | null; categoryName: string; brandName: string | null; variants: Array<{ stockItemId: string; sku: string; label: string; chips: string[]; imageUrl: string | null; defaultUnitCost: string | null }> }>) => {
+  const addProducts = (picked: Array<{ id: string; title: string; baseSku: string; imageUrl: string | null; categoryName: string; brandName: string | null; attributes: Array<{ attributeId: string; imagePriority: number }>; variants: Array<{ stockItemId: string; sku: string; label: string; chips: string[]; attributes: Array<{ attributeId: string; value: string }>; imageUrl: string | null; defaultUnitCost: string | null }> }>) => {
     setProducts((previous) => {
       const additions: DraftProduct[] = picked
         .filter((product) => !previous.some((existing) => existing.productId === product.id))
@@ -160,13 +197,17 @@ export function PurchaseForm({
             sku: variant.sku,
             label: variant.label,
             chips: variant.chips,
+            attributes: variant.attributes,
             imageUrl: variant.imageUrl,
             defaultUnitCost: variant.defaultUnitCost,
             quantity: '',
             unitCost: '',
           })),
+          attributes: product.attributes,
         }));
-      return [...previous, ...additions];
+      // One shared order for the whole list regardless of click order: base
+      // products by base SKU, variants by their generation attribute order.
+      return sortPurchaseDraft([...previous, ...additions]);
     });
     setLineError(null);
   };

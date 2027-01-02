@@ -6,7 +6,6 @@ import {
   listPurchasePickerProducts,
   purchasePickerProduct,
   purchasePickerProducts,
-  PURCHASE_PICKER_HYDRATION_LIMIT,
   type PurchasePickerProduct,
   type PurchasePickerProductSummary,
 } from '@/features/purchases/application/queries/picker';
@@ -71,15 +70,16 @@ export async function purchaseProductVariantsAction(productId: unknown): Promise
 }
 
 /**
- * Variant detail for a whole picker selection in one batched read, used when
- * the picker confirms. Ids are deduplicated and capped server-side; products
- * that no longer resolve are omitted from the result.
+ * Variant detail for a whole picker selection in batched reads, used when the
+ * picker confirms. Ids are deduplicated but NEVER capped — the whole
+ * selection is hydrated (the query layer batches internally); products that
+ * no longer resolve are omitted from the result.
  */
 export async function purchaseProductsVariantsAction(productIds: unknown): Promise<ActionResult<PurchasePickerProduct[]>> {
   try {
     const user = await requirePermission('products.view', 'purchases.create');
     const ids = Array.isArray(productIds)
-      ? [...new Set(productIds.filter((id): id is string => typeof id === 'string' && id.length > 0))].slice(0, PURCHASE_PICKER_HYDRATION_LIMIT)
+      ? [...new Set(productIds.filter((id): id is string => typeof id === 'string' && id.length > 0))]
       : [];
     return ok(await purchasePickerProducts(ids, { includeCost: canSeeCosts(user) }));
   } catch (error) {

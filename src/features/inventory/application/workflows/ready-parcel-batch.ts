@@ -14,6 +14,7 @@ import { READY_ORDER_INCLUDE, ReadyParcelOrderRecord, UNFINISHED, allocationFrom
 import { READY_PARCEL_SCOPE, createEvent, rackShortages, assertLiveOrderMatchesSnapshot } from './ready-parcel-support';
 import { lockStore, lockBatch, lockEntries, lockOrders, lockOrderLines } from './ready-parcel-locks';
 import { type SessionUser } from '@/lib/auth/session';
+import { ORDER_SEQUENCE_ORDER_BY, orderSequenceSqlOrderBy } from '@/features/orders/domain/order-sequence';
 
 
 export async function startReadyParcelBatch(
@@ -41,7 +42,7 @@ export async function startReadyParcelBatch(
           SELECT 1 FROM "OrderLine" AS line
           WHERE line."orderId" = o."id" AND line."status" = 'READY_TO_DISPATCH'::"OrderLineStatus"
         )
-      ORDER BY o."createdAt" ASC, o."orderDate" ASC, o."id" ASC
+      ORDER BY ${Prisma.raw(orderSequenceSqlOrderBy('o'))}
       FOR UPDATE OF o
     `;
     if (orderIds.length === 0) throw new DomainError('There are no eligible Ready-to-dispatch orders in this store.', 'NO_READY_ORDERS');
@@ -49,7 +50,10 @@ export async function startReadyParcelBatch(
     const orders = await tx.order.findMany({
       where: { id: { in: lockedIds } },
       include: READY_ORDER_INCLUDE,
-      orderBy: [{ createdAt: 'asc' }, { orderDate: 'asc' }, { id: 'asc' }],
+      // The shared canonical sequence: the same rule the courier and print
+      // workflows follow. The entries' persisted `sequence` numbers are
+      // assigned from this order and never regenerated afterwards.
+      orderBy: ORDER_SEQUENCE_ORDER_BY,
     });
     const stableOrderIds = new Set(lockedIds);
     if (orders.length !== lockedIds.length || orders.some((order) => !stableOrderIds.has(order.id))) {

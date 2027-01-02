@@ -60,7 +60,9 @@ export async function getPurchaseDetail(id: string, user?: SessionUser) {
                 select: {
                   attributes: {
                     orderBy: { attributeValue: { attribute: { position: 'asc' } } },
-                    select: { attributeValueId: true, attributeValue: { select: { value: true } } },
+                    // attributeId lets the shared purchase sorter project each
+                    // value onto the product's generation precedence.
+                    select: { attributeId: true, attributeValueId: true, attributeValue: { select: { value: true } } },
                   },
                   imageUrl: true,
                 },

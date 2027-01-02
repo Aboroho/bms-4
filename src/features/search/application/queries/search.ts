@@ -133,22 +133,33 @@ async function findProductsByExactSku(
 const MAX_PRODUCT_NAME_RESULTS = 8;
 
 /**
+ * Escapes LIKE wildcards in user input so `%`, `_` and `\` match literally,
+ * the same contract Prisma's `contains` gives the other lookups.
+ */
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
+}
+
+/**
  * Product-name/partial search — the fallback after the exact-SKU path misses.
  *
- * One catalogue query with database-level filtering (`ILIKE` via Prisma's
- * case-insensitive `contains`) across the product title, the base SKU and the
- * active variant stock-item SKUs, with a hard LIMIT and deterministic
- * ordering. No catalogue-wide read into memory, no second lookup per
- * candidate: the ranking below reorders the already-limited id set in
- * JavaScript (exact title first, then title prefix, then other title
- * matches, then SKU-only matches) purely to make the ORDER deterministic,
- * and `getProductStockForExactSku` does the authorized store-scoped stock
- * read for exactly these ids.
+ * RANK BEFORE LIMIT: one parameterized SQL query scores every matching
+ * candidate in the database — exact title (0), title prefix (1), other title
+ * contains (2), base-SKU contains (3), active variant-SKU contains (4) — and
+ * the LIMIT only applies AFTER the relevance ordering, so a flood of
+ * alphabetically-early low-relevance matches can never push a better title
+ * match out of the candidate set. No catalogue-wide read into memory: the
+ * scan is filtered, scored and bounded inside PostgreSQL, and only the final
+ * MAX_PRODUCT_NAME_RESULTS ids reach the stock read.
  *
- * A query that contains BOTH a title fragment and a SKU fragment (or matches
- * the same product through title and SKU) collapses naturally: the WHERE
- * clause is one OR across columns of the same row, so each product appears
- * once, and the id list is de-duplicated before the stock read.
+ * A product matching through several fields appears once, at its highest
+ * relevance: the CASE evaluates the tiers in priority order, so the best
+ * tier wins for every row. Ties inside one tier break deterministically by
+ * normalized (lower-cased) title and then product id. The same rules the
+ * previous JavaScript ranking applied now run where the limiting happens.
+ *
+ * `getProductStockForExactSku` restores THIS id order after hydration — the
+ * stock read's own ordering never overrides the ranking.
  */
 async function findProductsByTitleOrSku(
   query: string,
@@ -157,41 +168,43 @@ async function findProductsByTitleOrSku(
   const trimmed = query.trim();
   if (trimmed.length < 2) return [];
 
-  const candidates = await prisma.product.findMany({
-    where: {
-      archivedAt: null,
-      // Same visibility rules as the exact-SKU path: inactive and archived
-      // products are never surfaced by search.
-      status: 'ACTIVE',
-      OR: [
-        { title: { contains: trimmed, mode: 'insensitive' } },
-        { baseSku: { contains: trimmed, mode: 'insensitive' } },
-        { stockItems: { some: { isActive: true, sku: { contains: trimmed, mode: 'insensitive' } } } },
-      ],
-    },
-    orderBy: [{ title: 'asc' }, { id: 'asc' }],
-    take: MAX_PRODUCT_NAME_RESULTS * 2,
-    select: { id: true, title: true, baseSku: true },
-  });
-  if (candidates.length === 0) return [];
-
   const lowerQuery = trimmed.toLowerCase();
-  const scoreOf = (candidate: { title: string; baseSku: string }): number => {
-    const title = candidate.title.toLowerCase();
-    if (title === lowerQuery) return 0;
-    if (title.startsWith(lowerQuery)) return 1;
-    if (title.includes(lowerQuery)) return 2;
-    if (candidate.baseSku.toLowerCase().includes(lowerQuery)) return 3;
-    return 4;
-  };
-  candidates.sort(
-    (left, right) => scoreOf(left) - scoreOf(right) || left.title.localeCompare(right.title) || left.id.localeCompare(right.id),
-  );
-  const productIds = [...new Set(candidates.slice(0, MAX_PRODUCT_NAME_RESULTS).map((candidate) => candidate.id))];
+  const containsPattern = `%${escapeLikePattern(trimmed)}%`;
+  const prefixPattern = `${escapeLikePattern(trimmed)}%`;
+
+  const ranked = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT p."id"
+    FROM "Product" AS p
+    WHERE p."archivedAt" IS NULL
+      AND p."status" = 'ACTIVE'
+      AND (
+        p."title" ILIKE ${containsPattern}
+        OR p."baseSku" ILIKE ${containsPattern}
+        OR EXISTS (
+          SELECT 1 FROM "StockItem" AS si
+          WHERE si."productId" = p."id" AND si."isActive" AND si."sku" ILIKE ${containsPattern}
+        )
+      )
+    ORDER BY
+      CASE
+        WHEN lower(p."title") = ${lowerQuery} THEN 0
+        WHEN p."title" ILIKE ${prefixPattern} THEN 1
+        WHEN p."title" ILIKE ${containsPattern} THEN 2
+        WHEN p."baseSku" ILIKE ${containsPattern} THEN 3
+        ELSE 4
+      END ASC,
+      lower(p."title") ASC,
+      p."id" ASC
+    LIMIT ${MAX_PRODUCT_NAME_RESULTS}
+  `;
+  if (ranked.length === 0) return [];
+  // De-duplicated by construction (one row per product), order = relevance.
+  const productIds = ranked.map((row) => row.id);
 
   // The authorized, store-scoped stock read — identical shape to the
-  // exact-SKU result, so the result card renders identically. `includeValue:
-  // false` keeps money out of the search surface, as before.
+  // exact-SKU result, so the result card renders identically, and the rows
+  // come back in exactly this ranked order. `includeValue: false` keeps
+  // money out of the search surface, as before.
   return getProductStockForExactSku({
     productIds,
     storeId: storeScope.storeId,

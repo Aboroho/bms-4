@@ -820,6 +820,16 @@ export async function getProductStockForExactSku(params: {
   });
   if (products.length === 0) return [];
 
+  /*
+   * Restore the CALLER'S id order. The read itself orders by title (its own
+   * deterministic default), but the search fallback hands ranked ids here —
+   * an alphabetical re-ordering inside this function would silently discard
+   * the relevance ranking done in the database. The exact-SKU path requests
+   * a single product and is unaffected.
+   */
+  const requestedOrder = new Map(params.productIds.map((id, index) => [id, index]));
+  products.sort((left, right) => (requestedOrder.get(left.id) ?? 0) - (requestedOrder.get(right.id) ?? 0));
+
   const stockItemIds = products.flatMap((product) => product.stockItems.map((item) => item.id));
   const balances = stockItemIds.length
     ? await prisma.inventoryBalance.findMany({

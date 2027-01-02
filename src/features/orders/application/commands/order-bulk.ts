@@ -6,6 +6,8 @@ import { Prisma as PrismaNS } from '@prisma/client';
 import { prisma } from '@/lib/db';
 import { withTransaction } from '@/lib/db-utils';
 
+import { ORDER_SEQUENCE_ORDER_BY } from '@/features/orders/domain/order-sequence';
+
 import { changeOrderStatus } from '@/features/orders/application/commands/change-order-status';
 import { stockShortagesFor, stockShortagesForOrders, type StockShortage } from '@/features/orders/application/queries/order-detail';
 import { allowedOrderTransitions, lineStatusHoldsReservation, MANUAL_ORDER_STATUSES, ORDER_STATUS_LABELS } from '@/features/orders/domain/status';
@@ -457,8 +459,22 @@ export async function bulkBookCourier(
   user: SessionUser,
   input: { orderIds: string[]; provider?: string; consignmentIds?: Record<string, string | null | undefined> },
 ): Promise<BulkResult> {
+  /*
+   * The checkbox order never reaches the courier: the server resolves the
+   * selected set into the canonical order sequence (createdAt asc, orderDate
+   * asc, id asc) BEFORE any booking preparation or submission. Ids that do
+   * not resolve to an order keep their place at the end of the sequence so
+   * the booking service still reports them as failures, exactly as before.
+   */
+  const found = await prisma.order.findMany({
+    where: { id: { in: input.orderIds } },
+    select: { id: true },
+    orderBy: ORDER_SEQUENCE_ORDER_BY,
+  });
+  const foundIds = new Set(found.map((order) => order.id));
+  const sequenced = [...found.map((order) => order.id), ...input.orderIds.filter((orderId) => !foundIds.has(orderId))];
   const { bookConsignmentsBulk } = await import('@/features/courier/server');
-  return bookConsignmentsBulk(user, input.orderIds, input.provider, input.consignmentIds);
+  return bookConsignmentsBulk(user, sequenced, input.provider, input.consignmentIds);
 }
 
 
@@ -719,7 +735,7 @@ export async function createStatusWideOperation(
     prisma.order.findMany({
       where: statusWideWhereForScope(scope.storeIds, sourceStatuses, baseExtra),
       select,
-      orderBy: { id: 'asc' },
+      orderBy: ORDER_SEQUENCE_ORDER_BY,
     });
 
   const resolveExplicit = async (): Promise<Array<{ id: string; code: string }>> => {
@@ -735,7 +751,7 @@ export async function createStatusWideOperation(
     const found = await prisma.order.findMany({
       where: statusWideWhereForScope(scope.storeIds, sourceStatuses, { AND: conditions }),
       select,
-      orderBy: { id: 'asc' },
+      orderBy: ORDER_SEQUENCE_ORDER_BY,
     });
     const eligibleIds = new Set(found.map((candidate) => candidate.id));
     const outsideScope = requestedIds.filter((orderId) => !eligibleIds.has(orderId));
@@ -769,7 +785,7 @@ export async function createStatusWideOperation(
       inconsistent = await prisma.order.findMany({
         where: statusWideWhereForScope(scope.storeIds, ['CONFIRMED'], { consignment: { isNot: null } }),
         select,
-        orderBy: { id: 'asc' },
+        orderBy: ORDER_SEQUENCE_ORDER_BY,
       });
     }
   }
@@ -788,16 +804,25 @@ export async function createStatusWideOperation(
         unknownCount: inconsistent.length,
       },
     });
+    /*
+     * The canonical sequence is FROZEN into the durable operation: eligible
+     * candidates are numbered first (canonical order), then the inconsistent
+     * ones. Processing claims, progress pages, resumed runs and the final
+     * result all read this persisted sequence — never candidate ids or row
+     * timestamps.
+     */
     const rows = [
-      ...candidates.map((candidate) => ({
+      ...candidates.map((candidate, index) => ({
         operationId: operation.id,
         orderId: candidate.id,
         orderCode: candidate.code,
+        sequence: index + 1,
       })),
-      ...inconsistent.map((candidate) => ({
+      ...inconsistent.map((candidate, index) => ({
         operationId: operation.id,
         orderId: candidate.id,
         orderCode: candidate.code,
+        sequence: candidates.length + index + 1,
         state: 'UNKNOWN' as BulkOperationCandidateState,
         reason: 'This Confirmed order already has a courier consignment but never moved to Ready to Dispatch. It was not booked again; reconcile its existing booking before retrying.',
         processedAt: new Date(),
@@ -831,7 +856,7 @@ export async function statusWideCandidates(user: SessionUser, type: BulkOperatio
   const rows = await prisma.order.findMany({
     where: statusWideWhereForScope(scope.storeIds, statuses, type === 'COURIER_ALL' ? { consignment: { is: null } } : undefined),
     select: { id: true, code: true, status: true },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    orderBy: ORDER_SEQUENCE_ORDER_BY,
   });
   return rows.map((row) => ({ orderId: row.id, code: row.code, status: row.status }));
 }
@@ -856,7 +881,8 @@ export async function getStatusWideOperation(
     prisma.bulkOperationCandidate.findMany({
       where: { operationId },
       select: { orderId: true, orderCode: true, state: true, reason: true },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      // Result pages follow the operation's persisted canonical sequence.
+      orderBy: [{ sequence: 'asc' }],
       skip: (safePage - 1) * safeSize,
       take: safeSize,
     }),
@@ -913,10 +939,17 @@ async function claimCandidates(operationId: string, limit: number) {
     where: { operationId, state: 'PROCESSING', claimedAt: { lt: staleBefore } },
     data: { state: 'PENDING', claimedAt: null },
   });
+  /*
+   * Claim order is the operation's persisted canonical sequence, so every
+   * chunk — and a resumed run after a refresh or crash — continues exactly
+   * where the sequence left off. The claim predicate (state PENDING) keeps
+   * single-winner semantics; the sequence only decides WHICH pending rows
+   * come next, never whether one is claimable.
+   */
   const rows = await prisma.bulkOperationCandidate.findMany({
     where: { operationId, state: 'PENDING' },
     select: { id: true, orderId: true, orderCode: true },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    orderBy: [{ sequence: 'asc' }],
     take: limit,
   });
   const claimed: Array<{ id: string; orderId: string; orderCode: string }> = [];
@@ -1153,7 +1186,8 @@ async function runOperationToCompletion(user: SessionUser, operationId: string):
     const rows = await prisma.bulkOperationCandidate.findMany({
       where: { operationId },
       select: { orderId: true, orderCode: true, state: true, reason: true },
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      // The returned arrays are the canonical sequence, same as the claims.
+      orderBy: [{ sequence: 'asc' }],
       skip,
       take: 1000,
     });

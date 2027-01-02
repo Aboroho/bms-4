@@ -10,6 +10,7 @@ import { ReceiveForm } from '@/features/purchases/ui/components//receive-form';
 import { getPurchaseDetail } from '@/features/purchases/server';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { availableToDraftOf } from '@/features/purchases/shared';
+import { purchaseAttributePrecedence } from '@/features/purchases/domain/purchase-sorting';
 import { toDateInputValue } from '@/lib/dates';
 import { loadOr404 } from '@/lib/not-found';
 import { can, requirePermission } from '@/lib/auth/authorize';
@@ -53,6 +54,16 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
     for (const line of receipt.lines) {
       if (line.deletedAt || line.quantity <= 0) continue;
       draftReserved.set(line.purchaseLineId, (draftReserved.get(line.purchaseLineId) ?? 0) + line.quantity);
+    }
+  }
+  // The generation attribute precedence per product (imagePriority asc,
+  // attributeId asc) — the same rule that ordered the variant SKUs, so chips
+  // and the shared purchase order agree with creation and editing.
+  const precedenceByProduct = new Map<string, string[]>();
+  for (const line of purchase.lines) {
+    const productId = line.stockItem.productId;
+    if (!precedenceByProduct.has(productId)) {
+      precedenceByProduct.set(productId, purchaseAttributePrecedence(line.stockItem.product.attributes));
     }
   }
   const receivableLines = purchase.lines.map((line) => {
@@ -102,9 +113,18 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
           lines={receivableLines.map(({ line, draftReservedQuantity, receivableQuantity }) => ({
             id: line.id,
             productId: line.stockItem.productId,
+            baseSku: line.stockItem.product.baseSku,
             snapshotSku: line.snapshotSku,
             snapshotTitle: line.snapshotTitle,
             snapshotVariantLabel: line.snapshotVariantLabel,
+            attributes: (line.stockItem.variant?.attributes ?? []).map((attribute) => ({
+              attributeId: attribute.attributeId,
+              value: attribute.attributeValue.value,
+            })),
+            productAttributes: line.stockItem.product.attributes.map((attribute) => ({
+              attributeId: attribute.attributeId,
+              imagePriority: attribute.imagePriority,
+            })),
             imageUrl: resolveStockItemImage({
               stockItemImage: line.stockItem.imageUrl,
               variant: line.stockItem.variant
@@ -116,7 +136,12 @@ export default async function ReceivePurchasePage({ params }: { params: Promise<
               attributeImages: attributeImageMap(line.stockItem.product.attributes),
               productImage: line.stockItem.product.primaryImage,
             }),
-            chips: line.stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+            chips: precedenceByProduct
+              .get(line.stockItem.productId)!
+              .map((attributeId) =>
+                line.stockItem.variant?.attributes.find((attribute) => attribute.attributeId === attributeId)?.attributeValue.value ?? '',
+              )
+              .filter((value) => value !== ''),
             quantity: line.orderedQuantity,
             receivedQuantity: line.receivedQuantity,
             lostQuantity: line.lostQuantity,

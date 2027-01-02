@@ -3,6 +3,7 @@ import 'server-only';
 
 import { getPurchaseDetail } from './purchase-queries';
 import { availableToDraftOf, pendingOf, receivedValueOf } from '@/features/purchases/shared';
+import { sortPurchaseLines } from '@/features/purchases/domain/purchase-sorting';
 import { getAvailability } from '@/features/inventory/server';
 import { can } from '@/lib/auth/authorize';
 import type { SessionUser } from '@/lib/auth/session';
@@ -127,7 +128,31 @@ export async function loadPurchaseDetailPage(id: string, user: SessionUser): Pro
   const lostUnits = purchase.lines.reduce((total, line) => total + line.lostQuantity, 0);
   const pendingUnits = purchase.lines.reduce((total, line) => total + pendingOf(line), 0);
   const draftReservedUnits = [...draftReserved.values()].reduce((total, reserved) => total + reserved, 0);
-  const receiptPurchaseLines = purchase.lines.map((line) => ({
+  /*
+   * The receipt-management flows (confirm dialog, draft-receipt item editor,
+   * extra-received list) walk the purchase's lines in the shared purchase
+   * order — base products by base SKU, variants by generation attribute
+   * precedence — instead of the historical PurchaseLine.position. Line ids,
+   * quantities and costs are carried through unchanged.
+   */
+  const orderedLines = sortPurchaseLines(
+    purchase.lines.map((line) => ({
+      line,
+      id: line.id,
+      baseSku: line.stockItem.product.baseSku,
+      sku: line.snapshotSku,
+      attributes: (line.stockItem.variant?.attributes ?? []).map((attribute) => ({
+        attributeId: attribute.attributeId,
+        value: attribute.attributeValue.value,
+      })),
+      productAttributes: line.stockItem.product.attributes.map((attribute) => ({
+        attributeId: attribute.attributeId,
+        imagePriority: attribute.imagePriority,
+      })),
+    })),
+  ).map(({ line }) => line);
+
+  const receiptPurchaseLines = orderedLines.map((line) => ({
     id: line.id,
     sku: line.snapshotSku,
     title: line.snapshotTitle,

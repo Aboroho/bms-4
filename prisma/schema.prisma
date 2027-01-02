@@ -2670,6 +2670,11 @@ model BulkOperationCandidate {
   orderId     String
   order       Order                       @relation(fields: [orderId], references: [id], onDelete: Cascade)
   orderCode   String                      @db.VarChar(30)
+  /// Position of this candidate within its operation, assigned from the
+  /// canonical order sequence (Order.createdAt ASC, orderDate ASC, id ASC).
+  /// Processing claims, result pages, and resume always follow this field —
+  /// never the generated candidate id or the row's own timestamps.
+  sequence    Int
   state       BulkOperationCandidateState @default(PENDING)
   reason      String?                     @db.VarChar(1000)
   attempts    Int                         @default(0)
@@ -2679,6 +2684,7 @@ model BulkOperationCandidate {
   updatedAt   DateTime                    @updatedAt @db.Timestamptz(3)
 
   @@unique([operationId, orderId])
+  @@unique([operationId, sequence])
   @@index([operationId, state])
   @@index([orderId])
 }

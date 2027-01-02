@@ -20,7 +20,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { searchCourierInvoiceOrdersAction } from '@/features/pos/server/actions';
+import { orderCourierLabelPrintIdsAction, searchCourierInvoiceOrdersAction } from '@/features/pos/server/actions';
 import {
   loadCourierLabelRows,
   type CourierLabelLoadFailure,
@@ -97,6 +97,13 @@ export function CourierInvoiceBulkPrintDialog({
   const [searchError, setSearchError] = React.useState('');
   const [selection, setSelection] = React.useState<string[]>([]);
   const selectionRef = React.useRef<string[]>([]);
+  /**
+   * The print job's sequence: the server's canonical order resolution of the
+   * selection (createdAt asc, orderDate asc, id asc). Checkbox order and
+   * search-result order decide the UI only — this list decides the loading
+   * batches, the preview rows, and the printed output.
+   */
+  const printSequenceRef = React.useRef<string[]>([]);
   const [selectionStorageReady, setSelectionStorageReady] = React.useState(false);
   const [selectionNotice, setSelectionNotice] = React.useState('');
   const [previewing, setPreviewing] = React.useState(false);
@@ -247,6 +254,7 @@ export function CourierInvoiceBulkPrintDialog({
     setStoreId(nextStoreId);
     setPage(1);
     selectionRef.current = [];
+    printSequenceRef.current = [];
     setSelection([]);
     setSelectionNotice('');
     setResult(null);
@@ -290,7 +298,7 @@ export function CourierInvoiceBulkPrintDialog({
 
   const continueToPreview = React.useCallback(async () => {
     if (selectionRef.current.length === 0) return;
-    const ids = [...selectionRef.current];
+    const requested = [...selectionRef.current];
     const requestId = ++batchRequest.current;
     setPreviewRows([]);
     setLoadedOrders(0);
@@ -301,19 +309,37 @@ export function CourierInvoiceBulkPrintDialog({
     setSelectionNotice('');
     setLoadingRows(true);
     try {
+      // The server validates the WHOLE selection against the store and print
+      // eligibility rules, and returns it in the canonical order sequence.
+      // This list — not the checkbox order — is the print job's sequence.
+      const sequenced = await orderCourierLabelPrintIdsAction({ orderIds: requested, storeId });
+      if (batchRequest.current !== requestId) return;
+      if (!sequenced.ok) {
+        toast.error(sequenced.error);
+        setPreviewing(false);
+        return;
+      }
+      const ids = sequenced.data;
+      printSequenceRef.current = ids;
       const { rows, failures } = await loadRows(ids, requestId);
       if (batchRequest.current !== requestId) return;
-      // Selection order, never batch resolution order.
+      // Canonical sequence, never batch resolution order; failed loads are
+      // excluded without reordering the remaining rows.
       setPreviewRows(ids.map((id) => rows.get(id)).filter((row): row is CourierInvoicePrintRow => row !== undefined));
       setLoadedOrders([...rows.keys()].length);
       setLoadFailures(failures);
       if (failures.length > 0) {
         toast.error(`${failures.length} of ${ids.length} orders could not be loaded.`);
       }
+    } catch {
+      if (batchRequest.current === requestId) {
+        toast.error('Could not resolve the print sequence for the selected orders.');
+        setPreviewing(false);
+      }
     } finally {
       if (batchRequest.current === requestId) setLoadingRows(false);
     }
-  }, [loadRows]);
+  }, [loadRows, storeId]);
 
   /** Re-requests only the orders that failed; already loaded rows are kept. */
   const retryFailedLoads = React.useCallback(async () => {
@@ -327,7 +353,9 @@ export function CourierInvoiceBulkPrintDialog({
       setPreviewRows((current) => {
         const merged = new Map(current.map((row) => [row.id, row]));
         for (const [id, row] of rows) merged.set(id, row);
-        return selectionRef.current
+        // Retried rows slot back into the canonical print sequence; loading
+        // order never reorders the job.
+        return printSequenceRef.current
           .map((id) => merged.get(id))
           .filter((row): row is CourierInvoicePrintRow => row !== undefined);
       });
@@ -349,6 +377,9 @@ export function CourierInvoiceBulkPrintDialog({
     const failed = new Set(loadFailures.map((failure) => failure.id));
     const next = selectionRef.current.filter((id) => !failed.has(id));
     selectionRef.current = next;
+    // The print sequence drops the excluded orders but keeps the relative
+    // order of everything that remains.
+    printSequenceRef.current = printSequenceRef.current.filter((id) => !failed.has(id));
     setSelection(next);
     setPreviewRows((current) => current.filter((row) => !failed.has(row.id)));
     setLoadedOrders((current) => Math.max(0, current - failed.size));
@@ -419,7 +450,7 @@ export function CourierInvoiceBulkPrintDialog({
               {selectionNotice ? (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-sm" role="alert">
                   <span>{selectionNotice}</span>
-                  <Button type="button" size="sm" variant="outline" onClick={() => { selectionRef.current = []; setSelection([]); setSelectionNotice(''); }}>Clear selection</Button>
+                  <Button type="button" size="sm" variant="outline" onClick={() => { selectionRef.current = []; printSequenceRef.current = []; setSelection([]); setSelectionNotice(''); }}>Clear selection</Button>
                 </div>
               ) : null}
 
