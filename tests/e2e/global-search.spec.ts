@@ -183,14 +183,14 @@ test.describe('global search dialog', () => {
     await expect(page.locator('[data-draggable-bottom-sheet]')).toHaveCount(0);
 
     // The frame occupies the whole viewport: pinned to the very top and as
-    // tall as the screen, with no rounding.
-    const box = await dialog.boundingBox();
-    expect(box?.x ?? 999, 'full-screen dialog starts at the left edge').toBeLessThanOrEqual(1);
-    // Sub-pixel rounding on scaled mobile viewports can leave the frame at
-    // ~1.6px; anything under 2px is still visually flush with the top edge.
-    expect(box?.y ?? 999, 'full-screen dialog starts at the top edge').toBeLessThanOrEqual(2);
-    expect(box?.height ?? 0, 'full-screen dialog covers the viewport height').toBeGreaterThanOrEqual(viewport.height - 2);
-    expect(box?.width ?? 0, 'full-screen dialog covers the viewport width').toBeGreaterThanOrEqual(viewport.width - 2);
+    // tall as the screen, with no rounding. The dialog's open animation (a
+    // short zoom) can still be settling when it first reports visible —
+    // mid-flight frames measured y≈1.6px and height≈99.6% and flaked these
+    // pins — so the geometry is polled until the animation lands.
+    await expect.poll(async () => (await dialog.boundingBox())?.x ?? 999, { timeout: 2_000 }).toBeLessThanOrEqual(1);
+    await expect.poll(async () => (await dialog.boundingBox())?.y ?? 999, { timeout: 2_000 }).toBeLessThanOrEqual(2);
+    await expect.poll(async () => (await dialog.boundingBox())?.height ?? 0, { timeout: 2_000 }).toBeGreaterThanOrEqual(viewport.height - 2);
+    await expect.poll(async () => (await dialog.boundingBox())?.width ?? 0, { timeout: 2_000 }).toBeGreaterThanOrEqual(viewport.width - 2);
 
     // The search field is pinned at the top of the frame and focused; the
     // close button is visible in the frame corner ABOVE the field.
