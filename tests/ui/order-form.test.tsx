@@ -358,6 +358,10 @@ describe('create order', () => {
     const [address] = screen.getAllByLabelText(/delivery address/i);
     await user.type(address, '12 Test Road');
     await user.click(screen.getAllByText('stub-add-item')[0]);
+    // Leaving the address field opens the address-analysis dialogue (product
+    // rule: every blur after a change is analyzed); this test is about the
+    // missing-field message, so dismiss it the way a user would.
+    await user.click(await screen.findByTestId('analysis-keep'));
     await press(user, /^create order$/i);
 
     await waitFor(() => expect(toastError).toHaveBeenCalled());

@@ -283,7 +283,41 @@ describe('upazila/thana select', () => {
     render(<UpazilaHarness district="Bogura" initial="Legacy Town" />);
     expect(screen.getByRole('combobox', { name: /thana|upazila/i })).toHaveTextContent(/legacy town/i);
     await user.click(screen.getByRole('combobox', { name: /thana|upazila/i }));
-    // The saved-value row is offered as-is, marked as not an official upazila.
-    expect(await screen.findByRole('button', { name: /legacy town.*not an official upazila/i })).toBeInTheDocument();
+    // The saved-value row is offered as-is, marked as not in the area list.
+    expect(await screen.findByRole('button', { name: /legacy town.*not in the area list/i })).toBeInTheDocument();
+  });
+
+  it('offers curated metro areas alongside the official upazilas, with type chips', async () => {
+    const user = userEvent.setup();
+    render(<UpazilaHarness district="Dhaka" />);
+    await user.click(screen.getByRole('combobox', { name: /thana|upazila/i }));
+    // Official upazilas of Dhaka district…
+    expect(await screen.findByRole('button', { name: /Dhamrai/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Savar/i })).toBeInTheDocument();
+    // …and curated metropolitan areas of the SAME single field.
+    const uttaraRows = screen.getAllByRole('button', { name: /Uttara/i });
+    expect(uttaraRows.length).toBeGreaterThanOrEqual(1);
+    expect(uttaraRows.some((row) => row.textContent?.startsWith('Uttara') && row.textContent?.includes('Thana'))).toBe(true);
+    expect(screen.getByRole('button', { name: /Mirpur 10/i })).toHaveTextContent('Sector');
+    expect(screen.getByRole('button', { name: /Bashundhara Residential Area/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Dhanmondi/i })).toBeInTheDocument();
+    // Another district's areas are not offered.
+    expect(screen.queryByRole('button', { name: /Agrabad/i })).toBeNull();
+  });
+
+  it('stores the canonical English name of a curated area', async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    render(<UpazilaHarness district="Dhaka" onChange={onChange} />);
+    await user.click(screen.getByRole('combobox', { name: /thana|upazila/i }));
+    await user.click(screen.getByRole('button', { name: /Bashundhara Residential Area/i }));
+    expect(onChange).toHaveBeenCalledWith('Bashundhara Residential Area');
+  });
+
+  it('treats a stored curated area as a known value, not a legacy one', () => {
+    render(<UpazilaHarness district="Dhaka" initial="Mirpur 10" />);
+    const trigger = screen.getByRole('combobox', { name: /thana|upazila/i });
+    expect(trigger).toHaveTextContent(/mirpur 10/i);
+    expect(trigger).not.toHaveTextContent('check');
   });
 });

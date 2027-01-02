@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { optionalPhoneField, optionalText, phoneField } from '@/lib/validation/primitives';
-import { canonicalDistrict, isKnownDistrict, upazilasOf } from '@/lib/geo/bd-locations';
+import { canonicalDistrict, isKnownDistrict } from '@/lib/geo/bd-locations';
+import { locationBelongsTo } from '@/lib/geo/bd-areas';
 
 export const customerAddressSchema = z.object({
   /** Null for a row the user just added; the service creates a new address. */
@@ -25,7 +26,8 @@ export const customerAddressSchemaValidated = customerAddressSchema.transform((a
 });
 
 function upazilaBelongs(district: string, upazila: string) {
-  return upazilasOf(district).some((entry) => entry.en.toLowerCase() === upazila.toLowerCase());
+  // Official upazilas AND curated delivery areas both belong (see bd-areas).
+  return locationBelongsTo(district, upazila);
 }
 
 export const customerSchema = z.object({

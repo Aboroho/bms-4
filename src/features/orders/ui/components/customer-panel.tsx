@@ -8,6 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { FieldRow, FormField } from '@/components/shared/form-field';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
+import { AddressAnalysisDialog, CheckAddressButton, useAddressAnalysis } from '@/components/shared/address-analysis';
 import { lookupCustomersAction } from '@/features/customers/server/actions';
 import type { CustomerMatch } from '@/features/customers/server';
 import { checkOrderPhoneDeliveryHistoryAction } from '@/features/orders/server/actions';
@@ -268,6 +269,20 @@ export function CustomerPanel({
     return canonical && isValidPhone(canonical) ? `${storeId}|${canonical}` : null;
   }, [checkDeliveryHistory, storeId, phone]);
 
+  // Address analysis (see `address-analysis.tsx`): runs on demand — blur after
+  // a change, or the explicit button — and never per keystroke. Accept applies
+  // the suggested (district, area) pair through the same onChange contract the
+  // rest of the panel uses; the address text itself is never touched.
+  const analysis = useAddressAnalysis();
+  const handleAnalysisAccept = React.useCallback(
+    (patch: { district: string; area?: string; clearArea?: boolean }) => {
+      onChange('deliveryDistrict', patch.district);
+      if (patch.area !== undefined) onChange('deliveryUpazila', patch.area);
+      else if (patch.clearArea) onChange('deliveryUpazila', '');
+    },
+    [onChange],
+  );
+
   React.useEffect(() => {
     if (!historyKey || !phoneEnteredRef.current) return;
     const cached = historyCacheRef.current.get(historyKey);
@@ -511,8 +526,13 @@ export function CustomerPanel({
             rows={2}
             value={address}
             onChange={(event) => onChange('deliveryAddress', event.target.value)}
+            onFocus={() => analysis.noteFocus(address)}
+            onBlur={() => analysis.analyzeOnBlur(address)}
             placeholder="House, road, area"
           />
+          <div className="mt-1">
+            <CheckAddressButton onClick={() => analysis.analyzeNow(address)} disabled={!address.trim()} />
+          </div>
         </FormField>
         <FormField
           id="deliveryDistrict"
@@ -537,7 +557,7 @@ export function CustomerPanel({
             }}
           />
         </FormField>
-        <FormField id="deliveryUpazila" label="Upazila / Thana" optionalLabel="(optional)" error={errors.deliveryUpazila} hint={district ? undefined : 'Pick a district first.'}>
+        <FormField id="deliveryUpazila" label="Area/Thana" optionalLabel="(optional)" error={errors.deliveryUpazila} hint={district ? undefined : 'Pick a district first.'}>
           <UpazilaSelect id="deliveryUpazila" district={district} value={upazila} onChange={(value) => onChange('deliveryUpazila', value)} />
         </FormField>
         {/*
@@ -548,6 +568,15 @@ export function CustomerPanel({
           input can never blank a note that is already saved on an order.
         */}
       </FieldRow>
+
+      <AddressAnalysisDialog
+        open={analysis.open}
+        onOpenChange={analysis.setOpen}
+        address={address}
+        currentDistrict={district}
+        currentArea={upazila}
+        onAccept={handleAnalysisAccept}
+      />
 
       {!customerId ? (
         <label className="flex items-center gap-2 text-xs text-muted-foreground">

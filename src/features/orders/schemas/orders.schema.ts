@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { canonicalDistrict, isKnownDistrict, upazilasOf } from '@/lib/geo/bd-locations';
+import { canonicalDistrict, isKnownDistrict } from '@/lib/geo/bd-locations';
+import { locationBelongsTo } from '@/lib/geo/bd-areas';
 import { isCalendarDate } from '@/features/orders/domain/hold-until';
 import { dateInput, idempotencyKey, optionalMoney, optionalPhoneField, optionalText, phoneField, positiveInt, reasonField, requiredMoney } from '@/lib/validation/primitives';
 
@@ -34,7 +35,10 @@ export const orderAddressSchema = z.object({
 export function normalizeDeliveryLocation<T extends { deliveryDistrict: string; deliveryUpazila?: string | null }>(input: T): T {
   const district = canonicalDistrict(input.deliveryDistrict);
   const upazila = input.deliveryUpazila?.trim();
-  const validUpazila = upazila && isKnownDistrict(district) && upazilasOf(district).some((entry) => entry.en.toLowerCase() === upazila.toLowerCase());
+  // A stored Area/Thana may be an OFFICIAL upazila/thana of the district OR a
+  // curated delivery area (Uttara, Mirpur 10, Bashundhara R/A, Agrabad…): both
+  // live in the existing `deliveryUpazila` string prop, so both are valid.
+  const validUpazila = upazila && isKnownDistrict(district) && locationBelongsTo(district, upazila);
   return {
     ...input,
     deliveryDistrict: district,

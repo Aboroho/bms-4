@@ -14,6 +14,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { FieldRow, FormField } from '@/components/shared/form-field';
 import { FormBanner } from '@/components/shared/form-banner';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
+import { AddressAnalysisDialog, CheckAddressButton, useAddressAnalysis } from '@/components/shared/address-analysis';
 import { applyServerFieldErrors, focusOnInvalid } from '@/lib/forms/focus';
 import { createCustomerAction, updateCustomerAction } from '@/features/customers/server/actions';
 import type { CustomerInput } from '@/features/customers/schemas/customers.schema';
@@ -56,6 +57,22 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
     },
   });
   const addresses = useFieldArray({ control: form.control, name: 'addresses' });
+
+  // Address analysis for the address card being checked (see
+  // `address-analysis.tsx`): runs on blur after a change or via the button,
+  // never per keystroke. Accept writes the suggested pair through setValue,
+  // keeping the district-change clearing rule intact; the address text itself
+  // is never modified.
+  const analysis = useAddressAnalysis();
+  const [analysisIndex, setAnalysisIndex] = React.useState(0);
+  const analysisAddress = form.watch(`addresses.${analysisIndex}.addressLine`);
+  const analysisDistrict = form.watch(`addresses.${analysisIndex}.district`);
+  const analysisUpazila = form.watch(`addresses.${analysisIndex}.upazila`) ?? '';
+  const handleAnalysisAccept = (patch: { district: string; area?: string; clearArea?: boolean }) => {
+    form.setValue(`addresses.${analysisIndex}.district`, patch.district, { shouldValidate: true });
+    if (patch.area !== undefined) form.setValue(`addresses.${analysisIndex}.upazila`, patch.area, { shouldValidate: true });
+    else if (patch.clearArea) form.setValue(`addresses.${analysisIndex}.upazila`, '', { shouldValidate: true });
+  };
   const errors = form.formState.errors;
 
   const onSubmit = form.handleSubmit(async (values) => {
@@ -173,11 +190,30 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
                     />
                   </FormField>
                   <FormField id={`addressLine-${index}`} label="Address" required className="col-span-full" error={errors.addresses?.[index]?.addressLine?.message}>
-                    <Input id={`addressLine-${index}`} placeholder="House, road, area" {...form.register(`addresses.${index}.addressLine`)} />
+                    <Input
+                      id={`addressLine-${index}`}
+                      placeholder="House, road, area"
+                      {...form.register(`addresses.${index}.addressLine`)}
+                      onFocus={() => analysis.noteFocus(String(form.getValues(`addresses.${index}.addressLine`) ?? ''))}
+                      onBlur={(event) => {
+                        form.register(`addresses.${index}.addressLine`).onBlur(event);
+                        setAnalysisIndex(index);
+                        analysis.analyzeOnBlur(String(event.target.value ?? ''));
+                      }}
+                    />
+                    <div className="mt-1">
+                      <CheckAddressButton
+                        onClick={() => {
+                          setAnalysisIndex(index);
+                          analysis.analyzeNow(String(form.getValues(`addresses.${index}.addressLine`) ?? ''));
+                        }}
+                        disabled={!String(form.getValues(`addresses.${index}.addressLine`) ?? '').trim()}
+                      />
+                    </div>
                   </FormField>
                   <FormField
                     id={`upazila-${index}`}
-                    label="Upazila / Thana"
+                    label="Area/Thana"
                     optionalLabel="(optional)"
                     error={errors.addresses?.[index]?.upazila?.message}
                   >
@@ -200,6 +236,14 @@ export function CustomerForm({ initial }: { initial: (CustomerInput & { id?: str
             ))}
           </CardContent>
         </Card>
+        <AddressAnalysisDialog
+          open={analysis.open}
+          onOpenChange={analysis.setOpen}
+          address={analysisAddress}
+          currentDistrict={analysisDistrict}
+          currentArea={analysisUpazila}
+          onAccept={handleAnalysisAccept}
+        />
         <div className="flex flex-col gap-2">
           <Button type="submit" loading={pending}>
             <Save className="size-4" /> {isEdit ? 'Save customer' : 'Create customer'}
