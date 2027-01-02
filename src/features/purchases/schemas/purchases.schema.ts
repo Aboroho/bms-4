@@ -27,9 +27,11 @@ export const purchaseSchema = z.object({
   declaredTotal: optionalMoney,
   extraCharge: optionalMoney,
   note: optionalText(1000),
+  // No line-count cap: a purchase may carry as many valid lines as it needs.
+  // Everything else (at least one quantity, duplicate items, quantities) is
+  // enforced downstream, unchanged.
   lines: z
     .array(purchaseLineSchema)
-    .max(200, 'Too many lines')
     .refine((lines) => lines.some((line) => line.quantity > 0), { message: 'Add at least one quantity' }),
   idempotencyKey,
 });
@@ -95,7 +97,7 @@ export const purchaseEditSchema = z.object({
     stockItemId: z.string().min(1),
     quantity: nonNegativeInt,
     unitCost: optionalMoney,
-  })).max(200, 'Too many lines').refine((lines) => lines.some((line) => line.quantity > 0), { message: 'Add at least one quantity' }),
+  })).refine((lines) => lines.some((line) => line.quantity > 0), { message: 'Add at least one quantity' }),
 });
 
 /**
@@ -123,7 +125,7 @@ export const purchaseFormEditSchema = z.object({
     stockItemId: z.string().min(1),
     quantity: nonNegativeInt,
     unitCost: optionalMoney,
-  })).max(200, 'Too many lines').refine((lines) => lines.some((line) => line.quantity > 0), { message: 'Add at least one quantity' }),
+  })).refine((lines) => lines.some((line) => line.quantity > 0), { message: 'Add at least one quantity' }),
 });
 
 export type PurchaseFormEditInput = z.infer<typeof purchaseFormEditSchema>;

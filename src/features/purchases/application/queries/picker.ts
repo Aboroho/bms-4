@@ -282,23 +282,39 @@ export async function purchasePickerProduct(
 }
 
 /** Most products one batched hydration call will look at. */
-export const PURCHASE_PICKER_HYDRATION_LIMIT = 50;
+/**
+ * How many product ids one hydration query may carry. This bounds each
+ * database round trip, NOT the selection: a picker confirmation of any size
+ * is processed in as many bounded batches as it needs, and no selection is
+ * ever truncated.
+ */
+export const PURCHASE_PICKER_HYDRATION_BATCH = 50;
 
 /**
- * Full variant detail for several picked products in ONE read — the bounded
- * batch hydration used when the picker confirms a selection, instead of one
- * request per product. Products come back in the order their ids were given;
- * ids that no longer resolve to a sellable product are omitted.
+ * Full variant detail for several picked products — the batched hydration
+ * used when the picker confirms a selection, instead of one request per
+ * product. The id list is UNLIMITED: it is hydrated in consecutive bounded
+ * batches (see `PURCHASE_PICKER_HYDRATION_BATCH`), and the results are
+ * re-joined in the order the ids were given. Ids that no longer resolve to a
+ * sellable product are omitted; nothing else is dropped.
  */
 export async function purchasePickerProducts(
   productIds: string[],
   options: { includeCost?: boolean } = {},
 ): Promise<PurchasePickerProduct[]> {
   const includeCost = options.includeCost ?? false;
-  const ids = [...new Set(productIds.filter(Boolean))].slice(0, PURCHASE_PICKER_HYDRATION_LIMIT);
+  const ids = [...new Set(productIds.filter(Boolean))];
   if (ids.length === 0) return [];
-  const rows = await loadPurchasePickerDetails({ id: { in: ids }, status: 'ACTIVE', ...HAS_STOCK_ITEM }, includeCost);
-  const byId = new Map(rows.map((row) => [row.id, mapPurchasePickerProduct(row, includeCost)]));
+  const batches: string[][] = [];
+  for (let index = 0; index < ids.length; index += PURCHASE_PICKER_HYDRATION_BATCH) {
+    batches.push(ids.slice(index, index + PURCHASE_PICKER_HYDRATION_BATCH));
+  }
+  const batchedRows = await Promise.all(
+    batches.map((batchIds) =>
+      loadPurchasePickerDetails({ id: { in: batchIds }, status: 'ACTIVE', ...HAS_STOCK_ITEM }, includeCost),
+    ),
+  );
+  const byId = new Map(batchedRows.flat().map((row) => [row.id, mapPurchasePickerProduct(row, includeCost)]));
   return ids.flatMap((id) => {
     const product = byId.get(id);
     return product ? [product] : [];
