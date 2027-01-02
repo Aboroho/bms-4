@@ -10,16 +10,16 @@ import { createShippingOrder } from './helpers/ui';
  *
  * The topbar search button used to be a link to the /search page, so every
  * search was a full navigation and necessarily lit up the app-wide
- * NavigationProgress bar. Search must now be local to the dialog/sheet:
- * submitting shows a small loading indicator inside the search surface,
- * results replace it, the URL never changes, and the global progress bar
- * never activates. These cases run on both projects (desktop modal, mobile
- * bottom sheet) with a delayed server-action round trip so the local
- * loading state is observable in a real browser.
+ * NavigationProgress bar. Search must now be local to the dialog: submitting
+ * shows a small loading indicator inside the search surface, results replace
+ * it, the URL never changes, and the global progress bar never activates.
+ * These cases run on both projects (desktop modal, mobile full-screen
+ * dialog) with a delayed server-action round trip so the local loading state
+ * is observable in a real browser.
  */
 
 const SEARCH_BUTTON = 'Search orders and products';
-const PLACEHOLDER = 'Phone, order number or SKU';
+const PLACEHOLDER = 'Phone, order number, SKU or product name';
 
 function isPhone(page: Page): boolean {
   return (page.viewportSize()?.width ?? 1280) < 768;
@@ -169,68 +169,46 @@ test.describe('global search dialog', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
   });
 
-  test('mobile: search opens as a near-full-screen sheet with the field below the header', async ({ page }) => {
-    test.skip(!isPhone(page), 'mobile sheet only');
+  test('mobile: search opens as a full-screen dialog with pinned controls and a reachable close button', async ({ page }) => {
+    test.skip(!isPhone(page), 'mobile full-screen dialog only');
     await signIn(page);
     await page.goto('/orders');
+    const viewport = page.viewportSize()!;
     await page.getByRole('button', { name: SEARCH_BUTTON }).tap({ timeout: 5000 });
 
-    const sheet = page.locator('[data-draggable-bottom-sheet]');
-    await expect(sheet).toBeVisible();
-    await expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'full');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
 
-    // The sheet slides up on open; wait for it to settle at the top.
-    await expect
-      .poll(async () => (await sheet.boundingBox())?.y ?? 999, { timeout: 5000 })
-      .toBeLessThanOrEqual(44);
-    const box = await sheet.boundingBox();
-    expect(box?.height ?? 0, 'mobile search sheet must use nearly the whole viewport height').toBeGreaterThanOrEqual(800);
+    // No bottom-sheet chrome left: no draggable sheet element anywhere.
+    await expect(page.locator('[data-draggable-bottom-sheet]')).toHaveCount(0);
 
+    // The frame occupies the whole viewport: pinned to the very top and as
+    // tall as the screen, with no rounding. The dialog's open animation (a
+    // short zoom) can still be settling when it first reports visible —
+    // mid-flight frames measured y≈1.6px and height≈99.6% and flaked these
+    // pins — so the geometry is polled until the animation lands.
+    await expect.poll(async () => (await dialog.boundingBox())?.x ?? 999, { timeout: 2_000 }).toBeLessThanOrEqual(1);
+    await expect.poll(async () => (await dialog.boundingBox())?.y ?? 999, { timeout: 2_000 }).toBeLessThanOrEqual(2);
+    await expect.poll(async () => (await dialog.boundingBox())?.height ?? 0, { timeout: 2_000 }).toBeGreaterThanOrEqual(viewport.height - 2);
+    await expect.poll(async () => (await dialog.boundingBox())?.width ?? 0, { timeout: 2_000 }).toBeGreaterThanOrEqual(viewport.width - 2);
+
+    // The search field is pinned at the top of the frame and focused; the
+    // close button is visible in the frame corner ABOVE the field.
     const input = page.getByPlaceholder(PLACEHOLDER);
     await expect(input).toBeVisible();
-    const closeBox = await page.getByRole('button', { name: 'Close bottom sheet' }).boundingBox();
+    const closeBox = await page.getByRole('button', { name: 'Close' }).boundingBox();
     const inputBox = await input.boundingBox();
     expect(closeBox).not.toBeNull();
-    expect(inputBox).not.toBeNull();
-    expect(closeBox?.y ?? 999, 'close button must sit in the pinned header above the search field').toBeLessThan(inputBox?.y ?? 0);
+    expect(closeBox?.y ?? 999, 'close button must sit above the search field').toBeLessThan(inputBox?.y ?? 0);
 
     const focused = await input.evaluate((el) => document.activeElement === el);
-    expect(focused, 'search field should receive focus when the sheet opens').toBe(true);
-  });
+    expect(focused, 'search field should receive focus when the dialog opens').toBe(true);
 
-  test('mobile: dragging the handle down repeatedly dismisses the search sheet', async ({ page }) => {
-    test.skip(!isPhone(page), 'mobile sheet only');
-    await signIn(page);
-    await page.goto('/orders');
-    await page.getByRole('button', { name: SEARCH_BUTTON }).tap({ timeout: 5000 });
-    const sheet = page.locator('[data-draggable-bottom-sheet]');
-    await expect(sheet).toBeVisible();
-
-    const dragDown = async (dy: number) => {
-      const handleBox = await page.getByRole('button', { name: /expand bottom sheet|collapse bottom sheet/i }).boundingBox();
-      if (!handleBox) throw new Error('search sheet handle is not visible');
-      const cx = handleBox.x + handleBox.width / 2;
-      const cy = handleBox.y + handleBox.height / 2;
-      await page.mouse.move(cx, cy);
-      await page.mouse.down();
-      for (let i = 1; i <= 12; i++) {
-        await page.mouse.move(cx, cy + (dy * i) / 12);
-        await page.waitForTimeout(25);
-      }
-      await page.mouse.up();
-      await page.waitForTimeout(500);
-    };
-
-    // Let the enter animation settle: Vaul owns pointer events on the
-    // content while it animates in (~500ms), so a drag started mid-enter
-    // never reaches the handle.
-    await page.waitForTimeout(700);
-    await dragDown(240);
-    // First downward drag from full height collapses to the default height
-    // (and dismisses the keyboard session from the autofocused field).
-    await expect(sheet).toHaveAttribute('data-draggable-bottom-sheet-state', 'default');
-    await dragDown(260);
-    await expect(sheet).toHaveCount(0);
+    // Closing is a plain button tap: the dialog disappears and the page is
+    // interactive again. There is no handle to drag and nothing to collapse.
+    await page.getByRole('button', { name: 'Close' }).tap();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole('link', { name: 'Orders' }).first()).toBeVisible();
   });
 
   test('a user without order or inventory access sees the access message', async ({ page }) => {

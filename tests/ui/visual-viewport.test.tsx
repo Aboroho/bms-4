@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { useVisualViewport } from '@/components/shared/use-visual-viewport';
 
@@ -91,12 +91,31 @@ describe('useVisualViewport (document target, app shell)', () => {
 describe('useVisualViewport keyboard attribute (document target)', () => {
   const layoutHeight = () => window.innerHeight;
 
-  it('sets data-keyboard-open only on a keyboard-sized shrink, and clears it when the keyboard closes', async () => {
+  /** Focus a text input the way a tap does: focusin, then the element. */
+  function focusTextInput() {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.setAttribute('data-testid', 'keyboard-input');
+    document.body.appendChild(input);
+    input.focus();
+    document.dispatchEvent(new Event('focusin', { bubbles: true }));
+    return input;
+  }
+
+  function blurTextInput(input: HTMLInputElement) {
+    input.blur();
+    document.dispatchEvent(new Event('focusout', { bubbles: true }));
+    input.remove();
+  }
+
+  it('sets data-keyboard-open for a focused input on a keyboard-sized shrink, and clears it when the keyboard closes', async () => {
     render(<DocHarness />);
     await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe('800px'));
     expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
 
-    // A small shrink (mobile URL bar style) is not a keyboard.
+    const input = focusTextInput();
+
+    // A small shrink (mobile URL bar style) is not a keyboard, even focused.
     fake.height = layoutHeight() - 50;
     fake.dispatchEvent(new Event('resize'));
     await waitFor(() =>
@@ -110,28 +129,91 @@ describe('useVisualViewport keyboard attribute (document target)', () => {
     await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-top')).toBe('120px'));
     expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
 
-    // Keyboard-sized shrink: the attribute appears (CSS hides the bottom nav).
+    // Keyboard-sized shrink with a typeable element focused: the attribute
+    // appears (CSS hides the bottom nav).
     fake.height = layoutHeight() - 300;
     fake.dispatchEvent(new Event('resize'));
     await waitFor(() => expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true'));
 
-    // Switching inputs keeps the keyboard open, so the attribute stays set.
-    fake.height = layoutHeight() - 280;
-    fake.dispatchEvent(new Event('resize'));
-    await waitFor(() =>
-      expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe(`${layoutHeight() - 280}px`),
-    );
+    // Scrolling while the keyboard is open keeps the nav hidden.
+    fake.offsetTop = 150;
+    fake.dispatchEvent(new Event('scroll'));
+    await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-top')).toBe('150px'));
     expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true');
 
     // Keyboard closes: the attribute is removed and the nav returns.
     fake.height = layoutHeight();
     fake.dispatchEvent(new Event('resize'));
     await waitFor(() => expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false));
+    blurTextInput(input);
+  });
+
+  it('never sets the attribute when the same shrink happens without a focused text entry (toolbar movement during scrolling)', async () => {
+    render(<DocHarness />);
+    await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe('800px'));
+
+    // No input focused: this is exactly what Android Chrome reports while the
+    // browser toolbar collapses and re-expands during a scroll — a
+    // keyboard-sized transient shrink with nothing typeable focused.
+    fake.height = layoutHeight() - 300;
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe(`${layoutHeight() - 300}px`),
+    );
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+
+    // The scroll events that ride along with the toolbar movement must not
+    // change the answer either.
+    fake.offsetTop = 80;
+    fake.dispatchEvent(new Event('scroll'));
+    await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-top')).toBe('80px'));
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+
+    // A focused BUTTON is not a keyboard surface either.
+    const button = document.createElement('button');
+    document.body.appendChild(button);
+    button.focus();
+    document.dispatchEvent(new Event('focusin', { bubbles: true }));
+    fake.dispatchEvent(new Event('resize'));
+    await waitFor(() => expect(document.activeElement).toBe(button));
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+    button.remove();
+  });
+
+  it('drops the attribute when focus leaves the input while the shrink persists, and re-arms when another input takes it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(<DocHarness />);
+      await vi.advanceTimersByTimeAsync(0);
+      await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe('800px'));
+
+      const first = focusTextInput();
+      fake.height = layoutHeight() - 300;
+      fake.dispatchEvent(new Event('resize'));
+      await waitFor(() => expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true'));
+
+      // Focus moves AWAY (e.g. the user tapped Done/outside): after the
+      // bounded re-check the keyboard is treated as closed even though the
+      // shrink may not have settled yet.
+      blurTextInput(first);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+
+      // Another input takes focus (user switched fields): the keyboard is
+      // considered open again without waiting for a new resize.
+      const second = focusTextInput();
+      await vi.advanceTimersByTimeAsync(20);
+      expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true');
+      blurTextInput(second);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not mistake a pinch-zoom shrink for a keyboard', async () => {
     render(<DocHarness />);
     await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe('800px'));
+    const input = focusTextInput();
     fake.scale = 2;
     fake.height = layoutHeight() - 300;
     fake.dispatchEvent(new Event('resize'));
@@ -139,10 +221,12 @@ describe('useVisualViewport keyboard attribute (document target)', () => {
       expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe(`${layoutHeight() - 300}px`),
     );
     expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+    blurTextInput(input);
   });
 
   it('never sets the attribute for the element-target (chat) instance', async () => {
     const { getByTestId } = render(<ElementHarness />);
+    const input = focusTextInput();
     await waitFor(() => expect(getByTestId('vv-element').style.getPropertyValue('--chat-vv-height')).toBe('800px'));
     fake.height = layoutHeight() - 300;
     fake.dispatchEvent(new Event('resize'));
@@ -150,15 +234,18 @@ describe('useVisualViewport keyboard attribute (document target)', () => {
       expect(getByTestId('vv-element').style.getPropertyValue('--chat-vv-height')).toBe(`${layoutHeight() - 300}px`),
     );
     expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+    blurTextInput(input);
   });
 
   it('removes the attribute on unmount', async () => {
     const { unmount } = render(<DocHarness />);
+    const input = focusTextInput();
     fake.height = layoutHeight() - 300;
     fake.dispatchEvent(new Event('resize'));
     await waitFor(() => expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true'));
     unmount();
     expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+    blurTextInput(input);
   });
 });
 

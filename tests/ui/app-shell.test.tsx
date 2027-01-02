@@ -1,9 +1,40 @@
 import * as React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { AppShell } from '@/components/layout/app-shell';
 import type { NavGroup } from '@/features/auth/ui/navigation';
+
+/**
+ * The mobile bottom navigation's visibility is driven by the shell's
+ * visual-viewport hook: it flips html[data-keyboard-open] ONLY for a real
+ * software keyboard (a keyboard-sized visible-viewport shrink WHILE a
+ * text-entry element holds focus). jsdom performs no layout, so the CSS side
+ * of the contract is pinned from the stylesheet source and the behaviour side
+ * is driven through a controllable fake viewport — resizing it is what the
+ * on-screen keyboard does to a real phone, and the transient shrink/scroll
+ * pairs below are what Android Chrome reports while its toolbar collapses
+ * and re-expands during ordinary scrolling.
+ */
+class FakeVisualViewport extends EventTarget {
+  height = 844;
+  width = 390;
+  offsetTop = 0;
+  scale = 1;
+}
+const fakeViewport = new FakeVisualViewport();
+
+function keyboardInput() {
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.setAttribute('data-testid', 'shell-keyboard-input');
+  document.body.appendChild(input);
+  input.focus();
+  document.dispatchEvent(new Event('focusin', { bubbles: true }));
+  return input;
+}
 
 const navigationState = vi.hoisted(() => ({ pathname: '/overview' }));
 const routerStub = vi.hoisted(() => ({
@@ -92,6 +123,13 @@ async function openDrawer() {
   return { quickNav, bottomMenu, drawer };
 }
 
+beforeAll(() => {
+  Object.defineProperty(window, 'visualViewport', { value: fakeViewport, configurable: true });
+  globalThis.requestAnimationFrame = ((callback: FrameRequestCallback) =>
+    setTimeout(() => callback(performance.now()), 0)) as unknown as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = ((handle: number) => clearTimeout(handle)) as typeof cancelAnimationFrame;
+});
+
 beforeEach(() => {
   navigationState.pathname = '/overview';
   routerStub.replace.mockClear();
@@ -104,6 +142,12 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   cleanup();
+  fakeViewport.height = 844;
+  fakeViewport.offsetTop = 0;
+  fakeViewport.scale = 1;
+  document.documentElement.style.removeProperty('--vv-height');
+  document.documentElement.style.removeProperty('--vv-top');
+  delete document.documentElement.dataset.keyboardOpen;
 });
 
 describe('mobile app navigation', () => {
@@ -233,6 +277,70 @@ describe('mobile app navigation', () => {
     view.rerender(shell());
     await waitFor(() => expect(bottomMenu).toHaveAttribute('aria-expanded', 'false'));
     expect(within(quickNav).getByRole('link', { name: 'Orders' })).toHaveAttribute('aria-current', 'page');
+  });
+});
+
+describe('bottom navigation visibility during scrolling and keyboard use', () => {
+  it('the stylesheet hides the nav only under html[data-keyboard-open]', () => {
+    // The visibility contract's CSS half: the nav is display:none ONLY while
+    // the keyboard attribute is set — never for any scroll-related selector.
+    const css = readFileSync(path.resolve(__dirname, '../../src/app/globals.css'), 'utf8');
+    expect(css).toContain('html[data-keyboard-open] .mobile-bottom-nav {');
+    expect(css).toContain('display: none;');
+  });
+
+  it('stays visible through toolbar-style scroll transients, and only a focused-input keyboard hides it', async () => {
+    renderShell();
+    const quickNav = screen.getByRole('navigation', { name: 'Quick navigation' });
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+
+    // Scroll DOWN: the Android toolbar collapses (innerHeight grows by the
+    // toolbar height). The visible viewport follows, so nothing is shrunk.
+    fakeViewport.height = 844 - 56;
+    fakeViewport.offsetTop = 400;
+    act(() => {
+      fakeViewport.dispatchEvent(new Event('resize'));
+      fakeViewport.dispatchEvent(new Event('scroll'));
+    });
+    await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-height')).toBe(`${window.innerHeight - 56}px`));
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+    // The nav element is still in the rendered tree — CSS shows it because
+    // the hide attribute is absent.
+    expect(quickNav.isConnected).toBe(true);
+
+    // Scroll back UP with the toolbar re-expanding: the transient state some
+    // browsers report is a keyboard-SIZED shrink of the visible viewport with
+    // nothing focused. This must never read as a keyboard.
+    fakeViewport.height = window.innerHeight - 300;
+    fakeViewport.offsetTop = 120;
+    act(() => {
+      fakeViewport.dispatchEvent(new Event('resize'));
+      fakeViewport.dispatchEvent(new Event('scroll'));
+    });
+    await waitFor(() => expect(document.documentElement.style.getPropertyValue('--vv-top')).toBe('120px'));
+    expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false);
+    expect(quickNav.isConnected).toBe(true);
+
+    // The real thing: a text input is focused and the visible viewport
+    // shrinks by the keyboard's height — now the attribute is set and the
+    // stylesheet hides the nav.
+    const input = keyboardInput();
+    fakeViewport.height = window.innerHeight - 300;
+    act(() => {
+      fakeViewport.dispatchEvent(new Event('resize'));
+    });
+    await waitFor(() => expect(document.documentElement.getAttribute('data-keyboard-open')).toBe('true'));
+
+    // Keyboard closes: the attribute is removed immediately, so the nav is
+    // visible again without any further scroll or focus event.
+    fakeViewport.height = window.innerHeight;
+    act(() => {
+      fakeViewport.dispatchEvent(new Event('resize'));
+    });
+    await waitFor(() => expect(document.documentElement.hasAttribute('data-keyboard-open')).toBe(false));
+    input.blur();
+    input.remove();
+    expect(quickNav.isConnected).toBe(true);
   });
 });
 

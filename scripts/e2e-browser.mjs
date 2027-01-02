@@ -287,7 +287,7 @@ async function main() {
      * aborts mid type-check with SIGABRT ("Ineffective mark-compacts near
      * heap limit"), deterministically. Raise the heap for the build tree.
      */
-    run('npm', ['run', 'build'], { ...serverEnv, NODE_OPTIONS: '--max-old-space-size=3072' });
+    run('npm', ['run', 'build'], { ...serverEnv, NODE_OPTIONS: '--max-old-space-size=4096' });
   }
 
   if (!(await portFree(WEB_PORT))) throw new Error(`port ${WEB_PORT} is in use`);

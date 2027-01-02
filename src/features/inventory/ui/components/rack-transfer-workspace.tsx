@@ -14,6 +14,7 @@ import { Label } from '@/components/ui/label';
 import { generateIdempotencyKey } from '@/lib/utils';
 import { loadRackTransferItemsAction, transferRackStockAction } from '@/features/inventory/server/rack.actions';
 import { RackPageHeader, type RackSectionKey } from '@/features/inventory/ui/components//rack-page-header';
+import { RackSelect } from '@/features/inventory/ui/components/rack-select';
 import type { RackOption, RackTransferItem } from '@/features/inventory/application/queries/rack-queries';
 import type { RackStoreChoice } from '@/features/inventory/ui/components//rack-store-selector';
 import { stageRackTransferMove } from '@/features/inventory/domain/policies/rack.policy';
@@ -218,8 +219,16 @@ export function RackTransferWorkspace({
       ) : (
         <>
           <Card><CardContent className="grid gap-3 p-4 sm:grid-cols-2">
-            <div className="space-y-1.5"><Label htmlFor="rack-transfer-a">Rack A</Label><select id="rack-transfer-a" value={rackAId} onChange={(event) => handleRackChange('A', event.target.value)} disabled={loading || saving} className="h-10 w-full rounded-md border border-input bg-background px-3 py-1 text-sm">{racks.filter((rack) => rack.id !== rackBId).map((rack) => <option key={rack.id} value={rack.id}>Rack {rack.number}</option>)}</select></div>
-            <div className="space-y-1.5"><Label htmlFor="rack-transfer-b">Rack B</Label><select id="rack-transfer-b" value={rackBId} onChange={(event) => handleRackChange('B', event.target.value)} disabled={loading || saving} className="h-10 w-full rounded-md border border-input bg-background px-3 py-1 text-sm">{racks.filter((rack) => rack.id !== rackAId).map((rack) => <option key={rack.id} value={rack.id}>Rack {rack.number}</option>)}</select></div>
+            <div className="space-y-1.5">
+              <Label htmlFor="rack-transfer-a">Rack A</Label>
+              {/* The rack already chosen as Rack B stays visible but disabled:
+                  Rack A and Rack B can never be the same rack. */}
+              <RackSelect id="rack-transfer-a" value={rackAId} onChange={(nextId) => handleRackChange('A', nextId)} options={racks.map((rack) => ({ ...rack, disabled: rack.id === rackBId }))} disabled={loading || saving} ariaLabel="Rack A" data-testid="rack-transfer-a" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="rack-transfer-b">Rack B</Label>
+              <RackSelect id="rack-transfer-b" value={rackBId} onChange={(nextId) => handleRackChange('B', nextId)} options={racks.map((rack) => ({ ...rack, disabled: rack.id === rackAId }))} disabled={loading || saving} ariaLabel="Rack B" data-testid="rack-transfer-b" />
+            </div>
           </CardContent></Card>
 
           <form className="flex flex-col gap-2 sm:flex-row" onSubmit={(event) => { event.preventDefault(); void loadPage({ rackAId, rackBId, q: searchDraft.trim(), page: 1 }); }}>
