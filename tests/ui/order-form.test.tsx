@@ -788,3 +788,184 @@ describe('compact quantity controls in the order line editor', () => {
     expect(buttonSource).toContain('min-h-9');
   });
 });
+
+describe('Bengali phone-number input in the customer section', () => {
+  /**
+   * Staff type or paste numbers exactly as they received them — often in
+   * Bengali numerals. The input converts them to English digits immediately
+   * (keeping the caret in place), the form state and every lookup/payload
+   * stay in canonical English digits, and a small UI-only reference above the
+   * input shows the current number in Bengali digits while it is on screen.
+   */
+
+  it('converts Bengali digits to English as they are typed one digit at a time', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const [phone] = screen.getAllByLabelText(/customer phone/i) as HTMLInputElement[];
+
+    await user.type(phone, '০১৭');
+    // Already converted after these keystrokes, not just on blur/submit.
+    expect(phone.value).toBe('017');
+    await user.type(phone, '১২৩৪৫৬৭৮');
+    expect(phone.value).toBe('01712345678');
+
+    // The Bengali reference appears above the input, showing the current value.
+    const references = document.querySelectorAll('[data-bengali-reference]');
+    expect(references.length).toBeGreaterThan(0);
+    expect(references[0]!.textContent).toContain('০১৭১২৩৪৫৬৭৮');
+  });
+
+  it('looks the customer up with the English-digit number while Bengali digits were typed', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const [phone] = screen.getAllByLabelText(/customer phone/i) as HTMLInputElement[];
+    await user.type(phone, '০১৭১২৩৪৫৬৭৮');
+    expect(phone.value).toBe('01712345678');
+
+    await waitFor(() => expect(customerMocks.lookupCustomers).toHaveBeenCalledWith({ phone: '01712345678' }));
+  });
+
+  it('converts a complete pasted Bengali number and sends canonical English digits to the order', async () => {
+    createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-42', code: 'ORD-000042' } });
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    fireEvent.change(fieldControl('orderDate'), { target: { value: '2026-02-03' } });
+
+    // The complete number arrives in one input event, formatted and Bengali.
+    // The input converts the digits in place and KEEPS the formatting
+    // (spaces, hyphens, + prefix); canonicalisation to 01XXXXXXXXX happens in
+    // validation, not the input.
+    const [phone] = screen.getAllByLabelText(/customer phone/i) as HTMLInputElement[];
+    fireEvent.change(phone, { target: { value: '+৮৮০ ১৭১২-৩৪৫৬৭৮' } });
+    expect(phone.value).toBe('+880 1712-345678');
+
+    // Replacing the whole value with a plain Bengali paste converts to the
+    // plain English number.
+    fireEvent.change(phone, { target: { value: '০১৭১২৩৪৫৬৭৮' } });
+    expect(phone.value).toBe('01712345678');
+
+    const [name] = screen.getAllByLabelText(/customer name/i);
+    await user.type(name, 'Test Buyer');
+    const [address] = screen.getAllByLabelText(/delivery address/i);
+    await user.type(address, '12 Test Road');
+    const [district] = screen.getAllByRole('combobox', { name: /district/i });
+    await user.click(district);
+    const option = await screen.findByRole('option', { name: /bogura/i });
+    await user.click(option);
+
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+
+    await waitFor(() => expect(createOrderAction).toHaveBeenCalledTimes(1));
+    const payload = createOrderAction.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload).toMatchObject({ customerPhone: '01712345678' });
+    expect(customerMocks.lookupCustomers).toHaveBeenCalledWith({ phone: '01712345678' });
+  });
+
+  it('keeps the caret in place when Bengali digits are inserted or deleted in the middle', () => {
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const [phone] = screen.getAllByLabelText(/customer phone/i) as HTMLInputElement[];
+
+    // Assign the value through the NATIVE setter (bypassing React's value
+    // tracker the way a real input event does) so the change event fires with
+    // the caret exactly where a mid-number edit leaves it.
+    const insert = (raw: string) => {
+      const { set: ownSetter } = Object.getOwnPropertyDescriptor(phone, 'value') || {};
+      const { set: prototypeSetter } = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(phone), 'value') || {};
+      if (prototypeSetter && ownSetter !== prototypeSetter) prototypeSetter.call(phone, raw);
+      else if (ownSetter) ownSetter.call(phone, raw);
+      phone.setSelectionRange(6, 6);
+      fireEvent.change(phone);
+    };
+
+    // Insert a Bengali digit in the middle of an English number; the caret
+    // sits right after the inserted digit, exactly where typing happened —
+    // NOT jumped to the beginning or the end.
+    insert('017123৯45678');
+    expect(phone.value).toBe('017123945678');
+    expect(phone.selectionStart).toBe(6);
+    expect(phone.selectionEnd).toBe(6);
+
+    // Delete a digit in the middle of a Bengali number: the caret stays at
+    // the deletion point.
+    insert('০১৭১২৩৪৫৬৭৮');
+    expect(phone.value).toBe('01712345678');
+    expect(phone.selectionStart).toBe(6);
+    expect(phone.selectionEnd).toBe(6);
+  });
+
+  it('keeps the Bengali reference synchronized with the value and removable without touching the phone', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const [altPhone] = screen.getAllByLabelText(/alternate phone/i) as HTMLInputElement[];
+
+    await user.type(altPhone, '০১৮১');
+    expect(altPhone.value).toBe('0181');
+    expect(document.querySelector('[data-bengali-reference]')!.textContent).toContain('০১৮১');
+
+    // Continue in English: the reference follows the CURRENT value, so it can
+    // never show an outdated number.
+    await user.type(altPhone, '12345678');
+    expect(altPhone.value).toBe('018112345678');
+    expect(document.querySelector('[data-bengali-reference]')!.textContent).toContain('০১৮১১২৩৪৫৬৭৮');
+
+    // The remove button hides the reference only — the phone value is untouched.
+    const [hideButton] = screen.getAllByRole('button', { name: 'Hide Bengali number reference' });
+    await user.click(hideButton);
+    expect(document.querySelectorAll('[data-bengali-reference]').length).toBe(0);
+    expect(altPhone.value).toBe('018112345678');
+
+    // Typing English only afterwards does not bring the reference back.
+    await user.type(altPhone, '9');
+    expect(document.querySelectorAll('[data-bengali-reference]').length).toBe(0);
+    expect(altPhone.value).toBe('0181123456789');
+  });
+
+  it('never shows a Bengali reference for English-only entry', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const [phone] = screen.getAllByLabelText(/customer phone/i) as HTMLInputElement[];
+    await user.type(phone, '01712345678');
+    expect(phone.value).toBe('01712345678');
+    expect(document.querySelectorAll('[data-bengali-reference]').length).toBe(0);
+
+    // Clearing the field after Bengali entry also resets the reference.
+    await user.clear(phone);
+    expect(phone.value).toBe('');
+    await user.type(phone, '১৮');
+    expect(phone.value).toBe('18');
+    await user.clear(phone);
+    await user.type(phone, '01712345678');
+    expect(phone.value).toBe('01712345678');
+    expect(document.querySelectorAll('[data-bengali-reference]').length).toBe(0);
+  });
+
+  it('shows a Bengali reference above the alternate phone too, without leaking it anywhere', async () => {
+    const user = userEvent.setup();
+    render(<OrderForm stores={stores} activeStoreId="store-1" />);
+    const [altPhone] = screen.getAllByLabelText(/alternate phone/i) as HTMLInputElement[];
+    await user.type(altPhone, '০১৯১২৩৪৫৬৭৮');
+    expect(altPhone.value).toBe('01912345678');
+    expect(document.querySelector('[data-bengali-reference]')!.textContent).toContain('০১৯১২৩৪৫৬৭৮');
+
+    // The reference is presentational: no payload ever carries Bengali digits.
+    createOrderAction.mockResolvedValue({ ok: true, data: { id: 'order-43', code: 'ORD-000043' } });
+    fireEvent.change(fieldControl('orderDate'), { target: { value: '2026-02-03' } });
+    const [name] = screen.getAllByLabelText(/customer name/i);
+    await user.type(name, 'Test Buyer');
+    const [phone] = screen.getAllByLabelText(/customer phone/i) as HTMLInputElement[];
+    await user.type(phone, '01712345678');
+    const [address] = screen.getAllByLabelText(/delivery address/i);
+    await user.type(address, '12 Test Road');
+    const [district] = screen.getAllByRole('combobox', { name: /district/i });
+    await user.click(district);
+    const option = await screen.findByRole('option', { name: /bogura/i });
+    await user.click(option);
+    await user.click(screen.getAllByText('stub-add-item')[0]);
+    await press(user, /^create order$/i);
+    await waitFor(() => expect(createOrderAction).toHaveBeenCalledTimes(1));
+    const payload = JSON.stringify(createOrderAction.mock.calls[0][0]);
+    expect(payload).not.toMatch(/[\u09E6-\u09EF]/);
+    expect(payload).toContain('01912345678');
+  });
+});
