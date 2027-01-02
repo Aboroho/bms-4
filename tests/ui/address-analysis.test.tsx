@@ -1,9 +1,9 @@
 import * as React from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { beforeAll } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { AddressAnalysisDialog, CheckAddressButton, useAddressAnalysis } from '@/components/shared/address-analysis';
+import { AddressAnalysisDialog, AddressSuggestionDialog, CheckAddressButton, LIVE_DEBOUNCE_MS, useAddressAnalysis } from '@/components/shared/address-analysis';
 
 /**
  * The address-analysis dialogue contract:
@@ -40,11 +40,11 @@ function makeMatchMedia() {
   return { install };
 }
 
-function Harness({ initialAddress = '', initialDistrict = '', initialArea = '' }: { initialAddress?: string; initialDistrict?: string; initialArea?: string }) {
+function Harness({ initialAddress = '', initialDistrict = '', initialArea = '', live = true }: { initialAddress?: string; initialDistrict?: string; initialArea?: string; live?: boolean }) {
   const [address, setAddress] = React.useState(initialAddress);
   const [district, setDistrict] = React.useState(initialDistrict);
   const [area, setArea] = React.useState(initialArea);
-  const analysis = useAddressAnalysis();
+  const analysis = useAddressAnalysis(live ? { address, district, area } : undefined);
   const [keystrokes, setKeystrokes] = React.useState(0);
   return (
     <div>
@@ -67,6 +67,9 @@ function Harness({ initialAddress = '', initialDistrict = '', initialArea = '' }
       <div data-testid="district-value">{district}</div>
       <div data-testid="area-value">{area}</div>
       <div data-testid="keystroke-count">{keystrokes}</div>
+      <button type="button" data-testid="retype-address" onClick={() => setAddress('Khanpur, near the bazar')}>
+        switch address
+      </button>
       <AddressAnalysisDialog
         open={analysis.open}
         onOpenChange={analysis.setOpen}
@@ -78,6 +81,19 @@ function Harness({ initialAddress = '', initialDistrict = '', initialArea = '' }
           if (patch.area !== undefined) setArea(patch.area);
           else if (patch.clearArea) setArea('');
         }}
+      />
+      <AddressSuggestionDialog
+        open={analysis.suggestionOpen}
+        suggestion={analysis.suggestion}
+        currentDistrict={district}
+        currentArea={area}
+        onAccept={() =>
+          analysis.acceptSuggestion(address, (patch) => {
+            setDistrict(patch.district);
+            setArea(patch.area);
+          })
+        }
+        onDismiss={analysis.dismissSuggestion}
       />
     </div>
   );
@@ -287,5 +303,243 @@ describe('CheckAddressButton', () => {
     cleanup();
     render(<CheckAddressButton onClick={onClick} disabled />);
     expect(screen.getByTestId('check-address')).toBeDisabled();
+  });
+});
+
+/*
+ * LIVE MATCHING — typing/pasting runs the matcher without blur once the
+ * normalized address reaches 6 characters. Only a confident, complete
+ * District → Area/Thana pair becomes an automatic popup; no-match, ambiguous,
+ * district-only and low-confidence results never auto-popup. Dismissed pairs
+ * stay suppressed for the session; materially different pairs remain
+ * eligible; clearing the address resets suppression; stale suggestions can
+ * never be accepted. The manual Check address button is unaffected.
+ */
+
+describe('live matching', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function typeAddress(user: ReturnType<typeof userEvent.setup>, text: string) {
+    const input = screen.getByTestId('address-input');
+    await user.click(input);
+    await user.clear(input);
+    if (text) await user.type(input, text);
+  }
+
+  function advanceDebounce() {
+    vi.advanceTimersByTime(LIVE_DEBOUNCE_MS + 50);
+  }
+
+  it('typing fewer than 6 characters does not start live matching', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Demra');
+    advanceDebounce();
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+  });
+
+  it('starts matching at 6+ characters without blur (desktop)', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    const popup = await screen.findByTestId('suggestion-values');
+    expect(popup).toHaveTextContent('Dhaka');
+    expect(popup).toHaveTextContent('Demra');
+    expect(screen.getByTestId('suggestion-accept')).toBeInTheDocument();
+    expect(screen.getByTestId('suggestion-dismiss')).toBeInTheDocument();
+  });
+
+  it('pasting an address of 6+ characters starts matching', async () => {
+    userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    const input = screen.getByTestId('address-input');
+    input.focus();
+    fireEvent.paste(input, { clipboardData: { getData: () => 'Block D, Bashundhara R/A, Dhaka' } });
+    fireEvent.change(input, { target: { value: 'Block D, Bashundhara R/A, Dhaka' } });
+    advanceDebounce();
+    const popup = await screen.findByTestId('suggestion-values');
+    expect(popup).toHaveTextContent('Bashundhara Residential Area');
+    expect(popup).toHaveTextContent('Dhaka');
+  });
+
+  it('no-match results never create automatic popups', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'lorem ipsum dolor sit amet');
+    advanceDebounce();
+    advanceDebounce();
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+  });
+
+  it('ambiguous results never become actionable automatic suggestions', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Khanpur, near the bazar');
+    advanceDebounce();
+    advanceDebounce();
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('a valid District → Area/Thana pair can be accepted through the form contract', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness initialDistrict="Khulna" initialArea="Sonadanga" />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    await user.click(screen.getByTestId('suggestion-accept'));
+    expect(screen.getByTestId('district-value')).toHaveTextContent('Dhaka');
+    expect(screen.getByTestId('area-value')).toHaveTextContent('Demra');
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+  });
+
+  it('accepting never modifies the original address text', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Agrabad, Chattogram');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    const valueBefore = (screen.getByTestId('address-input') as HTMLTextAreaElement).value;
+    await user.click(screen.getByTestId('suggestion-accept'));
+    expect((screen.getByTestId('address-input') as HTMLTextAreaElement).value).toBe(valueBefore);
+    expect(valueBefore).toBe('Agrabad, Chattogram');
+  });
+
+  it('dismissing preserves the currently selected values', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness initialDistrict="Khulna" initialArea="Sonadanga" />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    await user.click(screen.getByTestId('suggestion-dismiss'));
+    expect(screen.getByTestId('district-value')).toHaveTextContent('Khulna');
+    expect(screen.getByTestId('area-value')).toHaveTextContent('Sonadanga');
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+  });
+
+  it('does not repeatedly reopen the same dismissed suggestion while typing continues', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    await user.click(screen.getByTestId('suggestion-dismiss'));
+    // Continue typing house/road details: same pair must not reopen.
+    await typeAddress(user, 'Demra, Dhaka, house 12 road 5');
+    advanceDebounce();
+    advanceDebounce();
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+  });
+
+  it('a materially different suggestion can still appear after a dismissal', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    await user.click(screen.getByTestId('suggestion-dismiss'));
+    // New address resolving to a DIFFERENT pair → eligible again.
+    await typeAddress(user, 'Agrabad, Chattogram');
+    advanceDebounce();
+    const popup = await screen.findByTestId('suggestion-values');
+    expect(popup).toHaveTextContent('Agrabad');
+  });
+
+  it('clearing the address resets the live-suggestion suppression state', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    await user.click(screen.getByTestId('suggestion-dismiss'));
+    await typeAddress(user, '');
+    advanceDebounce();
+    // Same pair, genuinely new entry → eligible again.
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    expect(await screen.findByTestId('suggestion-values')).toHaveTextContent('Demra');
+  });
+
+  it('a stale suggestion cannot be accepted after the address changed', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness initialDistrict="Khulna" />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    // The address changes while the popup is still mounted (programmatic
+    // edit): acceptance must discard the outdated result without applying it.
+    fireEvent.click(screen.getByTestId('retype-address'));
+    await user.click(screen.getByTestId('suggestion-accept'));
+    expect(screen.getByTestId('district-value')).toHaveTextContent('Khulna');
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+  });
+
+  it('a suggestion identical to the current selection is never proposed', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness initialDistrict="Dhaka" initialArea="Demra" />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    advanceDebounce();
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+  });
+
+  it('the responsive suggestion popup works on mobile', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    install(true);
+    render(<Harness />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    const popup = await screen.findByTestId('suggestion-values');
+    expect(popup).toBeInTheDocument();
+    await user.click(screen.getByTestId('suggestion-accept'));
+    expect(screen.getByTestId('district-value')).toHaveTextContent('Dhaka');
+    expect(screen.getByTestId('area-value')).toHaveTextContent('Demra');
+  });
+
+  it('blur analysis does not reopen an identical result the live matcher already presented', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    await user.click(screen.getByTestId('suggestion-dismiss'));
+    // Blur now: the identical live result was already presented → no manual dialog.
+    fireEvent.blur(screen.getByTestId('address-input'));
+    advanceDebounce();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    // An address whose result was never presented still opens the manual dialogue.
+    await typeAddress(user, 'Rajsahi, Boalia area');
+    fireEvent.blur(screen.getByTestId('address-input'));
+    expect(await screen.findByRole('dialog')).toBeInTheDocument();
+  });
+
+  it('the manual Check address button still analyzes after a live dismissal', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    await screen.findByTestId('suggestion-values');
+    await user.click(screen.getByTestId('suggestion-dismiss'));
+    await user.click(screen.getByTestId('check-address'));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByText('Location detected')).toBeInTheDocument();
+    expect(screen.getByTestId('analysis-accept')).toBeInTheDocument();
+  });
+
+  it('live matching never runs when the hook is not given the address (customer form)', async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    render(<Harness live={false} />);
+    await typeAddress(user, 'Demra, Dhaka');
+    advanceDebounce();
+    advanceDebounce();
+    expect(screen.queryByTestId('suggestion-values')).toBeNull();
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 });

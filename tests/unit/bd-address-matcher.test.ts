@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { matchBangladeshAddress, normalizeAddressText, FUZZY_CONFIRM_THRESHOLD } from '@/lib/geo/bd-address-matcher';
-import { ALL_LOCATIONS, CURATED_AREAS, OFFICIAL_LOCATIONS } from '@/lib/geo/bd-areas';
+import { ALL_LOCATIONS, CURATED_AREAS, OFFICIAL_LOCATIONS, areaOptionsForDistrict } from '@/lib/geo/bd-areas';
+import { locationBelongsTo } from '@/lib/geo/bd-areas';
 import { DISTRICTS, searchAliasesForDistrict } from '@/lib/geo/bd-locations';
 
 describe('normalizeAddressText', () => {
@@ -277,5 +278,287 @@ describe('matchBangladeshAddress — spelling variants and determinism', () => {
         for (const pair of result.candidates) expect(pair.area).not.toBeNull();
       }
     }
+  });
+});
+
+/*
+ * Metropolitan police station coverage (all eight organizations).
+ *
+ * The lists below are the verified station rosters used to build the dataset
+ * (see src/lib/geo/README.md and the sourceRef fields in bd-areas.ts):
+ *  - DMP: 49 stations per police.gov.bd (+ Hatirjheel / Uttara East from the
+ *    50-station rosters).
+ *  - CMP: 16, KMP: 8 (+ Kotwali), RMP: 12 (Paba = official upazila),
+ *  - SMP: 6 (South Surma = upazila "Dakshin Surma"), BMP: 4, RPMP: 6, GMP: 8.
+ */
+
+const DMP_STATIONS: Array<[official: string, canonical: string]> = [
+  ['Adabor', 'Adabor'],
+  ['Airport', 'Airport'],
+  ['Badda', 'Badda'],
+  ['Banani', 'Banani'],
+  ['Bangshal', 'Bangshal'],
+  ['Bhashantek', 'Bhashantek'],
+  ['Cantonment', 'Cantonment'],
+  ['Chackbazar', 'Chawkbazar'],
+  ['Darussalam', 'Darussalam'],
+  ['Daskhinkhan', 'Daskhinkhan'],
+  ['Demra', 'Demra'],
+  ['Dhanmondi', 'Dhanmondi'],
+  ['Gandaria', 'Gandaria'],
+  ['Gulshan', 'Gulshan'],
+  ['Hazaribag', 'Hazaribagh'],
+  ['Jatrabari', 'Jatrabari'],
+  ['Kadamtoli', 'Kadamtoli'],
+  ['Kafrul', 'Kafrul'],
+  ['Kalabagan', 'Kalabagan'],
+  ['Kamrangirchar', 'Kamrangirchar'],
+  ['Khilgaon', 'Khilgaon'],
+  ['Khilkhet', 'Khilkhet'],
+  ['Kotwali', 'Kotwali'],
+  ['Lalbag', 'Lalbagh'],
+  ['Mirpur Model', 'Mirpur'],
+  ['Mohammadpur', 'Mohammadpur'],
+  ['Motijheel', 'Motijheel'],
+  ['Mugda', 'Mugda'],
+  ['New Market', 'New Market'],
+  ['Pallabi', 'Pallabi'],
+  ['Paltan Model', 'Paltan'],
+  ['Ramna Model', 'Ramna'],
+  ['Rampura', 'Rampura'],
+  ['Rupnagar', 'Rupnagar'],
+  ['Sabujbag', 'Sabujbag'],
+  ['Shah Ali', 'Shah Ali'],
+  ['Shahbag', 'Shahbagh'],
+  ['Sherebanglanagar', 'Sherebanglanagar'],
+  ['Shyampur', 'Shyampur'],
+  ['Sutrapur', 'Sutrapur'],
+  ['Shahjahanpur', 'Shahjahanpur'],
+  ['Tejgaon', 'Tejgaon'],
+  ['Tejgaon I/A', 'Tejgaon I/A'],
+  ['Turag', 'Turag'],
+  ['Uttara Model', 'Uttara'],
+  ['Uttarkhan', 'Uttarkhan'],
+  ['Uttara West', 'Uttara West'],
+  ['Vatara', 'Vatara'],
+  ['Wari', 'Wari'],
+];
+
+const CMP_STATIONS: Array<[official: string, canonical: string]> = [
+  ['Akbarshah', 'Akbarshah'],
+  ['Bakolia', 'Bakalia'],
+  ['Bandar', 'Bandar'],
+  ['Baijid bostami', 'Bayezid Bostami'],
+  ['Chandgaon', 'Chandgaon'],
+  ['Chawkbazar', 'Chawkbazar'],
+  ['Doublemooring', 'Double Mooring'],
+  ['EPZ', 'EPZ'],
+  ['Halishahar', 'Halishahar'],
+  ['Khulshi', 'Khulshi'],
+  ['Kornafuli', 'Karnaphuli'],
+  ['Kotwali', 'Kotwali'],
+  ['Pahartali', 'Pahartali'],
+  ['Panchlaish', 'Panchlaish'],
+  ['Patenga', 'Patenga'],
+  ['Sadarghat', 'Sadarghat'],
+];
+
+const KMP_STATIONS: Array<[official: string, canonical: string]> = [
+  ['Khulna Sadar', 'Khulna Sadar'],
+  ['Sonadangha', 'Sonadanga'],
+  ['Khalishpur', 'Khalishpur'],
+  ['Daulatpur', 'Daulatpur'],
+  ['Khanjahan Ali', 'Khan Jahan Ali'],
+  ['Labanchora', 'Labanchara'],
+  ['Horintana', 'Harintana'],
+  ['Aranghata', 'Aranghata'],
+  ['Khulna Kotwali', 'Kotwali'],
+];
+
+const RMP_STATIONS: Array<[official: string, canonical: string | null]> = [
+  ['Boalia Model', 'Boalia'],
+  ['Rajpara', 'Rajpara'],
+  ['Chandrima', 'Chandrima'],
+  ['Motihar', 'Motihar'],
+  ['Katakhali', 'Katakhali'],
+  ['Belpukur', 'Belpukur'],
+  ['Shahmokhdum', 'Shah Makhdum'],
+  ['Airport', 'Airport'],
+  ['Paba', 'Paba'],
+  ['Kashiadanga', 'Kashiadanga'],
+  ['Damkura', 'Damkura'],
+  ['Karnahar', 'Karnahar'],
+];
+
+const SMP_STATIONS: Array<[official: string, canonical: string | null]> = [
+  ['Kotwali Model', 'Kotwali Model'],
+  ['Jalalabad', 'Jalalabad'],
+  ['Airport', 'Airport'],
+  // South Surma is represented by the official upazila "Dakshin Surma"
+  // (asserted in the upazila-coverage test below).
+  ['South Surma', null],
+  ['Moglabazar', 'Moglabazar'],
+  ['Shahporan', 'Shahporan'],
+];
+
+const BMP_STATIONS: Array<[official: string, canonical: string]> = [
+  ['Kotowali model', 'Kotwali'],
+  ['Airport', 'Airport'],
+  ['Kawnia', 'Kawnia'],
+  ['Bondor', 'Bandar'],
+];
+
+const RPMP_STATIONS: Array<[official: string, canonical: string]> = [
+  ['Kotwali', 'Kotwali'],
+  ['Porshuram', 'Parshuram'],
+  ['Haragach', 'Haragach'],
+  ['Tajhat', 'Tajhat'],
+  ['Mahiganj', 'Mahiganj'],
+  ['Hazirhat', 'Hazirhat'],
+];
+
+const GMP_STATIONS: Array<[official: string, canonical: string]> = [
+  ['Sadar Thana', 'Sadar'],
+  ['Joydebpur', 'Sadar'],
+  ['Bason', 'Basan'],
+  ['Konabari', 'Konabari'],
+  ['Kashimpur', 'Kashimpur'],
+  ['Gacha', 'Gachha'],
+  ['Pubail', 'Pubail'],
+  ['Tongi East', 'Tongi East'],
+  ['Tongi West', 'Tongi West'],
+];
+
+/** Resolve a station name to a selectable option of the district (canonical or alias). */
+function optionFor(district: string, name: string): { en: string } | undefined {
+  const options = areaOptionsForDistrict(district);
+  const direct = options.find((option) => option.en.toLowerCase() === name.toLowerCase());
+  if (direct) return direct;
+  const area = CURATED_AREAS.find(
+    (entry) => entry.district === district && (entry.aliases ?? []).some((alias) => alias.toLowerCase() === name.toLowerCase()),
+  );
+  if (!area) return undefined;
+  return options.find((option) => option.en === area.en);
+}
+
+describe('metropolitan police station coverage', () => {
+  it('represents every one of the 49 listed DMP stations as a selectable Dhaka area', () => {
+    expect(DMP_STATIONS).toHaveLength(49);
+    for (const [official, canonical] of DMP_STATIONS) {
+      const option = optionFor('Dhaka', official);
+      expect(option, `DMP station "${official}" missing from Dhaka options`).toBeDefined();
+      expect(option?.en, `DMP "${official}" should resolve to ${canonical}`).toBe(canonical);
+    }
+  });
+
+  it('resolves every DMP station name in the matcher with an explicit district clue', () => {
+    for (const [official, canonical] of DMP_STATIONS) {
+      const result = matchBangladeshAddress(`${official}, Dhaka`);
+      expect(result.status, `matcher failed for "${official}, Dhaka"`).toBe('matched');
+      expect(result.district?.en).toBe('Dhaka');
+      expect(result.area?.en, `matcher area for "${official}"`).toBe(canonical);
+    }
+  });
+
+  it('represents CMP, KMP, RMP, SMP, BMP, RPMP and GMP stations in their districts', () => {
+    const expectations: Array<[district: string, stations: Array<[official: string, canonical: string | null]>]> = [
+      ['Chattogram', CMP_STATIONS],
+      ['Khulna', KMP_STATIONS],
+      ['Rajshahi', RMP_STATIONS],
+      ['Sylhet', SMP_STATIONS],
+      ['Barishal', BMP_STATIONS],
+      ['Rangpur', RPMP_STATIONS],
+      ['Gazipur', GMP_STATIONS],
+    ];
+    for (const [district, stations] of expectations) {
+      for (const [official, canonical] of stations) {
+        if (canonical === null) continue; // station covered by an official upazila below
+        const option = optionFor(district, official);
+        expect(option, `${district} station "${official}" missing from options`).toBeDefined();
+        expect(option?.en).toBe(canonical);
+      }
+    }
+  });
+
+  it('covers the upazila-represented stations (Paba, South Surma/Dakshin Surma) via official upazilas', () => {
+    // RMP's Paba Thana area = Paba upazila of Rajshahi.
+    expect(areaOptionsForDistrict('Rajshahi').some((option) => option.en === 'Paba' && option.official)).toBe(true);
+    // SMP's South Surma Thana area = Dakshin Surma upazila of Sylhet.
+    expect(areaOptionsForDistrict('Sylhet').some((option) => option.en === 'Dakshin Surma' && option.official)).toBe(true);
+  });
+
+  it('classifies every metropolitan police station entry as thana', () => {
+    const metroEntries = CURATED_AREAS.filter((area) => area.sourceRef);
+    expect(metroEntries.length).toBeGreaterThanOrEqual(56);
+    for (const area of metroEntries) {
+      expect(area.type, `${area.en} should be a thana`).toBe('thana');
+      expect(area.sourceRef, `${area.en} should record its source`).toMatch(/station (list|roster)/);
+    }
+  });
+
+  it('produces no duplicate selectable options in any district', () => {
+    const districtNames = new Set(DISTRICTS.map((district) => district.en));
+    for (const district of districtNames) {
+      const options = areaOptionsForDistrict(district);
+      const names = options.map((option) => option.en.toLowerCase());
+      expect(new Set(names).size, `duplicate options in ${district}`).toBe(names.length);
+    }
+  });
+
+  it('accepts the canonical value of every curated entry in locationBelongsTo', () => {
+    for (const area of CURATED_AREAS) {
+      expect(locationBelongsTo(area.district, area.en), `${area.en} rejected by locationBelongsTo`).toBe(true);
+    }
+  });
+
+  it('accepts the aliases of every curated entry in locationBelongsTo', () => {
+    for (const area of CURATED_AREAS) {
+      for (const alias of area.aliases ?? []) {
+        expect(locationBelongsTo(area.district, alias), `alias "${alias}" of ${area.en} rejected`).toBe(true);
+      }
+    }
+  });
+});
+
+describe('Demra (essential coverage)', () => {
+  it('matches with an explicit district', () => {
+    const result = matchBangladeshAddress('Demra, Dhaka');
+    expect(result.status).toBe('matched');
+    expect(result.district?.en).toBe('Dhaka');
+    expect(result.area?.en).toBe('Demra');
+  });
+
+  it('infers Dhaka from Demra alone', () => {
+    const result = matchBangladeshAddress('Demra');
+    expect(result.status).toBe('matched');
+    expect(result.district?.en).toBe('Dhaka');
+    expect(result.district?.source).toBe('inferred_from_area');
+    expect(result.area?.en).toBe('Demra');
+  });
+
+  it('matches the Bengali name', () => {
+    const result = matchBangladeshAddress('ডেমরা');
+    expect(result.status).toBe('matched');
+    expect(result.district?.en).toBe('Dhaka');
+    expect(result.area?.en).toBe('Demra');
+  });
+
+  it('matches the Bengali name with an explicit district', () => {
+    const result = matchBangladeshAddress('ডেমরা, ঢাকা');
+    expect(result.status).toBe('matched');
+    expect(result.area?.en).toBe('Demra');
+  });
+
+  it('is offered in the Dhaka Area/Thana picker and accepted by validation', () => {
+    expect(areaOptionsForDistrict('Dhaka').some((option) => option.en === 'Demra')).toBe(true);
+    expect(locationBelongsTo('Dhaka', 'Demra')).toBe(true);
+  });
+
+  it('resolves common spelling variants', () => {
+    for (const variant of ['Demra,', 'DEMRAs road', 'ডেমরা থানা']) {
+      const result = matchBangladeshAddress(variant.replace(/s road| থানা|,$/, '').trim() || variant);
+      expect(result.area?.en, `variant "${variant}"`).toBe('Demra');
+    }
+    expect(matchBangladeshAddress('demra').area?.en).toBe('Demra');
   });
 });

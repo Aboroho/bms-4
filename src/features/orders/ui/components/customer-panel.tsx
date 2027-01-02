@@ -8,7 +8,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { FieldRow, FormField } from '@/components/shared/form-field';
 import { DistrictSelect, UpazilaSelect } from '@/components/shared/location-selects';
-import { AddressAnalysisDialog, CheckAddressButton, useAddressAnalysis } from '@/components/shared/address-analysis';
+import { AddressAnalysisDialog, AddressSuggestionDialog, CheckAddressButton, useAddressAnalysis } from '@/components/shared/address-analysis';
 import { lookupCustomersAction } from '@/features/customers/server/actions';
 import type { CustomerMatch } from '@/features/customers/server';
 import { checkOrderPhoneDeliveryHistoryAction } from '@/features/orders/server/actions';
@@ -269,11 +269,13 @@ export function CustomerPanel({
     return canonical && isValidPhone(canonical) ? `${storeId}|${canonical}` : null;
   }, [checkDeliveryHistory, storeId, phone]);
 
-  // Address analysis (see `address-analysis.tsx`): runs on demand — blur after
-  // a change, or the explicit button — and never per keystroke. Accept applies
-  // the suggested (district, area) pair through the same onChange contract the
-  // rest of the panel uses; the address text itself is never touched.
-  const analysis = useAddressAnalysis();
+  // Address analysis (see `address-analysis.tsx`): the manual paths — blur
+  // after a change, or the explicit button — plus LIVE matching while the
+  // user types or pastes (6+ normalized characters, debounced, purely local).
+  // Accept applies the suggested (district, area) pair through the same
+  // onChange contract the rest of the panel uses; the address text itself is
+  // never touched, and dismissed pairs do not reopen.
+  const analysis = useAddressAnalysis({ address, district, area: upazila });
   const handleAnalysisAccept = React.useCallback(
     (patch: { district: string; area?: string; clearArea?: boolean }) => {
       onChange('deliveryDistrict', patch.district);
@@ -576,6 +578,15 @@ export function CustomerPanel({
         currentDistrict={district}
         currentArea={upazila}
         onAccept={handleAnalysisAccept}
+      />
+
+      <AddressSuggestionDialog
+        open={analysis.suggestionOpen}
+        suggestion={analysis.suggestion}
+        currentDistrict={district}
+        currentArea={upazila}
+        onAccept={() => analysis.acceptSuggestion(address, (patch) => handleAnalysisAccept(patch))}
+        onDismiss={analysis.dismissSuggestion}
       />
 
       {!customerId ? (
