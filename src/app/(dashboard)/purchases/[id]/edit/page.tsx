@@ -6,6 +6,7 @@ import { PurchaseForm, type PurchaseFormInitial } from '@/features/purchases/ui/
 import { getPurchaseDetail } from '@/features/purchases/server';
 import { activeSupplierOptions } from '@/features/suppliers/server';
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
+import { purchaseAttributePrecedence, sortPurchaseDraft } from '@/features/purchases/domain/purchase-sorting';
 import { toDateInputValue } from '@/lib/dates';
 import { can, requirePermission } from '@/lib/auth/authorize';
 
@@ -19,10 +20,15 @@ type PurchaseLine = Awaited<ReturnType<typeof getPurchaseDetail>>['lines'][numbe
 /** Rebuilds the picker's product grouping from saved purchase lines. */
 function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): PurchaseFormInitial['products'] {
   const byProduct = new Map<string, PurchaseFormInitial['products'][number]>();
+  const precedenceByProduct = new Map<string, string[]>();
   for (const line of lines) {
     const product = line.stockItem.product;
     const productId = line.stockItem.productId;
     if (!byProduct.has(productId)) {
+      // The generation attribute precedence (imagePriority asc, attributeId
+      // asc) — the same rule that ordered the variant SKUs at creation.
+      const precedence = purchaseAttributePrecedence(product.attributes);
+      precedenceByProduct.set(productId, precedence);
       byProduct.set(productId, {
         productId,
         title: product.title,
@@ -31,6 +37,10 @@ function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): Purchas
         categoryName: product.category.name,
         brandName: product.brand?.name ?? null,
         baseCost: '',
+        attributes: product.attributes.map((attribute) => ({
+          attributeId: attribute.attributeId,
+          imagePriority: attribute.imagePriority,
+        })),
         variants: [],
       });
     }
@@ -40,7 +50,18 @@ function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): Purchas
       stockItemId: line.stockItemId,
       sku: line.snapshotSku,
       label: line.snapshotVariantLabel ?? 'Default',
-      chips: line.stockItem.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+      attributes: (line.stockItem.variant?.attributes ?? []).map((attribute) => ({
+        attributeId: attribute.attributeId,
+        value: attribute.attributeValue.value,
+      })),
+      // Chips read in generation precedence order — the sorter projects the
+      // tagged values onto the same precedence, so list order == chip order.
+      chips: precedenceByProduct
+        .get(productId)!
+        .map((attributeId) =>
+          line.stockItem.variant?.attributes.find((attribute) => attribute.attributeId === attributeId)?.attributeValue.value ?? '',
+        )
+        .filter((value) => value !== ''),
       imageUrl: resolveStockItemImage({
         stockItemImage: line.stockItem.imageUrl,
         variant: line.stockItem.variant
@@ -57,7 +78,9 @@ function groupLinesByProduct(lines: PurchaseLine[], showCosts: boolean): Purchas
       unitCost: showCosts && line.unitCost !== null ? inputAmount(line.unitCost) : '',
     });
   }
-  return [...byProduct.values()];
+  // The shared purchase order: base products by base SKU, variants by their
+  // generation attribute precedence — never the historical PurchaseLine.position.
+  return sortPurchaseDraft([...byProduct.values()]);
 }
 
 export default async function EditPurchasePage({ params }: { params: Promise<{ id: string }> }) {

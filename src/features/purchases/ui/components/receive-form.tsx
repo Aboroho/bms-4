@@ -19,16 +19,27 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { receivePurchaseAction } from "@/features/purchases/server/actions";
 import { lineAmount, formatMoney, sum } from "@/lib/money";
+import {
+  purchaseAttributePrecedence,
+  sortPurchaseProducts,
+  sortPurchaseVariants,
+} from "@/features/purchases/domain/purchase-sorting";
 
 type ReceivableLine = {
   id: string;
   /** Groups the line under its base product, like the purchase itself. */
   productId: string;
+  /** The base product's SKU — the shared purchase ordering key. */
+  baseSku: string;
   snapshotSku: string;
   snapshotTitle: string;
   snapshotVariantLabel: string | null;
   imageUrl: string | null;
   chips: string[];
+  /** The line's attribute values, tagged by attribute (order irrelevant). */
+  attributes: Array<{ attributeId: string; value: string }>;
+  /** The product's attribute axes, for the generation precedence. */
+  productAttributes: Array<{ attributeId: string; imagePriority: number }>;
   /** Ordered quantity. */
   quantity: number;
   /** CONFIRMED received so far. */
@@ -50,6 +61,8 @@ type ReceivableLine = {
 type ReceivableProduct = {
   productId: string;
   title: string;
+  /** The base product's SKU — the shared purchase ordering key. */
+  baseSku: string;
   imageUrl: string | null;
   lines: ReceivableLine[];
 };
@@ -102,11 +115,22 @@ export function ReceiveForm({
       map.set(line.productId, {
         productId: line.productId,
         title: line.snapshotTitle,
+        baseSku: line.baseSku,
         imageUrl: line.imageUrl,
         lines: [line],
       });
     }
-    return [...map.values()];
+    // The shared purchase order: products by base SKU, each product's lines by
+    // their generation attribute precedence — identical to the create/edit
+    // forms, regardless of the order lines were saved in. ReceivableLine
+    // carries its SKU as snapshotSku, so project onto the sort key and unwrap.
+    return sortPurchaseProducts([...map.values()]).map((product) => ({
+      ...product,
+      lines: sortPurchaseVariants(
+        product.lines.map((line) => ({ line, sku: line.snapshotSku, attributes: line.attributes })),
+        purchaseAttributePrecedence(product.lines[0]?.productAttributes ?? []),
+      ).map(({ line }) => line),
+    }));
   }, [lines]);
   const [expanded, setExpanded] = React.useState<string[]>(() =>
     grouped.map((product) => product.productId),

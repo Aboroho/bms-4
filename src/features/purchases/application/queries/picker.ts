@@ -2,7 +2,8 @@ import 'server-only';
 
 import type { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db';
-import { PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
+import { PRODUCT_ATTRIBUTE_IMAGE_ORDER, PRODUCT_ATTRIBUTE_IMAGE_SELECT, attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
+import { purchaseAttributePrecedence, sortPurchaseVariants } from '@/features/purchases/domain/purchase-sorting';
 
 /**
  * Base-product catalogue used by the purchase picker (spec 5, "Add Products").
@@ -43,13 +44,20 @@ export type PurchasePickerProduct = {
   imageUrl: string | null;
   categoryName: string;
   brandName: string | null;
+  /**
+   * The product's attribute axes, ordered by generation precedence
+   * (imagePriority asc, attributeId asc) — the shared sorter's input.
+   */
+  attributes: Array<{ attributeId: string; imagePriority: number }>;
   /** Variant rows shown when the product is expanded, already cost-defaulted. */
   variants: Array<{
     stockItemId: string;
     sku: string;
     label: string;
-    /** Attribute chips such as "Black", "39". */
+    /** Attribute chips such as "Black", "39", in precedence order. */
     chips: string[];
+    /** Attribute values tagged by attribute, for the shared variant ordering. */
+    attributes: Array<{ attributeId: string; value: string }>;
     /** Variant photo, or the product photo when it has none. */
     imageUrl: string | null;
     /** The variant's current unit cost, used to prefill the purchase line. */
@@ -118,7 +126,10 @@ export async function listPurchasePickerProducts(params: {
       where,
       skip: (Math.max(params.page, 1) - 1) * pageSize,
       take: pageSize,
-      orderBy: { title: 'asc' },
+      // The purchase ordering is by BASE SKU, applied in the database BEFORE
+      // skip/take so every page continues the same order. The title decides
+      // nothing here; baseSku is unique, the id is a harmless extra tiebreak.
+      orderBy: [{ baseSku: 'asc' }, { id: 'asc' }],
       select: PURCHASE_PICKER_SUMMARY_SELECT,
     }),
     prisma.product.count({ where }),
@@ -155,8 +166,11 @@ const PURCHASE_PICKER_DETAIL_SELECT = {
   title: true,
   baseSku: true,
   primaryImage: true,
+  // The axes follow the SAME precedence the variant generator used for SKU
+  // labels (imagePriority asc, attributeId asc), so variant lists can be
+  // ordered exactly like generation instead of by display position.
   attributes: {
-    orderBy: { attribute: { position: 'asc' } },
+    orderBy: PRODUCT_ATTRIBUTE_IMAGE_ORDER,
     select: PRODUCT_ATTRIBUTE_IMAGE_SELECT,
   },
   category: { select: { name: true } },
@@ -174,8 +188,10 @@ const PURCHASE_PICKER_DETAIL_SELECT = {
           label: true,
           imageUrl: true,
           attributes: {
-            orderBy: { attributeValue: { attribute: { position: 'asc' } } },
+            // Pair order here is irrelevant — the shared sorter projects the
+            // values onto the product's generation precedence by attributeId.
             select: {
+              attributeId: true,
               attributeValueId: true,
               attributeValue: { select: { value: true } },
             },
@@ -201,6 +217,24 @@ function purchasePickerDetailSelect(includeCost: boolean): Prisma.ProductSelect 
 
 function mapPurchasePickerProduct(product: PurchasePickerDetailRow, includeCost: boolean): PurchasePickerProduct {
   const attributeImages = attributeImageMap(product.attributes);
+  const precedence = purchaseAttributePrecedence(product.attributes);
+  // Variants in the shared purchase order (attribute precedence, SKU fallback).
+  const items = sortPurchaseVariants(
+    product.stockItems.map((item) => ({
+      sku: item.sku,
+      attributes: item.variant?.attributes.map((attribute) => ({ attributeId: attribute.attributeId, value: attribute.attributeValue.value })) ?? [],
+      item,
+    })),
+    precedence,
+  );
+  // Chips read in the generation precedence order, matching the sort below.
+  const chipsFor = (item: (typeof product.stockItems)[number]): string[] =>
+    precedence
+      .map((attributeId) => {
+        const pair = item.variant?.attributes.find((attribute) => attribute.attributeId === attributeId);
+        return pair?.attributeValue.value ?? '';
+      })
+      .filter((value) => value !== '');
   return {
     id: product.id,
     title: product.title,
@@ -208,11 +242,16 @@ function mapPurchasePickerProduct(product: PurchasePickerDetailRow, includeCost:
     imageUrl: product.primaryImage,
     categoryName: product.category.name,
     brandName: product.brand?.name ?? null,
-    variants: product.stockItems.map((item) => ({
+    attributes: precedence.map((attributeId) => ({
+      attributeId,
+      imagePriority: product.attributes.find((attribute) => attribute.attributeId === attributeId)?.imagePriority ?? 0,
+    })),
+    variants: items.map(({ item }) => ({
       stockItemId: item.id,
       sku: item.sku,
       label: item.variant?.label ?? item.variantLabel ?? 'Default',
-      chips: item.variant?.attributes.map((attribute) => attribute.attributeValue.value) ?? [],
+      chips: chipsFor(item),
+      attributes: item.variant?.attributes.map((attribute) => ({ attributeId: attribute.attributeId, value: attribute.attributeValue.value })) ?? [],
       imageUrl: effectiveImageForStockItem(item, product.primaryImage, attributeImages),
       defaultUnitCost: includeCost ? ((item as { currentCost?: Prisma.Decimal | null }).currentCost?.toString() ?? null) : null,
     })),

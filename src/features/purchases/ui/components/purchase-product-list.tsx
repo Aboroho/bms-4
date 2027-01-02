@@ -24,6 +24,12 @@ export type DraftVariant = {
   sku: string;
   label: string;
   chips: string[];
+  /**
+   * The variant's attribute values, tagged with the attribute that defines
+   * them (order irrelevant). Drives the shared purchase variant ordering;
+   * absent on legacy drafts, where the SKU-based fallback applies.
+   */
+  attributes?: Array<{ attributeId: string; value: string }>;
   /** Variant photo, or the product photo when the variant has none. */
   imageUrl: string | null;
   /** Cost the variant falls back to when the line leaves its cost blank. */
@@ -48,6 +54,12 @@ export type DraftProduct = {
   brandName: string | null;
   /** Product-level cost typed by the buyer; defaults its variants on this purchase only. */
   baseCost: string;
+  /**
+   * The product's attribute axes (any order) — the source of the generation
+   * precedence the variant sorter projects values onto. Absent on legacy
+   * drafts; the sorter then falls back to the SKU.
+   */
+  attributes?: Array<{ attributeId: string; imagePriority: number }>;
   variants: DraftVariant[];
 };
 

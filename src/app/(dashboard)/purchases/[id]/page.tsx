@@ -1,14 +1,12 @@
-import { PreviewableImage } from '@/components/shared/image-preview';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { Package, PackageCheck, Pencil, Truck } from 'lucide-react';
+import { PackageCheck, Pencil, Truck } from 'lucide-react';
 
 import { PageHeader } from '@/components/shared/page-header';
 import { StatusBadge } from '@/components/shared/status-badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EmptyState } from '@/components/ui/empty-state';
 import { PurchaseActions } from '@/features/purchases/ui/components//purchase-actions';
 import { ExtraReceivedForm } from '@/features/purchases/ui/components//extra-received-form';
@@ -16,6 +14,22 @@ import { ReceiptCorrectionForm } from '@/features/purchases/ui/components//recei
 import { ConfirmReceiptButton, DeleteReceiptButton, ReceiptItemEditor } from '@/features/purchases/ui/components//receipt-management';
 import { getPurchaseDetail, loadPurchaseDetailPage } from '@/features/purchases/server';
 import { pendingOf } from '@/features/purchases/shared';
+import {
+  purchaseAttributePrecedence,
+  sortPurchaseDraft,
+  sortPurchaseLines,
+} from '@/features/purchases/domain/purchase-sorting';
+import {
+  PurchaseDetailLines,
+  type PurchaseDetailGroup,
+  type PurchaseDetailLineRow,
+} from '@/features/purchases/ui/components//purchase-detail-lines';
+
+/** The group as it is assembled (the sorter consumes `variants`). */
+type DetailGroupBuilder = Omit<PurchaseDetailGroup, 'lines'> & {
+  attributes: Array<{ attributeId: string; imagePriority: number }>;
+  variants: PurchaseDetailLineRow[];
+};
 import { attributeImageMap, resolveStockItemImage } from '@/features/catalogue/shared';
 import { formatMoney } from '@/lib/money';
 import { formatDate, formatDateTime } from '@/lib/dates';
@@ -58,6 +72,73 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
     pendingUnits,
     receiptPurchaseLines,
   } = await loadOr404(() => loadPurchaseDetailPage(id, user));
+
+  /*
+   * Lines grouped by base product for the detail view. Purely presentational:
+   * every row keeps its own purchase-line id, quantities and cost, so the
+   * extra-received, receipt-correction and receipt-management flows further
+   * down (which still consume purchase.lines) are untouched. The groups use
+   * the shared purchase order — base products by base SKU, variants by their
+   * generation attribute precedence — the same order the create, edit and
+   * receiving surfaces show. Collapsing happens client-side only.
+   */
+  const draftReservedByLine = new Map(receiptPurchaseLines.map((line) => [line.id, line.draftReservedQuantity]));
+  const groupsByProduct = new Map<string, DetailGroupBuilder>();
+  const precedenceByProduct = new Map<string, string[]>();
+  for (const line of purchase.lines) {
+    const productId = line.stockItem.productId;
+    const product = line.stockItem.product;
+    if (!groupsByProduct.has(productId)) {
+      precedenceByProduct.set(productId, purchaseAttributePrecedence(product.attributes));
+      groupsByProduct.set(productId, {
+        productId,
+        title: line.snapshotTitle,
+        baseSku: product.baseSku,
+        imageUrl: product.primaryImage,
+        attributes: product.attributes.map((attribute) => ({
+          attributeId: attribute.attributeId,
+          imagePriority: attribute.imagePriority,
+        })),
+        variants: [],
+      });
+    }
+    const variantAttributes = line.stockItem.variant?.attributes ?? [];
+    const valueByAttribute = new Map(variantAttributes.map((attribute) => [attribute.attributeId, attribute.attributeValue.value] as const));
+    groupsByProduct.get(productId)!.variants.push({
+      id: line.id,
+      sku: line.snapshotSku,
+      variantLabel: line.snapshotVariantLabel,
+      title: line.snapshotTitle,
+      productId,
+      imageUrl: resolveStockItemImage({
+        stockItemImage: line.stockItem.imageUrl,
+        variant: line.stockItem.variant
+          ? {
+              imageUrl: line.stockItem.variant.imageUrl,
+              attributeValueIds: variantAttributes.map((attribute) => attribute.attributeValueId),
+            }
+          : null,
+        attributeImages: attributeImageMap(product.attributes),
+        productImage: product.primaryImage,
+      }),
+      chips: precedenceByProduct
+        .get(productId)!
+        .map((attributeId) => valueByAttribute.get(attributeId) ?? '')
+        .filter((value) => value !== ''),
+      orderedQuantity: line.orderedQuantity,
+      receivedQuantity: line.receivedQuantity,
+      lostQuantity: line.lostQuantity,
+      extraReceivedQuantity: line.extraReceivedQuantity,
+      pendingQuantity: pendingOf(line),
+      draftReservedQuantity: draftReservedByLine.get(line.id) ?? 0,
+      unitCostText: showCosts && line.unitCost !== null ? formatMoney(line.unitCost) : null,
+    });
+  }
+  // Sort with the shared order, then present as plain groups (the sorter's
+  // variant key name is internal; the component exposes `lines`).
+  const detailGroups: PurchaseDetailGroup[] = sortPurchaseDraft([...groupsByProduct.values()]).map(
+    ({ productId, title, baseSku, imageUrl, variants }) => ({ productId, title, baseSku, imageUrl, lines: variants }),
+  );
 
   return (
     <div className="space-y-5">
@@ -117,88 +198,32 @@ export default async function PurchaseDetailPage({ params }: { params: Promise<{
                   {canAdjustExtra ? (
                     <ExtraReceivedForm
                       purchaseId={purchase.id}
-                      lines={purchase.lines.map((line) => ({
-                        id: line.id,
-                        sku: line.snapshotSku,
-                        title: line.snapshotTitle,
-                        extraReceivedQuantity: line.extraReceivedQuantity,
-                      }))}
+                      // Same shared purchase order as the grouped lines; the
+                      // line ids stay the purchase lines' own.
+                      lines={sortPurchaseLines(
+                        purchase.lines.map((line) => ({
+                          id: line.id,
+                          baseSku: line.stockItem.product.baseSku,
+                          sku: line.snapshotSku,
+                          attributes: (line.stockItem.variant?.attributes ?? []).map((attribute) => ({
+                            attributeId: attribute.attributeId,
+                            value: attribute.attributeValue.value,
+                          })),
+                          productAttributes: line.stockItem.product.attributes.map((attribute) => ({
+                            attributeId: attribute.attributeId,
+                            imagePriority: attribute.imagePriority,
+                          })),
+                          title: line.snapshotTitle,
+                          extraReceivedQuantity: line.extraReceivedQuantity,
+                        })),
+                      ).map(({ id, sku, title, extraReceivedQuantity }) => ({ id, sku, title, extraReceivedQuantity }))}
                     />
                   ) : null}
                 </div>
               </div>
             </CardHeader>
             <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow className="bg-muted/40 hover:bg-muted/40">
-                    <TableHead className="pl-6">Item</TableHead>
-                    <TableHead className="text-right">Ordered</TableHead>
-                    <TableHead className="text-right">Received</TableHead>
-                    <TableHead className="text-right">Lost</TableHead>
-                    <TableHead className="text-right">Pending</TableHead>
-                    <TableHead className="text-right">In draft</TableHead>
-                    <TableHead className="text-right">Extra</TableHead>
-                    {showCosts ? <TableHead className="text-right">Unit cost</TableHead> : null}
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {purchase.lines.map((line) => {
-                    const imageUrl = resolveStockItemImage({
-                      stockItemImage: line.stockItem.imageUrl,
-                      variant: line.stockItem.variant
-                        ? {
-                            imageUrl: line.stockItem.variant.imageUrl,
-                            attributeValueIds: line.stockItem.variant.attributes.map((attribute) => attribute.attributeValueId),
-                          }
-                        : null,
-                      attributeImages: attributeImageMap(line.stockItem.product.attributes),
-                      productImage: line.stockItem.product.primaryImage,
-                    });
-                    const pending = pendingOf(line);
-                    return (
-                      <TableRow key={line.id}>
-                        <TableCell className="pl-6">
-                          <div className="flex min-w-0 items-center gap-2.5">
-                            <PreviewableImage
-                              src={imageUrl}
-                              alt={`${line.snapshotSku} image`}
-                              className="size-10 shrink-0 rounded"
-                              placeholder={<Package className="size-4" aria-hidden />}
-                            />
-                            <Link href={`/products/${line.stockItem.productId}`} className="min-w-0 hover:underline">
-                              <p className="break-words text-sm font-medium">{line.snapshotTitle}</p>
-                              <p className="font-mono text-xs text-muted-foreground">
-                                {line.snapshotSku}
-                                {line.snapshotVariantLabel ? ` · ${line.snapshotVariantLabel}` : ''}
-                              </p>
-                            </Link>
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">{line.orderedQuantity}</TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {line.receivedQuantity}
-                          {pending > 0 ? <Badge variant="warning" className="ml-1">{pending} left</Badge> : null}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {line.lostQuantity > 0 ? <span className="text-destructive">{line.lostQuantity}</span> : '—'}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">{pending}</TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {(() => {
-                            const inDraft = receiptPurchaseLines.find((candidate) => candidate.id === line.id)?.draftReservedQuantity ?? 0;
-                            return inDraft > 0 ? <Badge variant="info">{inDraft}</Badge> : '—';
-                          })()}
-                        </TableCell>
-                        <TableCell className="text-right tabular-nums">
-                          {line.extraReceivedQuantity !== 0 ? <span className="text-amber-600">{line.extraReceivedQuantity}</span> : '—'}
-                        </TableCell>
-                        {showCosts ? <TableCell className="text-right tabular-nums">{line.unitCost ? formatMoney(line.unitCost) : '—'}</TableCell> : null}
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
+              <PurchaseDetailLines groups={detailGroups} showCosts={showCosts} />
             </CardContent>
           </Card>
 
