@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
-import { DISTRICTS, DIVISIONS, canonicalDistrict, findDistrict, searchAliasesForDistrict, upazilasOf } from '@/lib/geo/bd-locations';
+import { DISTRICTS, DIVISIONS, canonicalDistrict, findDistrict, searchAliasesForDistrict } from '@/lib/geo/bd-locations';
+import { areaOptionsForDistrict } from '@/lib/geo/bd-areas';
 import { cn } from '@/lib/utils';
 
 const BY_DIVISION = DISTRICTS.reduce<Record<string, typeof DISTRICTS>>((groups, district) => {
@@ -174,11 +175,19 @@ export function DistrictSelect({
 }
 
 /**
- * Upazila / thana picker, limited to the chosen district.
+ * Area/Thana picker, limited to the chosen district.
+ *
+ * ONE field for both layers of "where in the district":
+ *  - the district's OFFICIAL upazilas/thanas (from the reference data), and
+ *  - CURATED delivery areas — city thanas, well-known neighbourhoods, zones
+ *    and numbered sectors people actually write (Uttara, Mirpur 10,
+ *    Bashundhara R/A, Agrabad…). Each row carries a small type chip
+ *    (Upazila / Thana / Area / Sector) so the two layers stay distinguishable
+ *    without a second field.
  *
  * Optional by design — a courier needs the district, and many customers give
  * only that. When the district changes the parent clears this field, so it can
- * never hold a thana that belongs to a different district.
+ * never hold an area that belongs to a different district.
  */
 export function UpazilaSelect({
   id,
@@ -191,7 +200,7 @@ export function UpazilaSelect({
   value: string;
   onChange: (value: string) => void;
 }) {
-  const options = upazilasOf(district);
+  const options = areaOptionsForDistrict(district);
   const [custom, setCustom] = React.useState('');
   const [searching, setSearching] = React.useState(false);
   // Above the no-district early return below: hooks must run unconditionally.
@@ -210,8 +219,8 @@ export function UpazilaSelect({
     ? options.filter(
         (option) =>
           option.en.toLowerCase().includes(query) ||
-          option.bn.includes(custom.trim()) ||
-          option.bn.normalize('NFD').includes(queryBn),
+          (option.bn ?? '').includes(custom.trim()) ||
+          (option.bn ?? '').normalize('NFD').includes(queryBn),
       )
     : options;
 
@@ -250,10 +259,10 @@ export function UpazilaSelect({
           className={cn('w-full justify-between font-normal', !value && 'text-muted-foreground')}
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 break-words">{value || 'Choose upazila / thana (optional)'}</span>
+            <span className="min-w-0 break-words">{value || 'Choose area / thana (optional)'}</span>
             {knownValue ? <span className="shrink-0 text-xs text-muted-foreground">{knownValue.bn}</span> : null}
             {legacyValue ? (
-              <span className="shrink-0 rounded bg-warning/15 px-1 text-xs font-medium text-warning-foreground" title="Not one of this district's official upazilas">
+              <span className="shrink-0 rounded bg-warning/15 px-1 text-xs font-medium text-warning-foreground" title="Not in this district's area list">
                 check
               </span>
             ) : null}
@@ -288,7 +297,7 @@ export function UpazilaSelect({
             }}
             placeholder={`Search in ${district}`}
             className="h-6 border-0 bg-transparent px-0 text-sm shadow-none focus-visible:ring-0"
-            aria-label={`Search upazilas in ${district}`}
+            aria-label={`Search areas in ${district}`}
           />
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
@@ -311,7 +320,7 @@ export function UpazilaSelect({
             >
               <Check className="size-4 shrink-0 opacity-100" />
               <span className="min-w-0 flex-1 break-words">{value}</span>
-              <span className="shrink-0 text-xs text-warning-foreground">saved — not an official upazila</span>
+              <span className="shrink-0 text-xs text-warning-foreground">saved — not in the area list</span>
             </button>
           ) : null}
           {sadarSuggestion && !query ? (
@@ -329,7 +338,7 @@ export function UpazilaSelect({
             </button>
           ) : null}
           {matches.length === 0 ? (
-            <p className="px-2 py-3 text-sm text-muted-foreground">No upazila matches “{custom}”.</p>
+            <p className="px-2 py-3 text-sm text-muted-foreground">No area matches “{custom}”.</p>
           ) : (
             matches.map((option) => (
               <button
@@ -347,7 +356,8 @@ export function UpazilaSelect({
               >
                 <Check className={cn('size-4 shrink-0', option.en === value ? 'opacity-100' : 'opacity-0')} />
                 <span className="min-w-0 flex-1 break-words">{option.en}</span>
-                <span className="shrink-0 text-xs text-muted-foreground">{option.bn}</span>
+                {option.bn ? <span className="shrink-0 text-xs text-muted-foreground">{option.bn}</span> : null}
+                <span className="shrink-0 rounded bg-muted px-1 text-xs text-muted-foreground">{option.typeLabel}</span>
               </button>
             ))
           )}

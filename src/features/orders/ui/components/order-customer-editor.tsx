@@ -182,7 +182,7 @@ export function OrderCustomerEditor({
                 }}
               />
             </FormField>
-            <FormField id="edit-upazila" label="Upazila / Thana" optionalLabel="(optional)">
+            <FormField id="edit-upazila" label="Area/Thana" optionalLabel="(optional)">
               <Input id="edit-upazila" value={form.upazila} onChange={(event) => set('upazila', event.target.value)} />
             </FormField>
             <FormField id="edit-note" label="Delivery note" hint="Shown to the courier." className="col-span-full">
