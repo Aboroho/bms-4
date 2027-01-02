@@ -12,7 +12,7 @@ import { lookupCustomersAction } from '@/features/customers/server/actions';
 import type { CustomerMatch } from '@/features/customers/server';
 import { checkOrderPhoneDeliveryHistoryAction } from '@/features/orders/server/actions';
 import { DeliveryHistory, type DeliveryHistoryView } from '@/features/orders/ui/components/delivery-history';
-import { formatPhone, isValidPhone, normalizePhone } from '@/lib/validation/phone';
+import { bengaliToEnglishDigits, formatPhone, isValidPhone, normalizePhone, toBengaliDigits } from '@/lib/validation/phone';
 import { formatRelative } from '@/lib/dates';
 import { findDistrict } from '@/lib/geo/bd-locations';
 import { cn } from '@/lib/utils';
@@ -44,6 +44,110 @@ export type AddressChoice = { addressLine: string; district: string; upazila: st
  * search for profile management). Picking never merges profiles: two people
  * on one number stay two people (spec 6.2).
  */
+/**
+ * One phone-number text input with Bengali-numeral support.
+ *
+ * Bengali digits (০-৯) typed or pasted anywhere in the number are converted
+ * to English digits IMMEDIATELY, in place: spaces, hyphens, parentheses and
+ * the `+` prefix pass through untouched, and the conversion is one code
+ * point per digit, so the caret can simply be re-set to the same indices —
+ * it never jumps to the beginning or end while editing the middle of a
+ * number. The controlled value the form keeps is always English digits.
+ *
+ * When Bengali numerals were actually entered, a small UI-only reference
+ * above the input shows the CURRENT value rendered in Bengali digits, so
+ * staff can read back what they typed. It is per-input display state only —
+ * it is never part of the order or customer payload — and removing it only
+ * hides the reference; the phone value itself is untouched. English-only
+ * entry never shows a reference.
+ */
+function PhoneTextInput({
+  id,
+  value,
+  onChange,
+  onBlur,
+  autoComplete,
+  ariaDescribedBy,
+  className,
+  trailing = null,
+}: {
+  id: string;
+  value: string;
+  onChange: (value: string) => void;
+  onBlur?: (value: string) => void;
+  autoComplete?: string;
+  ariaDescribedBy?: string;
+  className?: string;
+  /** Status icon overlay (spinner / matched check), centered on the input. */
+  trailing?: React.ReactNode;
+}) {
+  const [bengaliReference, setBengaliReference] = React.useState(false);
+
+  // The reference mirrors the current value; once the field is emptied it
+  // resets, so later English-only entry never shows a stale (or any) reference.
+  React.useEffect(() => {
+    if (!value) setBengaliReference(false);
+  }, [value]);
+
+  const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const input = event.currentTarget;
+    const raw = input.value;
+    const converted = bengaliToEnglishDigits(raw);
+    if (converted !== raw) {
+      // Bengali numerals were present. Record the selection, write the
+      // converted value back to the DOM, and restore the caret — the indices
+      // are unchanged because the conversion preserves the string length.
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      setBengaliReference(true);
+      input.value = converted;
+      if (start !== null && end !== null) input.setSelectionRange(start, end);
+      onChange(converted);
+      return;
+    }
+    onChange(raw);
+  };
+
+  const referenceVisible = bengaliReference && value.length > 0;
+
+  return (
+    <div className="min-w-0">
+      {referenceVisible ? (
+        <p
+          data-bengali-reference
+          className="mb-1 flex items-center gap-1.5 text-xs text-muted-foreground"
+        >
+          <span lang="bn" className="break-all font-mono">
+            {toBengaliDigits(value)}
+          </span>
+          <button
+            type="button"
+            aria-label="Hide Bengali number reference"
+            title="Hide the Bengali numeral"
+            className="shrink-0 rounded p-0.5 hover:bg-muted"
+            onClick={() => setBengaliReference(false)}
+          >
+            <X className="size-3" aria-hidden />
+          </button>
+        </p>
+      ) : null}
+      <div className="relative">
+        <Input
+          id={id}
+          inputMode="tel"
+          autoComplete={autoComplete}
+          value={value}
+          onChange={handleChange}
+          onBlur={onBlur ? (event) => onBlur(bengaliToEnglishDigits(event.currentTarget.value)) : undefined}
+          aria-describedby={ariaDescribedBy}
+          className={className}
+        />
+        {trailing}
+      </div>
+    </div>
+  );
+}
+
 export function CustomerPanel({
   name,
   phone,
@@ -265,25 +369,28 @@ export function CustomerPanel({
           description="Saved customers are matched automatically by phone number."
           hint={looking ? 'Looking for this number…' : undefined}
         >
-          <div className="relative">
-            <Input
-              id="customerPhone"
-              inputMode="tel"
-              autoComplete="tel"
-              value={phone}
-              onChange={(event) => {
-                // Typing arms the delivery-history check; a merely displayed
-                // number (edit/exchange/prefill) never does (see above).
-                phoneEnteredRef.current = true;
-                onChange('customerPhone', event.target.value);
-              }}
-              onBlur={(event) => void lookupPhone(event.target.value)}
-              aria-describedby={errors.customerPhone ? 'customerPhone-error' : undefined}
-              className={cn(profile && 'pr-8')}
-            />
-            {looking ? <Loader2 className="absolute right-2 top-1/2 size-4 -translate-y-1/2 animate-spin text-muted-foreground" /> : null}
-            {!looking && profile ? <CheckCircle2 className="absolute right-2 top-1/2 size-4 -translate-y-1/2 text-success" /> : null}
-          </div>
+          <PhoneTextInput
+            id="customerPhone"
+            autoComplete="tel"
+            value={phone}
+            onChange={(value) => {
+              // Typing arms the delivery-history check; a merely displayed
+              // number (edit/exchange/prefill) never does (see above). The
+              // value arrives in English digits — Bengali numerals were
+              // converted in the input itself.
+              phoneEnteredRef.current = true;
+              onChange('customerPhone', value);
+            }}
+            onBlur={(value) => void lookupPhone(value)}
+            ariaDescribedBy={errors.customerPhone ? 'customerPhone-error' : undefined}
+            className={cn(profile && 'pr-8')}
+            trailing={
+              <>
+                {looking ? <Loader2 className="absolute right-2 top-1/2 size-4 -translate-y-1/2 animate-spin text-muted-foreground" /> : null}
+                {!looking && profile ? <CheckCircle2 className="absolute right-2 top-1/2 size-4 -translate-y-1/2 text-success" /> : null}
+              </>
+            }
+          />
         </FormField>
         <FormField id="customerName" label="Customer name" required={!detailsOptional} optionalLabel={detailsOptional ? '(optional)' : undefined} error={errors.customerName}>
           <Input id="customerName" autoComplete="name" value={name} onChange={(event) => onChange('customerName', event.target.value)} />
@@ -384,7 +491,11 @@ export function CustomerPanel({
       {/* ---------- The delivery address itself --------------------------- */}
       <FieldRow>
         <FormField id="customerAltPhone" label="Alternate phone" optionalLabel="(optional)" error={errors.customerAltPhone}>
-          <Input id="customerAltPhone" inputMode="tel" value={altPhone} onChange={(event) => onChange('customerAltPhone', event.target.value)} />
+          <PhoneTextInput
+            id="customerAltPhone"
+            value={altPhone}
+            onChange={(value) => onChange('customerAltPhone', value)}
+          />
         </FormField>
         <FormField
           id="deliveryAddress"
