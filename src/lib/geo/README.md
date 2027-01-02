@@ -68,6 +68,34 @@ The official-vs-locality distinction is provenance, not hierarchy: a curated
 area carries its parent district like an upazila does, and relationships are
 only ever curated facts — none are invented.
 
+### Metropolitan police stations
+
+Every currently recognized police station of all eight metropolitan police
+organizations is represented as a `thana` entry with a `sourceRef` recording
+the checked sources:
+
+| Organization | Stations verified | Primary source |
+|---|---|---|
+| DMP (Dhaka) | 49 (+ Hatirjheel, Uttara East from 50-station rosters) | police.gov.bd Metropolitan Police page; dmp.gov.bd; cross-checked with a 2026-07 station directory and Wikipedia |
+| CMP (Chattogram) | 16 | Wikipedia (2026-11); police.gov.bd; cmp.gov.bd |
+| BMP (Barishal) | 4 | police.gov.bd; Wikipedia (2026-04) |
+| KMP (Khulna) | 8 (+ Kotwali per Wikipedia's Khulna article) | police.gov.bd; mediabangladesh.net (2026-07) |
+| RMP (Rajshahi) | 12 (Paba = official upazila) | observerbd.com (2018-02); dailycountrytodaybd.com (2025-07); rmp.gov.bd via station directory |
+| SMP (Sylhet) | 6 (South Surma = upazila "Dakshin Surma") | smp.police.gov.bd About page |
+| RPMP (Rangpur) | 6 | rpmp.gov.bd unit pages; Wikipedia; Dhaka Tribune (2018-09) |
+| GMP (Gazipur) | 8 | gmp.gov.bd contact page; Wikipedia (Gazipur City Corporation) |
+
+Two rules keep the picker honest:
+
+1. A station whose name equals an official upazila of the SAME district is not
+   repeated as a curated entry (South Surma → "Dakshin Surma" upazila; Paba →
+   "Paba" upazila) — `areaOptionsForDistrict` also drops such duplicates as
+   defense in depth, so no district ever shows duplicate options.
+2. Mymensingh Metropolitan Police is NOT yet established (the city is still
+   under Mymensingh District Police), so there is no MMP layer. BMP's
+   Rupatali/Char Monai/Kashipur stations are proposed only, so they remain
+   non-thana entries.
+
 ## Matching model (`bd-address-matcher.ts`)
 
 `matchBangladeshAddress(address: string): AddressMatchResult` is a pure,
@@ -114,6 +142,30 @@ values", closing, and Escape change nothing. The address text is never
 modified, and intermediates (candidates, confidence, history) are never
 persisted anywhere.
 
+### Live matching (order customer panel)
+
+When the hook receives `{ address, district, area }` (the order customer panel
+does; the customer form stays manual-only), the same hook also matches while
+the user types or pastes: once the normalized address reaches `LIVE_MIN_LENGTH`
+(6) characters, `matchBangladeshAddress` runs after `LIVE_DEBOUNCE_MS` (250 ms)
+of quiet — local only, cancelled on every newer value. Only a confident,
+complete District → Area/Thana pair (`status === 'matched'`, confidence ≥
+`CONFIRM_CONFIDENCE`, area not a spelling variant) opens the
+`AddressSuggestionDialog` (desktop centred window / mobile full-screen), with
+"Accept suggestion" and "Dismiss". Deduplication:
+
+- The pair key `${district}/${area}` is remembered when shown; the SAME pair
+  never reopens while typing continues, whether accepted or dismissed.
+- A materially different pair has a different key and remains eligible.
+- Clearing the address resets both suppression layers.
+- Every suggestion snapshots the exact address it was computed from; if the
+  address changed before acceptance, the suggestion is discarded as stale and
+  the form is untouched.
+- The live popup and the manual dialogue never render simultaneously, and
+  blur-after-change skips the manual dialogue when the live matcher already
+  presented the identical result for that exact address. The Check address
+  button always analyzes, regardless of any dismissal.
+
 ## Validators
 
 `locationBelongsTo(district, name)` (`bd-areas.ts`) accepts an official upazila
@@ -145,6 +197,6 @@ still preserved as-is — no existing rule weakens.
 ## Running the tests
 
 ```bash
-npx vitest run tests/unit/bd-address-matcher.test.ts tests/unit/bd-location-validation.test.ts tests/unit/bd-locations.test.ts --config vitest.config.ts   # engine + validation
-npx vitest run tests/ui/location-selects.test.tsx tests/ui/address-analysis.test.tsx --config vitest.ui.config.mts                                        # picker + analysis dialogue
+npx vitest run tests/unit/bd-address-matcher.test.ts tests/unit/bd-location-validation.test.ts tests/unit/bd-locations.test.ts --config vitest.config.ts   # engine + validation + metro coverage
+npx vitest run tests/ui/location-selects.test.tsx tests/ui/address-analysis.test.tsx --config vitest.ui.config.mts                                        # picker + manual/live dialogues
 ```
